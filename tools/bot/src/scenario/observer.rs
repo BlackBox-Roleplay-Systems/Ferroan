@@ -125,6 +125,19 @@ pub(super) struct ObservedAvatar {
     pub(super) peer_animations: Vec<Vec<(Uuid, i32)>>,
     /// Own validated movement completion, with the landing look direction.
     pub(super) arrival: Option<(Vec3, Vec3)>,
+    /// The region handle the arrival reported. The wall approach reads it and no
+    /// other scenario does: a same-region request names the region the walker
+    /// already stands in, and a mismatched handle is the region's refusal, not
+    /// this bot's to guess at. `teleport_scenario` polls its own inbox directly
+    /// and stays inert against these fields.
+    pub(super) arrival_handle: Option<u64>,
+    /// The landing the region answered a same-region request with. Read by the
+    /// wall approach only; a `TeleportLocal` on any other session's wire is not
+    /// this field's to judge.
+    pub(super) landed: Option<Vec3>,
+    /// The reason a region refused a same-region request. Read by the wall
+    /// approach only.
+    pub(super) teleport_failed: Option<String>,
     own_local_id: Option<u32>,
     /// This bot's own position in its latest full or terse update.
     pub(super) own_position: Option<Vec3>,
@@ -354,9 +367,16 @@ impl ObservedAvatar {
             }
         }
         if let Some(pos) = world::movement_position(packet)
-            && let Some((look, _)) = world::movement_look(packet)
+            && let Some((look, handle)) = world::movement_look(packet)
         {
             self.arrival = Some((pos, look));
+            self.arrival_handle = Some(handle);
+        }
+        if let Some(position) = world::teleport_landed(packet) {
+            self.landed = Some(position);
+        }
+        if let Some(reason) = world::teleport_failure(packet) {
+            self.teleport_failed = Some(reason);
         }
         for id in world::killed(packet) {
             remember(&mut self.killed, id)?;

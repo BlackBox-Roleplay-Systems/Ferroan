@@ -1,23 +1,120 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The course and the proof of who owns the pose (Q830).
+//! The course and the proof of who owns the pose (Q830, repaired by Q909).
 //!
-//! Two circuits. The walker rezzes a step, an inclined ramp, a wall and a raised
-//! landing by normal viewer messages, walks a fixed input script along the line
-//! they stand on and deletes them again; the watcher samples the walker's pose
-//! the whole time and the run writes those samples to one file. Every message is
-//! one a viewer sends, so the same code runs against a Ferroan home and against
-//! a C# one and nothing here branches on which it is - the only branch is the
-//! file's name.
+//! Two circuits. The walker rezzes a flat platform and, standing on it, a low
+//! step, an inclined ramp, a high step, a wall and a raised landing by normal
+//! viewer messages, walks a fixed input script along the line they stand on,
+//! teleports the walker beyond the high step and walks it into the wall, and
+//! deletes them again; the watcher samples the walker's pose the whole time and
+//! the run writes those samples to one file. Every message is one a viewer
+//! sends, the same-region teleport request included, so the same code runs
+//! against a Ferroan home and against a C# one and nothing here branches on
+//! which it is - the only branch is the file's name.
 //!
 //! The pieces stand on the walk line and each one is a different box at a
 //! different tilt, because `ObjectAdd` carries a scale and a rotation and nothing
 //! else about a shape: those two fields are the whole claim a piece can make, and
 //! four identical cubes at four places would let one wait stand for all four.
 //! What the avatar does when it meets them - whether it climbs the ramp, is held
-//! by the wall, or passes through both - is the two-server comparison Q834 owns,
-//! and this row does not assert it.
+//! by the high step, or passes through both - is the two-server comparison Q834
+//! owns, and this row does not assert it; the wall's approach asserts only that
+//! the walker gets to it, and how each engine answers there the samples carry.
+//!
+//! # What Q909 changed here
+//!
+//! Q153d ran this course against both servers and got ten failures it could not
+//! explain, because the course itself had four faults and each one of them put a
+//! server's own answer into the input:
+//!
+//! - [`walk_course`] aimed each update at the position the region had last
+//!   reported for the walker, so the two sides' packets differed in a field and
+//!   differed by however far each server had got. It now sends a position read
+//!   off nothing: the arrival's own, advanced by [`SCRIPT_STRIDE`] per update.
+//! - The course stood on generated terrain, and `InitialTerrain` is `pinhead-island`
+//!   on both servers, a bowl whose surface falls away from the arrival by 0.045 m over
+//!   the first 2.1 m of the walk line and by 0.529 m over the first 7.3 m — measured
+//!   from the teardown of the six legs Q909 ran, where each server's walker comes to
+//!   rest on the terrain once [`PLATFORM`] is the last prim deleted, under a contact
+//!   normal tilted 1.817 to 8.588 degrees from vertical. Q153d's plane row asks for a
+//!   normal "within 1 degree on an isolated flat face". [`PLATFORM`] is rezzed under
+//!   the whole course so that face exists.
+//! - Its one step was rezzed at 0.4 m against a pin `StepHeight` of
+//!   [`STEP_HEIGHT`], which is the limit case rather than a case: Q153d measured
+//!   a rise of 0.4513 m against a declared 0.45. [`COURSE`] now carries two steps,
+//!   one a clear fifth of a metre under that number and which has to be climbed, and
+//!   one a clear third over it and which has to be refused; the two rises are read
+//!   off their boxes and held to [`STEP_CLEARANCE`] by
+//!   `the_two_steps_stand_either_side_of_the_pin_step_height`.
+//!
+//! The fourth fault - no log that says what either server commanded - is not
+//! here: it is the server side's, and this file's part of it is that the input is
+//! now identical on both, so a log of either side's commands can be read against
+//! the other's without first asking whether the two were given the same thing.
+//!
+//! # The wall the re-review's third FIX restored, and the approach that reaches it
+//!
+//! The course the first review measured carried a fifth piece, a wall 0.3 m
+//! thick and 2.0 m tall at 10.5 m down the walk line, behind the high step and
+//! in front of the landing. Its fourth FIX took the wall out on a premise this
+//! module carried for it - that neither approach the ruling named exists on
+//! both servers with what the bot has - and the re-review's third FIX refuted
+//! the premise, with the witnesses below. The ruling had offered "gave the wall
+//! a short walk of its own or took it out"; the previous round took the second
+//! option on a false fact, and this is the first.
+//!
+//! The refuted premise, claim by claim. A teleport of the walker inside the
+//! region was said to reach "the Ferroan region's remote console and nowhere
+//! else" - that conflates two doors. The remote console is the script-teleport
+//! scenario's own (`xtask/src/grid.rs` 306, 1871 and 2099, `xtask/src/live.rs`
+//! 1564); the walker's request is the viewer's own `TeleportLocationRequest`,
+//! which `ferroan-protocol` carries, which [`crate::world::teleport_to`] at
+//! `tools/bot/src/world.rs` 296 builds, and which `super::teleport_scenario`
+//! at `tools/bot/src/scenario.rs` 2224-2291 sends against both servers today -
+//! reading the region handle off the arrival at 2238, sending the request at
+//! 2249 and verifying the landing at 2263. Ferroan answers it at
+//! `crates/ferroan-client/src/circuit.rs` 5382, through `local_teleport` 8247
+//! and `teleport_to` 8898, which checks the region handle against the region's
+//! own offset and fails the request rather than guessing; the pin answers it at
+//! `LLClientView.cs` 10776, through `OnTeleportLocationRequest` into
+//! `EntityTransferModule.TeleportAgentWithinRegion` 701-776, which raises Z to
+//! the ground plus half the avatar's height plus 0.1 - Ferroan from the same
+//! numbers at `crates/ferroan-scene/src/frame/scene_local_teleport.rs`
+//! 463-484 - zeroes the velocity, turns the walker onto the request's look
+//! direction and teleports it. "Ferroan-protocol carries no viewer-to-server
+//! teleport request" was contradicted by the import at `world.rs` 18 itself,
+//! and the second seat the same paragraph ruled out was never needed: the
+//! approach is the walker's own, and [`super::Harness`]'s two accounts carry it.
+//!
+//! So the wall stands where it stood, [`COURSE`]'s fifth piece at 10.5 m, and
+//! [`approach_wall`] gives it the approach the review named, verbatim: "use the
+//! same short approach from beyond the high step on both servers, and record
+//! that each walker reaches it." One code path and no branch on which region
+//! answered, the walk's own discipline. The request carries the region handle
+//! the walker's own arrival reported and the arrival's own facing as its look
+//! direction; the landing point is [`APPROACH_ALONG`] metres down the line, in
+//! the gap between the high step's far face at 8.5 m and the wall's near face
+//! at 10.35 m; the region's `TeleportLocal` is verified against the request
+//! before a single update is sent; then [`APPROACH_STEPS`] updates of the same
+//! scripted mechanics walk the walker into the wall; and the gate is the
+//! watcher's own view, judged against the wall's finite near face by [`reach`]
+//! and not against a distance down the line alone - the walker counts as reached
+//! when the watcher saw it within [`REACH_BAND`] metres of the face, across the
+//! face's own width and not past it, a band wider than the largest hold the
+//! recorded legs measured ([`RECORDED_HOLD`], from Q909's FIX 6) and short of
+//! the landing band, so a teleport alone cannot satisfy it. The run's verdict
+//! records each walker's reach, or the run fails with why it did not get there -
+//! and a walker seen past the face or beside it fails as a miss and not as a
+//! negative hold, which is the review's FIX on the wall.
+//!
+//! The landing stands past the wall at 11.5 to 14.5 m and no side reaches it on
+//! foot. The refusal holds the walk at 7.5 m, the approach's walker is held at
+//! the wall, and a server that climbs the rise the pin refuses walks on to the
+//! wall and is held by it - which is the one side worth a finding, and the
+//! wall's. The landing is kept because the ruling named the wall and not it,
+//! and because it is the far end of the line [`SCRIPT_STEPS`] is long enough to
+//! carry past.
 //!
 //! The cleanup follows [`super::finish_observed_walk`], not
 //! [`super::build_scenario`]. That function propagates every step with `?` and
@@ -45,12 +142,13 @@
 
 use std::time::{Duration, Instant};
 
+use ferroan_protocol::msgs::AgentUpdate;
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
 use super::observer::{POSE_SAMPLE_LIMIT, PoseSample};
 use super::{Harness, ObserverSession, near_vec};
-use crate::session::Session;
+use crate::session::{Agent, Session};
 use crate::world::{self, SeenObject};
 
 /// How long each wait for a region's reply is allowed to take, the same span
@@ -84,9 +182,113 @@ const ARRIVAL_ABOVE_GROUND: f32 = 1.06;
 /// The fixed input script: this many forward updates, then one with no control
 /// flags. The same updates on both sides, so the two files differ in what the
 /// region did with them and not in what the bot asked for.
+///
+/// Sixty is long enough that the script is never what limits how far a side gets.
+/// Each iteration costs the two drives below it, 200 ms, so sixty held-forward
+/// updates are twelve seconds of continuous walking: at the walk speed the pin
+/// declares - `AgentControlMidVel` 0.6 x 4.096 m/s scaled by `AvatarWalkSpeedFactor`
+/// 0.78125, `ScenePresence.cs` 1142 and `JoltConfig.cs` 201-204 - that is 23 m
+/// down the line, and the course ends at 14.5 m, the landing's far face. A side that
+/// stops earlier stopped because a piece refused it.
 const SCRIPT_STEPS: usize = 60;
+/// How far down the walk line the scripted position advances with each update, in
+/// metres.
+///
+/// The position field is the camera's and not the avatar's on either server - it
+/// reaches `ScenePresence.CameraPosition` for the camera raycast
+/// (`ScenePresence.cs` 3050) and the movement significance test alone
+/// (`LLClientView.cs` 8809-8811, `crates/ferroan-scene/src/motion.rs` 1517) - so
+/// this number cannot make an avatar walk. It is here because the field is in the
+/// packet, and a packet field the region wrote is not a field the bot can call
+/// its own input.
+///
+/// A quarter of a metre per update at the 200 ms the two drives cost is a walk of
+/// a little over a metre a second, which is a viewer's pace and not a server's, and
+/// sixty of them carry the field 15 m down the line - past the landing's far face
+/// at 14.5 m, so the course runs out of course rather than the script running out
+/// of it.
+const SCRIPT_STRIDE: f32 = 0.25;
 /// How much forward travel the watcher has to see before the walk counts.
 const FORWARD: f32 = 1.0;
+/// How far down the walk line the wall approach's teleport lands the walker, in
+/// metres.
+///
+/// The middle of the gap between the high step's far face at 8.5 m and the
+/// wall's near face at 10.35 m, and far enough past the high step that the
+/// walker has to be walked the last metre by the approach's own script rather
+/// than handed to it by the landing. [`LAND_TOL`] keeps the landing's own band
+/// inside the gap, so the request and the box cannot disagree about which side
+/// of the wall the walker stands on.
+const APPROACH_ALONG: f32 = 9.0;
+/// How many scripted updates the approach walks with.
+///
+/// Four times the updates the gap needs: the walker lands 1.35 m short of the
+/// wall's near face, the engine's hold keeps the last 0.25 m of that out of the
+/// walk, and at the walk speed the pin declares the metre that remains takes
+/// three updates - twelve leaves the rest of them pressing the wall, which is
+/// what gives the samples the wall class exists to record. The camera field
+/// runs to [`APPROACH_STEPS`] x [`SCRIPT_STRIDE`] = 3.0 m past the landing
+/// point, past the wall's near face, so the last updates carry the camera
+/// against the wall the avatar is held by - the walk's own discipline of input
+/// the region can answer with.
+const APPROACH_STEPS: usize = 12;
+/// The horizontal tolerance the landing is verified against, in metres.
+///
+/// A same-region request moves the walker no further horizontally than the
+/// region's own Z raise - both servers answer with `TeleportStart`/`TeleportLocal`
+/// at the requested X and Y - so this is room for the packet's rounding and the
+/// two servers' `half_height` arithmetic, and no more. [`LAND_TOL`] x two is the
+/// width of the landing's band, which `the_approach_lands_in_the_gap_and_reaches_the_wall`
+/// holds inside the gap between the high step and the wall.
+const LAND_TOL: f32 = 0.4;
+/// How wide the band in front of the wall's near face is, in metres: the walk's
+/// own measure of "at the wall", and the distance the gate allows between the
+/// watcher's view of the walker and the face.
+///
+/// It is a width and not a threshold, and the review's FIX on the wall is that the
+/// gate had been reading it as one. A pose counts when it stands between the band's
+/// near limit, [`wall_face`]'s face less this, and the face itself - and when it
+/// stands across the face's own width as well as down its line. A pose past the
+/// face or beside it is a miss and fails the run, because a walker that went
+/// through the wall or around it was not held by it.
+///
+/// Wider than [`RECORDED_HOLD`], the largest hold any recorded leg measured short
+/// of a face, and short of the landing band's far edge at
+/// [`APPROACH_ALONG`] + [`LAND_TOL`]: a walker handed to the landing without
+/// walking cannot satisfy the gate, and a walker held short of the face by the
+/// engine's own capsule arithmetic - as all recorded legs were - can.
+const REACH_BAND: f32 = 0.45;
+/// The largest hold a recorded leg measured short of a face, in metres.
+///
+/// 0.2516 m short of the high step's near face, from the six saved legs'
+/// refused walkers, Q909.md's FIX 6 arithmetic (135.5 - 135.2484). The gate
+/// [`REACH_BAND`] is wider than this because the hold is a property of the
+/// engine's capsule and the approach walks a fresh gap, not because the hold was
+/// measured to the wall.
+const RECORDED_HOLD: f32 = 0.2516;
+/// The largest rise a Jolt character auto-climbs without a jump, in metres:
+/// `CharacterDesc.Default`'s `StepHeight = 0.45f` at Pin10
+/// `7dbaf74dd6`, `IPhysicsBackend.cs` 354. Ferroan carries the same number.
+///
+/// This is the pin's and not this course's, and the course's two steps are placed
+/// either side of it by at least [`STEP_CLEARANCE`].
+const STEP_HEIGHT: f32 = 0.45;
+/// The least clearance the course's two steps keep from [`STEP_HEIGHT`], in metres.
+///
+/// A floor and not the distance itself, because "clearly below" and "clearly above"
+/// have to be a number and not an adjective, and the two steps do not have to be the
+/// same distance from the limit. Q153d's step was 0.4 m of box against this 0.45 and
+/// measured a rise of 0.4513 m, which is the limit case: a server that climbs it and
+/// a server that refuses it are both within a few centimetres of the truth, and the
+/// course could not tell them apart.
+///
+/// Fifteen centimetres is a third of the step height, three times the 0.05 m the
+/// measured rise of Q153d's box ran over its own 0.4 m, and three times
+/// [`Z_TOL`], the vertical tolerance a wait allows - so nothing a placement error or
+/// a tolerance can move brings either step within reach of the limit.
+/// `the_two_steps_stand_either_side_of_the_pin_step_height` reads both rises off
+/// their boxes and holds them to this.
+const STEP_CLEARANCE: f32 = 0.15;
 /// The ramp's tilt in degrees about its own across axis. Negative raises the end
 /// further down the walk, which is the end the landing sits behind.
 const RAMP_PITCH: f32 = -15.0;
@@ -117,9 +319,9 @@ const _: () = {
     assert!(Z_TOL < REZ_RAISE);
 };
 
-/// One piece of the course: what it is called, how far down the walk line it
-/// stands, how high its centre sits above the terrain, the box that makes it,
-/// and its tilt in degrees.
+/// One prim of the course: what it is called, how far down the walk line it
+/// stands, how high its centre sits above the ground, the box that makes it, and
+/// its tilt in degrees.
 ///
 /// `ObjectAdd` carries a scale and a rotation and nothing else about a shape, so
 /// those two fields are the whole claim a piece can make. Four pieces that differ
@@ -127,11 +329,13 @@ const _: () = {
 /// cube at four places - are indistinguishable on the wire: one wait is satisfied
 /// by any of them, and a run can report four confirmed pieces while the region
 /// holds four copies of the same box.
+#[derive(Clone, Copy)]
 struct Piece {
     name: &'static str,
     /// Metres down the walk line from the arrival.
     along: f32,
-    /// Metres the centre of the box sits above the terrain surface.
+    /// Metres the centre sits above [`PLATFORM`]'s top, the terrain surface under
+    /// the arrival. Not every piece rests on it: the landing is raised above it.
     above: f32,
     /// The box in metres, in the piece's own frame: X along the walk, Y across
     /// it, Z up. A step is wide and low, a ramp is thin and long, a wall is narrow
@@ -154,42 +358,188 @@ impl Piece {
     }
 }
 
-/// The four pieces, in the order the bot rezzes them and the order it deletes
-/// them. All four stand on the walk line rather than beside it, so the fixed
-/// input script is routed along the line the pieces occupy. Contact is not part
-/// of what the run claims: the watcher passes at [`FORWARD`] metre of travel and
-/// the nearest piece's near face is 2.5 m down that line, so a passing run may
-/// never meet the geometry.
-const COURSE: [Piece; 4] = [
+/// The flat ground the whole course stands on.
+///
+/// Q153d's course stood on generated terrain, and `InitialTerrain` is
+/// `pinhead-island` on both servers (`Scene.cs` 2386-2396,
+/// `crates/ferroan-scene/src/initial.rs` `DEFAULT_INITIAL_TERRAIN`), a bowl whose
+/// surface falls away from the arrival by six centimetres over the 2.5 m to the
+/// first piece. Q153d's plane row asks for "the normal within 1 degree on an
+/// isolated flat face, away from edges", and a bowl is not an isolated flat face:
+/// its normal is never quite up, and the two servers' normals over the same ground
+/// are compared against a millimetre they cannot both hold.
+///
+/// One prim, because a seam between two slabs is an edge and an edge is the one
+/// contact the comparator must not judge. Twenty by ten metres covers the whole
+/// course - the first piece's near face is 2.0 m down the line and the last one's
+/// far face is 14.5 m - and ten metres across covers the widest piece at 1.5 m
+/// either side of the walk line. Its top sits at the terrain surface under the
+/// arrival and not above it, so the avatar's feet, a centimetre over that surface
+/// when the region puts it there, are a centimetre over this and not inside it.
+///
+/// Its bottom is therefore under the terrain by its own thickness, and that is the
+/// one piece for which the claim "nothing stands under the ground" does not hold:
+/// this is the ground.
+///
+/// The size is inside both servers' non-physical cap. `ObjectAdd` carries no
+/// physics flag, so `SceneObjectPart` rezzes the prim with `PrimFlags.Physics`
+/// clear (`SceneObjectPart.cs` 2350) and `ClampScale` takes the non-physical pair,
+/// 256 m a side (`Scene.cs` 211, `crates/ferroan-region/src/config.rs` 3924) - not
+/// the physical pair, whose cap is 10 m and would have cut this prim in half.
+const PLATFORM: Piece = Piece {
+    name: "platform",
+    along: 6.5,
+    above: -0.3,
+    size: Vec3::new(20.0, 10.0, 0.6),
+    pitch: 0.0,
+};
+
+/// The five pieces of the course, in the order the bot rezzes them. Four rest on
+/// [`PLATFORM`]; the landing is raised above it.
+///
+/// All of them stand on the walk line rather than beside it, so the fixed input
+/// script is routed along the line the pieces occupy. Contact is not part of what
+/// the run claims: the watcher passes at [`FORWARD`] metre of travel and the
+/// nearest piece's near face is 2.0 m down that line, so a passing run may never
+/// meet the geometry - and the wall past 10.35 m is met only by the approach,
+/// which teleports the walker past the refusal to reach it.
+///
+/// The two steps are the reason Q909 re-cut this course. The first is a quarter of a
+/// metre of box and rises [`STEP_HEIGHT`] minus 0.20 m, which any character carrying
+/// the pin's `StepHeight` has to climb; the second is 0.8 m of box and rises 0.35 m
+/// over it, which the same character has to refuse. A step either side of the limit
+/// is the measurement, and one step at the limit - which is what Q153d had, 0.4 m of
+/// box measuring a 0.4513 m rise - is not. Both clearances are at least
+/// [`STEP_CLEARANCE`], and `the_two_steps_stand_either_side_of_the_pin_step_height`
+/// reads the two rises off these boxes and not off this paragraph.
+///
+/// The wall stands between the high step and the landing, 0.3 m thick and 2.0 m
+/// tall at 10.5 m, and the walk never reaches it: the refusal holds the walker at
+/// 7.5 m, three metres short of its near face. It is the approach's piece, and
+/// [`approach_wall`] gives it the walk the re-review's third FIX asked for - the
+/// module doc's section on that FIX carries the restoration and the witnesses
+/// with it.
+///
+/// The landing stands past the wall, so no side reaches it on foot: the walk is
+/// held at the refusal, the approach's walker at the wall, and a server that
+/// climbs the rise the pin refuses walks on to the wall and is held by it - the
+/// one side worth a finding. That is the course working and not the script
+/// running out: [`SCRIPT_STEPS`] carries the input twenty-three metres, past
+/// every piece including the landing's far face at 14.5 m, and the landing is
+/// kept because the ruling named the wall and not it.
+const COURSE: [Piece; 5] = [
     Piece {
         name: "step",
-        along: 3.0,
-        above: 0.2,
-        size: Vec3::new(1.0, 2.0, 0.4),
+        along: 2.5,
+        above: 0.125,
+        size: Vec3::new(1.0, 3.0, 0.25),
         pitch: 0.0,
     },
     Piece {
         name: "ramp",
         along: 5.0,
-        above: 0.66,
-        size: Vec3::new(2.0, 2.0, 0.2),
+        // The centre height that puts the ramp's lowest corner on the platform's
+        // top: half its 2.0 m length times sin 15 degrees plus half its 0.2 m
+        // thickness times cos 15 degrees, 0.258819 + 0.096593.
+        // `the_ramp_rests_on_the_ground_it_climbs_from` recomputes both terms from
+        // `RAMP_PITCH` and the box, so the number cannot drift away from them.
+        above: 0.355412,
+        size: Vec3::new(2.0, 3.0, 0.2),
         pitch: RAMP_PITCH,
     },
     Piece {
+        name: "step-high",
+        along: 8.0,
+        above: 0.4,
+        size: Vec3::new(1.0, 3.0, 0.8),
+        pitch: 0.0,
+    },
+    Piece {
         name: "wall",
-        along: 7.5,
+        along: 10.5,
         above: 1.0,
         size: Vec3::new(0.3, 3.0, 2.0),
         pitch: 0.0,
     },
     Piece {
         name: "landing",
-        along: 10.0,
+        along: 13.0,
         above: 1.2,
         size: Vec3::new(3.0, 3.0, 0.4),
         pitch: 0.0,
     },
 ];
+
+/// That the two steps straddle the pin's step height by the clearance is a fact
+/// about constants and not about any one run, so the compiler holds it here and not
+/// only in a test - the same reason `Z_TOL < REZ_RAISE` is held above. Moving either
+/// step's `above` off half its own thickness, or raising [`STEP_CLEARANCE`] past
+/// what the boxes allow, fails the build instead of quietly putting a step back on
+/// the limit where Q153d's was and the two servers were free to resolve it either
+/// way.
+///
+/// A rise is the height of a piece's centre above the ground plus half its box,
+/// which is the rise an avatar meets on a piece that stands on the ground; the test
+/// below reads the same two numbers off the corners the packet rezzes and holds the
+/// names and the order as well, because this block indexes [`COURSE`] and not names
+/// it.
+const _: () = {
+    let low = COURSE[0].above + COURSE[0].size.z * 0.5;
+    let high = COURSE[2].above + COURSE[2].size.z * 0.5;
+    assert!(low < STEP_HEIGHT);
+    assert!(high > STEP_HEIGHT);
+    assert!(STEP_HEIGHT - low >= STEP_CLEARANCE);
+    assert!(high - STEP_HEIGHT >= STEP_CLEARANCE);
+};
+
+/// That the approach's arithmetic holds is a fact about six constants and two
+/// boxes and not about any one run, so the compiler holds it here and not only in
+/// the test - the same reason `Z_TOL < REZ_RAISE` and the two steps are held
+/// above. The landing's band has to sit inside the gap between the high step's far
+/// face and the wall's near face, or the request and the box disagree about which
+/// side of the wall the walker stands on; the reach gate has to sit past the
+/// landing band's far edge, or a walker handed to the landing without walking
+/// passes; and the script has to carry the camera field past the wall's near
+/// face, or the last updates press nothing.
+///
+/// The last two are the review's FIX on the wall, and both are about the gate
+/// judging a pose against the face and not against a distance down the line. The
+/// band has to have a width, or its two limits - the near limit the loop waits for
+/// and the face itself it will not pass - are one point and the gate is a single
+/// pose rather than a band. And the landing's own tolerance has to sit inside the
+/// face's half-width, or a walker the landing verified within [`LAND_TOL`] of the
+/// request could be standing off the face's width before it had walked a step, and
+/// the gate would fail the run on a landing it had itself accepted.
+const _: () = {
+    let high_far = COURSE[2].along + COURSE[2].size.x * 0.5;
+    let (wall_near, half_width) = wall_face();
+    assert!(high_far < APPROACH_ALONG - LAND_TOL);
+    assert!(APPROACH_ALONG + LAND_TOL < wall_near);
+    assert!(wall_near - REACH_BAND > APPROACH_ALONG + LAND_TOL);
+    assert!(REACH_BAND > RECORDED_HOLD);
+    assert!(APPROACH_ALONG + APPROACH_STEPS as f32 * SCRIPT_STRIDE > wall_near);
+    assert!(REACH_BAND > 0.0);
+    assert!(LAND_TOL < half_width);
+};
+
+/// Every prim the run rezzes and deletes, in the order it rezzes them: the five
+/// pieces first and [`PLATFORM`] last.
+///
+/// Last, and not first, because [`clear_course`] deletes in this order and the
+/// ground is the one prim whose removal moves the avatar: deleted first, it drops
+/// the walker 0.6 m onto the terrain while five more deletes are still running and
+/// the region's log fills with avatar blocks the cleanup made and the walk did not.
+/// Deleted last, the avatar is standing on it until the very end, and the pieces
+/// are gone before it goes.
+///
+/// One array and not an iterator chained over `PLATFORM` and `COURSE`, because both
+/// are `const` items and a borrow of a const's element does not outlive the call
+/// that names it; copying six small boxes out does.
+fn rez_order() -> [Piece; 6] {
+    [
+        COURSE[0], COURSE[1], COURSE[2], COURSE[3], COURSE[4], PLATFORM,
+    ]
+}
 
 pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (mut walker, mut watcher) =
@@ -200,27 +550,38 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     watcher.sample_poses();
 
     let mut rezzed: Vec<(&'static str, SeenObject)> = Vec::new();
+    let order = rez_order();
     let placement = match wait_arrival(&mut walker, &mut watcher).await {
-        Ok((origin, facing)) => {
+        Ok(arrival @ (origin, facing)) => {
             let (placed, rezzed_result) =
                 rez_course(&mut walker.session, &mut watcher.session, origin, facing).await;
             rezzed = placed;
             let placement = match rezzed_result {
-                Ok(()) if rezzed.len() == COURSE.len() => Ok(()),
+                Ok(()) if rezzed.len() == order.len() => Ok(()),
                 Ok(()) => Err(format!(
                     "only {} of the {} course pieces were seen on both circuits",
                     rezzed.len(),
-                    COURSE.len()
+                    order.len()
                 )),
                 Err(error) => Err(error),
             };
-            (placement, facing)
+            (placement, Some(arrival))
         }
-        Err(error) => (Err(error), Quat::IDENTITY),
+        Err(error) => (Err(error), None),
     };
     let check = match placement {
-        (Ok(()), facing) => walk_course(&mut walker, &mut watcher, facing).await,
+        (Ok(()), Some((origin, facing))) => {
+            match walk_course(&mut walker, &mut watcher, origin, facing).await {
+                Ok(()) => approach_wall(&mut walker, &mut watcher, origin, facing).await,
+                Err(error) => Err(error),
+            }
+        }
         (Err(error), _) => Err(error),
+        // Not reachable: the `Some` is built on the same arm as the `Ok`. Written
+        // as an error and not as an `expect` so that a future arm which places the
+        // course without an arrival fails the run with a sentence rather than
+        // panicking a bot in the middle of a live grid.
+        (Ok(()), None) => Err("the course was placed with no arrival to script from".into()),
     };
 
     // The file and the cleanup happen whatever the verdict said. `build_scenario`
@@ -237,7 +598,13 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     // only by one that passed.
     let cleanup = format!("{confirmed} of {count} deletes confirmed on both circuits");
     let mut problems: Vec<String> = Vec::new();
-    problems.extend(check.err());
+    let wall = match check {
+        Ok(record) => record,
+        Err(error) => {
+            problems.push(error);
+            String::new()
+        }
+    };
     problems.extend(written.err());
     problems.extend(cleared.err());
     let verdict = verdict(problems, &cleanup);
@@ -253,7 +620,7 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     )
     .await?;
     Ok(format!(
-        "physics-course: pass ({cleanup}, {} pose samples, \
+        "physics-course: pass ({cleanup}, {wall}, {} pose samples, \
          {dropped} dropped, {leaving_kills} leaving kills)\nlive: run passed",
         samples.len()
     ))
@@ -291,7 +658,11 @@ async fn wait_arrival(
 }
 
 /// Where one piece stands, in world coordinates: `along` metres down the walk
-/// line from the arrival and `above` metres over the terrain under it.
+/// line from the arrival and `above` metres over the ground.
+///
+/// The ground is [`PLATFORM`]'s top, which is the terrain surface under the
+/// arrival and the same plane everywhere down the line, so `above` is measured
+/// from one flat height and not from a slope that falls away under each piece.
 ///
 /// The course stands *on* the walk line and not beside it. A row two metres to
 /// the walker's right is a row the fixed input script never touches, and one
@@ -338,10 +709,10 @@ fn placement(origin: Vec3, facing: Quat, piece: &Piece) -> (Vec3, [f32; 3]) {
     (endpoint, expected)
 }
 
-/// Rez the four pieces and wait for each one on both circuits.
+/// Rez every prim of [`rez_order`] and wait for each one on both circuits.
 ///
-/// Returns the pieces confirmed, in course order, and the first failure. A
-/// caller handed two of four still has two ids to delete, which is the point of
+/// Returns the pieces confirmed, in rez order, and the first failure. A caller
+/// handed four of six still has four ids to delete, which is the point of
 /// returning them separately rather than propagating. A piece whose wait timed
 /// out, or whose circuit errored on the drive, is appended too when exactly one
 /// prim matched, so the failure the caller gets is still a failure and the list
@@ -359,8 +730,9 @@ async fn rez_course(
         Err(error) => return (Vec::new(), Err(error)),
     };
     let agent = walker.agent();
-    let mut rezzed = Vec::with_capacity(COURSE.len());
-    for piece in &COURSE {
+    let order = rez_order();
+    let mut rezzed = Vec::with_capacity(order.len());
+    for piece in &order {
         // The centre this piece claims, and the endpoint the packet carries to
         // get it: the region adds `REZ_RAISE` to whatever the packet named, so
         // the endpoint is the centre minus the rise and the wait reads the
@@ -416,13 +788,29 @@ async fn rez_course(
 /// claim this row makes is that the watcher saw [`FORWARD`] metre of travel, and
 /// nothing about contact. The course stands on this line rather than beside it,
 /// so the script is routed along the line the pieces occupy and the samples carry
-/// however far the avatar got, but the nearest piece's near face is 2.5 m down
+/// however far the avatar got, but the nearest piece's near face is 2.0 m down
 /// that line and the threshold is [`FORWARD`] metre, so a passing run may never
 /// meet the geometry. Whether it meets it, and what each engine does when it does,
 /// is recorded in the samples and judged by Q834.
+///
+/// # What Q909 changed here
+///
+/// Every field of every update is now read off the arrival and off the two
+/// constants [`SCRIPT_STEPS`] and [`SCRIPT_STRIDE`], and off nothing the region
+/// said. This used to take the position from the walker's own last avatar block,
+/// so the two servers were handed different packets and differed by however far
+/// each had got: Q153d's C# legs travelled 2.2572 m and Ferroan's 8.3667 to
+/// 8.7168 on what was called the same script, and neither figure could be
+/// attributed to a server, because the input was not the input.
+///
+/// The position field is the camera's and not the avatar's on either server, so
+/// this is not the whole of finding 7 - it is the part that makes finding 7
+/// answerable. What is left of it is item 5's, and it is read off the per-step log
+/// Q909 adds to both servers and not off this file.
 async fn walk_course(
     walker: &mut ObserverSession,
     watcher: &mut ObserverSession,
+    origin: Vec3,
     facing: Quat,
 ) -> Result<(), String> {
     let forward = world::horizontal_forward(facing);
@@ -433,14 +821,8 @@ async fn walk_course(
     // A terse position from before the script would satisfy `advanced` on its
     // own, so the watcher starts the script knowing nothing about it.
     watcher.seen.peer_terse = None;
-    let mut latest = walker.seen.own_position.unwrap_or(start);
     for index in 0..SCRIPT_STEPS {
-        let update = world::agent_update(
-            walker.session.agent(),
-            latest,
-            facing,
-            world::CONTROL_AT_POS,
-        );
+        let update = script_update(walker.session.agent(), origin, facing, index, SCRIPT_STEPS);
         walker
             .session
             .send(&update, false)
@@ -448,9 +830,14 @@ async fn walk_course(
             .map_err(|error| format!("step {index}: {error}"))?;
         walker.step().await?;
         watcher.step().await?;
-        latest = walker.seen.own_position.unwrap_or(latest);
     }
-    let stop = world::agent_update(walker.session.agent(), latest, facing, 0);
+    let stop = script_update(
+        walker.session.agent(),
+        origin,
+        facing,
+        SCRIPT_STEPS,
+        SCRIPT_STEPS,
+    );
     walker
         .session
         .send(&stop, false)
@@ -473,8 +860,280 @@ async fn walk_course(
     ))
 }
 
+/// The position the `index`th update of the script carries: the arrival's own,
+/// advanced [`SCRIPT_STRIDE`] metres down the walk line and no further.
+///
+/// One function and not an expression at the two call sites, because the two have
+/// to agree. The stop update carries the point the script would have reached next
+/// and no control flags, and a stop update that named some other point would be a
+/// second input for the two sides to interpret differently.
+fn scripted(origin: Vec3, forward: Vec3, index: usize) -> Vec3 {
+    origin + forward * (index as f32 * SCRIPT_STRIDE)
+}
+
+/// One update of the fixed script, built the way [`walk_course`] sends it.
+///
+/// Both call sites used to build their own and had to agree on the position and on
+/// the control flags. One function holds them now, so the invariant the stop update
+/// rests on - the point the script would have reached next, and no flags - is held
+/// here and not by two callers remembering it.
+///
+/// The control flags are chosen here and not passed in, and that is what makes the
+/// test below a witness and not an echo. With a `control` parameter the test handed
+/// this function the value it then asserted, so the assertion proved only that the
+/// parameter came back out, and a change to what [`walk_course`] sends at either
+/// call site would have left it green. `steps` is not that parameter: it names the
+/// script's length - [`SCRIPT_STEPS`] for the walk, [`APPROACH_STEPS`] for the
+/// wall's approach - and it cannot carry a control value of its own. The rule
+/// stays this function's: every index below `steps` holds forward, the index at
+/// `steps` carries none - and the test asserts both outcomes against literals
+/// written in the test, over both scripts' indices.
+///
+/// Every argument is a fact about the arrival, about the script's own target, or
+/// about the constants [`SCRIPT_STEPS`], [`APPROACH_STEPS`] and [`SCRIPT_STRIDE`],
+/// and none is a fact the region reported: the position is [`scripted`]'s, the
+/// facing is the arrival's, and the agent is the session's own identity, which
+/// carries no position. A test drives this function over both scripts and reads
+/// the packets back, so "the script reads nothing off the server" is a claim about
+/// the bytes the two circuits send and not only about the position they carry.
+fn script_update(
+    agent: Agent,
+    origin: Vec3,
+    facing: Quat,
+    index: usize,
+    steps: usize,
+) -> AgentUpdate {
+    let forward = world::horizontal_forward(facing);
+    let control = if index == steps {
+        0
+    } else {
+        world::CONTROL_AT_POS
+    };
+    world::agent_update(agent, scripted(origin, forward, index), facing, control)
+}
+
 fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
     Vec3::new(position.x - start.x, position.y - start.y, 0.0).dot(forward) >= FORWARD
+}
+
+/// The wall's near face in the walk's own frame: how far down the line it stands
+/// and how far it reaches either side of it, in metres.
+///
+/// Both are read off [`COURSE`]'s wall box and not written down a second time, so
+/// the gate and the packet that rezzes the prim cannot disagree about where the
+/// face is. The face is finite in both directions, and that is the whole of the
+/// review's FIX on the wall: the box is 0.3 m thick along the line and 3.0 m wide
+/// across it, so its near face stands at one end of the thickness and ends at the
+/// other, and it ends a metre and a half either side of the centreline. A pose is
+/// on the face only between those edges.
+///
+/// The index names a box and not a name, so
+/// `the_approach_lands_in_the_gap_and_reaches_the_wall` holds the name and the
+/// order at it in place.
+const fn wall_face() -> (f32, f32) {
+    let wall = COURSE[3];
+    (wall.along - wall.size.x * 0.5, wall.size.y * 0.5)
+}
+
+/// What one pose the watcher saw of the walker says about the wall's near face.
+///
+/// Three answers and not two, because the gate has to tell "not yet" apart from
+/// "not at the wall". A walker still short of the band is one the run is waiting
+/// for; a walker at the wall's distance that is past the face or beside it has not
+/// been held by the wall, and reading it as the first would leave a missing
+/// collision to run out the clock and then report a hold - which is what the gate
+/// did before this FIX, on a distance down the line alone.
+#[derive(Debug, PartialEq)]
+enum Reach {
+    /// The watcher has not seen the walker as far down the line as the band's near
+    /// limit, or has seen a pose whose distances are not numbers. The gate keeps
+    /// sampling.
+    Short,
+    /// The pose is on the finite near face and within [`REACH_BAND`] of it: the
+    /// hold, in metres, between the pose and the face. Zero means the watcher saw
+    /// the walker at the face itself, and a hold of zero is the watcher's own view
+    /// of a walker touching it.
+    Held(f32),
+    /// The watcher has seen the walker at or past the band's near limit and not on
+    /// the face: how far down the walk line and how far across it, in metres. The
+    /// wall did not hold it - the walker went past the face or beside it - and the
+    /// run fails with both numbers instead of reporting a hold.
+    Miss(f32, f32),
+}
+
+/// The gate on one pose: where the watcher saw the walker against the wall's
+/// finite near face.
+///
+/// `origin` is the arrival and `forward` the arrival's own horizontal facing, the
+/// pair every piece of the course is placed from, so `down` and `side` are measured
+/// in the frame the wall was rezzed in and not in a world axis. `side` is the
+/// horizontal perpendicular of `forward`, and its sign is taken: the wall stands
+/// across the line, so a metre to either side of it is the same fact.
+///
+/// Only a pose that has reached the band is judged. A view from before the
+/// approach - the walk leaves the walker at 7.5 m against the refusal, three
+/// metres short of the face - is [`Reach::Short`] whatever its side distance is,
+/// so the gate cannot fail a run on a stale view of a walk that is over, and
+/// cannot pass one on a walker that never came near the wall.
+///
+/// A pose whose distances are not finite numbers is [`Reach::Short`] too. The
+/// watcher's view is a decoded avatar block and so external input: a NaN satisfies
+/// no comparison, and a gate that read one as [`Reach::Held`] would report a hold
+/// nothing measured.
+fn reach(position: Vec3, origin: Vec3, forward: Vec3) -> Reach {
+    let (wall_near, half_width) = wall_face();
+    let delta = Vec3::new(position.x - origin.x, position.y - origin.y, 0.0);
+    let down = delta.dot(forward);
+    let side = delta.dot(Vec3::Z.cross(forward));
+    if !down.is_finite() || !side.is_finite() || down < wall_near - REACH_BAND {
+        return Reach::Short;
+    }
+    // The face's own far limit, and its own edges. Past either the walker was not
+    // held by the wall: it went through the face or beside it.
+    if down > wall_near || side.abs() > half_width {
+        return Reach::Miss(down, side);
+    }
+    Reach::Held(wall_near - down)
+}
+
+/// The wall's approach, the re-review's third FIX verbatim: "use the same short
+/// approach from beyond the high step on both servers, and record that each
+/// walker reaches it."
+///
+/// One code path and no branch on which region answered, the walk's own
+/// discipline. The request carries the region handle the walker's own arrival
+/// reported and the arrival's own horizontal facing as its look direction, so
+/// the walker lands looking down the walk line it is about to walk; the landing
+/// point is [`APPROACH_ALONG`] metres down that line, in the gap between the
+/// high step's far face and the wall's near face, which
+/// `the_approach_lands_in_the_gap_and_reaches_the_wall` holds in place and the
+/// const block above holds at the compiler. The region's `TeleportLocal` is
+/// verified against the request - horizontal within [`LAND_TOL`] - before a
+/// single update is sent, and a `TeleportFailed` fails the run with the
+/// region's own reason.
+///
+/// Then [`APPROACH_STEPS`] updates of the same scripted mechanics walk the
+/// walker into the wall. They are aimed at the request's target and not at what
+/// the region answered, which is the walk's discipline: the input carries
+/// nothing the region said, so the two servers are handed the same packets and
+/// differ by however far each got.
+///
+/// The gate is the watcher's own view and not the walker's, and it judges that
+/// view against the wall's **finite near face** and not against a distance down
+/// the walk line: the pose has to be within [`REACH_BAND`] metres of the face,
+/// on the side of it the face covers, and not past the face itself. The band is
+/// wider than [`RECORDED_HOLD`], the largest hold any recorded leg measured short
+/// of a face, and sits past the landing band's far edge, so a walker handed to
+/// the landing without walking cannot satisfy it. A pose at the wall's distance
+/// that is beside the face or past it is a `Miss` and fails the run with both of
+/// its numbers, because a wall that did not hold the walker is a finding and not
+/// a hold of `-1.6500 m`. What the run records is the reach itself - how far
+/// short of the face the watcher saw the walker - or the run fails with why the
+/// walker never got there. [`reach`] holds the judgment and its tests drive it.
+async fn approach_wall(
+    walker: &mut ObserverSession,
+    watcher: &mut ObserverSession,
+    origin: Vec3,
+    facing: Quat,
+) -> Result<String, String> {
+    let forward = world::horizontal_forward(facing);
+    let handle = walker
+        .seen
+        .arrival_handle
+        .ok_or("the walker's arrival carried no region handle to teleport within")?;
+    let target = origin + forward * APPROACH_ALONG;
+    let request = world::teleport_to_looking_at(walker.session.agent(), handle, target, forward);
+    walker
+        .session
+        .send(&request, true)
+        .await
+        .map_err(|error| format!("the wall approach's request: {error}"))?;
+    // The landing, and the region's own refusal if there is one.
+    let deadline = Instant::now() + WAIT;
+    let landed = loop {
+        walker.step().await?;
+        if let Some(reason) = walker.seen.teleport_failed.as_deref() {
+            return Err(format!("the region refused the approach: {reason}"));
+        }
+        if let Some(position) = walker.seen.landed {
+            break position;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "saw no TeleportLocal and no TeleportFailed (region handle {handle})"
+            ));
+        }
+    };
+    let horizontal = (landed.x - target.x).hypot(landed.y - target.y);
+    if horizontal > LAND_TOL {
+        return Err(format!(
+            "the approach landed {horizontal:.4} m from its request, target \
+             {:.4},{:.4},{:.4}",
+            target.x, target.y, target.z
+        ));
+    }
+    // The walk itself: [`APPROACH_STEPS`] scripted updates at the target and one
+    // with no control flags, the same mechanics [`walk_course`] sends.
+    for index in 0..APPROACH_STEPS {
+        let update = script_update(
+            walker.session.agent(),
+            target,
+            facing,
+            index,
+            APPROACH_STEPS,
+        );
+        walker
+            .session
+            .send(&update, false)
+            .await
+            .map_err(|error| format!("approach step {index}: {error}"))?;
+        walker.step().await?;
+        watcher.step().await?;
+    }
+    let stop = script_update(
+        walker.session.agent(),
+        target,
+        facing,
+        APPROACH_STEPS,
+        APPROACH_STEPS,
+    );
+    walker
+        .session
+        .send(&stop, false)
+        .await
+        .map_err(|error| error.to_string())?;
+    // The gate: the watcher's own view of the walker, judged against the wall's
+    // finite near face by [`reach`] and by nothing here. Pre-approach views are
+    // `Short` - nothing had moved the walker past 7.5 m when the walk handed over -
+    // so the last position the walk left needs no clearing.
+    let (wall_near, half_width) = wall_face();
+    let deadline = Instant::now() + WAIT;
+    let hold = loop {
+        if let Some(position) = watcher.seen.peer_terse.or(watcher.seen.position) {
+            match reach(position, origin, forward) {
+                Reach::Held(hold) => break hold,
+                Reach::Miss(down, side) => {
+                    return Err(format!(
+                        "the walker was not held by the wall: the watcher saw it \
+                         {down:.4} m down the walk line and {side:.4} m across it, \
+                         and the face's own limits are {wall_near:.4} m down the \
+                         line and {half_width:.4} m across it"
+                    ));
+                }
+                Reach::Short => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the walker never reached the wall: the watcher last saw {:?}",
+                watcher.seen.peer_terse
+            ));
+        }
+        watcher.step().await?;
+    };
+    Ok(format!(
+        "the walker reached the wall, held {hold:.4} m short of the face at {wall_near:.2} m"
+    ))
 }
 
 /// Delete every piece the caller confirmed on both circuits and wait for its
@@ -482,9 +1141,15 @@ fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
 ///
 /// Returns how many deletes both circuits confirmed, and every failure found.
 /// Every piece is attempted even after one fails, and every failure is reported,
-/// because a run that leaves three of four standing is worse than one that
+/// because a run that leaves three of six standing is worse than one that
 /// reports three problems. Drains `rezzed` as it goes, so the caller's own
 /// count of what it created is taken before this runs.
+///
+/// The drain order is [`rez_order`]'s and not this function's: the pieces first and
+/// [`PLATFORM`] last, so the ground is the last prim to go and the avatar is standing
+/// on something until then. Deleted first, it would drop the walker 0.6 m onto the
+/// terrain with five more deletes still running, and the region would log avatar
+/// blocks the cleanup made and the walk did not.
 async fn clear_course(
     walker: &mut Session,
     watcher: &mut Session,
@@ -633,8 +1298,11 @@ mod tests {
                 above = piece.above
             );
         }
-        // Four pieces, four distinct places, so no two waits match each other.
-        let places: Vec<[f32; 3]> = COURSE
+        // Every wait, the platform's included, lands somewhere distinct, so no two
+        // of them match each other.
+        let order = rez_order();
+        assert_eq!(order.len(), 6, "five pieces and the ground under them");
+        let places: Vec<[f32; 3]> = order
             .iter()
             .map(|piece| landed(piece, origin, facing).to_array())
             .collect();
@@ -646,9 +1314,14 @@ mod tests {
                 );
             }
         }
-        assert_eq!(COURSE.len(), 4, "a step, a ramp, a wall and a landing");
+        // The five names and not only the count. The first review's fourth FIX took
+        // the wall - 10.5 m, index three - out of this array on a premise the
+        // re-review's third FIX refuted, and a count alone would not notice the piece
+        // coming back under another name. `approach_wall` and the const block above
+        // read it by that index, so the name is part of the contract with both.
+        assert_eq!(COURSE.len(), 5, "two steps, a ramp, a wall and a landing");
         let names: Vec<&str> = COURSE.iter().map(|piece| piece.name).collect();
-        assert_eq!(names, ["step", "ramp", "wall", "landing"]);
+        assert_eq!(names, ["step", "ramp", "step-high", "wall", "landing"]);
     }
 
     /// The packet subtracts the rise and the piece lands where the course aims
@@ -727,11 +1400,124 @@ mod tests {
             (bottom - TERRAIN).abs() <= Z_TOL,
             "the step's bottom is {bottom} m, not the {TERRAIN} m terrain it stands on"
         );
+        // The rise is the box's own thickness and not a number this test invents:
+        // `the_two_steps_stand_either_side_of_the_pin_step_height` reads the same two
+        // corners off both steps and holds the difference to the pin's step height.
+        let rise = top - bottom;
         assert!(
-            (top - (TERRAIN + 0.4)).abs() <= Z_TOL,
-            "the step's top is {top} m, not the intended {} m",
-            TERRAIN + 0.4
+            (rise - step.size.z).abs() <= 1.0e-4,
+            "the step rises {rise} m and its box is {} m thick along Z, so it is not \
+             the box the packet rezzes",
+            step.size.z
         );
+    }
+
+    /// The ground the course stands on is flat, whole and at the terrain surface.
+    ///
+    /// This is Q909's second fault. Q153d's course stood on `pinhead-island`, whose
+    /// surface falls away from the arrival, and its plane row asks for a normal
+    /// "within 1 degree on an isolated flat face, away from edges": a bowl gives
+    /// neither, and the two servers' normals over the same ground are then compared
+    /// against a millimetre neither can hold. A rezzed slab under the whole course
+    /// is the flat face, and these are its three claims - top at the terrain, spans
+    /// every piece, and the only piece allowed under the ground.
+    #[test]
+    fn the_platform_puts_a_flat_face_under_the_whole_course() {
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let forward = Vec3::Y;
+        let left = Vec3::Z.cross(forward);
+        let ground = origin.z - ARRIVAL_ABOVE_GROUND;
+        let centre = landed(&PLATFORM, origin, facing);
+        let platform_corners = corners(&PLATFORM, centre, facing);
+
+        // The top is the terrain surface and not above it: `ARRIVAL_ABOVE_GROUND`
+        // is the arriving centre over it, the stand's half-height 1.05 plus a 0.01
+        // lift, so the feet rest a centimetre over it, and a higher top buries them.
+        assert!(
+            (highest(&PLATFORM, centre, facing) - ground).abs() <= 1.0e-4,
+            "the platform's top is at {}, not the terrain's {ground} it is meant to \
+             replace as the ground",
+            highest(&PLATFORM, centre, facing)
+        );
+        // It is the one piece whose bottom is under the ground, by its own thickness,
+        // and the four assertions above hold precisely because this one is excluded
+        // from them.
+        assert!(
+            (ground - lowest(&PLATFORM, centre, facing) - PLATFORM.size.z).abs() <= 1.0e-4,
+            "the platform is {} m thick and its bottom is not its own thickness under \
+             the ground",
+            PLATFORM.size.z
+        );
+
+        // Every piece's box, and the whole walk line from the arrival to past the
+        // landing, is over the slab: a piece hanging off an edge is a piece the
+        // avatar meets at a seam, and a seam is the one contact the comparator must
+        // not judge.
+        let down = centre - origin;
+        let reach_forward = spread(&platform_corners, forward) * 0.5;
+        let reach_lateral = spread(&platform_corners, left) * 0.5;
+        assert!(
+            down.dot(forward) - reach_forward <= -FORWARD,
+            "the platform's near edge is only {} m down the walk line from the arrival, \
+             under the {} m of travel the watcher passes at",
+            down.dot(forward) - reach_forward,
+            FORWARD
+        );
+        let far_face = COURSE
+            .iter()
+            .map(|piece| piece.along + piece.size.x * 0.5)
+            .fold(0.0, f32::max);
+        assert!(
+            down.dot(forward) + reach_forward >= far_face,
+            "the platform ends {} m down the line and the course runs to {far_face} m",
+            down.dot(forward) + reach_forward
+        );
+        let widest = COURSE
+            .iter()
+            .map(|piece| piece.size.y * 0.5)
+            .fold(0.0, f32::max);
+        assert!(
+            reach_lateral >= widest,
+            "the platform is {} m either side of the walk line and the widest piece is \
+             {} m",
+            reach_lateral,
+            widest
+        );
+        for piece in &COURSE {
+            let piece_centre = landed(piece, origin, facing);
+            let piece_corners = corners(piece, piece_centre, facing);
+            assert!(
+                spread(&piece_corners, forward) * 0.5 + (piece_centre - origin).dot(forward)
+                    <= down.dot(forward) + reach_forward,
+                "{} hangs off the platform's far edge",
+                piece.name
+            );
+            assert!(
+                (piece_centre - origin).dot(forward) - spread(&piece_corners, forward) * 0.5
+                    >= down.dot(forward) - reach_forward,
+                "{} hangs off the platform's near edge",
+                piece.name
+            );
+            assert!(
+                spread(&piece_corners, left) * 0.5 <= reach_lateral,
+                "{} hangs off the platform's side",
+                piece.name
+            );
+            // Nothing is buried in the slab either. The four pieces that stand on the
+            // ground stand on its top and not on the terrain it replaced - which is
+            // the claim the platform exists for, and the reason `above` is measured
+            // from the platform and not from a sloping surface - and the landing is
+            // raised above it, so both satisfy this.
+            let top = highest(&PLATFORM, centre, facing);
+            assert!(
+                lowest(piece, piece_centre, facing) >= top - Z_TOL,
+                "{} has a bottom at {} under the platform's top at {}",
+                piece.name,
+                lowest(piece, piece_centre, facing),
+                top
+            );
+        }
     }
 
     /// No two pieces can stand in for each other on the wire. `ObjectAdd` carries
@@ -740,8 +1526,12 @@ mod tests {
     /// of half the smallest gap would let one piece's predicate match another.
     #[test]
     fn no_two_pieces_have_boxes_a_wait_could_confuse() {
-        for (index, piece) in COURSE.iter().enumerate() {
-            for other in COURSE.iter().skip(index + 1) {
+        // Over every prim the run rezzes and not over the five pieces: the platform
+        // is waited for like any other, and a wait that could be satisfied by a piece
+        // would report the platform as rezzed when it was not.
+        let order = rez_order();
+        for (index, piece) in order.iter().enumerate() {
+            for other in order.iter().skip(index + 1) {
                 let gap = (piece.size - other.size)
                     .abs()
                     .to_array()
@@ -762,7 +1552,7 @@ mod tests {
                 );
             }
         }
-        let tilted: Vec<&str> = COURSE
+        let tilted: Vec<&str> = order
             .iter()
             .filter(|piece| piece.pitch != 0.0)
             .map(|piece| piece.name)
@@ -770,8 +1560,9 @@ mod tests {
         assert_eq!(
             tilted,
             ["ramp"],
-            "the ramp is the only inclined piece, and it has to be: the other \
-             three are the step, the wall and the landing"
+            "the ramp is the only inclined piece, and it has to be: the others are the \
+             two steps, the wall, the landing and the platform, and an inclined \
+             platform would not be a platform"
         );
     }
 
@@ -787,10 +1578,11 @@ mod tests {
             Quat::from_rotation_arc(Vec3::X, Vec3::Y),
             Quat::from_rotation_arc(Vec3::X, Vec3::new(-1.0, 0.3, 0.0).normalize()),
         ];
+        let order = rez_order();
         for facing in facings {
             let forward = world::horizontal_forward(facing);
             let left = Vec3::Z.cross(forward);
-            for piece in &COURSE {
+            for piece in &order {
                 let turned = piece.rotation(facing);
                 assert!(
                     (turned.length() - 1.0).abs() <= 1.0e-5,
@@ -803,7 +1595,7 @@ mod tests {
                 assert!(
                     (own_y - left).length() <= 1.0e-4,
                     "{}'s across axis is {own_y:?}, not the walk's left {left:?}: a roll \
-                     would turn the wall's width into its height",
+                     would turn a piece's width into its height",
                     piece.name
                 );
                 let flat = Vec3::new(own_x.x, own_x.y, 0.0);
@@ -835,11 +1627,21 @@ mod tests {
         }
     }
 
-    /// The ramp is a ramp and the wall is a wall. Four flat slabs at four heights
-    /// would satisfy every wait above and still not be the course `TASKS.md:403`
-    /// asks for, so the geometry is checked from the same numbers the packet is
-    /// built from rather than from the constants - and from the centre the piece
-    /// lands at, not from the endpoint it was sent as.
+    /// The ramp is a ramp, the wall stands across the walk, and the wall is the
+    /// tallest box on the line. Four flat slabs at four heights would satisfy every
+    /// wait above and still not be the course `TASKS.md:403` asks for, so the
+    /// geometry is checked from the same numbers the packet is built from rather
+    /// than from the constants - and from the centre the piece lands at, not from
+    /// the endpoint it was sent as.
+    ///
+    /// Q909 put a step between the ramp and the landing, so the ramp no longer meets
+    /// a step at its low end: it rests on [`PLATFORM`], which is the ground the whole
+    /// course is measured from now, and the claim is the ramp's own slope and not a
+    /// meeting with its neighbour. The first review's fourth FIX took the wall out
+    /// and re-anchored the tallest-piece claim on the high step; the re-review's
+    /// third FIX put the wall back, so the claim is anchored on the wall again -
+    /// 2.0 m of box against the high step's 0.8 - and the high step keeps its own
+    /// guard below, every piece but the wall staying under it.
     #[test]
     fn the_ramp_climbs_and_the_wall_stands_across_the_walk() {
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
@@ -847,48 +1649,570 @@ mod tests {
         let forward = Vec3::Y;
         let left = Vec3::Z.cross(forward);
         let place = |piece: &Piece| landed(piece, origin, facing);
-        let step_top = highest(&COURSE[0], place(&COURSE[0]), facing);
-        let ramp_low = lowest(&COURSE[1], place(&COURSE[1]), facing);
-        let ramp_high = highest(&COURSE[1], place(&COURSE[1]), facing);
-        let landing_top = highest(&COURSE[3], place(&COURSE[3]), facing);
+        let ground = highest(&PLATFORM, place(&PLATFORM), facing);
+
+        let ramp = &COURSE[1];
+        let ramp_corners = corners(ramp, place(ramp), facing);
+        // It rests on the ground at its lowest corner and not under it: a lip below
+        // the surface is a seam, and a seam is the one contact the comparator must
+        // not judge. `above` is the sum of the two terms below, rounded, so this is
+        // the test that holds the rounding to a millimetre.
+        let ramp_low = lowest(ramp, place(ramp), facing);
         assert!(
-            ramp_low <= step_top + 1.0e-3,
-            "the ramp's low end at {ramp_low} does not meet the step's top at {step_top}"
+            (ramp_low - ground).abs() <= 1.0e-3,
+            "the ramp's lowest corner is at {ramp_low} m and the ground it stands on is \
+             at {ground} m, so the ramp is {} m off the surface it climbs from",
+            ramp_low - ground
+        );
+        // Its top surface climbs at the tilt the packet carries, measured between the
+        // two ends of one top edge and not between the box's extremes: the slope is
+        // what a contact's normal has to come out at, and it is what
+        // `course_compare` splits a Ramp from a Ground on. The box's own z extent is
+        // larger than the climb, because the thickness contributes to it too.
+        let near = ramp_corners[4].z;
+        let far = ramp_corners[5].z;
+        let run = (ramp_corners[5] - ramp_corners[4]).dot(forward);
+        assert!(
+            (near - ramp_corners[6].z).abs() <= 1.0e-4 && (far - ramp_corners[7].z).abs() <= 1.0e-4,
+            "the ramp's top edges are not level across the walk: {near} against {} and \
+             {far} against {}, so the tilt is about an axis other than its own",
+            ramp_corners[6].z,
+            ramp_corners[7].z
         );
         assert!(
-            ramp_high > step_top,
-            "the ramp does not climb: its high end is {ramp_high} against the step's \
-             {step_top}"
+            far > near,
+            "the ramp does not climb: its far end is at {far} against its near {near}"
         );
+        let slope = (far - near) / run;
+        let tilt = (-RAMP_PITCH).to_radians().tan();
         assert!(
-            ramp_high < landing_top,
-            "the ramp's high end at {ramp_high} is above the landing's top at {landing_top}"
+            (slope - tilt).abs() <= 1.0e-4,
+            "the ramp's top surface climbs {slope} m per metre against a tilt of {} \
+             degrees, which is a slope of {tilt}",
+            -RAMP_PITCH
         );
-        let wall = &COURSE[2];
+
+        let landing = &COURSE[4];
+        let landing_top = highest(landing, place(landing), facing);
+        assert!(
+            far < landing_top,
+            "the ramp's high end at {far} is above the landing's top at {landing_top}"
+        );
+
+        // The wall's own two axes first, the ones the approach reads: 0.3 m of box
+        // along the walk - thin enough that the arrival's own hold can never be
+        // measured against its far face - and 2.0 m up, so nothing the course asks
+        // walks over it. Its across axis is covered by the wide loop below, the
+        // claim every piece has to carry.
+        let wall = &COURSE[3];
         let wall_corners = corners(wall, place(wall), facing);
         let thick = spread(&wall_corners, forward);
-        let wide = spread(&wall_corners, left);
-        let tall = spread(&wall_corners, Vec3::Z);
         assert!(
             thick <= 0.35,
             "the wall is {thick} m thick along the walk, which is not a wall across it"
         );
+        let wall_tall = spread(&wall_corners, Vec3::Z);
         assert!(
-            wide >= 2.9,
-            "the wall is only {wide} m across the walk, so the avatar walks beside it"
+            wall_tall >= 1.9,
+            "the wall is only {wall_tall} m tall, so the avatar steps over it"
         );
-        assert!(
-            tall >= 1.9,
-            "the wall is only {tall} m tall, so the avatar steps over it"
-        );
-        for piece in &COURSE {
-            let extent = spread(&corners(piece, place(piece), facing), Vec3::Z);
+
+        // Every piece is wide across the walk, so the avatar cannot walk beside one
+        // and meet nothing - the wall's across axis included now that it is back.
+        // A pitch is a rotation about the piece's own across axis, so the ramp's
+        // extent along `left` is its own `size.y` and not a function of its tilt.
+        for piece in &rez_order() {
+            let wide = spread(&corners(piece, place(piece), facing), left);
             assert!(
-                extent <= tall + 1.0e-4,
-                "{} is taller than the wall: {extent} against {tall}",
+                wide >= 2.9,
+                "{} is only {wide} m across the walk, so the avatar walks beside it",
                 piece.name
             );
         }
+
+        // The wall is the tallest box on the line, which is what makes it the one
+        // the approach has to be held by, and the high step stays the tallest box
+        // the course asks a server to refuse. The first review's fourth FIX took
+        // the wall out and left the second guard; both stand now, the wall's over
+        // the whole line and the high step's over every piece but it.
+        let high = &COURSE[2];
+        let tall = spread(&corners(high, place(high), facing), Vec3::Z);
+        assert!(
+            wall_tall > tall + 1.0e-4,
+            "the wall is not the tallest piece: {wall_tall} against the high step's {tall}"
+        );
+        for piece in &rez_order() {
+            let extent = spread(&corners(piece, place(piece), facing), Vec3::Z);
+            assert!(
+                extent <= wall_tall + 1.0e-4,
+                "{} is taller than the wall: {extent} against {wall_tall}",
+                piece.name
+            );
+            if piece.name != "wall" {
+                assert!(
+                    extent <= tall + 1.0e-4,
+                    "{} is taller than the high step: {extent} against {tall}",
+                    piece.name
+                );
+            }
+        }
+    }
+
+    /// The two steps stand either side of the pin's step height, by a margin.
+    ///
+    /// This is Q909's third fault and the measurement the whole course exists for.
+    /// Q153d had one step of 0.4 m of box against a declared `StepHeight` of 0.45 m
+    /// and recorded a rise of 0.4513 m, so the two servers could agree about the
+    /// course and still disagree about whether it was climbable: a rise at the limit
+    /// is a case the two controllers are allowed to resolve differently, and the run
+    /// then reports a difference whose cause is the limit and not either server.
+    ///
+    /// Both rises are read off the boxes and their centres and not off a constant
+    /// here, so the test fails if a piece's `above` and `size.z` are ever changed
+    /// apart from each other - which is exactly the drift that would put a step back
+    /// on the limit. The arithmetic is held at compile time too, by the `const` block
+    /// above [`rez_order`]; what this test adds is the names and the order those
+    /// positions are in, and the claim that both boxes stand on the ground, which a
+    /// block indexing by position cannot see.
+    ///
+    /// [`STEP_HEIGHT`] is the pin's number and not this course's to choose, and this
+    /// test does not re-witness it: `fixtures/jolt-record/avatar-walk-mod-0.txt` 287
+    /// records the descriptor's `desc_step_height` as `3EE66666`, which is 0.45 read
+    /// off the C# oracle at the pin, and `crates/ferroan-physics/src/character.rs` 67
+    /// carries the same number into Ferroan's own descriptor. What this test owns is
+    /// the course's side of the pair - that two boxes straddle the recorded number by
+    /// a margin, in either direction.
+    #[test]
+    fn the_two_steps_stand_either_side_of_the_pin_step_height() {
+        // The names first. Everything below reads two entries of `COURSE` by index,
+        // and so does the `const` block above `rez_order`, so neither of them can see
+        // a piece renamed or the two steps' order in the array changed underneath
+        // them: the rises would still straddle the step height and this test would
+        // still pass while the docs above it said it held the names. Naming them is
+        // what makes that claim true, and what makes the `piece.name` the ground
+        // assertion below prints say something a reader can check.
+        assert_eq!(
+            COURSE[0].name, "step",
+            "the first piece down the walk is not the climbable step, so the low rise \
+             below is the wrong box's"
+        );
+        assert_eq!(
+            COURSE[2].name, "step-high",
+            "the third piece down the walk is not the step to be refused, so the high \
+             rise below is the wrong box's"
+        );
+
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let ground = origin.z - ARRIVAL_ABOVE_GROUND;
+        let place = |piece: &Piece| landed(piece, origin, facing);
+        let rise = |piece: &Piece| highest(piece, place(piece), facing) - ground;
+
+        let low = rise(&COURSE[0]);
+        let high = rise(&COURSE[2]);
+        assert!(
+            low < high,
+            "the two steps are not in order down the walk: {} m and {} m",
+            low,
+            high
+        );
+        assert!(
+            low < STEP_HEIGHT && high > STEP_HEIGHT,
+            "the two steps are at {low} m and {high} m against a step height of \
+             {STEP_HEIGHT} m, so they are not either side of it"
+        );
+        // The margin, and not the adjective. A server that climbs one and refuses the
+        // other is a server that reads the limit differently; a server that gets both
+        // is a server that does not read it at all.
+        assert!(
+            STEP_HEIGHT - low >= STEP_CLEARANCE,
+            "the low step rises {low} m, only {} m under the {} m step height",
+            STEP_HEIGHT - low,
+            STEP_HEIGHT
+        );
+        assert!(
+            high - STEP_HEIGHT >= STEP_CLEARANCE,
+            "the high step rises {high} m, only {} m over the {} m step height",
+            high - STEP_HEIGHT,
+            STEP_HEIGHT
+        );
+        // Neither rise is the box's thickness by accident: the box stands on the
+        // ground, so a piece whose `above` was half its thickness is the one that
+        // rises by what it is, and a piece that floated would rise by less.
+        for piece in [&COURSE[0], &COURSE[2]] {
+            let bottom = lowest(piece, place(piece), facing);
+            assert!(
+                (bottom - ground).abs() <= Z_TOL,
+                "{} stands at {bottom} m and not on the ground at {ground} m, so its \
+                 rise is not the rise an avatar meets",
+                piece.name
+            );
+        }
+    }
+
+    /// The approach's arithmetic, read off the boxes and not off the constants: the
+    /// landing sits in the gap between the high step and the wall, the reach gate
+    /// sits past the landing band and short of the wall, the script carries the
+    /// camera field past the wall's near face, and the wall's far face stays out
+    /// of the landing's way.
+    ///
+    /// The const block above [`rez_order`] holds the same inequalities against the
+    /// constants at compile time - and the two-constant pair, the gate's width
+    /// against the recorded hold, only there; this test restates none of them.
+    /// What it adds is that the two faces the inequalities are about are the faces
+    /// the packet rezzes - a box moved off its `along` or resized reddens this,
+    /// and with it the claim that the gap the approach stands in exists.
+    #[test]
+    fn the_approach_lands_in_the_gap_and_reaches_the_wall() {
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let forward = Vec3::Y;
+        let place = |piece: &Piece| landed(piece, origin, facing);
+        let face = |piece: &Piece, near: bool| {
+            let centre = place(piece);
+            let down = (centre - origin).dot(forward);
+            if near {
+                down - piece.size.x * 0.5
+            } else {
+                down + piece.size.x * 0.5
+            }
+        };
+
+        let high = &COURSE[2];
+        let wall = &COURSE[3];
+        assert_eq!(wall.name, "wall", "the approach reads the wall by index");
+        let high_far = face(high, false);
+        let wall_near = face(wall, true);
+        let wall_far = face(wall, false);
+        assert!(
+            high_far < APPROACH_ALONG - LAND_TOL,
+            "the high step's far face at {high_far} reaches into the landing's band, \
+             so the request could land the walker against the step"
+        );
+        assert!(
+            APPROACH_ALONG + LAND_TOL < wall_near,
+            "the wall's near face at {wall_near} reaches into the landing's band, \
+             so the request could land the walker inside the wall"
+        );
+        // The reach gate is past the landing band's far edge - a walker handed to
+        // the landing without walking cannot satisfy it. The two-constant facts -
+        // the gate's width against the recorded hold, and the same inequalities
+        // read off the constants alone - are held at compile time by the const
+        // block above `rez_order`, and a test restating them would be an echo.
+        assert!(
+            wall_near - REACH_BAND > APPROACH_ALONG + LAND_TOL,
+            "the reach gate at {} starts inside the landing's band",
+            wall_near - REACH_BAND
+        );
+        // The script carries the camera field past the wall's near face, and the
+        // wall's far face stays out of the landing's way: the landing is behind
+        // it, and no side reaches it on foot.
+        assert!(
+            APPROACH_ALONG + APPROACH_STEPS as f32 * SCRIPT_STRIDE > wall_near,
+            "the approach's camera field stops short of the wall's near face"
+        );
+        assert!(
+            wall_far < face(&COURSE[4], true),
+            "the wall's far face at {wall_far} reaches the landing's near face at {}",
+            face(&COURSE[4], true)
+        );
+    }
+
+    /// The gate judges a pose against the wall's finite near face and not against a
+    /// distance down the walk line: this review's FIX, both of its misses, and the
+    /// recorded hold the gate has to keep passing.
+    ///
+    /// Where every expected value comes from. The face's own numbers are read off
+    /// [`COURSE`]'s wall box by [`wall_face`], the same function the gate calls, so
+    /// no test here can pass on a box the packet does not rezz. The two misses are
+    /// the review's own and at the course's own dimensions: "a walker 10.35 m along
+    /// and 3.0 m to the side ... although the wall ends 1.5 m from the centreline",
+    /// and "a walker 12.0 m straight down the course ... held -1.6500 m short" -
+    /// the second written here as the face plus that shortfall, so the number is the
+    /// review's and not a literal of mine. The recorded hold is 0.2450 m, the figure
+    /// both of Q909's FIX 3 witness legs reported and the one `docs/found/Q909.md`
+    /// carries out of their verdict, "the walker reached the wall, held 0.2450 m
+    /// short of the face at 10.35 m". The band's near limit is [`REACH_BAND`] short
+    /// of the face and the face's edges are its box's own half-width.
+    #[test]
+    fn the_wall_gate_judges_the_face_and_not_only_the_distance() {
+        let (wall_near, half_width) = wall_face();
+        let origin = Vec3::ZERO;
+        let forward = Vec3::X;
+        // In this frame the pose's own coordinates are the two distances: `down` is
+        // its X and `side` is its Y, because `Vec3::Z.cross(forward)` is `Y` when
+        // `forward` is `X`.
+        let at = |down: f32, side: f32| reach(Vec3::new(down, side, 0.0), origin, forward);
+
+        // The recorded hold passes, and passes as the hold both witness legs
+        // reported: 0.2450 m short of a face at 10.35 m.
+        let recorded = at(wall_near - 0.2450, 0.0001);
+        assert!(
+            matches!(recorded, Reach::Held(hold) if (hold - 0.2450).abs() < 1.0e-4),
+            "the recorded hold no longer passes the gate: {recorded:?}"
+        );
+
+        // The review's first miss: the face's own distance down the line and twice
+        // the face's own half-width across it. The gate before this FIX read the
+        // first number alone and reported a hold of 0.0000 m for a walker that
+        // missed the wall.
+        let beside = at(wall_near, 3.0);
+        assert!(
+            matches!(beside, Reach::Miss(down, side)
+                if (down - wall_near).abs() < 1.0e-4 && (side - 3.0).abs() < 1.0e-4),
+            "a walker 3.0 m across the line, where the face ends {half_width} m from \
+             it, is not a miss carrying both of its numbers: {beside:?}"
+        );
+
+        // The review's second miss: straight down the course and 1.65 m past the
+        // face, which the gate before this FIX reported as held -1.6500 m short.
+        let past = at(wall_near + 1.65, 0.0);
+        assert!(
+            matches!(past, Reach::Miss(down, side)
+                if (down - wall_near - 1.65).abs() < 1.0e-4 && side.abs() < 1.0e-4),
+            "a walker 1.65 m past the face is not a miss carrying both of its \
+             numbers: {past:?}"
+        );
+
+        // The band's two limits and the face itself, on the line's centreline.
+        let near_limit = at(wall_near - REACH_BAND, 0.0);
+        assert!(
+            matches!(near_limit, Reach::Held(hold) if (hold - REACH_BAND).abs() < 1.0e-4),
+            "the band's near limit is not held at the band's own width: {near_limit:?}"
+        );
+        let before = at(wall_near - REACH_BAND - 1.0e-3, 0.0);
+        assert_eq!(
+            before,
+            Reach::Short,
+            "a pose a millimetre short of the band is judged rather than waited for"
+        );
+        let at_face = at(wall_near, 0.0);
+        assert!(
+            matches!(at_face, Reach::Held(hold) if hold.abs() < 1.0e-4),
+            "the face itself is not a hold of zero metres: {at_face:?}"
+        );
+        let past_face = at(wall_near + 1.0e-3, 0.0);
+        assert!(
+            matches!(past_face, Reach::Miss(..)),
+            "a pose a millimetre past the face is not a miss: {past_face:?}"
+        );
+
+        // The face's own two edges, across the line: on the edge is on the face, a
+        // millimetre past it is not.
+        let edge = at(wall_near - 0.2450, half_width);
+        assert!(
+            matches!(edge, Reach::Held(_)),
+            "a pose at the face's own edge is not on the face: {edge:?}"
+        );
+        let beyond = at(wall_near - 0.2450, half_width + 1.0e-3);
+        assert!(
+            matches!(beyond, Reach::Miss(..)),
+            "a pose a millimetre past the face's edge is not a miss: {beyond:?}"
+        );
+
+        // A stale view from before the approach is `Short` and not a miss, whatever
+        // its side distance: the walk leaves the walker at 7.5 m against the
+        // refusal, and the gate must not fail a run on a view of a walk that is
+        // over.
+        let stale = at(7.5, 3.0);
+        assert_eq!(
+            stale,
+            Reach::Short,
+            "a pre-approach view is judged as a miss rather than waited for"
+        );
+
+        // A pose whose distances are not numbers is `Short` too. The watcher's view
+        // is a decoded avatar block and so external input: a NaN satisfies no
+        // comparison, and a gate that read one as a hold would report a green run
+        // on a number nothing measured.
+        let nan = at(f32::NAN, 0.0);
+        assert_eq!(
+            nan,
+            Reach::Short,
+            "a NaN pose is judged rather than waited for"
+        );
+        let infinite = at(wall_near - 0.2450, f32::INFINITY);
+        assert_eq!(
+            infinite,
+            Reach::Short,
+            "an infinite side distance is judged rather than waited for"
+        );
+    }
+
+    /// The gate's two distances are measured in the frame the wall was rezzed in
+    /// and not in a world axis: the recorded hold and both of the review's misses
+    /// again, read with the walk running along Y from an arrival that is not at the
+    /// origin.
+    ///
+    /// The test above sets `forward` to `X` and `origin` to zero, which makes the
+    /// two distances the pose's own coordinates and would still pass on a gate that
+    /// read `position.x` and `position.y` instead of projecting them. This one turns
+    /// the frame, so a gate that projected onto a world axis reddens it.
+    #[test]
+    fn the_wall_gate_measures_the_face_in_the_walk_s_own_frame() {
+        let (wall_near, half_width) = wall_face();
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let forward = world::horizontal_forward(facing);
+        assert!(
+            (forward - Vec3::Y).length() < 1.0e-6,
+            "the facing this test turns the frame with does not put the walk along Y"
+        );
+        let across = Vec3::Z.cross(forward);
+
+        let recorded = reach(origin + forward * (wall_near - 0.2450), origin, forward);
+        assert!(
+            matches!(recorded, Reach::Held(hold) if (hold - 0.2450).abs() < 1.0e-4),
+            "the recorded hold does not pass in a turned frame: {recorded:?}"
+        );
+        let beside = reach(origin + forward * wall_near + across * 3.0, origin, forward);
+        assert!(
+            matches!(beside, Reach::Miss(..)),
+            "a walker 3.0 m across the line is not a miss in a turned frame: {beside:?}"
+        );
+        let past = reach(origin + forward * (wall_near + 1.65), origin, forward);
+        assert!(
+            matches!(past, Reach::Miss(..)),
+            "a walker past the face is not a miss in a turned frame: {past:?}"
+        );
+        // The face's own edge, in the turned frame: on it is on the face and a
+        // millimetre past it is not.
+        let edge = reach(
+            origin + forward * (wall_near - 0.2450) + across * half_width,
+            origin,
+            forward,
+        );
+        assert!(
+            matches!(edge, Reach::Held(_)),
+            "a pose at the face's own edge is not on the face in a turned frame: {edge:?}"
+        );
+    }
+
+    /// The gate the two tests above drive is the gate [`approach_wall`] runs, and
+    /// the wall's face is read in one place.
+    ///
+    /// Driving [`reach`] proves the predicate. It cannot prove that the run calls
+    /// it: the fault this review's FIX names was not in a predicate nobody called
+    /// but in the comparison written inline at the one call site, which read a
+    /// distance down the line and nothing else. A copy of that comparison left
+    /// inside `approach_wall`, or a face recomputed there out of [`COURSE`], would
+    /// leave every test above green and the run wrong, so this reads the file and
+    /// holds the call, the absence of a second judgment, and the one place the
+    /// wall's index is read.
+    #[test]
+    fn the_wall_gate_the_approach_runs_is_the_one_the_tests_drive() {
+        let source = include_str!("physics_course.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let approach = function_source(
+            production,
+            "async fn approach_wall(",
+            "world::teleport_to_looking_at(",
+        );
+        let approach = squashed(approach);
+        let face = function_source(production, "const fn wall_face(", "COURSE[3]");
+        let face = squashed(face);
+
+        // The call, once, and the face read once.
+        assert_eq!(
+            approach.matches("reach(position,origin,forward)").count(),
+            1,
+            "`approach_wall` calls the gate {} times and not once, so the judgment \
+             the run makes is not the judgment these tests drive",
+            approach.matches("reach(position,origin,forward)").count()
+        );
+        assert_eq!(
+            approach.matches("wall_face()").count(),
+            1,
+            "`approach_wall` reads the wall's face {} times and not once, so the \
+             numbers its failure message carries and the ones the gate judged are \
+             not the same reading",
+            approach.matches("wall_face()").count()
+        );
+
+        // And no second judgment inside the approach. The band, the face and the
+        // width belong to the gate; the approach's own text carries none of them,
+        // and in particular no comparison of a pose against a distance down the
+        // line, which is the form this FIX's fault took.
+        for text in ["REACH_BAND", "COURSE[", "wall_near-"] {
+            assert_eq!(
+                approach.matches(text).count(),
+                0,
+                "`approach_wall` carries {text:?}, so it judges a pose against a \
+                 number of its own and not against the face these tests drive"
+            );
+        }
+
+        // The wall's index is read in one place, the function the gate and the
+        // message take the face from. `rez_order` reads the same box by the same
+        // index and this count is over `wall_face` alone for that reason.
+        assert_eq!(
+            face.matches("COURSE[3]").count(),
+            1,
+            "`wall_face` reads the wall's box {} times and not once",
+            face.matches("COURSE[3]").count()
+        );
+    }
+
+    /// The ramp rests on the ground it climbs from, at the centre height its own
+    /// box and tilt put there and not at a number that was written down once.
+    ///
+    /// `the_ramp_climbs_and_the_wall_stands_across_the_walk` measures the slope off
+    /// the corners; this holds the centre height to the two terms that produce it, so
+    /// a change to [`RAMP_PITCH`] or to the ramp's box reddens the constant instead
+    /// of quietly leaving the ramp's low end a few centimetres under the platform.
+    #[test]
+    fn the_ramp_rests_on_the_ground_it_climbs_from() {
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let place = |piece: &Piece| landed(piece, origin, facing);
+        let ramp = &COURSE[1];
+        let tilt = (-ramp.pitch).to_radians();
+        // Half the length times the sine of the tilt, plus half the thickness times
+        // its cosine: the lowest corner of a tilted box sits that far below the
+        // centre, and putting it on the ground is what the centre height is for.
+        let half = ramp.size * 0.5;
+        let below_centre = half.x * tilt.sin() + half.z * tilt.cos();
+        assert!(
+            (ramp.above - below_centre).abs() <= 1.0e-5,
+            "the ramp's centre is {} m above the ground and its lowest corner is {} m \
+             below its centre, so the corner is {} m off the ground",
+            ramp.above,
+            below_centre,
+            ramp.above - below_centre
+        );
+        // And the term above really does describe the lowest of the eight corners: a
+        // different corner - the far bottom one, or a top one - would give a different
+        // height, and the ramp would be buried in the platform or floating over it.
+        let ramp_corners = corners(ramp, place(ramp), facing);
+        let lowest_corner = ramp_corners
+            .iter()
+            .map(|corner| corner.z)
+            .fold(f32::MAX, f32::min);
+        let ground = origin.z - ARRIVAL_ABOVE_GROUND;
+        assert!(
+            (lowest_corner - ground).abs() <= 1.0e-3,
+            "the ramp's lowest corner is at {lowest_corner} m and the ground is at \
+             {ground} m, so the ramp is {} m off the surface it climbs from",
+            lowest_corner - ground
+        );
+        // The near bottom corner, which is the one the term names: it is the lowest of
+        // the four at the near end and the four at the far end are higher by the
+        // length's share of the tilt.
+        let near_low = ramp_corners[0].z.min(ramp_corners[2].z);
+        assert!(
+            (near_low - lowest_corner).abs() <= 1.0e-6,
+            "the ramp's lowest corner is at {lowest_corner} m and its near end's is at \
+             {near_low} m, so the height above comes from a corner the tilt does not \
+             put lowest"
+        );
+        assert!(
+            ramp_corners[1].z > near_low + 1.0e-3,
+            "the ramp's far bottom corner is at {} m against the near one's {near_low} m, \
+             so the tilt runs the wrong way",
+            ramp_corners[1].z
+        );
     }
 
     /// The eight world-space corners of a piece's box, from the same scale and
@@ -935,6 +2259,396 @@ mod tests {
             .map(|corner| corner.dot(axis))
             .fold(f32::MIN, f32::max);
         high - low
+    }
+
+    /// The script reads nothing off the server, and the packet says so.
+    ///
+    /// This is Q909's first fault. The old [`walk_course`] aimed each update at the
+    /// position the region had last reported for the walker, so the two circuits'
+    /// packets differed in a field and differed by however far each server had got:
+    /// a server that answered less often was walked less far, and the run then
+    /// reported a difference whose cause was the script and not the server.
+    ///
+    /// The test drives [`script_update`], the one function [`walk_course`] and
+    /// [`approach_wall`] build every update they send from, over both scripts'
+    /// indices and reads the packets back and not only the position: the control
+    /// flags, the body rotation and the number of updates are the other things the
+    /// first item names, and nothing asserted them before. The two scripts'
+    /// boundaries are the interesting pair - the approach's stop carries no control
+    /// at an index the walk's rule would hold forward at - so the approach's loop
+    /// restates its own `want` below and both are compared against the packet and
+    /// not against a value handed to it.
+    ///
+    /// The control flags are the one of the three where what is witnessed has to be
+    /// said carefully. [`script_update`] chooses them from the index and takes no
+    /// flags argument, so the literals below are the only statement of the rule
+    /// outside the function both call sites go through, and they are compared
+    /// against the packet and not against a value handed to it. An earlier form of
+    /// this test passed the flags in and asserted them back out, which proved only
+    /// that the argument came back and would have stayed green had [`walk_course`]
+    /// changed what it sends.
+    ///
+    /// Two identities that differ in all three of
+    /// their fields produce the same script fields, so none of those fields is read
+    /// off the session either.
+    ///
+    /// What this test does not reach is [`walk_course`] and [`approach_wall`]
+    /// themselves. Two things about them are not packets and no test that drives
+    /// [`script_update`] can see them: whether each hands its own origin and the
+    /// request's target to both call sites, and which `origin` their caller read.
+    /// The first is witnessed by `the_production_half_aims_every_update_at_the_arrival`
+    /// below, which reads this file's own source, because both need two live
+    /// circuits and no region-free test can call them. The second is a fact about
+    /// the spawn and is the subject of Q910's row. [docs/found/Q909.md](../../../../docs/found/Q909.md)
+    /// records both and which of them is closed.
+    #[test]
+    fn the_script_advances_by_a_fixed_stride_and_off_nothing_else() {
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let forward = world::horizontal_forward(facing);
+        let left = Vec3::Z.cross(forward);
+        let agent = Agent {
+            agent_id: Uuid::from_u128(1),
+            session_id: Uuid::from_u128(2),
+            circuit_code: 42,
+        };
+        // A second identity that differs in every field. The script's own fields
+        // must not move when it does, or they are being read off the session and
+        // not off the arrival.
+        let other = Agent {
+            agent_id: Uuid::from_u128(3),
+            session_id: Uuid::from_u128(4),
+            circuit_code: 99,
+        };
+
+        // The first update aims at the arrival itself, and not at somewhere the
+        // region has to catch up to.
+        let first = script_update(agent, origin, facing, 0, SCRIPT_STEPS);
+        assert!(
+            (first.agent_data.camera_center - origin).length() <= 1.0e-6,
+            "the script's first update is at {:?}, not the arrival's {origin:?}",
+            first.agent_data.camera_center
+        );
+        assert_eq!(
+            first.agent_data.control_flags,
+            world::CONTROL_AT_POS,
+            "the script's first update does not carry the held-forward control flags"
+        );
+        assert_eq!(
+            first.agent_data.body_rotation, facing,
+            "the script's first update does not turn the body onto the arrival's facing"
+        );
+        assert_eq!(
+            first.agent_data.head_rotation, facing,
+            "the script's first update does not turn the head onto the arrival's facing"
+        );
+
+        let mut previous = first.agent_data.camera_center;
+        for index in 1..=SCRIPT_STEPS {
+            // Every update the script holds forward carries the flags, and the one
+            // after them carries none. That is the whole of the stop update. The
+            // rule is restated here rather than imported from the function under
+            // test, so that what is compared below is two independent statements of
+            // it and not one value twice.
+            let want = if index == SCRIPT_STEPS {
+                0u32
+            } else {
+                world::CONTROL_AT_POS
+            };
+            let here = script_update(agent, origin, facing, index, SCRIPT_STEPS);
+            let position = here.agent_data.camera_center;
+            let step = position - previous;
+            assert!(
+                (step - forward * SCRIPT_STRIDE).length() <= 1.0e-4,
+                "update {index} moves {step:?}, which is not the {SCRIPT_STRIDE} m stride \
+                 down the walk line"
+            );
+            // Nothing sideways and nothing vertical. The line is the walk line and the
+            // stride is along it, so the field's z stays at the arrival's for all
+            // sixty updates and a side cannot be walked up or down by the script.
+            assert!(
+                step.dot(left).abs() <= 1.0e-4,
+                "update {index} moves {step:?} sideways by {} m",
+                step.dot(left)
+            );
+            assert!(
+                step.z.abs() <= 1.0e-4,
+                "update {index} moves {step:?} vertically by {} m",
+                step.z
+            );
+            assert_eq!(
+                here.agent_data.control_flags, want,
+                "update {index} carries {} and not the {want} the rule gives",
+                here.agent_data.control_flags
+            );
+            assert_eq!(
+                here.agent_data.body_rotation, facing,
+                "update {index} turns the body off the arrival's facing"
+            );
+            assert_eq!(
+                here.agent_data.head_rotation, facing,
+                "update {index} turns the head off the arrival's facing"
+            );
+            // And none of those fields belongs to the identity that sent it.
+            let again = script_update(other, origin, facing, index, SCRIPT_STEPS);
+            assert_eq!(
+                again.agent_data.camera_center, position,
+                "update {index}'s position moves with the agent"
+            );
+            assert_eq!(
+                again.agent_data.body_rotation, facing,
+                "update {index}'s body rotation moves with the agent"
+            );
+            assert_eq!(
+                again.agent_data.control_flags, want,
+                "update {index}'s control flags move with the agent"
+            );
+            previous = position;
+        }
+
+        // The script outlasts the course. The stop update is one stride past the last
+        // held-forward one, and the last of those is past every piece, so a side that
+        // stops early stopped at a piece and not at the end of the script.
+        let last = scripted(origin, forward, SCRIPT_STEPS - 1);
+        let stop = scripted(origin, forward, SCRIPT_STEPS);
+        assert!(
+            (stop - last - forward * SCRIPT_STRIDE).length() <= 1.0e-4,
+            "the stop update is not one stride past the last: {last:?} to {stop:?}"
+        );
+        let reach = (stop - origin).dot(forward);
+        let far_face = COURSE
+            .iter()
+            .map(|piece| piece.along + piece.size.x * 0.5)
+            .fold(0.0, f32::max);
+        assert!(
+            reach >= far_face,
+            "the script carries the field {reach} m down the walk line and the course \
+             ends at {far_face} m, so the script is what limits how far a side gets"
+        );
+
+        // The wall's approach runs the same function over a second script with its
+        // own boundary. The first update aims at the request's target, the stride
+        // holds for every index below that boundary, and the stop carries no
+        // control at the approach's boundary - which is below the walk's, so a
+        // function that kept the walk's rule reddens the control assertion at the
+        // approach's last index and the packet test's two witnesses stay two.
+        let target = origin + forward * APPROACH_ALONG;
+        let first = script_update(agent, target, facing, 0, APPROACH_STEPS);
+        assert!(
+            (first.agent_data.camera_center - target).length() <= 1.0e-6,
+            "the approach's first update is at {:?}, not the request's target {target:?}",
+            first.agent_data.camera_center
+        );
+        let mut previous = first.agent_data.camera_center;
+        for index in 1..=APPROACH_STEPS {
+            let want = if index == APPROACH_STEPS {
+                0u32
+            } else {
+                world::CONTROL_AT_POS
+            };
+            let here = script_update(agent, target, facing, index, APPROACH_STEPS);
+            let position = here.agent_data.camera_center;
+            let step = position - previous;
+            assert!(
+                (step - forward * SCRIPT_STRIDE).length() <= 1.0e-4,
+                "approach update {index} moves {step:?}, which is not the \
+                 {SCRIPT_STRIDE} m stride down the walk line"
+            );
+            assert_eq!(
+                here.agent_data.control_flags, want,
+                "approach update {index} carries {} and not the {want} the rule gives",
+                here.agent_data.control_flags
+            );
+            previous = position;
+        }
+        let last = scripted(target, forward, APPROACH_STEPS - 1);
+        let stop = scripted(target, forward, APPROACH_STEPS);
+        assert!(
+            (stop - last - forward * SCRIPT_STRIDE).length() <= 1.0e-4,
+            "the approach's stop is not one stride past its last: {last:?} to {stop:?}"
+        );
+    }
+
+    /// The text of one top-level function of this file, its signature and its
+    /// body.
+    ///
+    /// A source witness reads the file as text, so it has to say where one
+    /// function ends and the next begins. This file is rustfmt's output and no
+    /// line inside a body opens at column zero, so the first line that does
+    /// closes the function it belongs to. The caller names a marker that has to
+    /// lie inside the span, which turns a signature that stopped matching - a
+    /// rename, a move, a second function of the same name - into a failure here
+    /// rather than into a witness reading a span that is the wrong one.
+    fn function_source<'a>(source: &'a str, signature: &str, marker: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("no `{signature}` in the source this witness reads"));
+        let close = source[start..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("`{signature}` has no closing brace at column zero"));
+        let span = &source[start..start + close + 3];
+        assert!(
+            span.contains(marker),
+            "the span read for `{signature}` does not carry {marker}, so this \
+             witness is reading a span that is not that function"
+        );
+        span
+    }
+
+    /// The same text with every run of whitespace taken out, so a count below is
+    /// of the tokens and not of the layout: rustfmt is free to wrap a call over
+    /// lines, and the claim is about the call and not about where its commas
+    /// fall.
+    fn squashed(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// The production half builds every update in one place and aims it at the
+    /// arrival - and, since the wall came back, the wall's approach aims its two
+    /// at the request's target - and the file says so in a form a compiler reads.
+    ///
+    /// [`the_script_advances_by_a_fixed_stride_and_off_nothing_else`] drives
+    /// [`script_update`] and proves the packet it builds reads nothing off the
+    /// server. It cannot prove that [`walk_course`] and [`approach_wall`] hand
+    /// that function the arrival's own origin and the request's target, and the
+    /// fault Q909's first item repaired was exactly there: a `walk_course` that
+    /// aimed each update at `walker.seen.own_position`, the position the region
+    /// had last reported, so that the two servers were given different packets
+    /// and differed by however far each had got. A test that drives the function
+    /// they call stays green while they do that, so this is the repository's
+    /// answer for a production path no test can call - the source-structure
+    /// witness `xtask`'s `grid.rs` and `ferroan-region`'s `smtp.rs` use. The
+    /// file reads its own source, splits it at this test module, and counts what
+    /// the production half carries.
+    ///
+    /// Three deliberate mutations are the witness that it can fail, each run
+    /// over the whole crate and reverted with the file's checksum read back.
+    /// Each compiles, so a red test below is a witness and not a build error,
+    /// and each reddens this test and no other: the count of builders answers 3
+    /// against 1 with both call sites as the merge base wrote them, 1 against 0
+    /// with `walker.seen.own_position.unwrap_or(origin)` put back into the loop's
+    /// argument and the packet still built by `script_update`, and 2 against 1
+    /// with a packet built inside `walk_course` and no report anywhere in the
+    /// file. The first is the fault this row repaired, the second the fault in
+    /// the one argument the review named, and the third the way back to the
+    /// first; none of the three is a change to a packet either circuit sends.
+    ///
+    /// What the witness cannot see is named rather than left to be found. It
+    /// reads text, so a rename of `walker`, of `origin` or of either argument
+    /// reddens it for the right reason, and a change that keeps passing `origin`
+    /// but computes that `origin` somewhere else does not redden it at all: the
+    /// count is of the argument being the one the caller handed in, and where the
+    /// caller read it is above this function. Which origin that is - the arrival
+    /// its own `wait_arrival` took - stays the subject of Q910's row.
+    #[test]
+    fn the_production_half_aims_every_update_at_the_arrival() {
+        let source = include_str!("physics_course.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let walk = function_source(
+            production,
+            "async fn walk_course(",
+            "for index in 0..SCRIPT_STEPS",
+        );
+        let approach = function_source(
+            production,
+            "async fn approach_wall(",
+            "world::teleport_to_looking_at(",
+        );
+        let script = function_source(production, "fn script_update(", "world::agent_update(");
+        let production = squashed(production);
+        let walk = squashed(walk);
+        let approach = squashed(approach);
+        let script = squashed(script);
+
+        // One builder of an agent update in the whole production half. The two
+        // call sites used to build their own and had to agree on the position and
+        // on the flags; a second builder is a second rule for what the course
+        // sends, and the packet test above would then read a function the course
+        // does not call.
+        assert_eq!(
+            production.matches("world::agent_update(").count(),
+            1,
+            "the production half of this file builds an agent update {} times and \
+             not once, so what the course sends is decided in more than one place \
+             and the packet test may be reading a builder the course never calls",
+            production.matches("world::agent_update(").count()
+        );
+        // And the one is the one `script_update` holds, which is what puts it on
+        // the path both call sites take.
+        assert_eq!(
+            script.matches("world::agent_update(").count(),
+            1,
+            "the one builder of an agent update is not inside `script_update`, so \
+             `walk_course` sends something no packet test reads"
+        );
+
+        // The field the region reports. `own_position` is what the walker's own
+        // avatar block writes, and reading it for the script is the fault Q909's
+        // first item repaired: `walk_course` aimed each update at the position
+        // the region had last reported for the walker. The count is over the
+        // whole production half and not only over `walk_course`, so the read
+        // cannot have moved to another function of the module instead.
+        assert_eq!(
+            production.matches("own_position").count(),
+            0,
+            "the production half reads `own_position`, the position the region \
+             reported for the walker, so the course's input carries a server's \
+             own answer again and the two sides are handed different packets. A \
+             change that genuinely needs the region's report of the walker \
+             belongs outside the course's input, and this witness has to be \
+             narrowed to say so rather than left to fail on every run",
+        );
+
+        // Both updates the course sends are built here, from the arrival's own
+        // `origin` and nothing the region said. A call site passing some other
+        // position - the walker's own block, the watcher's view of it, a literal -
+        // reddens the first count, and a third call site reddens it too.
+        assert_eq!(
+            walk.matches("script_update(walker.session.agent(),origin,facing,")
+                .count(),
+            2,
+            "`walk_course` builds {} updates through `script_update` and not two, \
+             or one of them is aimed at something other than the arrival's own \
+             `origin`. The loop and the stop are the only two the course sends, \
+             and a position the region reported reddens this count",
+            walk.matches("script_update(walker.session.agent(),origin,facing,")
+                .count()
+        );
+        // The stop is the point the script would have reached next and no other:
+        // a stop naming some other point is a second input for the two sides to
+        // interpret differently. The literal stops short of the closing paren,
+        // because rustfmt is free to wrap the call and a wrapped call carries a
+        // trailing comma the literal would have to know about; the loop's call
+        // names `index` where the stop names `SCRIPT_STEPS`, so the prefix still
+        // matches the stop alone.
+        assert_eq!(
+            walk.matches("script_update(walker.session.agent(),origin,facing,SCRIPT_STEPS")
+                .count(),
+            1,
+            "the stop update is not the one `script_update` builds at the script's \
+             last index, so the two sides can be handed a stop that names a point \
+             the script never reached"
+        );
+
+        // The wall's approach holds the same discipline over its own two updates:
+        // both aimed at the request's target and nothing the region answered -
+        // not the landing it reported, not the walker's own block. A third call
+        // site or one aimed elsewhere reddens this count the way the walk's does.
+        assert_eq!(
+            approach
+                .matches("script_update(walker.session.agent(),target,facing,")
+                .count(),
+            2,
+            "`approach_wall` builds {} updates through `script_update` and not two, \
+             or one of them is aimed at something other than the request's own \
+             `target` - the landing the region answered would be the input carrying \
+             the region's answer back into the walk",
+            approach
+                .matches("script_update(walker.session.agent(),target,facing,")
+                .count()
+        );
     }
 
     /// The file carries the bytes it was given. A plane rounded, reordered or
@@ -1003,32 +2717,36 @@ mod tests {
     /// unwitnessed while every passing run still looked right.
     #[test]
     fn a_failure_still_reports_that_the_course_is_gone() {
-        let cleanup = "4 of 4 deletes confirmed on both circuits";
-        assert_eq!(verdict(Vec::new(), cleanup), Ok(()));
+        // Counted off `rez_order` and not written down here, so adding a prim to the
+        // course cannot leave this test asserting the old count and passing while the
+        // sentence a run prints says something else.
+        let count = rez_order().len();
+        let cleanup = format!("{count} of {count} deletes confirmed on both circuits");
+        assert_eq!(verdict(Vec::new(), &cleanup), Ok(()));
         let one = verdict(
             vec!["the walker did not travel 1 m forward".to_string()],
-            cleanup,
+            &cleanup,
         )
         .expect_err("one problem is a failure");
         assert!(
-            one.contains(cleanup),
+            one.contains(cleanup.as_str()),
             "the failure carries the cleanup: {one}"
         );
         assert!(one.contains("did not travel"), "{one}");
         let both = verdict(
             vec![
                 "step at [1, 2, 3]: timed out".to_string(),
-                "wall at [4, 5, 6]: timed out".to_string(),
+                "step-high at [4, 5, 6]: timed out".to_string(),
             ],
-            cleanup,
+            &cleanup,
         )
         .expect_err("two problems are a failure");
         assert!(
-            both.contains("step at") && both.contains("wall at"),
+            both.contains("step at") && both.contains("step-high at"),
             "{both}"
         );
         assert!(
-            both.contains(cleanup),
+            both.contains(cleanup.as_str()),
             "both failures still carry it: {both}"
         );
         assert!(
