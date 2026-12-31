@@ -562,6 +562,31 @@ is a recorder-only file; the no-native config project removes it, as it does
 the other harness recorders. The evidence is
 [docs/found/Q199c.md](../../docs/found/Q199c.md).
 
+The same command writes `avatar-low-step.txt` (`AvatarOracle.cs`), Q946's
+recording and the only channel in the set that carries the live physics
+course's own geometry. `NewLowStepScenario` places one non-physical
+1.0 x 3.0 x 0.25 m box resting on the flat course with its near face 2 m east
+of the avatar at (170, 60) — the size, the resting placement and the distance
+`tools/bot/src/scenario/physics_course.rs`'s `step` piece and its `ray_endpoint`
+put there on a live run — and walks the avatar east at the walk request. The
+riser is inside the descriptor's 0.45 m `StepHeight`, and the recording carries
+the climb: the seat goes 26.0500 to 26.3000 on the state whose centre first
+passes the near face, the ground body changes from the terrain's 16777216 to the
+box's own 16777217 with `terrain 0`, five states stand on the box, and the
+avatar walks off its far face back to 26.0500 on the terrain. It is the witness
+Q909's FIX 6 says neither side carried — the rise's collision body where the
+scenario says it is, and the capsule's own size in the header
+(`desc_radius 3E666666` = 0.225 and `desc_half_height 3F533332` = 0.825, which
+`JoltCharacter.CreateCharacterInternal` derives from the avatar's box and not
+from `CharacterDesc.Default`'s `CapsuleRadius = 0.30f`). The box is not
+physical, as a rezzed course piece is not, and that matters to the reading and
+not only to the geometry: both terms of the pin's step-up gate require a body
+whose motion is Dynamic and whose layer is Dynamic, so a correctly placed piece
+turns neither off and `StepHeight` decides. `AvatarOracle.cs` is a
+recorder-only file; the no-native config project removes it, as it does the
+other harness recorders. The evidence is
+[docs/found/Q946.md](../../docs/found/Q946.md).
+
 The same command writes `prim-contacts.txt` (`PrimContactsOracle.cs`), Q842a's recording and the only channel in the set that carries the solver path's four user-data words. `ContactsOracle.cs` writes `scene-contacts.txt` with eight fields per report and none of the four, and `AvatarContactsOracle.cs` writes `avatar-contacts.txt` with all eleven for the three character reports, so between them neither witnessed what `BuildContact` (`JoltPhysicsBackend.cs` 1688-1706, Pin9) fills on a body-vs-body report. Four cases run over the pinned backend directly, each over 40 heartbeats with the named body woken and lifted at 12 m/s on beat 24 so the impact is the solver's and not a resting one: prim against prim with the lower body static and watching events, the same pair with neither watching, a welded compound of two boxes struck by a solo box that falls on its upper child, and a solo box dropped onto the cooked 257-sample heightfield at 25 m. Unlike `scene-contacts.txt` this keeps the `End` phase and records all eleven `ContactReport` fields, so `ua`, `ub`, `ca` and `cb` show in the bits on a body report: a single-shape body names itself on all four, because `ResolveStruckPart` (1599-1603) falls back to the record's own `UserData` where `ResolveChildUserData` (2273-2284) answers 0; a compound names the child the manifold's `SubShapeID` decodes on the struck side and the striking body's own id on the other; and the terrain's record carries `UserData = 0u` and `WantsContactEvents = false` (4590-4591), so a prim against the land answers 0 on both of the terrain's words beside the prim's own local id on both of its own. The watched and the quiet pair carry the same geometry and the same words on every report and differ only in the `Persist` forwards between them — 111 against none — which is the `listening` gate at 1633-1639 measured rather than argued, and that gate's skip of the impulse estimator is why the quiet pair's reports carry no estimate at all while the watched pair's do. `PrimContactsOracle.cs` is a recorder-only file; the no-native config project removes it, as it does the other harness recorders. `PrimContactsText()` captures twice and compares ordinal before writing, as the other channels do. The evidence is [docs/found/Q842.md](../../docs/found/Q842.md).
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets

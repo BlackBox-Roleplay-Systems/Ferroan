@@ -1728,6 +1728,68 @@ static partial class RecordOracle
     const uint StairsTreadBLocal = 1004;
     const uint StairsWallLocal = 1005;
 
+    // Q946: the live course's own low step, at the live course's own size.
+    // `physics_course.rs` COURSE stands a 1.0 x 3.0 x 0.25 m box whose bottom
+    // rests on the surface the avatar walks on and whose near face is 2.0 m
+    // east of where the avatar arrives, and Q909's FIX 6 measured C# holding a
+    // live command with zero movement 0.2465 m short of that face while
+    // Ferroan climbed over it. This scenario is that one box and nothing else:
+    // the same 1.0 x 3.0 x 0.25 m, the same resting placement, the same 2.0 m
+    // to the face, an avatar arriving where `Harness.Run.AddAvatar` puts one
+    // and walking east at the walk request the staircase walks at.
+    //
+    // It is not physical, as the course's pieces are not: `ObjectAdd` carries no
+    // physics flag, `SceneObjectPart.ApplyPhysics` 2350 reads `PrimFlags.Physics`
+    // clear and `JoltPrim.BodyLayer` 241-245 gives a non-physical prim the
+    // Static layer with `BodyMotionType.Static` (581-615). That matters to the
+    // reading and not only to the geometry: both terms of the pin's step-up gate
+    // (`StepCharacter` 4246's `!rec.LooseAtSide && !LooseObjectInStep`, and
+    // `LooseObjectInStep` 3255-3281) require a body whose motion is Dynamic and
+    // whose layer is Dynamic, so a correctly placed course piece turns neither
+    // off and the descriptor's StepHeight (0.45) is what decides.
+    //
+    // The riser is 0.25 m, inside that 0.45, so the recording is expected to
+    // carry the climb: the seat rising by the riser and the ground body changing
+    // from the terrain to this box's, as `avatar-stairs` carries for its two
+    // 0.3 m treads. What the recording adds to that fixture is the box's own
+    // size and placement, and with it the witness Q909's FIX 6 says neither side
+    // carried: the rise's collision body is where the scenario says it is, and
+    // the Rust replay rebuilds the same box from the same two numbers and has to
+    // land on the same bits or the test fails.
+    static string AvatarLowStepText()
+    {
+        string first = CaptureAvatarScenario(NewLowStepScenario(), false);
+        string second = CaptureAvatarScenario(NewLowStepScenario(), false);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-low-step recording differed between two reads");
+        return first;
+    }
+
+    /// <summary>The live course's low step, with a fresh geometry per run: one
+    /// non-physical 1.0 x 3.0 x 0.25 m box resting on the course 2.5 m east of
+    /// the avatar, its near face at 172.0, and the avatar arriving at 170 the
+    /// way `Harness.Run.AddAvatar` arranges one. The local id continues the
+    /// harness's (actor 1000, other 1001, child 1002) and is the first part the
+    /// scene registers, so the state lines name its body first.</summary>
+    static Scenario NewLowStepScenario()
+    {
+        return new Scenario
+        {
+            Name = "avatar-low-step",
+            Description = "An avatar walks east from level ground into the live physics course's 0.25 m rise: one 1.0 x 3.0 x 0.25 m box resting on the course, its near face 2 m east of the avatar. The riser is inside the descriptor's StepHeight (0.45), so the avatar is stepped up over it and walks off its far face again.",
+            DefaultDuration = _ => 6f,
+            Setup = run =>
+            {
+                float ground = run.GroundAt(172.5f, 60f);
+                run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(1f, 3f, 0.25f), new Vector3(172.5f, 60f, ground + 0.125f), Quaternion.Identity, false, LowStepRiseLocal);
+                run.AddAvatar(170f, 60f);
+                run.Actor.TargetVelocity = new Vector3(AvatarForceScenarios.WalkRequest, 0f, 0f);
+            },
+        };
+    }
+
+    const uint LowStepRiseLocal = 1003;
+
     // Q199c (P3.79c): the wide-top landing sample. The sit channel's wide-top
     // sentence (PHASE3-PHYSICS.md 343) is written against "the avatar's rest
     // position" and "the landing sample", and no recording carries it: the

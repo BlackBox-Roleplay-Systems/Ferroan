@@ -82,6 +82,7 @@ avatar-stand-15
 avatar-stand-60
 avatar-stairs
 avatar-loose-gate
+avatar-low-step
 avatar-force-across
 avatar-force-weight
 avatar-hover
