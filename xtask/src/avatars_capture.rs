@@ -84,11 +84,13 @@ const SPAWN: [f32; 2] = [128.0, 128.0];
 /// How far a settled character may sit from where the scenario put it, on each
 /// axis a comparator reads: 50 mm.
 ///
-/// One number, read from two places, because it is one fact about the Jolt
+/// One number, read from three places, because it is one fact about the Jolt
 /// character: it is still creeping when the packet that carries its position
 /// goes out. [`judge_settle`] reads it on the two horizontal axes against
 /// [`SPAWN`]; `login_capture::compare_local_chat` reads it on all three against
-/// the arrival the run last recorded for its own speaker.
+/// the arrival the run last recorded for its own speaker;
+/// `parcel_hide_capture::judge_settle` reads it on the two horizontal axes
+/// against each avatar's own spawn, before the fold that hides the position.
 ///
 /// **26 mm measured** is the first reason. The worst horizontal settle Q924 has
 /// measured is 26.5 mm and 26.4 mm, on parcel-hide's border ground, where the

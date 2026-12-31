@@ -34,11 +34,15 @@
 //! states what each fold is for. The position is the one Q924 had to add: the
 //! pin's characters land on the spawn's X and Y exactly under both BasicPhysics
 //! and its own ubODE, and Ferroan's Jolt character creeps 26 mm downhill along
-//! the plane it reports, so no C# recording can witness that field. The
-//! scenario's own two-metre bound on the X and Y it sees still does.
+//! the plane it reports, so no C# recording can witness that field. Before the
+//! fold [`judge_settle`] bounds each avatar's settled X and Y against its own
+//! spawn within the [`SETTLE_BOUND`] the avatars and chat comparisons already
+//! use, on the Ferroan side and on the capture alike; the scenario's own
+//! two-metre bound on the X and Y the two viewers see still does.
 
 use std::path::Path;
 
+use super::avatars_capture::SETTLE_BOUND;
 use ferroan_capture::{Kind, Record, check_udp, redact_records};
 use ferroan_protocol::msgs::{AvatarAnimation, AvatarAppearance, KillObject, ObjectUpdate};
 use ferroan_protocol::{Msg, PacketFlags, Writer, parse_packet, str_field};
@@ -50,9 +54,9 @@ const PCODE_AVATAR: u8 = 47;
 /// `Vector4` the pin's writer puts at 0..16 (`LLClientView.cs` 7102-7112) and
 /// the `Vector3` at 16..28 (7119-7121), the latter's third component alone
 /// being Z. Both are the character's own settled state and neither is
-/// comparable across the two engines - [`masked_full`] states why, and the
-/// `parcel-hide` scenario's own two-metre bound on the X and Y it sees is what
-/// witnesses the horizontal one.
+/// comparable across the two engines - [`masked_full`] states why, and
+/// [`judge_settle`] is what witnesses the horizontal one: every full block's
+/// settled X and Y is bounded against its own avatar's spawn before the fold.
 const PLANE: std::ops::Range<usize> = 0..16;
 const POSITION: std::ops::Range<usize> = 16..28;
 /// `Vector4.UnitW`, as the stand-in leaves it.
@@ -181,13 +185,57 @@ fn masked_full(update: &ObjectUpdate) -> Result<Vec<u8>, String> {
     // the west avatar 26.5 mm to x 63.97354 on a plane whose normal is
     // (-0.12735, 0.00102777, 0.991857), the east 26.4 mm to x 192.02644 on one
     // whose normal is (0.126491, 0.000999092, 0.991967), each slide along its
-    // own plane's downhill horizontal and both far inside the scenario's
-    // two-metre bound. No C# recording can witness that slide, so the field is
-    // folded and the difference named here and in the report line rather than
-    // fitted to.
+    // own plane's downhill horizontal, and both inside the settle bound
+    // [`judge_settle`] puts on each avatar's settled X and Y before this fold.
+    // No C# recording can witness that slide, so the field is folded and the
+    // difference named here and in the report line rather than fitted to.
     block.object_data[PLANE].copy_from_slice(&UNIT_W);
     block.object_data[POSITION].fill(0);
     Ok(body(&update))
+}
+
+/// The two harness accounts' spawns as the bot's scenario puts them
+/// (`tools/bot/src/scenario/parcel_hide.rs` 41-42), each one the X and Y
+/// [`judge_settle`] bounds that avatar's settled position against before
+/// [`masked_full`] folds it.
+const WEST_SPAWN: [f32; 2] = [64.0, 128.0];
+const EAST_SPAWN: [f32; 2] = [192.0, 128.0];
+
+/// The little-endian `f32` an avatar block carries at `from`, or `None` when
+/// the block is too short to hold one. [`masked_full`] refuses a block that is
+/// not 76 bytes right after this reads it, so `None` here is never a refusal
+/// this bound has to make itself.
+fn block_float(object_data: &[u8], from: usize) -> Option<f32> {
+    object_data
+        .get(from..from + 4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(f32::from_le_bytes)
+}
+
+/// One full avatar block's settled X and Y against that avatar's own spawn:
+/// the bound beside the fold [`masked_full`] makes. The scenario's two-metre
+/// bound in the bot (`tools/bot/src/scenario/parcel_hide.rs` 292) judges what
+/// the two viewers see; this judges every full block's own settled position,
+/// within the one [`SETTLE_BOUND`] the avatars and chat comparisons use, on
+/// the Ferroan side and on the capture alike.
+fn judge_settle(side: &str, object_data: &[u8], spawn: [f32; 2]) -> Result<(), String> {
+    for (axis, from, target) in [
+        ("X", POSITION.start, spawn[0]),
+        ("Y", POSITION.start + 4, spawn[1]),
+    ] {
+        let Some(value) = block_float(object_data, from) else {
+            continue;
+        };
+        let drift = value - target;
+        if drift.abs() > SETTLE_BOUND {
+            return Err(format!(
+                "{side}'s avatar settled at {axis} {value}, {drift:+} m from its own {target} \
+                 spawn: outside the {SETTLE_BOUND} m bound on each axis, whose reason is the \
+                 26 mm the worst measured settle crept (entry 028)",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Move every animation sequence number but 1 by one offset for the capture.
@@ -225,7 +273,7 @@ fn animation_base(records: &[Record], agent: Uuid) -> i32 {
     base.unwrap_or(0)
 }
 
-fn tally(records: &[Record], west_id: Uuid, east_id: Uuid) -> Result<Tally, String> {
+fn tally(records: &[Record], west_id: Uuid, east_id: Uuid, side: &str) -> Result<Tally, String> {
     let agents = [west_id, east_id];
     let west_base = animation_base(records, west_id);
     let east_base = animation_base(records, east_id);
@@ -251,6 +299,16 @@ fn tally(records: &[Record], west_id: Uuid, east_id: Uuid) -> Result<Tally, Stri
                 continue;
             }
             let id = message.object_data[0].full_id;
+            let spawn = if id == west_id {
+                Some(WEST_SPAWN)
+            } else if id == east_id {
+                Some(EAST_SPAWN)
+            } else {
+                None
+            };
+            if let Some(spawn) = spawn {
+                judge_settle(side, &message.object_data[0].object_data, spawn)?;
+            }
             let seen = Seen {
                 flags: packet.flags,
                 extra: packet.extra.len(),
@@ -525,10 +583,10 @@ pub(super) fn compare(
         .map_err(|_| "estate owner is not a uuid".to_string())?;
     let east_id = Uuid::parse_str(crate::live::CHAT_USER)
         .map_err(|_| "chat user is not a uuid".to_string())?;
-    let raw = tally(&live, west_id, east_id)?;
+    let raw = tally(&live, west_id, east_id, "Ferroan")?;
     let redacted = redact_records(&live).map_err(|error| error.to_string())?;
-    let redacted = tally(&redacted, west_id, east_id)?;
-    let csharp = tally(&fixture, west_id, east_id)?;
+    let redacted = tally(&redacted, west_id, east_id, "Ferroan")?;
+    let csharp = tally(&fixture, west_id, east_id, "the C# capture")?;
     if redacted.west.fulls.len() != raw.west.fulls.len()
         || redacted.east.fulls.len() != raw.east.fulls.len()
     {
@@ -720,7 +778,7 @@ pub(super) fn compare(
     let csharp_west = csharp.west.lists.len() - LOGIN_ANIMATIONS;
     let csharp_east = csharp.east.lists.len() - LOGIN_ANIMATIONS;
     Ok(format!(
-        "parcel-hide bytes: {WEST_FULLS} full ObjectUpdate for the west avatar and {EAST_FULLS} for the east (the login pair and the walk-in show), {WEST_APPEARANCES} AvatarAppearance for the west and {EAST_APPEARANCES} for the east, each avatar's login AvatarAnimation (STAND 1) with {measured_planes} measured collision plane(s) in this {} run and the rest the pin's Vector4.UnitW, and {FERROAN_KILLS} KillObject for the east avatar (the login hide, the walk-out and the logout) match the C# capture with local ids, the collision plane, the avatar's position and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing; the plane and the position are the character's own settled state, which the two engines do not share); the packs past each login one are read per side rather than across the two servers - {ferroan_west} west and {ferroan_east} east lists this run against the capture's {csharp_west} and {csharp_east}, every one a numbered movement state inside the stated bound of {TRAFFIC_MAX}, contiguous, and ending in a resting STAND - because the capture's BasicPhysicsActor never writes Velocity or IsColliding (BasicPhysicsActor.cs 90, 170), so its avatars fall the same 22 m and send STAND alone while a character engine reports both and sends the landing states (ScenePresenceAnimator.cs 406-419, 494-530); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture), and the settled position's own bytes are not comparable - the pin's characters land on the spawn's X and Y under BasicPhysics and under its own ubODE alike (ODECharacter.cs 226, 1165) while Ferroan's Jolt character creeps 26 mm downhill along the plane it reports, which no C# recording can witness and the scenario's own two-metre bound witnesses instead",
+        "parcel-hide bytes: {WEST_FULLS} full ObjectUpdate for the west avatar and {EAST_FULLS} for the east (the login pair and the walk-in show), {WEST_APPEARANCES} AvatarAppearance for the west and {EAST_APPEARANCES} for the east, each avatar's login AvatarAnimation (STAND 1) with {measured_planes} measured collision plane(s) in this {} run and the rest the pin's Vector4.UnitW, and {FERROAN_KILLS} KillObject for the east avatar (the login hide, the walk-out and the logout) match the C# capture with local ids, the collision plane, the avatar's position and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing; the plane and the position are the character's own settled state, which the two engines do not share); the packs past each login one are read per side rather than across the two servers - {ferroan_west} west and {ferroan_east} east lists this run against the capture's {csharp_west} and {csharp_east}, every one a numbered movement state inside the stated bound of {TRAFFIC_MAX}, contiguous, and ending in a resting STAND - because the capture's BasicPhysicsActor never writes Velocity or IsColliding (BasicPhysicsActor.cs 90, 170), so its avatars fall the same 22 m and send STAND alone while a character engine reports both and sends the landing states (ScenePresenceAnimator.cs 406-419, 494-530); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture), and the settled position's own bytes are not comparable - the pin's characters land on the spawn's X and Y under BasicPhysics and under its own ubODE alike (ODECharacter.cs 226, 1165) while Ferroan's Jolt character creeps 26 mm downhill along the plane it reports, which no C# recording can witness; every full block's settled X and Y is judged against its own avatar's spawn within the {SETTLE_BOUND} m settle bound - the one the avatars and chat comparisons use - before the fold, on both the Ferroan and the capture side",
         physics.label(),
         csharp.east_kills.len()
     ))
@@ -742,7 +800,7 @@ mod tests {
         check_udp(&records).unwrap();
         let west_id = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
         let east_id = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
-        let found = tally(&records, west_id, east_id).unwrap();
+        let found = tally(&records, west_id, east_id, "the C# capture").unwrap();
         assert_eq!(
             (found.west.fulls.len(), found.east.fulls.len()),
             (WEST_FULLS, EAST_FULLS)
@@ -928,5 +986,87 @@ mod tests {
         ];
         let error = contiguous_animation_sequences("Ferroan west", &all).unwrap_err();
         assert!(error.contains("have gaps"), "{error}");
+    }
+
+    /// `Tally` does not implement `Debug`, which `Result::unwrap_err` requires
+    /// of the accepted value; this pulls the error out and panics with a
+    /// stated message when the tally accepted what the bound should refuse.
+    fn refused(result: Result<Tally, String>) -> String {
+        match result {
+            Ok(_) => panic!("tally accepted a settled position outside the bound"),
+            Err(error) => error,
+        }
+    }
+
+    /// The settled position is bounded against each avatar's own spawn before
+    /// the fold: entry 028's measured 26 mm creeps pass on both avatars, a
+    /// drift past the bound fails on X, a drift past the bound fails on Y,
+    /// and an east block sitting at the west spawn fails too - the bound is
+    /// per avatar, not one number shared by both.
+    #[test]
+    fn the_settled_position_is_bounded_against_each_avatars_own_spawn() {
+        use ferroan_protocol::msgs::object_update::{ObjectData, RegionData};
+        let west_id = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let east_id = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let record = |id: Uuid, local: u32, x: f32, y: f32| -> Record {
+            let mut block = vec![0; 76];
+            block[POSITION.start..POSITION.start + 4].copy_from_slice(&x.to_le_bytes());
+            block[POSITION.start + 4..POSITION.start + 8].copy_from_slice(&y.to_le_bytes());
+            let message = ObjectUpdate {
+                region_data: RegionData {
+                    region_handle: 7,
+                    time_dilation: u16::MAX,
+                },
+                object_data: vec![ObjectData {
+                    id: local,
+                    p_code: PCODE_AVATAR,
+                    full_id: id,
+                    object_data: block,
+                    ..ObjectData::default()
+                }],
+                ..ObjectUpdate::default()
+            };
+            let mut bytes = Vec::new();
+            ferroan_protocol::build_packet(&message, 0, true, false, &[], &mut bytes).unwrap();
+            Record {
+                kind: Kind::UdpOut,
+                time_ms: 0,
+                bytes,
+            }
+        };
+        // Entry 028's measured creeps on parcel-hide's border ground: the west
+        // avatar at x 63.97354 and the east at x 192.02644, each 26 mm from its
+        // own spawn, pass.
+        let crept = vec![
+            record(west_id, 9, 63.973_54, 128.0),
+            record(east_id, 11, 192.026_44, 128.0),
+        ];
+        tally(&crept, west_id, east_id, "Ferroan").unwrap();
+        // A drift past the bound fails on X.
+        let drifted = vec![
+            record(west_id, 9, 64.06, 128.0),
+            record(east_id, 11, 192.0, 128.0),
+        ];
+        let error = refused(tally(&drifted, west_id, east_id, "Ferroan"));
+        assert!(error.contains("settled at X 64.06"), "{error}");
+        assert!(error.contains("outside the 0.05 m bound"), "{error}");
+        // A drift past the bound fails on Y.
+        let drifted = vec![
+            record(west_id, 9, 64.0, 128.06),
+            record(east_id, 11, 192.0, 128.0),
+        ];
+        let error = refused(tally(&drifted, west_id, east_id, "Ferroan"));
+        assert!(error.contains("settled at Y 128.06"), "{error}");
+        // An east block sitting at the west spawn fails: the bound is each
+        // avatar's own, not one number shared by both.
+        let crossed = vec![
+            record(west_id, 9, 64.0, 128.0),
+            record(east_id, 11, 64.0, 128.0),
+        ];
+        let error = refused(tally(&crossed, west_id, east_id, "the C# capture"));
+        assert!(
+            error.contains("settled at X 64, -128 m from its own 192 spawn"),
+            "{error}"
+        );
     }
 }
