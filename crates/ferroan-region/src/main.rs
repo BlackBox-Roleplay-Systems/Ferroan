@@ -10398,6 +10398,7 @@ mod tests {
             Arc::new(ferroan_region::group_chat::NoSeams),
             Arc::new(ferroan_region::group_chat::NoSeams),
             Arc::new(ferroan_region::group_chat::NoSeams),
+            Arc::new(ferroan_region::group_chat::NoSeams),
             ferroan_region::group_chat::Identity {
                 region_id: Uuid::nil(),
             },
@@ -22611,6 +22612,46 @@ mod tests {
             .await
         }
 
+        /// The avatar-service harness on an endpoint the test owns (Q887's
+        /// review FIX 3): `[AvatarService]`'s `AvatarServerURI` names a stub the
+        /// test also holds state over, so the login's `getavatar`, the save
+        /// worker's own read and the worker's `setavatar` all reach one endpoint
+        /// and the fields the service holds change when a write lands.
+        /// [`Harness::with_avatar_service`] answers every POST with one fixed
+        /// string and so cannot fail the first read and answer the second with
+        /// what the first session wrote.
+        ///
+        /// The attachments config is installed here and not by `load_terrain`,
+        /// for the reason [`Harness::with_inventory_service`] gives: the harness
+        /// builds its own frame and runs no startup pass, and `object_attach`
+        /// refuses at the module's gate without it.
+        async fn with_avatar_service_uri(scene: Option<Arc<TerrainFrame>>, uri: String) -> Self {
+            let harness = Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene.clone(),
+                GodAccount::plain(),
+                format!("[AvatarService]\nAvatarServerURI={uri}\n"),
+            )
+            .await;
+            if let Some(frame) = &scene {
+                let active = frame
+                    .set_attachments_config(
+                        ferroan_scene::attachments::AttachmentsModuleConfig::default(),
+                        true,
+                    )
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap();
+                assert!(active, "the module this harness installs is active");
+            }
+            harness
+        }
+
         /// The presence-service harness (Q862): `[PresenceService]`'s
         /// `PresenceServerURI` names a stub the test owns, so the region's
         /// connector posts to an endpoint whose forms the test reads and whose
@@ -24161,6 +24202,494 @@ mod tests {
             "the presence the arrival built wears every stored row the service \
              answered, in the reply's order"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// A reply with no record in it: the shape `AvatarServerPostHandler` answers
+    /// when the service holds no row, and the shape a transport failure leaves
+    /// the connector with. This is the failed login read of Q571g.
+    const NO_RECORD_XML: &str =
+        "<?xml version=\"1.0\"?><ServerResponse><note>1</note></ServerResponse>";
+
+    /// The `setavatar` reply the pinned handler's `SuccessResult` writes, which
+    /// `appearance_save.rs` 172–176 takes as the write having landed.
+    const SUCCESS_XML: &str =
+        "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n</ServerResponse>";
+
+    /// The four terms the connector posts that are not part of the row
+    /// (`AvatarServicesConnector.cs` 142, as `appearance_save.rs` 698 records
+    /// them), so the fields a posted form leaves behind carry the row and not
+    /// the envelope.
+    const AVATAR_ENVELOPE: [&str; 4] = ["METHOD", "UserID", "VERSIONMIN", "VERSIONMAX"];
+
+    /// The stub avatar service Q887's end-to-end walk runs: one `/avatar`
+    /// endpoint serving the login's `getavatar`, the save worker's own read and
+    /// the worker's `setavatar`, with the fields the service holds changing when
+    /// a write lands. [`Harness::with_avatar_service`] answers every POST with
+    /// one fixed string and so cannot fail the first read and answer the second
+    /// with what the first session wrote.
+    #[derive(Default)]
+    struct AvatarStub {
+        /// The `getavatar` calls answered so far.
+        reads: usize,
+        /// The first that many reads carry no record — the transient service
+        /// failure at the login Q571g recorded, and the only part of this walk's
+        /// setup the pin does not supply.
+        fail_reads: usize,
+        /// The fields the service holds: what the test seeded it with until a
+        /// write replaces them with what that write posted.
+        stored: Vec<(String, String)>,
+        /// Every `setavatar` form received, decoded, in arrival order.
+        posts: Vec<Vec<(String, String)>>,
+    }
+
+    /// A stub avatar service on an endpoint the test owns, and the state behind
+    /// it.
+    async fn avatar_stub(
+        stored: Vec<(String, String)>,
+        fail_reads: usize,
+    ) -> (String, Arc<Mutex<AvatarStub>>) {
+        let state = Arc::new(Mutex::new(AvatarStub {
+            fail_reads,
+            stored,
+            ..Default::default()
+        }));
+        let serving = Arc::clone(&state);
+        let endpoint = axum::Router::new().route(
+            "/avatar",
+            axum::routing::post(move |body: String| {
+                let state = Arc::clone(&serving);
+                async move {
+                    let terms = posted_terms(&body);
+                    let method = posted_term(&terms, "METHOD");
+                    let mut stub = state.lock().unwrap_or_else(|poison| poison.into_inner());
+                    match method.as_str() {
+                        "getavatar" => {
+                            stub.reads += 1;
+                            let failed = stub.reads <= stub.fail_reads;
+                            let held = stub.stored.clone();
+                            drop(stub);
+                            if failed {
+                                NO_RECORD_XML.to_owned()
+                            } else {
+                                stored_avatar_xml(&held)
+                            }
+                        }
+                        "setavatar" => {
+                            stub.posts.push(terms);
+                            // The service holds what was last written:
+                            // `AvatarService.SetAvatar` stores the row's own
+                            // pairs and `GetAvatar` answers with them
+                            // (`AvatarServerPostHandler.cs` 106–114), the row's
+                            // `AvatarType` among them because
+                            // `AvatarData.ToKeyValuePairs` writes it at 182 and
+                            // the stored `Data` the fixture records does not.
+                            let held: Vec<(String, String)> = stub
+                                .posts
+                                .last()
+                                .expect("the form just posted")
+                                .iter()
+                                .filter(|(name, _)| !AVATAR_ENVELOPE.contains(&name.as_str()))
+                                .map(|(name, value)| (name.clone(), value.clone()))
+                                .collect();
+                            stub.stored = held;
+                            SUCCESS_XML.to_owned()
+                        }
+                        other => panic!("the stub avatar service was asked for {other}"),
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+        (uri, state)
+    }
+
+    /// The `getavatar` reply the held fields become, written the way the service
+    /// writes it: [`ferroan_http::build_xml_response`] over one `result` map
+    /// holding the row's pairs. That is Ferroan's own avatar handler's answer
+    /// (`crates/ferroan-services/src/avatar/http.rs` 130–143) and the shape
+    /// `AvatarServerPostHandler.GetAvatar` (97–118) writes for a row the service
+    /// holds — `avatar.ToKeyValuePairs()` inside a `result` element typed
+    /// `List`, which `parse_xml_response` reads back as one entry per child.
+    ///
+    /// The writer and not a hand-built string, because the pairs the stub holds
+    /// are the **decoded** terms of the posted form: `posted_terms` url-decodes
+    /// both halves, so a held `Wearable 0:0` carries a space and a colon and
+    /// cannot stand in an element name as it is. `build_xml_response` encodes
+    /// every name through `encode_local_name`, the transcription of
+    /// `XmlConvert.EncodeLocalName` that `ServerUtils.BuildXmlData` (441) uses,
+    /// so the space and the colon travel as `_x0020_` and `_x003a_` and
+    /// `parse_xml_response` reads them back — the escaping `appearance_save.rs`
+    /// 521 records on the write side and 530 shows on the read side. Writing the
+    /// held names out verbatim instead put a space and a colon into an element
+    /// name, the reader's `catch` at 520–525 answered the empty map an
+    /// undecodable document answers, and `parse_appearance` read that as a reply
+    /// with no `result`: a failed read and not a row, which is the one answer
+    /// this walk must not produce after the write.
+    fn stored_avatar_xml(stored: &[(String, String)]) -> String {
+        let mut row = ferroan_http::FieldMap::new();
+        for (name, value) in stored {
+            row.insert(name.clone(), ferroan_http::Field::Str(value.clone()));
+        }
+        ferroan_http::build_xml_response(&ferroan_http::FieldMap::from([(
+            "result".to_owned(),
+            ferroan_http::Field::Map(row),
+        )]))
+        .unwrap_or_else(|error| panic!("the held row is not a document: {error}"))
+    }
+
+    /// Q887's review FIX 3, walked whole: a wear, an append beside it, the
+    /// take-off of the first and a look-only change, each driven through the
+    /// scene call a viewer's packet reaches, each armed by the frame's own
+    /// appearance timer and not by a helper, spent by the worker `startup.rs`
+    /// 1684 spawns, and read back by the resident's next session out of what
+    /// that worker wrote.
+    ///
+    /// Every expectation comes from `fixtures/avatar/appearance.json`'s
+    /// `operations`, recorded at Pin10 by `cargo xtask avatar appearance-generate`
+    /// from the pin's own reader (`IAvatarService.ToAvatarAppearance` 398–412)
+    /// and the pin's own writer (`AvatarData(AvatarAppearance)` 213–275). The
+    /// first four operations are the deferred save's own order — each one's
+    /// written `_ap_5` is the next one's stored `_ap_5` — and the fourth is the
+    /// look-only save this walk ends at: its `fields` are the rows the worker
+    /// must post and its `relog` the rows the next session must meet. The two
+    /// the chain does not reach belong to
+    /// `the_worker_writes_the_attachment_rows_the_pin_writes_for_each_operation`,
+    /// which walks all six one at a time.
+    ///
+    /// The failed read at the login is Ferroan's own (Q571g). The pin throws and
+    /// fails the login at `LLLoginService.cs` 691–696, so no such presence
+    /// exists there and nothing is worn after one; the stub's first `getavatar`
+    /// carrying no record is that divergence and the only part of the setup the
+    /// pin does not supply. Everything after it is the pin's.
+    ///
+    /// What is compared is the saved attachment rows and the two look fields
+    /// they rode with, which is what FIX 3 asked for, and not the whole posted
+    /// form: the wearable slots, the field count and the reply bytes are the
+    /// connector capture's, compared term for term by
+    /// `a_save_posts_the_pinned_setavatar_form_and_takes_success`.
+    #[tokio::test]
+    async fn a_failed_login_read_saves_a_wear_a_take_off_and_a_look() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let operations = fixture["operations"]
+            .as_array()
+            .expect("the recorded operations");
+        assert_eq!(operations.len(), 6, "the six recorded operations");
+        let chain = &operations[0..4];
+        let last = &chain[3];
+        let name = last["name"].as_str().expect("the last operation's name");
+        let item = |operation: &serde_json::Value| {
+            Uuid::parse_str(operation["item"].as_str().expect("an operation item"))
+                .expect("a recorded item is a uuid")
+        };
+        let first_item = item(&chain[0]);
+        let second_item = item(&chain[1]);
+        assert_eq!(
+            item(&chain[2]),
+            first_item,
+            "the take-off lifts the item the first wear put on"
+        );
+        assert!(chain[3]["item"].is_null(), "a look names no item");
+
+        // The fields the service holds when the save reads them: the pin's own
+        // recorded stored fields for the *first* operation, the wear at the free
+        // point, which hold no attachment row — what the resident wore before
+        // this walk. Q887's review FIX 2 seeds from here and not from the last
+        // operation's stored fields: those already hold `_ap_5` = the second
+        // item, the very row this walk expects after the wear, the append and
+        // the take-off, so a worker that dropped every change would still post
+        // it and the merge would go unwitnessed. From the first operation's
+        // empty rows the written `_ap_5` can only come from the merge.
+        let mut stored: Vec<(String, String)> = chain[0]["stored"]
+            .as_array()
+            .expect("the stored fields")
+            .iter()
+            .map(|pair| {
+                (
+                    pair[0].as_str().expect("a stored name").to_owned(),
+                    pair[1].as_str().expect("a stored value").to_owned(),
+                )
+            })
+            .collect();
+        stored.push(("AvatarType".to_owned(), "1".to_owned()));
+
+        // The agent the harness logs in. `submit_login` posts the fixture's own
+        // `agent_id` and answers with it, so the frame's groups can be owned by
+        // it before the frame opens.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login request parses");
+        let agent = Uuid::parse_str(login["agent_id"].as_str().expect("the agent id"))
+            .expect("the login's agent id is a uuid");
+
+        // Two wearable groups the resident owns, each named by the inventory
+        // item the fixture records. The item a recorded change carries is the
+        // group's `from_item_id` (`scene_attachments.rs` 1325), so the wear the
+        // scene call makes records the pin's own id and not one this test
+        // invented.
+        let group = |tail: u128, from_item: Uuid| {
+            let mut root = ferroan_scene::blank_part();
+            root.uuid = Uuid::from_u128(0x887_0000_0000_4000_8000_0000_0000_0000 | tail);
+            root.name = "Box".to_owned();
+            root.owner_id = agent;
+            root.shape.pcode = 9;
+            root.shape.scale = [1.0, 1.0, 1.0];
+            ferroan_scene::ObjectGroup {
+                from_item_id: from_item,
+                rez_parameter: None,
+                parts: vec![root],
+            }
+        };
+        let first_group = Uuid::from_u128(0x887_0000_0000_4000_8000_0000_0000_0001);
+        let second_group = Uuid::from_u128(0x887_0000_0000_4000_8000_0000_0000_0002);
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![group(1, first_item), group(2, second_item)]),
+                None,
+            )
+            .expect("the frame opens with the two wearable groups"),
+        );
+
+        let (uri, stub) = avatar_stub(stored, 1).await;
+        let mut harness =
+            Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri.clone()).await;
+        // The worker `startup.rs` 1684 spawns, on the frame's own receiver, so
+        // the chain below is the production one and only the service's address
+        // differs. The harness runs no startup pass, so nothing else has taken
+        // the queue.
+        let inbox = frame
+            .appearance_inbox()
+            .expect("a frame the region has not started holds the save queue");
+        let worker = ferroan_region::appearance_save::spawn(inbox, uri);
+
+        let first = harness.admit(false, false).await;
+        assert_eq!(
+            first.agent_id, agent,
+            "the harness logs in the fixture's agent"
+        );
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        let stub_state = |stub: &Arc<Mutex<AvatarStub>>| {
+            let stub = stub.lock().unwrap_or_else(|poison| poison.into_inner());
+            (stub.reads, stub.stored.clone(), stub.posts.len())
+        };
+        let (reads, held, _) = stub_state(&stub);
+        assert_eq!(
+            reads, 1,
+            "the first login read the row and the read failed; the stub holds {held:?}"
+        );
+
+        // The wearer's own doors, through the scene call the circuit makes: a
+        // wear at the free point, an append beside it, the take-off of the
+        // first, and a look-only change. Each arms the frame's five-second
+        // appearance timer itself, and `queue_appearance_save` keeps one pending
+        // write per agent, so the four are one save about five seconds after the
+        // last. No helper here schedules one.
+        //
+        // The take-off is packet 113, `ObjectDetach`, and not 114's ground drop.
+        // Both reach a take-off record of the same shape — `DetachSingleAttachmentToGround`
+        // 858–861 and `DetachSingleAttachmentToInv` 970–972 each lift the record
+        // the item sits at and `note_attachment_change` the point it sat at — and
+        // the change the worker merges is the one both write. 114 is the one this
+        // harness cannot reach: its rez gate at 854 asks `Scene.CanRezObject`,
+        // whose Ferroan transcription answers false with no parcel map installed
+        // (`frame.rs` `rez_gate`, the `self.parcels` read), and every frame a
+        // region test builds through `TerrainFrame::with_objects` is built with
+        // `parcels: None`. Installing a map here would mean a `ParcelMap` of its
+        // own beside the one `load_terrain` builds from the region config, to
+        // reach a door whose record the other door already witnesses.
+        let local = |uuid: Uuid| {
+            frame
+                .local_id_of_uuid(uuid)
+                .unwrap_or_else(|| panic!("the group {uuid} is not admitted"))
+        };
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::ObjectAttach {
+                local_id: local(first_group),
+                point: 5,
+            },
+        )
+        .reply()
+        .await
+        .expect("the wear at the free point is applied");
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::ObjectAttach {
+                local_id: local(second_group),
+                point: 5 | 0x80,
+            },
+        )
+        .reply()
+        .await
+        .expect("the append beside it is applied");
+        scene_call(&frame, agent, SceneCall::ObjectDetach(local(first_group)))
+            .reply()
+            .await
+            .expect("the take-off of the first is applied");
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            }),
+        )
+        .reply()
+        .await
+        .expect("the look is applied");
+
+        // The save the doors armed, fired by the frame's timer and spent by the
+        // worker. A deadline and not a bare wait, so a worker that drops the job
+        // leaves an assertion behind rather than a hang.
+        let posts = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let arrived = {
+                    let stub = stub.lock().unwrap_or_else(|poison| poison.into_inner());
+                    !stub.posts.is_empty()
+                };
+                if arrived {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stub.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .posts
+                .clone()
+        })
+        .await
+        .expect("the frame's timer fired the save and the worker spent it in 30 s");
+        assert_eq!(posts.len(), 1, "one write arrives: {posts:?}");
+        let (reads, held, writes) = stub_state(&stub);
+        assert_eq!(
+            (reads, writes),
+            (2, 1),
+            "the worker read the row back and wrote it once; the stub holds {held:?}"
+        );
+        // Sorted on both sides, as `appearance_save.rs`'s two `rows_of` helpers
+        // sort theirs: the pin's writer orders the points by number and the
+        // posted form keeps that order, so a comparison that depended on it
+        // would pass on one recorded row and redden on two for a reason that is
+        // not the one under test.
+        let rows_of = |terms: &[(String, String)]| -> Vec<(String, String)> {
+            let mut rows: Vec<(String, String)> = terms
+                .iter()
+                .filter(|(key, _)| key.starts_with("_ap_"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let mut expected: Vec<(String, String)> = last["fields"]
+            .as_object()
+            .expect("the written form")
+            .iter()
+            .filter(|(key, _)| key.starts_with("_ap_"))
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value.as_str().expect("a recorded row").to_owned(),
+                )
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(
+            rows_of(&posts[0]),
+            expected,
+            "{name}: the attachment rows the save wrote"
+        );
+        // The look rode with them: the same recorded operation's two look
+        // fields, which is what an unread presence's save carries beside the
+        // changes.
+        for field in ["VisualParams", "AvatarHeight"] {
+            assert_eq!(
+                posted_term(&posts[0], field),
+                last["fields"][field]
+                    .as_str()
+                    .expect("a recorded look field"),
+                "{name}: the {field} the save wrote"
+            );
+        }
+
+        // The resident logs out and in again. The service answers with what the
+        // write stored and the arrival builds the presence out of it, so the
+        // rows below are the ones a real second session meets — not fields
+        // handed to Ferroan's own decoder, which is what FIX 3 rejected.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = first.session_id;
+        send(&socket, &logout, 52).await;
+        wait_packet(&socket, LogoutReply::ID).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
+
+        let second = harness.admit(true, false).await;
+        let socket = open(&harness, second).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, second, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        let (reads, held, _) = stub_state(&stub);
+        assert_eq!(
+            reads, 3,
+            "the second login read the row back; the stub holds {held:?}"
+        );
+
+        let rows = frame
+            .stored_attachment_rows(agent)
+            .expect("the rows are queued")
+            .wait()
+            .await
+            .expect("and answered");
+        let expected_rows: Vec<ferroan_scene::attachments::StoredAttachment> =
+            last["relog"]["attachments"]
+                .as_array()
+                .expect("the recorded relog")
+                .iter()
+                .flat_map(|group| {
+                    let point = group["point"].as_i64().expect("a recorded point") as i32;
+                    group["items"]
+                        .as_array()
+                        .expect("the recorded items")
+                        .iter()
+                        .map(move |item| ferroan_scene::attachments::StoredAttachment {
+                            point,
+                            item: Some(
+                                Uuid::parse_str(item[0].as_str().expect("an item id"))
+                                    .expect("a recorded item is a uuid"),
+                            ),
+                        })
+                })
+                .collect();
+        assert_eq!(
+            rows, expected_rows,
+            "{name}: the rows the resident's next session meets"
+        );
+        assert_eq!(
+            stub.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .posts
+                .len(),
+            1,
+            "the relogin read the row and wrote nothing"
+        );
+        worker.abort();
         harness.finish().await.unwrap();
     }
 

@@ -2309,11 +2309,36 @@ fn pre_arrival_scene_with_save() -> (Scene, tokio::sync::mpsc::Receiver<Appearan
 /// queued.
 fn armed_save(
     scene: &mut Scene,
-    mut save_rx: tokio::sync::mpsc::Receiver<AppearanceSave>,
+    save_rx: &mut tokio::sync::mpsc::Receiver<AppearanceSave>,
 ) -> AppearanceSave {
     scene.queue_appearance_save(wearer(), Instant::now());
     scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
     save_rx.try_recv().expect("the save the presence arms")
+}
+
+/// The save a wearer's own door armed, fired by the frame's deadline and taken
+/// off the frame's channel.
+///
+/// [`armed_save`] above calls `queue_appearance_save` itself, which is right for
+/// a case that never went through a door — a posted `StoredAttachments` arms
+/// nothing — and wrong for one that did. Q887's review FIX 3 names that explicit
+/// call: a case that schedules the save for itself passes even when the wear
+/// never scheduled it, so the scheduling half of the chain is untested. This one
+/// calls no door and lets the wear's own arming stand
+/// (`scene_attachments.rs` 1426 behind the `changed` answer, `scene_detach.rs`
+/// 471 and `scene_attachment_save.rs` 526 behind their lifts), so a test using
+/// it reddens if the wear stops arming the save. The deadline it fires is the
+/// wearer's: `queue_appearance_save` set it to the wear's instant plus
+/// `APPEARANCE_SAVE_DELAY`, which is already past by the time a case reaches
+/// here, and `appearance_due` fires every save whose deadline has gone by.
+fn armed_by_wear_save(
+    scene: &mut Scene,
+    save_rx: &mut tokio::sync::mpsc::Receiver<AppearanceSave>,
+) -> AppearanceSave {
+    scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
+    save_rx
+        .try_recv()
+        .expect("the save the wearer's own door armed")
 }
 
 /// A post of `None` is a login `getavatar` that failed, and the presence then
@@ -2325,7 +2350,7 @@ fn armed_save(
 /// after one transient service failure at the login.
 #[test]
 fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
-    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+    let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
 
     assert!(answer(
         Request::StoredAttachments {
@@ -2348,7 +2373,7 @@ fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
         "the presence remembers that its rows were never read"
     );
     assert_eq!(
-        armed_save(&mut scene, save_rx).attachments,
+        armed_save(&mut scene, &mut save_rx).attachments,
         None,
         "the job carries no list, which is not the same as an empty one"
     );
@@ -2359,7 +2384,7 @@ fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
 /// empty set over the stored ones exactly as the pin's does.
 #[test]
 fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
-    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+    let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
 
     post_rows(&mut scene, Vec::new());
 
@@ -2371,7 +2396,7 @@ fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
         "a read that answered nothing was still a read"
     );
     assert_eq!(
-        armed_save(&mut scene, save_rx).attachments,
+        armed_save(&mut scene, &mut save_rx).attachments,
         Some(Vec::new()),
         "the stored rows go with the list this presence read"
     );
@@ -2382,7 +2407,7 @@ fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
 /// since changed.
 #[test]
 fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
-    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+    let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
 
     assert!(answer(
         Request::StoredAttachments {
@@ -2411,12 +2436,671 @@ fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
         vec![(4, stored_row_item(0x00a1), Uuid::nil())]
     );
     assert_eq!(
-        armed_save(&mut scene, save_rx).attachments,
+        armed_save(&mut scene, &mut save_rx).attachments,
         Some(vec![WornAttachment {
             point: 4,
             item: stored_row_item(0x00a1)
         }]),
         "and the save carries what it read"
+    );
+}
+
+// --- Q887 (P2.13g1): the changes an unread presence makes --------------------
+
+/// The scene Q887's three arcs read: one attachable group, the module installed
+/// and the save channel kept — and a login whose `getavatar` failed, so the
+/// presence arrives marked unread and wears nothing because it knows nothing
+/// (Q571g's third FIX above).
+fn unread_wearer_scene() -> (Scene, tokio::sync::mpsc::Receiver<AppearanceSave>) {
+    unread_scene(vec![attach_group(ATTACH_TEST_TAIL, worn_item())])
+}
+
+/// The same scene over an arbitrary set of admitted groups, which the bound's
+/// own case needs: 64 wear-and-drop cycles cannot reuse one group, because a
+/// ground drop clears the group's `FromItemID` at 866 and re-wearing it would
+/// take the copy path at 1327 and derez the resident's own object.
+fn unread_scene(
+    groups: Vec<crate::ObjectGroup>,
+) -> (Scene, tokio::sync::mpsc::Receiver<AppearanceSave>) {
+    let (mut scene, _feed, save_rx) = attach_scene(groups);
+    assert!(
+        answer(
+            Request::StoredAttachments {
+                agent: wearer(),
+                rows: None,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the failed read reaches the frame's own door"
+    );
+    arrive(&mut scene);
+    assert!(
+        scene.presences[&wearer()].attachments_unread,
+        "the arrival marked the presence, or the case below reads the wrong leg"
+    );
+    (scene, save_rx)
+}
+
+/// The first arc on the frame's side: a wear made after the failed login read
+/// is a change of its own on the job, beside the `None`, and it carries the
+/// point the chain resolved and the group's item id in the form
+/// [`AttachmentChange::worn`] was given — the raw point with the append bit
+/// still on, which is what `ShowAttachInUserInventory` (1414) hands
+/// `SetAttachment` and what the worker's merge strips.
+///
+/// Driven through the packet-112 post and the save queue's own deadline, not
+/// through `note_attachment_change`: the record has to arrive by the wearer's
+/// own wear for the worker's merge to have anything to read.
+#[test]
+fn a_wear_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1);
+
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments, None,
+        "the presence still knows nothing, so the job carries no list"
+    );
+    assert_eq!(
+        job.changes,
+        vec![crate::AttachmentChange::worn(1, worn_item())],
+        "and the wear rides beside it as the one change the wearer made"
+    );
+}
+
+/// The second arc, and the one the row is named for. A take-off after the
+/// failed read is a change of its own too, and the point it carries is the one
+/// the lifted record sat at — the map key `DetachAttachment` (724–745) already
+/// found — so the worker can lift the item out of the rows it reads back and
+/// the item does not come back at the next login.
+///
+/// The wear comes first because the take-off has something to lift: an item the
+/// presence never wore answers `None` and records nothing, as 859's `changed`
+/// answer reads it.
+#[test]
+fn a_take_off_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1);
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert_eq!(job.attachments, None, "the job still carries no list");
+    assert_eq!(
+        job.changes,
+        vec![
+            crate::AttachmentChange::worn(1, worn_item()),
+            crate::AttachmentChange::taken_off(1, worn_item()),
+        ],
+        "both halves of the wearer's session ride, in the order they were made"
+    );
+}
+
+/// The inventory form's own take-off door: a take-off the wearer asks for
+/// through packet 113 (`Client_OnObjectDetach` 1505–1516) records the change at
+/// the arm beside `AttachmentsModule.cs` 970–972 and **not** at the ground
+/// detach's 858–861. The two sites are separate lines of production code and a
+/// case that drives only one of them leaves the other deletable with the suite
+/// green, so this one drives this arm's own request.
+///
+/// The wear rides with its append bit still on, because `ShowAttachInUserInventory`
+/// (1414) hands `SetAttachment` the raw point and the record strips it (678–679).
+/// The two changes the job therefore carries are `0x80 | 1` for the wear and `1`
+/// for the take-off: a take-off carries the map key the lift found and not the
+/// point the wearer asked for, which is what `AttachmentChange::point` documents
+/// for that direction and what lets the worker lift the item out of the rows it
+/// reads back whatever point the wear was given at.
+#[test]
+fn an_inventory_form_take_off_rides_the_job_with_the_point_the_lift_found() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1 | 0x80);
+    apply(
+        Inbound::ObjectDetach {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments, None,
+        "the presence still knows nothing, so the job carries no list"
+    );
+    assert_eq!(
+        job.changes,
+        vec![
+            crate::AttachmentChange::worn(0x80 | 1, worn_item()),
+            crate::AttachmentChange::taken_off(1, worn_item()),
+        ],
+        "the inventory form's arm recorded the take-off beside the wear, at the stripped point the lifted record sat at"
+    );
+}
+
+/// The leg Q571g's preservation belongs to, and the gate that keeps it: a
+/// presence whose rows **were** read records no change, because its own model
+/// already carries the wear and its save writes the model. Without that gate a
+/// read presence would carry a delta as well as its rows, and the two would be
+/// two answers to one question.
+#[test]
+fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
+    let (mut scene, _feed, mut save_rx) =
+        attach_scene(vec![attach_group(ATTACH_TEST_TAIL, worn_item())]);
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the arrival read the rows"
+    );
+
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+    attach_post(&mut scene, wearer(), local, 1);
+
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert!(
+        job.changes.is_empty(),
+        "a presence that read its rows records nothing"
+    );
+    assert_eq!(
+        job.attachments,
+        Some(vec![
+            WornAttachment {
+                point: 1,
+                item: worn_item()
+            },
+            WornAttachment {
+                point: 4,
+                item: stored_row_item(0x00a1)
+            },
+        ]),
+        "and the wear reaches the write as a row of the model, in key order"
+    );
+}
+
+/// The record ends where the stretch ends, and the third arrival is what makes
+/// that observable. A re-arrival that reads the rows empties it, because from
+/// there the presence's own model carries every change and its save writes the
+/// model; a *later* failed read then merges nothing, so the wear of the first
+/// stretch is not replayed onto the rows the second failure brings back. Without
+/// the drain at `Request::Arrive`'s read leg the stale wear rides, and the
+/// worker would put back an item the resident took off during a stretch this
+/// record never saw — a take-off made while the rows were read records nothing,
+/// so the drain is the only thing that can forget it.
+#[test]
+fn a_rearrival_that_reads_the_rows_ends_the_record_with_them() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1);
+    assert_eq!(
+        armed_save(&mut scene, &mut save_rx).changes,
+        vec![crate::AttachmentChange::worn(1, worn_item())],
+        "the wear rode while the rows were unknown"
+    );
+
+    // The second arrival reads the rows, so the stretch ends here.
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+    assert!(
+        armed_save(&mut scene, &mut save_rx).changes.is_empty(),
+        "and the save beside the rows it read carries no change"
+    );
+
+    // The third arrival's read fails again, which is the leg a stale record
+    // would ride back in on.
+    assert!(
+        answer(
+            Request::StoredAttachments {
+                agent: wearer(),
+                rows: None,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the failed read reaches the frame's own door"
+    );
+    arrive(&mut scene);
+    assert!(
+        scene.presences[&wearer()].attachments_unread,
+        "and marked the presence again"
+    );
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments, None,
+        "the third arrival knows nothing again"
+    );
+    assert!(
+        job.changes.is_empty(),
+        "so nothing of the first stretch rides beside it"
+    );
+}
+
+/// The review round's FIX 1: a second arrival that reads the rows the service
+/// still holds must not erase a wear whose save has not fired yet.
+///
+/// Two items at one point, as the review reproduced it. The failed login read
+/// left the service's rows alone, so the wearer's stored item A is still at
+/// point 5; the wearer replaces it with their own B, and before the save
+/// deadline a second arrival reads A back. The reader emits a point's clear row
+/// before that point's appends (`crates/ferroan-region/src/avatar.rs` 187, over
+/// `IAvatarService.ToAvatarAppearance` 406 at Pin10 `7dbaf74dd6`), so the rows
+/// below are the pair a real reply carries and not one row.
+///
+/// The re-arrival case above cannot see this: it fires the first save and then
+/// reads a *different* point, 4 against the wear's 1, so the read brings back
+/// nothing the wearer changed. This one reads the point back.
+#[test]
+fn a_second_arrival_that_reads_the_point_back_keeps_the_wear_the_save_has_not_carried() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    // The wearer puts their own item on at the point the service still holds A
+    // at, which is the replace the review names.
+    attach_post(&mut scene, wearer(), local, 5);
+    assert_eq!(
+        scene.presences[&wearer()].attachment_changes.snapshot(),
+        vec![crate::AttachmentChange::worn(5, worn_item())],
+        "the replace rode while the rows were unknown"
+    );
+
+    // Before the deadline, a second arrival reads A back: the clear at 5, then
+    // A at 5, in the reader's own order.
+    post_rows(
+        &mut scene,
+        vec![
+            crate::attachments::StoredAttachment {
+                point: 5,
+                item: None,
+            },
+            stored_row(5, 0x00a1),
+        ],
+    );
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![(5, worn_item(), Uuid::nil())],
+        "the wearer's item is what the presence wears, and the stored row the \
+         read brought back is not"
+    );
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments,
+        Some(vec![WornAttachment {
+            point: 5,
+            item: worn_item()
+        }]),
+        "so the save carries the wear and not the stored row the read brought \
+         back, which is what the erasure looked like from the worker's side"
+    );
+}
+
+/// The take-off half of the replay, which no case above drives. A wear-then-
+/// take-off leaves the item off and the record holds both halves, so a read that
+/// follows has to lift the item out of the model the rows it loaded now carry:
+/// `AvatarAppearance.DetachAttachment` (`Source/OpenSim.Framework/AvatarAppearance.cs`
+/// 724–745 at Pin10 `7dbaf74dd6`) searches by item id and not by point, and the
+/// replay goes back in through that same call. Left out, the taken-off item stays
+/// in the model and the next save writes it back over the row the resident took
+/// off — the divergence this row exists to close, seen from the model's side
+/// rather than the service's.
+///
+/// The wear alone cannot witness it: the case above and the re-arrival case carry
+/// only wears, and the region's
+/// `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` does replay a
+/// take-off but reads the service's rows and the recorded relog and never the
+/// presence's model. The model is asserted here because `Scene::queue_save` reads
+/// it when the save fires, and the job is the same divergence from the worker's
+/// side.
+///
+/// The session sits at a point of its own and the stored row at another, so the
+/// model the read brings back is not empty: an assertion of "neither item" over
+/// an empty model would also pass on a replay that did nothing at all.
+#[test]
+fn a_read_after_a_wear_and_a_take_off_leaves_neither_item_in_the_model() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    // The wearer puts their own item on at point 1 and takes it off again, both
+    // while the rows are unknown, so the record holds a wear and a take-off.
+    attach_post(&mut scene, wearer(), local, 1);
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+    assert_eq!(
+        scene.presences[&wearer()].attachment_changes.snapshot(),
+        vec![
+            crate::AttachmentChange::worn(1, worn_item()),
+            crate::AttachmentChange::taken_off(1, worn_item()),
+        ],
+        "both halves of the session rode while the rows were unknown"
+    );
+
+    // Before either save fires, a second arrival reads the rows the service
+    // still holds: a stored item at another point, which the replay must leave
+    // where the read put it.
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![(4, stored_row_item(0x00a1), Uuid::nil())],
+        "the presence wears the stored row the read brought back and neither \
+         half of the item the session put on and took off again"
+    );
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments,
+        Some(vec![WornAttachment {
+            point: 4,
+            item: stored_row_item(0x00a1)
+        }]),
+        "so the save that fires next writes the stored row and not the \
+         taken-off item back over it"
+    );
+}
+
+/// Group `index` of a wear-and-drop run, and the run's own uuid spacing: every
+/// group [`attach_group`] builds carries a child at `uuid_tail + 1`, so two
+/// groups two slots apart share no part.
+fn cycle_group_uuid(index: usize) -> Uuid {
+    Uuid::from_u128(ATTACH_TEST_TAIL + (index as u128) * 2)
+}
+
+/// The inventory item id group `index` of a run carries, which is also the id
+/// its record names: a take-off's change is built from the item the lift found
+/// and not from the point it sat at.
+fn cycle_group_item(index: usize) -> Uuid {
+    Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_0000 | (0x200 + index as u128))
+}
+
+/// A wear-and-drop run of `count` groups, each with its own inventory item id.
+/// A run cannot reuse one group: a ground drop clears the group's `FromItemID`
+/// at 866, and re-wearing it would take the copy path at 1327 and derez the
+/// resident's own object.
+fn cycle_groups(count: usize) -> Vec<crate::ObjectGroup> {
+    (0..count)
+        .map(|index| attach_group(cycle_group_uuid(index).as_u128(), cycle_group_item(index)))
+        .collect()
+}
+
+/// One wear-and-drop cycle: two changes and the two doors that arm the save.
+///
+/// No deadline is fired and nothing is drained here, which is the difference
+/// from the reproduction the review's FIX 2 drove. Firing after each pair keeps
+/// the stretch short and the queue empty, so the case below never reaches the
+/// bound with a save still armed and has to schedule one for itself — the
+/// explicit call FIX 3 names. Leaving the stretch whole is what makes
+/// [`armed_by_wear_save`] able to fire a save the wearer's own doors armed.
+fn wear_and_drop_cycle(scene: &mut Scene, index: usize) {
+    let local = root_of_uuid(scene, cycle_group_uuid(index));
+    attach_post(scene, wearer(), local, 1);
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: local,
+        },
+        scene,
+    );
+}
+
+/// The review round's FIX 2: 64 wear-and-drop cycles fill the change bound with
+/// 128 records and the 65th wear is the 129th change.
+///
+/// On the shape this module had, the recorder cleared the 128 it held and set a
+/// permanent refusal *after* the wear had already changed the presence's
+/// appearance, so the outfit the wearer saw and the rows the service held parted
+/// company and every later save wrote the old rows back
+/// (`crates/ferroan-region/src/appearance_save.rs` 152's preserve branch). The
+/// refusal now takes effect before the outfit changes, and the changes the
+/// wearer did make still ride.
+#[test]
+fn the_wear_past_the_change_bound_is_refused_before_it_changes_the_outfit() {
+    let (mut scene, mut save_rx) = unread_scene(cycle_groups(65));
+
+    for index in 0..crate::frame::attachment_changes::ATTACHMENT_CHANGES / 2 {
+        wear_and_drop_cycle(&mut scene, index);
+    }
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "the stretch holds every change the wearer made"
+    );
+
+    let local = root_of_uuid(&scene, cycle_group_uuid(64));
+    attach_post(&mut scene, wearer(), local, 1);
+
+    let worn = worn_rows(&scene, wearer());
+    assert!(
+        worn.is_empty(),
+        "the wear past the bound is refused, so the outfit it would have \
+         changed is unchanged; the model wears {worn:?}"
+    );
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(job.attachments, None, "the presence still knows nothing");
+    assert_eq!(
+        job.changes.len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "and the 128 changes the wearer did make still ride, so the worker \
+         writes what the resident asked for and not the rows it read back"
+    );
+}
+
+/// The review round's FIX 1: a *replacing* wear at the bound, which the case
+/// above cannot see because it wears at a free point and so has nothing to
+/// lift. The gate stood behind the wear-replaced lift, so a wear of C at the
+/// point A already held lifted A — the list entry and the group-side mark —
+/// before the gate refused the wear itself. The resident lost A from view and
+/// from the attachment list while the appearance model still held A at point 1,
+/// and the region would still save it as worn: the two halves of the outfit
+/// parted company, which is the divergence this record exists to close.
+///
+/// The gate now stands in front of the lift, so the refusal leaves A on. The
+/// run is 63 wear-and-drop cycles — 126 changes — then the two wears that fill
+/// the bound, A at point 1 and B at point 2; the 129th change is the wear of C
+/// at point 1, which replaces A.
+#[test]
+fn a_replacing_wear_past_the_bound_is_refused_before_it_lifts_what_it_replaces() {
+    let (mut scene, mut save_rx) = unread_scene(cycle_groups(66));
+
+    for index in 0..63 {
+        wear_and_drop_cycle(&mut scene, index);
+    }
+    // A at point 1 and B at point 2 fill the bound: 126 changes plus the two.
+    let a = root_of_uuid(&scene, cycle_group_uuid(63));
+    let b = root_of_uuid(&scene, cycle_group_uuid(64));
+    attach_post(&mut scene, wearer(), a, 1);
+    attach_post(&mut scene, wearer(), b, 2);
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "the stretch is at the bound, so the replacing wear is the 129th"
+    );
+
+    let c = root_of_uuid(&scene, cycle_group_uuid(65));
+    attach_post(&mut scene, wearer(), c, 1);
+
+    // The model is what the wear would have changed, and it is unchanged: A is
+    // still at point 1 and B at point 2.
+    let mut worn = worn_rows(&scene, wearer());
+    worn.sort_unstable();
+    assert_eq!(
+        worn,
+        vec![
+            (1, cycle_group_item(63), Uuid::nil()),
+            (2, cycle_group_item(64), Uuid::nil()),
+        ],
+        "the refused wear changed nothing the model holds; the model wears {worn:?}"
+    );
+    // The half the gate's position decides: the lift ran behind it on the shape
+    // this module had, so A left the list and the group mark while the wear it
+    // made room for was refused.
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        2,
+        "the attachment list still holds A and B: the refused wear lifted \
+         neither, and the item it would have replaced is still on"
+    );
+    assert!(
+        scene.objects.is_attachment(a) && scene.objects.attachment_point(a) == 1,
+        "A is still worn at the point it was worn at"
+    );
+    assert!(
+        scene.objects.is_attachment(b) && scene.objects.attachment_point(b) == 2,
+        "and B with it"
+    );
+    assert!(
+        !scene.objects.is_attachment(c),
+        "the wear past the bound is refused, so C is not on the wearer"
+    );
+
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.changes.len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "and the 128 changes the wearer did make still ride"
+    );
+}
+
+/// The bound's refusal at the two take-off doors, which the wear case above does
+/// not reach: a wear it cannot carry leaves the group on the ground it arrived
+/// on, but a take-off it cannot carry would lift the item *off* the wearer and
+/// leave the model saying "off" while the stored row still says "on" — the
+/// divergence this record exists to close, met at the resident's next login. So
+/// the ground form and the inventory form each leave their group on the wearer,
+/// the model still holds both items, and the two refusals record nothing.
+///
+/// The run is one cycle shorter than half the bound and the last two groups are
+/// worn rather than worn and dropped, because a take-off needs something to lift
+/// and a whole run of cycles leaves nothing on.
+#[test]
+fn both_take_off_doors_at_the_bound_leave_the_item_on() {
+    let (mut scene, mut save_rx) = unread_scene(cycle_groups(65));
+    let cycles = crate::frame::attachment_changes::ATTACHMENT_CHANGES / 2 - 1;
+
+    for index in 0..cycles {
+        wear_and_drop_cycle(&mut scene, index);
+    }
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        cycles * 2,
+        "each cycle is a wear and a drop, and nothing is worn between them"
+    );
+
+    // The two wears that fill the bound, at their own points so both are on at
+    // once and each door has a group of its own to lift.
+    let grounded = root_of_uuid(&scene, cycle_group_uuid(cycles));
+    let inventoried = root_of_uuid(&scene, cycle_group_uuid(cycles + 1));
+    attach_post(&mut scene, wearer(), grounded, 1);
+    attach_post(&mut scene, wearer(), inventoried, 2);
+
+    let mut worn = worn_rows(&scene, wearer());
+    worn.sort_unstable();
+    assert_eq!(
+        worn,
+        vec![
+            (1, cycle_group_item(cycles), Uuid::nil()),
+            (2, cycle_group_item(cycles + 1), Uuid::nil()),
+        ],
+        "both wears rode, so each door has an item to lift"
+    );
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "the stretch is at the bound"
+    );
+
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: grounded,
+        },
+        &mut scene,
+    );
+    apply(
+        Inbound::ObjectDetach {
+            agent: wearer(),
+            local_id: inventoried,
+        },
+        &mut scene,
+    );
+
+    let mut worn_after = worn_rows(&scene, wearer());
+    worn_after.sort_unstable();
+    assert_eq!(
+        worn_after, worn,
+        "neither door lifted: the model still holds what the wearer wore"
+    );
+    assert!(
+        scene.objects.is_attachment(grounded) && scene.objects.attachment_point(grounded) == 1,
+        "the ground form refused before its lift, so the group is still on the \
+         wearer at the point it was worn at"
+    );
+    assert!(
+        scene.objects.is_attachment(inventoried)
+            && scene.objects.attachment_point(inventoried) == 2,
+        "and so did the inventory form"
+    );
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        2,
+        "the wearer's own attachment list still holds both groups"
+    );
+
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.changes.len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "and the two refusals recorded nothing, so the job carries the 128 the \
+         wearer made and not a take-off that never lifted"
     );
 }
 

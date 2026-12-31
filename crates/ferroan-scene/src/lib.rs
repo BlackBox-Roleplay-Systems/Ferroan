@@ -330,6 +330,7 @@ pub use ferroan_scripting::{
     VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_SIM_SPARE_MS, VIEWER_SLOT_TIME_DILATION,
     VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
 };
+pub use frame::attachment_changes::AttachmentChange;
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
     CrossAttachment, DeleteRights, FramePermit, GrabSurface, HeightmapInstall,
