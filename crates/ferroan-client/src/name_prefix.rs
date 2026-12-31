@@ -252,9 +252,17 @@ mod tests {
     }
 
     /// The pair set discriminates, which is what makes the test above a measurement
-    /// and not a tautology: an implementation that skipped the NFC step would fail
-    /// two of the eleven, and an implementation that skipped the lower-casing would
-    /// fail three more.
+    /// and not a tautology. Over the eleven recorded pairs, with each step of the
+    /// rule removed on its own, the set that differs from the pin's answer is: the
+    /// dotted capital I alone as the rule stands; three without the composing step,
+    /// the two Unicode spellings of one accented letter added; five without the
+    /// lower-casing, those two plus a capital accented name under a lower query and
+    /// a plain prefix of an accented name. Each omission therefore reddens the test
+    /// above, which asserts that the differing set is exactly that one row, and the
+    /// Rust runs say four of these seven tests fail under each of the two. The pair
+    /// counts are read off the fixture and not reasoned from the rule; the test
+    /// counts are the runs' and not the model's, and the two are kept apart because
+    /// a model of the rule over the fixture is not the rule.
     ///
     /// The recording carries the ordinal answer beside the pin's on every row, and
     /// the two disagree on exactly the two pairs whose two sides are two spellings
