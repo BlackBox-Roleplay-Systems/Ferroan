@@ -1007,6 +1007,20 @@ fn main() -> ExitCode {
         ["group-chat", "verify"] => {
             access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", false)
         }
+        // Q767 (P5.28): notices. The create branch's four refusals and its
+        // subject|message split, the fan-out filter, the delivered instant
+        // message and its binary bucket, the list reply's rows, the grid
+        // instant message's root-only delivery, and SetGroupAcceptNotices'
+        // write through the group service.
+        ["group-notices", "generate"] => {
+            access_oracle::run_into("group-notices", "GroupNoticesOracle", "group-notices", true)
+        }
+        ["group-notices", "verify"] => access_oracle::run_into(
+            "group-notices",
+            "GroupNoticesOracle",
+            "group-notices",
+            false,
+        ),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),

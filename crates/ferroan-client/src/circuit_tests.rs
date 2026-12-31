@@ -1293,13 +1293,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
-            // The four groups-module requests (Q758). This scene records poses
-            // and holds no group row, so it answers the way the region's own
-            // bridge answers with the groups module off: no record, no reply.
+            // The four groups-module requests (Q758) and the two group notice
+            // requests (Q767). This scene records poses and holds no group row,
+            // so it answers the way the region's own bridge answers with the
+            // groups module off: no record, no reply.
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
-            | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            | SceneCall::GroupProfile(_)
+            | SceneCall::GroupNoticesList(_)
+            | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
             // Q860's (261) generic messages are answered by the profiles module
             // and not by a scene, so this stub answers them the way the region's
             // own bridge answers with the connector unregistered. Q861's four
@@ -1351,6 +1354,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // presences, so it answers the way a region whose scene holds no such
             // bot answers: nothing, and no packet.
             SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+            // Q930's Release Keys is one post and no answer, as the region's own
+            // `queued` gives a post that took, and this stub holds no presence for
+            // the frame to act on either way.
+            SceneCall::ForceScriptControlRelease => Ok(SceneReply::Applied),
             // Q865's `ViewerEffect` reaches the frame and not the stub's poses:
             // the pin's `ProcessViewerEffect` (`Scene.PacketHandlers.cs`
             // 493-529) returns void, so a post of it reads as `Applied`.
@@ -8064,6 +8071,105 @@ async fn posts_for_finance(name: &str, number: u16, body_len: usize) -> Arc<Mute
         .await
         .unwrap();
     seen
+}
+
+/// The recorded `ForceScriptControlRelease` datagram posts the call the pin's
+/// handler invokes its event with (Q930). `HandleForceScriptControlRelease`
+/// (`LLClientView.cs` 9614-9617) takes the packet as `_`: it reads no field of
+/// it and acts on the client's own `m_agentId`, so the post carries the
+/// circuit's agent alone and the body's two UUID cells are the ones
+/// `valid_packet_ids` already compared against the circuit's. The body is the
+/// `AgentData` block and nothing else — 32 bytes, both cells the oracle fill —
+/// which is what makes "reads no field" a claim this test can redden rather
+/// than a reading of the C#.
+#[tokio::test]
+async fn the_force_script_control_release_datagram_posts() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ForceScriptControlRelease.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(192),
+        "ForceScriptControlRelease carries the number message_template.msg declares"
+    );
+    assert!(
+        valid_packet_ids(&packet, &fill_expect()),
+        "the datagram's ids match the circuit's"
+    );
+    assert_eq!(
+        packet.body.len(),
+        32,
+        "the body is the AgentData block alone: two UUID cells and nothing for \
+         a handler to read"
+    );
+    for (cell, chunk) in packet.body.as_chunks::<16>().0.iter().copied().enumerate() {
+        assert_eq!(
+            Uuid::from_bytes(chunk),
+            ORACLE_FILL_UUID,
+            "the UUID at body cell {cell}"
+        );
+    }
+
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    let expect = fill_expect();
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            calls.len(),
+            1,
+            "the datagram posts once, as the pin's one event invocation does"
+        );
+        assert!(
+            matches!(calls[0], SceneCall::ForceScriptControlRelease),
+            "expected the release post, got {:?}",
+            calls[0]
+        );
+    }
+
+    // The forged pair, which is what turns "reads no field and acts on the
+    // client's own agent" into a claim this test can redden rather than a
+    // reading of the C#. `AgentData`'s two ids are the first two ids in the
+    // body, which starts after the header and the message number, so each is
+    // overwritten in place and the circuit holds it against itself. The id gate
+    // runs ahead of the dispatch (`valid_packet_ids` before the handler chain,
+    // the order `the_three_script_control_packets_post_the_circuits_agent`'s
+    // forged pair records at 25745-25750), so a packet naming another agent or
+    // another session posts nothing: the only agent that can reach the frame is
+    // the circuit's own authenticated one.
+    let (_, id_len) =
+        ferroan_protocol::MsgId::decode(&bytes[ferroan_protocol::packet::HEADER_SIZE..]).unwrap();
+    let agent_at = ferroan_protocol::packet::HEADER_SIZE + id_len;
+    for (offset, other) in [
+        (agent_at, Uuid::from_u128(0x9300_0001)),
+        (agent_at + 16, Uuid::from_u128(0x9300_0002)),
+    ] {
+        let mut forged = bytes.clone();
+        forged[offset..offset + 16].copy_from_slice(other.as_bytes());
+        let forged_packet = parse_packet(&forged).unwrap();
+        assert!(
+            !valid_packet_ids(&forged_packet, &expect),
+            "the forged id at {offset} is held against the circuit"
+        );
+        assert!(
+            state
+                .handle(&io, peer(), &expect, &forged_packet, forged.len())
+                .await
+                .is_ok(),
+            "a forged datagram is dropped at the id gate, not an error"
+        );
+    }
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        calls.len(),
+        1,
+        "neither forged claim posted a release beside the one real post"
+    );
 }
 
 /// The five recorded Q866 datagrams each post the call the pin's handler

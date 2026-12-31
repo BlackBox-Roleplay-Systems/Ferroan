@@ -561,6 +561,17 @@ pub(super) fn scene_call_with_address(
         SceneCall::ScriptReset { object_id, item_id } => {
             queued(frame.reset_script(agent, object_id, item_id))
         }
+        // Q930: the viewer's "Release Keys". `HandleForceScriptControlRelease`
+        // (`LLClientView.cs` 9614-9617) reads no field of the packet and its one
+        // subscriber is the agent's own `ScenePresence` (1372), so the arm is
+        // the frame's post and nothing else: the presence's
+        // `HandleForceReleaseControls` (6542-6576) drops every registration,
+        // sends one `ScriptControlChange` of `int.MaxValue` back, clears the
+        // take-control bit off this presence's own script grants, and stands
+        // an object sitter up while a ground sitter keeps its seat. A full
+        // inbound queue refuses the post, which at the pin is the same silence
+        // a refusal produces.
+        SceneCall::ForceScriptControlRelease => queued(frame.force_script_control_release(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -654,10 +665,21 @@ pub(super) fn scene_call_with_address(
         // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
         // names handler is the module's own method at `GroupsModule.cs` 323, so
         // its registration at 8534 is the test and there is no null to read).
+        // Q767's two group notice packets take the same routing as the four
+        // above: `HandleGroupNoticesListRequest` and `HandleGroupNoticeRequest`
+        // (`LLClientView.cs` 12135-12167 and 12169-12176) each return at their
+        // `m_GroupsModule is null` test and send nothing, so the login-scene
+        // closure answers them from the groups connector and the frame holds no
+        // group record of its own. Each arm answers with nothing if the call is
+        // reached directly, which is that same module-null shape. The row's third
+        // packet, `HandleSetGroupAcceptNotices` (12105-12115), is not routed
+        // here: P5.24c (Q759) names that handler and owns it.
         SceneCall::ActivateGroup(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
-        | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        | SceneCall::GroupTitles(_)
+        | SceneCall::GroupNoticesList(_)
+        | SceneCall::GroupNotice(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q860's (261) generic messages take the same routing: the login-scene
         // closure answers them from the profiles bridge, which is where the pin's
         // `UserProfileModule` does it too, and the frame holds no profile record
@@ -2216,6 +2238,31 @@ mod tests {
                 super::SceneAnswer::Ready(Ok(super::SceneReply::Missing))
             ));
         }
+    }
+
+    /// Q930 (P5.112): the release arm is the frame's post and nothing else.
+    /// `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617) takes the
+    /// packet as `_`, and its one subscriber is the agent's own `ScenePresence`
+    /// (1372), so there is no gate, no permission and no reply for the region to
+    /// add between the circuit's post and the frame's thread. The answer is the
+    /// post's and no other: `Applied` once the frame took it, `SceneRefused`
+    /// when the inbound queue was full — which at the pin is the same silence a
+    /// refusal produces, the button simply not having worked. The behavior the
+    /// post reaches is `crates/ferroan-scene`'s, and two of its test modules
+    /// carry it: `frame/tests/controls_state.rs` over the recording's driven
+    /// rows, and `frame/tests/force_release_stand_up.rs` over the stand-up at
+    /// 6574-6575, which the recording cannot drive.
+    #[test]
+    fn the_force_script_control_release_arm_posts_the_frames_door() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let agent = uuid::Uuid::from_u128(0x930_0001);
+        assert!(
+            matches!(
+                super::scene_call(&frame, agent, super::SceneCall::ForceScriptControlRelease),
+                super::SceneAnswer::Ready(Ok(super::SceneReply::Applied))
+            ),
+            "the arm posts the frame's door and answers with the post"
+        );
     }
 
     /// Q855 (P5.102): the removal arm carries the circuit's agent and both of
