@@ -3029,6 +3029,15 @@ pub struct ViewerLink {
 /// override. The pin reads `sp.IsGod` and `sp.IsViewerUIGod` from the attached
 /// presence at the time of the check, not from the initial settings, so the
 /// region needs a window into the frame's live controller state.
+///
+/// The presence's account level is **not** mirrored here, although Q759's third
+/// FIX first added it as a third element of this map. It already has one door,
+/// [`TerrainFrame::viewer_level`] (Q912 FIX 7), which reads the
+/// [`GodController`] on the viewer's link live and answers `None` for an agent
+/// no presence carries. A pushed copy beside it would be a second source for
+/// the same number, and the note on [`DeleteRights`] below is what a second
+/// source costs. The group-create gate (`GroupsModule.cs` 981-985) reads it
+/// through that door.
 #[derive(Clone, Debug, Default)]
 pub struct LiveGodFlags {
     flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool)>>>,
@@ -3584,6 +3593,23 @@ pub(crate) enum Request {
         config: crate::attachments::AttachmentsModuleConfig,
         inventory_access: bool,
         reply: oneshot::Sender<bool>,
+    },
+    /// One waiting viewer's pair of profile replies (Q921). `UserProfileModule
+    /// .ProcessRequest` sends the (171) and then the (172) to every client in
+    /// `ClientsWaitingProps` but the asker (`UserProfileModule.cs` 200-215), and
+    /// the asker is a different `LLClientView` from the one whose worker ran, so
+    /// the region needs the feed's door and not the circuit's.
+    ///
+    /// Both packets ride one request and the arm puts them on the feed in that
+    /// order, because the pin raises them as two sends in a row and a viewer that
+    /// saw a (172) with no (171) before it would be seeing something the pin
+    /// never sends. There is no `guard`: the request carries no place the region
+    /// is holding, so there is nothing to give back (Q754's permit is the group
+    /// chat fan-out's and not this).
+    AvatarProfileSend {
+        to: Uuid,
+        properties: Box<ferroan_protocol::msgs::AvatarPropertiesReply>,
+        interests: Box<ferroan_protocol::msgs::AvatarInterestsReply>,
     },
     /// The viewer's (169) `AvatarPropertiesRequest` for one avatar (Q885, row
     /// P5.47d): `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
@@ -7888,6 +7914,35 @@ impl TerrainFrame {
         guard: Option<Box<dyn Send>>,
     ) -> Result<(), TerrainError> {
         self.request(Request::InstantMessageSend { to, message, guard })
+    }
+
+    /// One waiting viewer's pair of profile replies (Q921), on the same door and
+    /// for the same reason as [`Self::send_instant_message`]: a worker that is
+    /// not a scene-call handler, answering a client it holds no handle on.
+    /// `UserProfileModule.ProcessRequest` (200-215) sends the (171) and then the
+    /// (172) to every client in `ClientsWaitingProps` but the asker, and this is
+    /// the region's way to reach those others.
+    ///
+    /// Both packets are built for `to` — their `AgentData.AgentID` is that
+    /// viewer's own id — because the region builds them and the circuit only
+    /// frames them. A recipient with no viewer takes neither, which is what the
+    /// frame's own send does for every packet.
+    ///
+    /// The post answers nothing and the caller does not wait on it, so this is
+    /// for the region's profile worker and not for a scene-call handler: a
+    /// handler runs inside the loop that would answer, and the worker is the
+    /// thread that asks.
+    pub fn send_avatar_profile(
+        &self,
+        to: Uuid,
+        properties: Box<ferroan_protocol::msgs::AvatarPropertiesReply>,
+        interests: Box<ferroan_protocol::msgs::AvatarInterestsReply>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::AvatarProfileSend {
+            to,
+            properties,
+            interests,
+        })
     }
 
     /// The same post for a delivery an inbound grid instant message owes a
@@ -14843,7 +14898,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1071, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1072, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -14960,7 +15015,7 @@ fn answer(
             link.feed.set_viewer(agent);
             // Q876: the arrival carries the region's fetch of the group service
             // — `config.groups.memberships(agent)` at `ferroan-region`'s
-            // `circuit_dispatch.rs` 766–778, into `DeleteRights { groups }` at
+            // `circuit_dispatch.rs` 767–779, into `DeleteRights { groups }` at
             // 894–897 — and that fetch is the copy the object-permission
             // facts' service slot reads until a role change pushes another.
             // Read before `link` moves into the viewer, and stamped after the
@@ -15028,6 +15083,16 @@ fn answer(
             let active = config.enabled && inventory_access;
             scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
             let _ = reply.send(active);
+        }
+        Request::AvatarProfileSend {
+            to,
+            properties,
+            interests,
+        } => {
+            // The pin's order, `UserProfileModule.cs` 186-189: the properties
+            // first and the interests second, and both to the one client.
+            scene.send(&to, AvatarPacket::AvatarPropertiesReply(properties));
+            scene.send(&to, AvatarPacket::AvatarInterestsReply(interests));
         }
         Request::AvatarProperties { target, reply } => {
             // `UserProfileModule.RequestAvatarProperties`'s NPC arm
@@ -68543,7 +68608,14 @@ mod tests {
                 // arrival, and its two `AgentData` assignments are commented
                 // out, so there is no id to report; the Q865 test reads that
                 // packet off the feed by variant.
-                | AvatarPacket::ViewerEffect(_) => None,
+                | AvatarPacket::ViewerEffect(_)
+                // The profile pair (Q921) falls on a viewer that was waiting
+                // for an avatar another viewer asked about, never on an
+                // arrival, and names that avatar in the packet's own
+                // `AgentData`, which the fan-out tests read straight off the
+                // feed the way `take_avatar_packets` hands it them.
+                | AvatarPacket::AvatarPropertiesReply(_)
+                | AvatarPacket::AvatarInterestsReply(_) => None,
             })
             .collect()
     }
@@ -90093,7 +90165,7 @@ mod tests {
     /// not report. `attach_to_agent`'s seat is `add_attachment`, which opens
     /// with the presence read and answers `None` for an agent the scene holds a
     /// viewer for and no presence — the shape the region leaves between
-    /// registering the viewer at `circuit_dispatch.rs` 523 and the arrival the
+    /// registering the viewer at `circuit_dispatch.rs` 524 and the arrival the
     /// circuit raises inside `serve_login`. Of the seat's `return false` sites
     /// three report a limit id and four do not: the three that do would put a
     /// second driver on `region.attachment-point` or `region.attachments`, and
