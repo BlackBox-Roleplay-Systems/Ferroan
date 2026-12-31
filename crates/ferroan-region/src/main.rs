@@ -20948,7 +20948,7 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone(),
             vec![agent.to_string(), agent.to_string()],
-            "a stale admission with no retained entry reads the row twice — once before it knows the wait ran out, and once after, because the outfit the lay-over needs is not standing to lay over; the held-read walk asserts one read for the branch where the entry was in hand"
+            "a stale admission with no retained entry reads the row twice — once before it knows the wait ran out, and once after, because the outfit the lay-over needs is not standing to lay over. The two held-read walks below each count two reads for that branch, and `the_walk_a_viewer_changes_into_a_new_shirt_and_comes_back_wearing_it` counts one for the admission that is not stale: its first four calls are two logins, the worker's read-back and the write, and a region that re-read a fresh admission would put a fifth there. No walk counts the stale admission whose second sample still holds the entry, which lays over and reads once"
         );
 
         let outfit = frame
