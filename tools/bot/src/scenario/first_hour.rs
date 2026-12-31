@@ -1884,9 +1884,9 @@ mod tests {
     use super::{
         APART, Built, CHAT_TEXT, CLEAR_SQUARED, DRAW_ATTEMPTS, DRAW_CENTRE, DRAW_HALF, Draws, HERE,
         Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_PLACE_DRAWN, NO_REASON,
-        PLACE_TOLERANCE, Read, Rezzed, SLICE, Seek, Session, Verdict, Where, advanced, answers,
-        built_in, circuit_of, drive_both, duplicate_of, knock, link_of, no_builder, note_known,
-        read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
+        PLACE_TOLERANCE, Read, Rezzed, SEED_OPTION, SLICE, Seek, Session, Verdict, Where, advanced,
+        answers, built_in, circuit_of, drive_both, duplicate_of, knock, link_of, no_builder,
+        note_known, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -4167,6 +4167,84 @@ mod tests {
             across += DRAW_SPACING;
         }
         places
+    }
+
+    /// The option gives a fixed seed, so a replay draws the same places, and text
+    /// that is not a seed is the run's error and names the option.
+    ///
+    /// The seed is for three things and this is the third. The walk is handed its
+    /// source rather than making one, which every test above witnesses by building a
+    /// [`Draws`] from a seed it names; a run prints the seed it drew from beside the
+    /// places it drew, which the two live legs of 31 December witnessed at two
+    /// different seeds. What no test reached was the option between them:
+    /// [`SEED_OPTION`], read by [`Draws::fresh`] before either viewer logs in, and
+    /// without it the report's seed line is a number nobody can feed back.
+    ///
+    /// The replay is fed a seed a real run printed rather than one made up here, and
+    /// that is the point of the width. `fresh_seed` reads eight bytes of a v4 UUID,
+    /// so a printed seed runs to twenty digits and near `u64::MAX`; a round trip
+    /// through the option has to survive that, and `"42"` would prove nothing about
+    /// it. The refusal beside it is a structured error and not a panic, because the
+    /// text comes from outside and the crate owes anything from outside one, and it
+    /// names the option so a reader knows which variable was wrong.
+    ///
+    /// Red without the draw: the old walk had no random source and no option, so
+    /// there was nothing to replay and nothing to refuse.
+    #[test]
+    fn the_seed_option_gives_a_replay_and_refuses_what_is_not_a_seed() {
+        /// A seed a live leg printed on 31 December 2026, at the width a real one
+        /// reaches.
+        const REPLAYED: &str = "12271551661939050436";
+        /// Text the option must refuse: empty, a word, a negative, and one past the
+        /// widest `u64`.
+        const BAD: [&str; 4] = ["", "not a seed", "-1", "18446744073709551616"];
+        /// What one walk draws: the build's place, the second box's and the copy's.
+        const DRAWS: u32 = 3;
+        /// A prim the region reported, inside the area every draw is measured
+        /// against, as `two_draws_of_one_run_never_crowd_each_other` uses one.
+        const REPORTED: Vec3 = Vec3::new(HERE.x + 3.0, HERE.y, HERE.z);
+
+        let mut replayed = Draws::from_option(REPLAYED).expect("a printed seed is a seed");
+        let mut again = Draws::from_option(REPLAYED).expect("a printed seed is a seed");
+        assert_eq!(
+            replayed.seed(),
+            REPLAYED.parse::<u64>().expect("a printed seed parses"),
+            "the seed the report prints is not the seed the option gave, so the line cannot be fed back"
+        );
+
+        let mut first_run = Vec::new();
+        let mut second_run = Vec::new();
+        for _ in 0..DRAWS {
+            first_run.push(
+                replayed
+                    .draw(&[REPORTED])
+                    .expect("a free area holds three places"),
+            );
+            second_run.push(
+                again
+                    .draw(&[REPORTED])
+                    .expect("a free area holds three places"),
+            );
+        }
+        assert_eq!(
+            first_run, second_run,
+            "the same option text drew two runs to different places, so a replay does not replay"
+        );
+        assert_eq!(
+            first_run.len(),
+            usize::try_from(DRAWS).expect("three fits a length"),
+            "a replay drew fewer places than a walk draws"
+        );
+
+        for bad in BAD {
+            let error = Draws::from_option(bad)
+                .err()
+                .expect("text that is not a number parsed as a seed");
+            assert!(
+                error.contains(SEED_OPTION),
+                "the refusal of {bad:?} does not name {SEED_OPTION}: {error}"
+            );
+        }
     }
 
     /// Two draws of one run are never within the placement tolerance of each other,
