@@ -2791,10 +2791,7 @@ impl CreateWriteSlots {
             route: "group-create",
             agent_id: None,
         });
-        match self.slots.clone().acquire_owned().await {
-            Ok(permit) => Some(permit),
-            Err(_) => None,
-        }
+        self.slots.clone().acquire_owned().await.ok()
     }
 }
 
