@@ -5927,6 +5927,142 @@ mod tests {
         drop(harness);
     }
 
+    /// Q943: the same seated viewer's `MessageFromAgent` rides UDP into two
+    /// regions that differ by the one key `[Messaging] InstantMessageModule`
+    /// carries, and only the region whose value is the module's own name
+    /// delivers it.
+    ///
+    /// `InstantMessageModule.Initialise` (`InstantMessageModule.cs` 54-64 at
+    /// Pin10 `7dbaf74dd6`) reads `config.Configs["Messaging"].GetString(
+    /// "InstantMessageModule", "InstantMessageModule")` and returns without
+    /// reaching `m_enabled = true` (64) when the value is not the module's own
+    /// name, so `RegionLoaded` (76-79) returns before the `OnNewClient`
+    /// subscription at 95 and `OnClientConnect` (110-112) never registers
+    /// `OnInstantMessage`. A region with no `[Messaging]` section at all keeps
+    /// the module, because the whole selection sits inside the pin's own
+    /// `if (config.Configs["Messaging"] != null)` at 56.
+    ///
+    /// `RegionConfig::instant_message_module` is the verdict and
+    /// `the_instant_message_module_follows_the_messaging_section` pins it against
+    /// the section's shapes. This is the consequence over the wire, and it is a
+    /// second region rather than one region read twice for the reason
+    /// [`a_group_chat_session_start_reaches_the_module_over_the_wire`] gives: a
+    /// quiet socket in a region whose delivery was never seen to work proves
+    /// nothing, so the on-region is read first and its packet is in hand before
+    /// the off-region's window is opened.
+    ///
+    /// The off-region's quiet is both sockets. With no handler registered the
+    /// pin's own `HandlerImprovedInstantMessage` has nothing to raise, so the
+    /// recipient is given nothing and the sender is answered with nothing
+    /// either — not the "not logged in" reply at `InstantMessageModule.cs`
+    /// 181-187, which is the callback's and not the module's, and which needs a
+    /// delivery that never happened to have failed.
+    #[tokio::test]
+    async fn a_region_that_named_another_instant_message_module_serves_none() {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        let frame_on = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let frame_off = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut on = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame_on)),
+            GodAccount::plain(),
+            String::new(),
+        )
+        .await;
+        let mut off = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame_off),
+            GodAccount::plain(),
+            "[Messaging]\n    InstantMessageModule = SampleInstantMessageModule\n".to_string(),
+        )
+        .await;
+
+        // The same pair of seats and the same packet in both regions, so the one
+        // difference between the two deliveries is the key.
+        let (sender, sender_socket) = seated_viewer(&on).await;
+        let recipient = on.admit_other().await;
+        let recipient_socket = open(&on, recipient).await;
+        movement(&recipient_socket, recipient, 2).await;
+        wait_arrival(&recipient_socket).await;
+
+        let (sender_off, sender_socket_off) = seated_viewer(&off).await;
+        let recipient_off = off.admit_other().await;
+        let recipient_socket_off = open(&off, recipient_off).await;
+        movement(&recipient_socket_off, recipient_off, 2).await;
+        wait_arrival(&recipient_socket_off).await;
+
+        let packet = |from: &CircuitExpect, to: Uuid, session: Uuid| {
+            let mut packet = ImprovedInstantMessage::default();
+            packet.agent_data.agent_id = from.agent_id;
+            packet.agent_data.session_id = from.session_id;
+            packet.message_block.to_agent_id = to;
+            packet.message_block.id = session;
+            packet.message_block.dialog = ferroan_client::DIALOG_MESSAGE_FROM_AGENT;
+            packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+            packet.message_block.message = b"a private message\0".to_vec();
+            packet.message_block.offline = 2;
+            packet
+        };
+
+        send(
+            &sender_socket,
+            &packet(&sender, recipient.agent_id, Uuid::from_u128(0x943_0006)),
+            3,
+        )
+        .await;
+        send(
+            &sender_socket_off,
+            &packet(
+                &sender_off,
+                recipient_off.agent_id,
+                Uuid::from_u128(0x943_0007),
+            ),
+            3,
+        )
+        .await;
+
+        let received =
+            only_packet::<ImprovedInstantMessage>(&recipient_socket, ImprovedInstantMessage::ID)
+                .await;
+        assert_eq!(
+            received.message_block.to_agent_id, recipient.agent_id,
+            "the region with no `[Messaging]` section took the module, as 56's \
+             guard leaves it"
+        );
+        assert_eq!(
+            received.message_block.id,
+            Uuid::from_u128(0x943_0006),
+            "the session the sender named is carried through"
+        );
+
+        assert!(
+            instant_message_silent(&recipient_socket_off).await,
+            "the region that named another instant message module delivered \
+             anyway, so `m_enabled` was reached at 64 and the subscription at 95 \
+             was made"
+        );
+        assert!(
+            instant_message_silent(&sender_socket_off).await,
+            "the region that named another instant message module answered the \
+             sender, and the reply at 181-187 is the callback's and needs a \
+             delivery that never happened"
+        );
+
+        on.finish().await.unwrap();
+        off.finish().await.unwrap();
+        drop(on);
+        drop(off);
+    }
+
     /// The second seat `Harness::admit_other` names, as text, and the two rows
     /// [`second_seat_rows`] writes for it.
     ///

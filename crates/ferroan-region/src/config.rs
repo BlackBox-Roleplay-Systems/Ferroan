@@ -286,6 +286,20 @@ pub struct RegionConfig {
     /// section and neither key, so a stock region answers. The hypergrid
     /// handler is Q37e's.
     pub lure_module: bool,
+    /// `[Messaging] InstantMessageModule` (Q943): whether the region serves a
+    /// viewer's private messages, typing indicators and object mail.
+    /// `InstantMessageModule.Initialise` (`InstantMessageModule.cs` 54-64) reads
+    /// `config.Configs["Messaging"].GetString("InstantMessageModule",
+    /// "InstantMessageModule")` and returns without setting `m_enabled` when the
+    /// value is not the module's own name, so `RegionLoaded` (76-79) returns
+    /// before the subscription at 95 and `OnClientConnect` (110-112) never
+    /// registers `OnInstantMessage`. The whole check sits inside
+    /// `if (config.Configs["Messaging"] != null)` (56), so an operator with no
+    /// `[Messaging]` section at all leaves the module **on** — the opposite of
+    /// [`Self::lure_module`], whose section check is the module's own and not a
+    /// guard around it. The shipped `RegionServerDefaults.ini` carries the
+    /// section with the key set to the module's name, so a stock region answers.
+    pub instant_message_module: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -1139,6 +1153,7 @@ impl RegionConfig {
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
         let lure_module = lure_module_enabled(server);
+        let instant_message_module = instant_message_module_enabled(server);
         let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1224,6 +1239,7 @@ impl RegionConfig {
             allow_region_restart_from_client,
             dwell_module,
             lure_module,
+            instant_message_module,
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
@@ -3567,6 +3583,10 @@ const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransfer
 /// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
 /// same key with an empty default, so the two never select together.
 const LURE_MODULE: &str = "LureModule";
+/// `[Messaging] InstantMessageModule`'s selecting value for this module:
+/// `InstantMessageModule.Name` (123-126), which is also the `GetString` default
+/// at 58-60, so an absent key selects it and any other value does not.
+const INSTANT_MESSAGE_MODULE: &str = "InstantMessageModule";
 
 /// The `[Messaging]` section's two keys, as `LureModule` reads them: the
 /// section must exist, `LureModule` must be absent or `LureModule`
@@ -3591,6 +3611,28 @@ fn lure_module_enabled(config: &Config) -> bool {
         None => true,
         Some(text) => TRANSFER_MODULES.contains(&text),
     }
+}
+
+/// `[Messaging] InstantMessageModule`'s selecting value: the module's own name,
+/// which is `InstantMessageModule.Name` (123-126) and the `GetString` default at
+/// 58-60. `Initialise` (54-64) leaves `m_enabled` false when the key names
+/// anything else, and `RegionLoaded` (76-79) then returns before the client
+/// subscription at 95, so `OnClientConnect` (110-112) never registers
+/// `OnInstantMessage` and no viewer packet reaches the module.
+///
+/// The section check is the opposite of [`lure_module_enabled`]'s: here it is the
+/// pin's own guard around the whole selection (56), so a region with no
+/// `[Messaging]` section keeps the module, and only a section that names another
+/// module turns it off. An empty value is the empty string and not the
+/// `GetString` default, as the lure module's key reads.
+fn instant_message_module_enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == "Messaging") {
+        return true;
+    }
+    matches!(
+        config.get("Messaging", "InstantMessageModule"),
+        None | Some(INSTANT_MESSAGE_MODULE)
+    )
 }
 
 /// `PrimLimitsModule.Initialise` (56-68) over the controller's own gate
@@ -5543,6 +5585,67 @@ mod tests {
         assert!(!read("[Modules]\n    LureModule = LureModule\n"));
         assert!(!read(
             "[Startup]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
+    }
+
+    /// Q943: the `[Messaging]` verdict `InstantMessageModule.Initialise`
+    /// (`InstantMessageModule.cs` 54-64 at Pin10 `7dbaf74dd6`) reaches — on with
+    /// no section at all, because the whole selection sits inside the pin's own
+    /// `if (config.Configs["Messaging"] != null)` at 56; on with the section and
+    /// the key absent, since 58-60's `GetString` default is the module's own
+    /// name; on with the key set to that name; and off with any other value,
+    /// which leaves `m_enabled` false so `RegionLoaded` (76-79) returns before
+    /// the subscription at 95. The shipped `RegionServerDefaults.ini` carries the
+    /// section with the key set, so a stock region answers.
+    #[test]
+    fn the_instant_message_module_follows_the_messaging_section() {
+        let read = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .instant_message_module
+        };
+        // No section: 56's guard is false and 64 sets `m_enabled` (LureModule's
+        // reader answers the other way for the same section, which is why the
+        // two are not one function).
+        assert!(read(""));
+        // The section with the key absent reads the `GetString` default at 59.
+        assert!(read("[Messaging]\n"));
+        assert!(read("[Messaging]\n    ;; nothing set\n"));
+        // The shipped ini's own line.
+        assert!(read(
+            "[Messaging]\n    InstantMessageModule = InstantMessageModule\n"
+        ));
+        assert!(read("[Messaging]\n    LureModule = LureModule\n"));
+        // An operator selecting another module: 60-62's comparison fails, 64 is
+        // never reached and the module stays disabled.
+        assert!(!read(
+            "[Messaging]\n    InstantMessageModule = SampleInstantMessageModule\n"
+        ));
+        // An empty value is the empty string and not the `GetString` default.
+        assert!(!read("[Messaging]\n    InstantMessageModule =\n"));
+        // The lure module's own name is not this module's name.
+        assert!(!read(
+            "[Messaging]\n    InstantMessageModule = LureModule\n"
+        ));
+        // Both keys live in their own section: a `[Startup]` or `[Modules]`
+        // copy does not answer for them, as `config.Configs["Messaging"]` reads.
+        assert!(read(
+            "[Startup]\n    InstantMessageModule = SampleInstantMessageModule\n"
+        ));
+        assert!(read(
+            "[Modules]\n    InstantMessageModule = SampleInstantMessageModule\n"
+        ));
+        assert!(!read(
+            "[Messaging]\n    InstantMessageModule = SampleInstantMessageModule\n\
+             LureModule = LureModule\n"
         ));
     }
 
