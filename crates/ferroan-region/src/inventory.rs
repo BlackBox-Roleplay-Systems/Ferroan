@@ -656,11 +656,13 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but [`move_items`], [`delete_folders`], [`move_folder`],
-    /// [`update_folder`] and [`purge_folder`]: the reply is decoded as
-    /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
+    /// Every call but the nine [`post_raw_stream`] names: the reply is decoded
+    /// as the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
     /// cannot parse answers the empty map and [`check_return`] reads it as a
-    /// refusal. See [`Decode`] for which sites that matches.
+    /// refusal. See [`Decode`] for which sites that matches. The nine are named
+    /// there and not re-listed here: this line named five, and the four Q912
+    /// FIX 2 added — [`folder_for_type`], [`root_folder`], [`add_item`] and
+    /// [`update_item`] — left it short.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
