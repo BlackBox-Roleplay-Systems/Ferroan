@@ -14126,7 +14126,9 @@ fn answer(
                         // replayed onto the model the read loaded before the
                         // model is treated as authoritative, through the same two
                         // writes the wearer's own doors made.
-                        avatar.attachment_changes.reconcile(&mut avatar.appearance_attachments);
+                        avatar
+                            .attachment_changes
+                            .reconcile(&mut avatar.appearance_attachments);
                         avatar.attachments_unread = false;
                         // Q887: the rows are known now, so the stretch the
                         // explicit-change record exists for ends here and with

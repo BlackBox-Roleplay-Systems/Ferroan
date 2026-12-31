@@ -1086,7 +1086,10 @@ mod tests {
             // presence that wore and took nothing off sends.
             let changes = match kind {
                 "wear" => vec![AttachmentChange::worn(point, recorded_item(name, item))],
-                "take-off" => vec![AttachmentChange::taken_off(point, recorded_item(name, item))],
+                "take-off" => vec![AttachmentChange::taken_off(
+                    point,
+                    recorded_item(name, item),
+                )],
                 "look" => Vec::new(),
                 other => panic!("{name}: no door for the recorded kind {other}"),
             };
@@ -1186,8 +1189,9 @@ mod tests {
     /// comparison against a row nothing wrote.
     fn recorded_item(operation: &str, item: Option<&str>) -> uuid::Uuid {
         let item = item.expect("a wear and a take-off each name an item");
-        uuid::Uuid::parse_str(item)
-            .unwrap_or_else(|error| panic!("{operation}: the recorded item {item:?} is not a uuid: {error}"))
+        uuid::Uuid::parse_str(item).unwrap_or_else(|error| {
+            panic!("{operation}: the recorded item {item:?} is not a uuid: {error}")
+        })
     }
 
     /// The attachment rows of one posted form, in key order: every `_ap_` key
@@ -1204,7 +1208,9 @@ mod tests {
     }
 
     /// The same rows read out of one recorded form.
-    fn rows_of_object(fields: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, String)> {
+    fn rows_of_object(
+        fields: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<(String, String)> {
         let mut rows: Vec<(String, String)> = fields
             .iter()
             .filter(|(key, _)| key.starts_with("_ap_"))
