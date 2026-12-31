@@ -179,7 +179,7 @@ use std::time::Instant;
 use ferroan_llsd::Llsd;
 use ferroan_protocol::msgs::{
     AgentSetAppearance, AvatarAppearance, BulkUpdateInventory, UpdateInventoryItem,
-    agent_set_appearance, bulk_update_inventory, update_inventory_item,
+    agent_set_appearance, avatar_appearance, bulk_update_inventory, update_inventory_item,
 };
 use ferroan_protocol::{IncomingPacket, Msg, MsgId};
 use uuid::Uuid;
@@ -347,8 +347,8 @@ const BAKED_FACES: [(Uuid, u8); 4] = [
 const SIZE: [f32; 3] = [0.45, 0.6, 1.95];
 const VISUAL_PARAMS: [u8; 3] = [9, 8, 7];
 
-/// Post the viewer's bake pass and wait for the region to store it and send it
-/// back.
+/// Post the viewer's bake pass and wait for the region to store it and send it back
+/// to the **other** viewer.
 ///
 /// The packet is the one [`super::super::set_appearance`] rebuilds from the same
 /// fixture and proves against the pinned C#'s recorded datagram. It is duplicated
@@ -356,28 +356,88 @@ const VISUAL_PARAMS: [u8; 3] = [9, 8, 7];
 /// reachable from a child of another scenario, and `the_constants_match_the_fixture`
 /// pins both copies to the same bytes.
 ///
-/// The wait reads **both** circuits, and the answer is expected on the observer's:
-/// the pin's rebroadcast reaches every other open viewer and not the setter
-/// (`SendAppearanceToAllOtherAgents`), so a region that answered only the walker
-/// would be answering a question nobody asked. An appearance carrying the entry
-/// that was *sent* is recorded as a wrong reply rather than ignored: it says the
-/// region echoed the bake pass instead of storing the conversion, which is the one
-/// failure of this step a viewer would see.
+/// Three conditions decide whether an arriving `AvatarAppearance` answers this step,
+/// and each is a condition of the pin's rebroadcast rather than of this bot's
+/// patience. [`appearance_read`] checks all three, and each of the three ways they
+/// can fail has a test of its own through this function:
+///
+/// * **the observer's circuit.** `SendAppearanceToAllOtherAgents` returns without
+///   sending to the presence whose local id equals its own (`ScenePresence.cs`
+///   4553-4554) and sends to every other root agent (4556), so the setter's own
+///   circuit never carries the answer. A region that answered only the walker would
+///   be answering a question nobody asked, and [`AnswerOn::Observer`] keeps that
+///   circuit out of the read while still driving it, because a session that is not
+///   driven stops being a session.
+/// * **the walker as sender.** The rebroadcast's sender block is the sending
+///   presence's own id: `ScenePresence.cs` 4613 passes `UUID`, and `LLClientView.cs`
+///   4605-4614 writes that argument as the first sixteen bytes of the sender block.
+///   An appearance from any other agent is somebody else's look, and is traffic in
+///   flight rather than an answer to this post.
+/// * **the posted visual parameters.** The same call passes `Appearance.VisualParams`
+///   beside `Appearance.Texture.GetBakesBytes()`, and `LLClientView.cs` 4631-4635
+///   writes them into the packet after the entry. A rebroadcast carrying the right
+///   entry and other parameters is a region that kept the bake pass and dropped the
+///   parameters — the failure `super::set_appearance::checked` records, arrived at
+///   here through this step's own wait.
+///
+/// An appearance carrying the entry that was *sent* is recorded as a wrong reply
+/// rather than ignored: it says the region echoed the bake pass instead of storing
+/// the conversion, which is the one failure of this step a viewer would see.
 async fn clothes(owner: &mut Session, chat: &mut Session, built: &mut Built) -> Knock {
     let agent = owner.agent();
-    let message = appearance_post(agent.agent_id, agent.session_id);
+    // Copied out before the post, so the reader below can compare a sender against
+    // the walker's id while `owner` is still borrowed mutably by the wait.
+    let (walker, session_id) = (agent.agent_id, agent.session_id);
+    let message = appearance_post(walker, session_id);
     if let Err(error) = owner.send(&message, true).await {
         return Knock::Refused(error.to_string());
     }
     Knock::Heard(
-        wait_on(owner, chat, built, AvatarAppearance::ID, &|packet| {
-            let Ok(reply) = packet.decode::<AvatarAppearance>() else {
-                return Read::Wrong("an appearance the bot could not decode".to_owned());
-            };
-            entry_read(&reply.object_data.texture_entry)
-        })
+        wait_on(
+            owner,
+            chat,
+            built,
+            AvatarAppearance::ID,
+            &|packet| appearance_read(walker, packet),
+            AnswerOn::Observer,
+        )
         .await,
     )
+}
+
+/// What an arriving appearance is to this step: the walker's stored conversion
+/// carrying the posted parameters answers, an echo of the entry that was sent is a
+/// wrong reply, and every other look — the arrival look, another agent's — is
+/// traffic in flight.
+fn appearance_read(walker: Uuid, packet: &IncomingPacket) -> Read {
+    let Ok(reply) = packet.decode::<AvatarAppearance>() else {
+        return Read::Wrong("an appearance the bot could not decode".to_owned());
+    };
+    if reply.sender.id != walker {
+        return Read::Other;
+    }
+    match entry_read(&reply.object_data.texture_entry) {
+        Read::Answer => params_read(&reply.visual_param),
+        found => found,
+    }
+}
+
+/// The parameters the rebroadcast has to carry with the stored look. The region
+/// stores the look it is sent — Ferroan's `apply_visual_params` (`set_appearance.rs`
+/// 100) replaces the stored parameters on a differing length or any differing byte,
+/// and the pin sends `Appearance.VisualParams` beside `GetBakesBytes` — so the
+/// parameters that come back are the parameters that went, and a rebroadcast with
+/// others is a region that stored the entry and dropped the rest of the post.
+fn params_read(params: &[avatar_appearance::VisualParam]) -> Read {
+    let seen: Vec<u8> = params.iter().map(|param| param.param_value).collect();
+    if seen == VISUAL_PARAMS {
+        return Read::Answer;
+    }
+    Read::Wrong(format!(
+        "the region rebroadcast the stored look with the visual parameters {seen:?} and not the \
+         {:?} it was sent",
+        VISUAL_PARAMS
+    ))
 }
 
 /// What an arriving appearance's entry is to this step: the stored conversion
@@ -951,11 +1011,29 @@ fn bulk_update_read(carried: &[(Uuid, String)], item: Uuid) -> Read {
 // the waits
 // ---------------------------------------------------------------------------
 
+/// Which of the two circuits an answer may arrive on.
+///
+/// The walker's circuit and the observer's are both driven on every slice either
+/// way, and both keep noting their packets into [`Built`]; what this decides is
+/// only which circuit's packets the reader is allowed to call an answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnswerOn {
+    /// Either circuit. A step whose subject is a packet the region answers to the
+    /// agent that asked for it — an upload offer, an upload completion, an item
+    /// update — is served on the circuit that asked.
+    Either,
+    /// Only the observer's. A rebroadcast the pin sends to every *other* open
+    /// viewer (`SendAppearanceToAllOtherAgents`, `ScenePresence.cs` 4553-4556) is
+    /// not a reply on the setter's own circuit, so an appearance arriving there is
+    /// not this step's answer and must not be recorded as one.
+    Observer,
+}
+
 /// Drive both circuits for [`first_hour::STEP_WAIT`] and return what they heard.
 ///
 /// [`super::wait_for_answer`] is the walk's own and it reads through
 /// [`super::Seek`] and [`super::read_of`], both of which are the circuit answer
-/// table's; these two steps have a reader each and no entry in that table, so the
+/// table's; these steps have a reader each and no entry in that table, so the
 /// wait is the shape of [`super::built_local`] — one drive slice at a time, every
 /// packet noted into [`Built`] after it is read and never before — over both
 /// circuits instead of one.
@@ -965,11 +1043,12 @@ async fn wait_on(
     built: &mut Built,
     id: MsgId,
     read: &dyn Fn(&IncomingPacket) -> Read,
+    answer_on: AnswerOn,
 ) -> Heard {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     let mut heard = Heard::default();
     while Instant::now() < deadline {
-        if drive_both(owner, chat, built, id, read, &mut heard).await {
+        if drive_both(owner, chat, built, id, read, &mut heard, answer_on).await {
             return heard;
         }
     }
@@ -988,11 +1067,18 @@ async fn drive_both(
     id: MsgId,
     read: &dyn Fn(&IncomingPacket) -> Read,
     heard: &mut Heard,
+    answer_on: AnswerOn,
 ) -> bool {
-    if poll_one(owner, built, id, read, heard).await {
+    // `None` on the walker's circuit under [`AnswerOn::Observer`] drives that
+    // circuit and notes its packets without letting any of them be the answer.
+    let on_owner = match answer_on {
+        AnswerOn::Either => Some(read),
+        AnswerOn::Observer => None,
+    };
+    if poll_one(owner, built, id, on_owner, heard).await {
         return true;
     }
-    poll_one(chat, built, id, read, heard).await
+    poll_one(chat, built, id, Some(read), heard).await
 }
 
 /// Wait [`first_hour::STEP_WAIT`] for the region to hand the edited item back, and
@@ -1054,6 +1140,7 @@ async fn wait_for_bulk(
                 BulkUpdateInventory::ID,
                 &read,
                 &mut heard,
+                AnswerOn::Either,
             )
             .await
             {
@@ -1130,11 +1217,15 @@ async fn wait_for_bulk(
 /// the wait: an answer arrived, or the circuit failed. A wrong reply does not end
 /// it, so a region that sends a stray packet before the real one still records the
 /// real one.
+///
+/// `read` is `None` on a circuit [`AnswerOn::Observer`] excludes: the circuit is
+/// still driven and its packets still noted into [`Built`], but none of them is
+/// read, so none of them can end the wait as an answer or as a wrong reply.
 async fn poll_one(
     session: &mut Session,
     built: &mut Built,
     id: MsgId,
-    read: &dyn Fn(&IncomingPacket) -> Read,
+    read: Option<&dyn Fn(&IncomingPacket) -> Read>,
     heard: &mut Heard,
 ) -> bool {
     if let Err(error) = session.drive(SLICE).await {
@@ -1143,10 +1234,9 @@ async fn poll_one(
     }
     while let Some(packet) = session.poll_inbox() {
         built.walker.note(&packet, built.walker.who);
-        let found = if packet.id == id {
-            read(&packet)
-        } else {
-            Read::Other
+        let found = match read {
+            Some(read) if packet.id == id => read(&packet),
+            _ => Read::Other,
         };
         // After the read and never before it, for the reason [`super::slice`]
         // gives: filling the set with this packet first would refuse the one thing
@@ -1185,10 +1275,10 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use crate::body::read_http_request;
-    use ferroan_protocol::build_packet;
+    use ferroan_protocol::{build_packet, parse_packet};
     use std::sync::{Arc, Mutex};
     use tokio::io::AsyncWriteExt;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, UdpSocket};
 
     /// The fixture the appearance constants are pinned to, compiled in. The same
     /// file [`super::super::set_appearance`] reads, so the two copies of the
@@ -1286,6 +1376,194 @@ mod tests {
         let mut incoming = unhex(INCOMING_HEX).unwrap();
         incoming[0] ^= 0x01;
         assert!(matches!(entry_read(&incoming), Read::Other));
+    }
+
+    /// The rebroadcast a region sends when it stored the bake pass: the walker as
+    /// sender (`ScenePresence.cs` 4613 passes `UUID` and `LLClientView.cs` 4605-4614
+    /// writes it as the sender block), the stored conversion, and `params` as the
+    /// visual-parameter block (`LLClientView.cs` 4631-4635).
+    fn rebroadcast(sender: Uuid, params: &[u8]) -> AvatarAppearance {
+        AvatarAppearance {
+            sender: avatar_appearance::Sender {
+                id: sender,
+                is_trial: false,
+            },
+            object_data: avatar_appearance::ObjectData {
+                texture_entry: unhex(BAKES_HEX).unwrap(),
+            },
+            visual_param: params
+                .iter()
+                .map(|param_value| avatar_appearance::VisualParam {
+                    param_value: *param_value,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The packet a region would put on the wire for one of those appearances.
+    fn wire(appearance: &AvatarAppearance) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        build_packet(appearance, 1, true, false, &[], &mut bytes).unwrap();
+        bytes
+    }
+
+    /// `appearance_read` asks three things of an arriving packet and refuses each
+    /// way it can be refused: another agent's look is traffic in flight, the
+    /// walker's stored conversion with other parameters is a wrong reply, and only
+    /// the walker's conversion carrying the posted parameters answers.
+    #[test]
+    fn the_appearance_read_asks_for_the_walker_and_the_posted_parameters() {
+        let read = |appearance: AvatarAppearance| {
+            let bytes = wire(&appearance);
+            let packet = parse_packet(&bytes).unwrap();
+            appearance_read(ORACLE_AGENT, &packet)
+        };
+        assert!(matches!(
+            read(rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS)),
+            Read::Answer
+        ));
+        // Somebody else's look, parameters and all, is not an answer to this post.
+        assert!(matches!(
+            read(rebroadcast(Uuid::from_u128(3), &VISUAL_PARAMS)),
+            Read::Other
+        ));
+        // The walker's stored conversion with other parameters is a region that kept
+        // the entry and dropped the rest of the post.
+        assert!(matches!(
+            read(rebroadcast(ORACLE_AGENT, &[1, 2, 3])),
+            Read::Wrong(_)
+        ));
+        assert!(matches!(
+            read(rebroadcast(ORACLE_AGENT, &[])),
+            Read::Wrong(_)
+        ));
+    }
+
+    /// Two viewers, each on its own region socket.
+    ///
+    /// One socket per circuit and not one for both, because `receive_datagram`
+    /// (`session.rs` 528) drops a datagram whose source is not the address the
+    /// circuit was connected to: a single region would have to choose which viewer
+    /// to answer, and the choice would be the test's, not the step's. Each session
+    /// sends `UseCircuitCode` on connect, which the sockets here never read and never
+    /// ack; the circuit resends it and nothing else depends on that.
+    async fn two_viewers() -> (Session, Session, UdpSocket, UdpSocket) {
+        let walker = Agent {
+            agent_id: ORACLE_AGENT,
+            session_id: ORACLE_SESSION,
+            circuit_code: 1,
+        };
+        let observer = Agent {
+            agent_id: Uuid::from_u128(3),
+            session_id: Uuid::from_u128(4),
+            circuit_code: 2,
+        };
+        let sim_owner = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sim_chat = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let owner = Session::connect(sim_owner.local_addr().unwrap(), walker)
+            .await
+            .unwrap();
+        let chat = Session::connect(sim_chat.local_addr().unwrap(), observer)
+            .await
+            .unwrap();
+        (owner, chat, sim_owner, sim_chat)
+    }
+
+    /// Hand one appearance to one circuit before the step runs, so that the datagram
+    /// is already waiting in that session's socket when [`wait_on`] drives it and
+    /// there is no race between the region and the post.
+    async fn to_circuit(sim: &UdpSocket, who: &Session, appearance: &AvatarAppearance) {
+        sim.send_to(&wire(appearance), who.local_addr().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// The three ways [`clothes`] can fail to be answered, and the one way it must
+    /// be.
+    ///
+    /// Each negative is a region that did send an `AvatarAppearance` and would have
+    /// been recorded as PASS before the three conditions were checked: one on the
+    /// setter's own circuit, which the pin never sends to (`ScenePresence.cs`
+    /// 4553-4554); one from an agent that is not the walker; one carrying the stored
+    /// conversion without the parameters that were posted. The positive is what keeps
+    /// the three from passing on a step that answers nothing at all.
+    ///
+    /// Every one of them waits [`first_hour::STEP_WAIT`] out, because a wrong reply
+    /// and traffic in flight both leave the wait running by design, and the
+    /// assertions therefore read `answer` as well as `error`: a circuit that failed
+    /// would end a wait early and could otherwise pass a negative for the wrong
+    /// reason.
+    #[tokio::test]
+    async fn clothes_answers_only_the_observers_rebroadcast_of_the_walker() {
+        let unwrap_heard = |knock: Knock| match knock {
+            Knock::Heard(heard) => heard,
+            // `Knock` derives no `Debug`, so the other four arms are named together
+            // rather than printed. Every one of them is a post that did not go out or
+            // a step that did not run, and neither can come from a session that
+            // connected and was answered by nothing.
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Unready(_) | Knock::Refused(_) => {
+                panic!("the step did not run its own wait")
+            }
+        };
+
+        // The positive control: the pin's rebroadcast, on the other viewer's
+        // circuit, from the walker, with the posted parameters.
+        let (mut owner, mut chat, _sim_owner, sim_chat) = two_viewers().await;
+        to_circuit(&sim_chat, &chat, &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS)).await;
+        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        assert_eq!(heard.answer.as_deref(), Some("AvatarAppearance"));
+        assert_eq!(heard.error, None, "the positive control's circuit failed");
+
+        // An appearance on the setter's own circuit is not an answer, however right
+        // its entry, sender and parameters are.
+        let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
+        to_circuit(
+            &sim_owner,
+            &owner,
+            &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS),
+        )
+        .await;
+        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        assert_eq!(
+            heard.answer, None,
+            "an appearance on the setter's own circuit was recorded as the answer"
+        );
+        assert_eq!(heard.error, None);
+
+        // An appearance from an agent that is not the walker is somebody else's look.
+        let (mut owner, mut chat, _sim_owner, sim_chat) = two_viewers().await;
+        to_circuit(
+            &sim_chat,
+            &chat,
+            &rebroadcast(Uuid::from_u128(9), &VISUAL_PARAMS),
+        )
+        .await;
+        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        assert_eq!(
+            heard.answer, None,
+            "another agent's appearance was recorded as the answer"
+        );
+        assert_eq!(
+            heard.wrong, None,
+            "another agent's look is traffic in flight, not a wrong reply"
+        );
+        assert_eq!(heard.error, None);
+
+        // The walker's stored conversion without the posted parameters is a region
+        // that stored the bake pass and dropped the parameters.
+        let (mut owner, mut chat, _sim_owner, sim_chat) = two_viewers().await;
+        to_circuit(&sim_chat, &chat, &rebroadcast(ORACLE_AGENT, &[])).await;
+        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        assert_eq!(
+            heard.answer, None,
+            "a rebroadcast without the posted parameters was recorded as the answer"
+        );
+        assert!(
+            heard.wrong.is_some(),
+            "a rebroadcast without the posted parameters was neither an answer nor a wrong reply"
+        );
+        assert_eq!(heard.error, None);
     }
 
     #[test]
