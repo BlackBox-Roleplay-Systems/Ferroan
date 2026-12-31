@@ -35,9 +35,10 @@
 //! test that is not about a limit moves a limit's counter.
 
 use std::path::PathBuf;
+
 use std::sync::Arc;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ferroan_client::{
@@ -56,7 +57,7 @@ use ferroan_scene::{
 };
 use uuid::Uuid;
 
-use super::{MAX_UNDER_WAY_PER_RECIPIENT, MAX_VIEWERS_TRACKED, Outcome, PrivateMessage};
+use super::{Accepted, MAX_UNDER_WAY_PER_RECIPIENT, MAX_VIEWERS_TRACKED, Outcome, PrivateMessage};
 
 /// The sender. Attached, and the id the circuit would stamp.
 const SENDER: u128 = 0x943_0001;
@@ -239,6 +240,18 @@ fn limit_hits(id: &str, action: &str) -> u64 {
         .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
         .unwrap_or(0)
 }
+
+/// The lock the two tests asserting an exact delta on `im.viewer-under-way` take
+/// around the whole of theirs. The counter is process-global, so two tests
+/// reading it at once do not see two deltas but one interleaved with the other;
+/// `give_drive::WALK_METRICS` is the same shape for the same reason.
+///
+/// This module now holds a test that refuses admissions on purpose and in
+/// quantity — hundreds of thousands of them across a run — so without the lock
+/// the ninth-message test's delta of one is read with the leak test's hundreds
+/// of thousands in it and fails on the number rather than on anything either
+/// test changed.
+static UNDER_WAY_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How many places one recipient's slot holds, read off the module's own table.
 ///
@@ -618,6 +631,7 @@ async fn the_ninth_message_for_one_viewer_is_refused_and_reports() {
     let frame = frame();
     let _recipient = attached(&frame, RECIPIENT).await;
     let module = module(&frame);
+    let _metrics = UNDER_WAY_METRICS.lock().await;
     let before = limit_hits(ferroan_diag::IM_VIEWER_UNDER_WAY, "drop");
 
     let mut held = Vec::new();
@@ -694,6 +708,467 @@ async fn the_sixty_fifth_viewer_is_refused_and_reports() {
         "a viewer already in the table was refused"
     );
     drop(held);
+}
+
+/// How many slots in the table hold a place, and how many hold none.
+///
+/// [`places`] answers zero both for "the table has no slot for this recipient"
+/// and for "the table has a slot for it with nothing under way", and those two
+/// are the whole difference between a bound that reclaims and one that leaks.
+/// Read together at a quiet moment the pair is the table's whole state: a slot
+/// is created under the lock with its count already raised and leaves it only
+/// through a release, so once nothing is in flight a slot holding no place is
+/// one a release left behind.
+fn table(module: &PrivateMessage) -> (usize, usize) {
+    let viewers = module
+        .viewers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    viewers.slots.values().fold((0, 0), |(idle, busy), slot| {
+        if slot.held.load(Ordering::Acquire) == 0 {
+            (idle + 1, busy)
+        } else {
+            (idle, busy + 1)
+        }
+    })
+}
+
+/// One recipient's holder count, or `None` when the table holds no slot for it.
+///
+/// [`places`] answers the same `0` for both, and the difference is the whole of
+/// what the leak test below watches: a slot that is *absent* is one a release
+/// took out, and a slot that is *present and reading zero* is one nothing holds
+/// and nothing will take out.
+fn slot(module: &PrivateMessage, agent: u128) -> Option<usize> {
+    let table = module
+        .viewers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    table
+        .slots
+        .get(&Uuid::from_u128(agent))
+        .map(|slot| slot.held.load(Ordering::Acquire))
+}
+
+/// The id the round numbered `n` uses as its recipient.
+///
+/// A different id every round, and the reason is the leak itself. A slot the
+/// table keeps for a recipient nothing asks for again is never taken out again
+/// either, because the release that would take it out is a place being given
+/// back and there are none left to give. One id reused would let the next
+/// round's admission find the idle slot, take a place out of it and hand it back
+/// through a release that removes it, and the leak would heal between the round
+/// that made it and the round that read it.
+const RECIPIENT_BASE: u128 = 0x943_1000;
+
+fn recipient_of(round: u64) -> u128 {
+    RECIPIENT_BASE + round as u128
+}
+
+/// One of the eight threads that hold a recipient's places open and let them go
+/// together.
+///
+/// The shape this stands in for is eight deliveries finishing at eight tokio
+/// workers. `deliver` rides its place across two frame round trips, so the guard
+/// goes out on whichever worker the last `await` resumed on and not on the thread
+/// that took it. That matters to the interleaving below more than anything else
+/// here does: a refusal's window is a handful of instructions wide, and eight
+/// releases taken one after another by a single thread are several times wider
+/// than that window, so a burst of that shape cannot fit inside it however long
+/// the run. Eight threads passing one another is the shape that can.
+fn holder(
+    module: PrivateMessage,
+    round: Arc<AtomicU64>,
+    take: Arc<AtomicBool>,
+    fire: Arc<AtomicBool>,
+    go: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    taken: Arc<AtomicU64>,
+    done: Arc<AtomicU64>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut served = u64::MAX;
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let current = round.load(Ordering::Relaxed);
+            if current == served || !take.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+                continue;
+            }
+            served = current;
+            // One place each: the semaphore holds [`MAX_UNDER_WAY_PER_RECIPIENT`]
+            // and there are as many of these threads as it holds, so the retry is
+            // for the one case where another thread reached the map first and took
+            // the last place. A thread that is refused here and then offered a
+            // place takes exactly one and no more.
+            let mut place = None;
+            for _ in 0..4096 {
+                if let Some(accepted) =
+                    module.accept(packet(recipient_of(current), DIALOG_MESSAGE_FROM_AGENT))
+                {
+                    let Accepted { place: guard, .. } = accepted;
+                    place = Some(guard);
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            taken.fetch_add(1, Ordering::Relaxed);
+            while !fire.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::hint::spin_loop();
+            }
+            drop(place);
+            if done.fetch_add(1, Ordering::Relaxed) + 1 == MAX_UNDER_WAY_PER_RECIPIENT as u64 {
+                // Parked here and now, by the thread whose place went last, and
+                // not by the round's own thread watching a counter: a flood that
+                // runs against a recipient with nothing under way takes a place
+                // and hands it back through a release that removes the slot, so
+                // every admission that lands before the park is one chance the
+                // leak has of being taken away again.
+                go.store(false, Ordering::Relaxed);
+            }
+        }
+    })
+}
+
+/// One thread that keeps asking [`PrivateMessage::accept`] for a place the
+/// recipient under test already holds every one of, and gives back at once any
+/// place it is offered instead.
+///
+/// These are the flood. A place is only ever refused while the recipient holds
+/// every one of them, so a thread that runs against a recipient with a place free
+/// is not testing the refusal at all — it is taking a place, which is the one
+/// thing this test cannot afford while it is measuring the release.
+///
+/// The recipient is read from `round` on every turn rather than fixed, for the
+/// reason [`recipient_of`] gives.
+fn hammer(
+    module: PrivateMessage,
+    round: Arc<AtomicU64>,
+    go: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    inflight: Arc<AtomicU64>,
+    refusals: Arc<AtomicU64>,
+    fire: Arc<AtomicBool>,
+    done: Arc<AtomicU64>,
+    last: u64,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            // The gate is read every turn, so a round can hold the flood off
+            // while it hands the places out and then let it run against a
+            // recipient that is full.
+            while !go.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            if fire.load(Ordering::Relaxed) && done.load(Ordering::Relaxed) >= last {
+                go.store(false, Ordering::Relaxed);
+                continue;
+            }
+            let recipient = recipient_of(round.load(Ordering::Relaxed));
+            let built = packet(recipient, DIALOG_MESSAGE_FROM_AGENT);
+            // The gate is read again after the packet is built and before the
+            // admission is made. A round parks the flood the instant its places
+            // go, and a flood that had already built its packet would otherwise
+            // spend the round's reading taking a place out of the slot the round
+            // had just left and handing it back — which is a release that removes
+            // the slot, and would take away the very thing being watched for.
+            if !go.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                continue;
+            }
+            // Raised on the way in and lowered on the way out, so a round can
+            // tell "the flood is parked" from "the flood is parked and nothing
+            // it started is still inside an admission". The second is what the
+            // table reading needs: a flood thread that had already passed the
+            // gate when the round parked it can take one of the eight places as
+            // they go, and the moment it hands that place back is a moment when
+            // the slot is briefly there and briefly empty without anything being
+            // wrong.
+            inflight.fetch_add(1, Ordering::Relaxed);
+            // Read again now that the counter is up. A thread that passes the
+            // gate above and is then counted here would otherwise be admitted to
+            // the round the gate has already closed, and the round waiting for
+            // the counter to fall would see zero while that thread was still
+            // inside an admission.
+            if !go.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                inflight.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            match module.accept(built) {
+                Some(accepted) => drop(accepted),
+                None => {
+                    refusals.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            inflight.fetch_sub(1, Ordering::Relaxed);
+        }
+    })
+}
+
+/// How long a round waits for the eight places, for the eight releases and for
+/// the table to go quiet. Every one of them is bounded: a thread that never runs
+/// ends the round as a short one and not as a hang.
+const WAIT: Duration = Duration::from_secs(5);
+/// How long the table is given to go quiet before its reading is taken.
+const QUIET: Duration = Duration::from_millis(50);
+
+/// A refused admission hands its count back through the same release a delivered
+/// place uses, so a recipient whose last holder was a refusal still leaves the
+/// table: no idle recipient may occupy a slot in it.
+///
+/// The interleaving is the one this row's review found, and what has to be true
+/// for it is worth stating because the test is built around it and because it is
+/// rare enough that the round count below is not decoration. `take_place` raises
+/// the holder count under the table's lock before it tries the permit, so a
+/// refusal's count is still up while the recipient's places are released. Every
+/// release then reads another holder and returns at its own `held > 1` test
+/// without looking at the map, and the refusal's decrement brings the count to
+/// zero with nothing behind it. So a round leaks when the refusal's decrement is
+/// the last one on that recipient's count.
+///
+/// Three conditions follow and the test is built to satisfy all three. The
+/// refusal's permit attempt has to fail, which means the recipient has to hold
+/// every place when it is made — so [`holder`] takes all eight and a flood runs
+/// against the full recipient. The refusal's count has to be up before the first
+/// place releases its *permit*, which is what makes the attempt fail at all: a
+/// place gives its permit back before it gives its count back, so a refusal that
+/// reaches the semaphore after the first release is offered a place and is no
+/// longer a refusal. And the refusal's window — the space between its count going
+/// up and coming back down — has to outlast the whole release, so the count is
+/// still up when the last place reads it and still up when that place has
+/// finished. Eight releases taken one after another by a single thread are wider
+/// than that window, which is why [`holder`] puts them on eight threads and
+/// lets them go together off one flag; the measured span of a round's release is
+/// a few hundred nanoseconds and the window is of the same order, which is what
+/// makes this a long shot rather than a certainty.
+///
+/// A flood that runs against a recipient with nothing under way takes a place and
+/// hands it back through a release that removes the slot, so the flood is parked
+/// by the thread whose place went last and not by this one watching a counter.
+///
+/// The slot then sits in a table bounded at [`MAX_VIEWERS_TRACKED`] entries
+/// holding no places at all. The depth test in `take_place` counts entries rather
+/// than holders, so enough of them refuse every *new* recipient for the rest of
+/// the region. Each round below uses a fresh recipient id, for the reason
+/// [`recipient_of`] gives, and the table is read once the round's own threads are
+/// parked and nothing is in flight: a slot still reading zero then is one nothing
+/// will take out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
+    /// Threads holding the recipient's places and releasing them together.
+    const HOLDERS: usize = MAX_UNDER_WAY_PER_RECIPIENT;
+    /// Threads flooding the full recipient with admissions.
+    const FLOODERS: usize = 16;
+    /// Refusals to wait for before the release, so the flood is inside a cycle
+    /// when the places go rather than still starting. It runs for the whole of
+    /// the burst, so this is a start-up wait and not a depth.
+    const WARM: u64 = 32;
+    /// Rounds to run. A round is a fraction of a millisecond of spinning, so
+    /// this is a second or two of run and not a minute, and the cap beside it
+    /// ends the run on a loaded machine with the table as its witness rather than
+    /// with a hang.
+    const ROUNDS: usize = 12000;
+    const CAP: Duration = Duration::from_secs(120);
+
+    let frame = frame();
+    let module = module(&frame);
+    // Held for the whole run: every refusal below is a hit on a counter the
+    // ninth-message test measures, and a hit landing inside its delta would
+    // fail it on a number neither test moved.
+    let _metrics = UNDER_WAY_METRICS.lock().await;
+    let round = Arc::new(AtomicU64::new(0));
+    let take = Arc::new(AtomicBool::new(false));
+    let fire = Arc::new(AtomicBool::new(false));
+    let go = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let taken = Arc::new(AtomicU64::new(0));
+    let done = Arc::new(AtomicU64::new(0));
+    let inflight = Arc::new(AtomicU64::new(0));
+    let refusals = Arc::new(AtomicU64::new(0));
+
+    let mut threads: Vec<std::thread::JoinHandle<()>> = (0..HOLDERS)
+        .map(|_| {
+            holder(
+                module.clone(),
+                Arc::clone(&round),
+                Arc::clone(&take),
+                Arc::clone(&fire),
+                Arc::clone(&go),
+                Arc::clone(&stop),
+                Arc::clone(&taken),
+                Arc::clone(&done),
+            )
+        })
+        .chain((0..FLOODERS).map(|_| {
+            hammer(
+                module.clone(),
+                Arc::clone(&round),
+                Arc::clone(&go),
+                Arc::clone(&stop),
+                Arc::clone(&inflight),
+                Arc::clone(&refusals),
+                Arc::clone(&fire),
+                Arc::clone(&done),
+                HOLDERS as u64,
+            )
+        }))
+        .collect();
+
+    let began = std::time::Instant::now();
+    let mut rounds = ROUNDS;
+    let mut short = 0usize;
+    let mut leaked: Vec<u128> = Vec::new();
+    let mut clean = 0usize;
+    let mut busy = 0usize;
+    for n in 0..ROUNDS {
+        if began.elapsed() >= CAP {
+            rounds = n;
+            break;
+        }
+        let recipient = recipient_of(n as u64);
+        // Park everything and hand the round out. The flood is held off while the
+        // places are taken: a flood that ran then would take places of its own,
+        // and a round in which a flood holds one of the eight is a round whose
+        // release is not the last decrement.
+        take.store(false, Ordering::Relaxed);
+        fire.store(false, Ordering::Relaxed);
+        go.store(false, Ordering::Relaxed);
+        taken.store(0, Ordering::Relaxed);
+        done.store(0, Ordering::Relaxed);
+        round.store(n as u64, Ordering::Relaxed);
+        take.store(true, Ordering::Relaxed);
+        let waited = std::time::Instant::now();
+        while taken.load(Ordering::Relaxed) < HOLDERS as u64 && waited.elapsed() < WAIT {
+            std::thread::yield_now();
+        }
+        if taken.load(Ordering::Relaxed) != HOLDERS as u64 {
+            short += 1;
+            continue;
+        }
+        // The flood runs against a recipient that holds every place, so every
+        // admission it makes is refused and every one of them is inside the
+        // window some part of the time.
+        let before = refusals.load(Ordering::Relaxed);
+        go.store(true, Ordering::Relaxed);
+        let warmed = std::time::Instant::now();
+        while refusals.load(Ordering::Relaxed).saturating_sub(before) < WARM
+            && warmed.elapsed() < Duration::from_millis(20)
+        {
+            std::thread::yield_now();
+        }
+        // The eight places go together while the flood is still running, and the
+        // reason is the shape of the leak: the refusal that leaves the slot
+        // behind is one whose count was raised before the last place went and
+        // handed back after it. A flood parked at the fire instant has handed
+        // every count it held back by the time the eighth place goes, so there is
+        // nothing left to be the last decrement.
+        fire.store(true, Ordering::Relaxed);
+        let fired = std::time::Instant::now();
+        while done.load(Ordering::Relaxed) < HOLDERS as u64 && fired.elapsed() < WAIT {
+            std::thread::yield_now();
+        }
+        if done.load(Ordering::Relaxed) != HOLDERS as u64 {
+            short += 1;
+            continue;
+        }
+        // The flood parked itself, from the thread whose place went last. What is
+        // left here is the holders' own gate, so none of them takes another place
+        // while the round is read.
+        take.store(false, Ordering::Relaxed);
+        // Wait for the flood that was already through the gate when this round
+        // parked it. A thread inside an admission can hold one of the eight
+        // places or be handing it back, and either moment reads as a slot that is
+        // there with nothing under it. Nothing is in flight here, so the reading
+        // below is of a table at rest.
+        let drained = std::time::Instant::now();
+        while inflight.load(Ordering::Relaxed) != 0 && drained.elapsed() < WAIT {
+            std::thread::yield_now();
+        }
+        if inflight.load(Ordering::Relaxed) != 0 {
+            short += 1;
+            continue;
+        }
+        // Then let the table go quiet and read it. A place still going out reads
+        // its count down to zero before it reaches the map to take the slot out,
+        // so a reading taken at once is not yet a leak; what is still reading zero
+        // once nothing is in flight is a slot nothing will ever take out.
+        let settle = std::time::Instant::now();
+        let mut seen = slot(&module, recipient);
+        let mut quiet = 0;
+        while settle.elapsed() < QUIET {
+            if seen.is_none() || quiet >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+            let next = slot(&module, recipient);
+            quiet = if next == Some(0) { quiet + 1 } else { 0 };
+            seen = next;
+        }
+        match seen {
+            Some(0) => leaked.push(recipient),
+            // Nothing is in flight at this point, so a slot with places under it
+            // would mean the waits above did not hold and this round witnessed
+            // nothing.
+            Some(_) => busy += 1,
+            None => clean += 1,
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    for thread in threads.drain(..) {
+        thread.join().expect("a round thread did not panic");
+    }
+    let (idle_slots, busy_slots) = table(&module);
+    let named = leaked
+        .iter()
+        .take(3)
+        .map(|r| format!("{r:#x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        leaked.is_empty(),
+        "{rounds} round(s) of eight admissions held by eight threads and released \
+         together while {flooded} admissions were refused left {} recipient(s) \
+         occupying a slot in the table with nothing under way — the first {named}: a \
+         refusal's holder count was still up when the last place was released, so \
+         every release read another holder and returned at its own `held > 1` \
+         test, and the refusal's decrement brought the count to zero with no \
+         cleanup behind it. Those slots occupy entries of a table bounded at \
+         {MAX_VIEWERS_TRACKED} with nothing under way, and the depth test counts \
+         entries rather than holders, so a new recipient is refused for the rest \
+         of the region unless one of them sends again",
+        leaked.len(),
+        flooded = refusals.load(Ordering::Relaxed),
+    );
+    assert!(
+        short <= rounds / 20,
+        "{short} of {rounds} round(s) ended before their eight places went or came \
+         back, which is more than a twentieth of the run: a thread that did not run \
+         ends its round as a short one and not as a hang, but a run that is mostly \
+         short rounds witnessed little"
+    );
+    assert_eq!(
+        (busy, idle_slots, busy_slots),
+        (0, 0, 0),
+        "the run itself did not hold: {short} round(s) ended before their eight \
+         places went or came back, {busy} reading(s) found places under way at a \
+         moment nothing was in flight, and the table still held {idle_slots} idle \
+         and {busy_slots} busy slot(s) after every thread was joined"
+    );
+    assert_eq!(
+        clean + leaked.len(),
+        rounds,
+        "{clean} clean and {leaked_count} leaked readings against {rounds} round(s) \
+         run, and {short} round(s) that did not complete",
+        leaked_count = leaked.len(),
+    );
 }
 
 /// A place is taken at the gate, held across the delivery, and given back once

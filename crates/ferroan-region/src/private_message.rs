@@ -444,7 +444,11 @@ impl PrivateMessage {
     /// semaphore. The rollback when the permit is refused runs outside the lock,
     /// and no slot can leave the table in that window: a slot leaves only when
     /// its count reaches zero, and this thread's own count is one of the reasons
-    /// it has not.
+    /// it has not. A refusal whose own decrement is the one that brings the count
+    /// down takes the slot out there and then, through the same [`release_slot`]
+    /// a place's release uses; without it the slot would stay in the table with
+    /// nothing under way, because every release that went out meanwhile had read
+    /// this thread's count and returned.
     fn take_place(&self, agent: Uuid) -> Option<Place> {
         let viewers = Arc::clone(&self.viewers);
         let slot = {
@@ -480,7 +484,18 @@ impl PrivateMessage {
                 permit: Some(permit),
             }),
             Err(_) => {
-                slot.held.fetch_sub(1, Ordering::AcqRel);
+                // The refusal hands its count back, and the question a place's
+                // release asks of the count it leaves is the same question: zero
+                // means this was the last holder and the slot leaves the map.
+                // It is not always a place that leaves one, because this
+                // decrement can be the last: the count went up under the table's
+                // lock before the permit was tried, so every place that went out
+                // meanwhile read another holder and returned at the release's own
+                // `held > 1` test without looking at the map.
+                let held = slot.held.fetch_sub(1, Ordering::AcqRel);
+                if held == 1 {
+                    release_slot(&viewers, agent, &slot);
+                }
                 drop_bound(
                     ferroan_diag::IM_VIEWER_UNDER_WAY,
                     Kind::Hard,
@@ -548,15 +563,38 @@ impl Drop for Place {
         if held > 1 {
             return;
         }
-        let mut viewers = self.viewers.lock().unwrap_or_else(PoisonError::into_inner);
-        let still_ours = viewers
-            .slots
-            .get(&self.agent)
-            .is_some_and(|slot| Arc::ptr_eq(slot, &self.slot))
-            && self.slot.held.load(Ordering::Acquire) == 0;
-        if still_ours {
-            viewers.slots.remove(&self.agent);
-        }
+        release_slot(&self.viewers, self.agent, &self.slot);
+    }
+}
+
+/// Give a recipient's slot back to the map when nothing holds a place under it.
+///
+/// Both ways a holder count reaches zero come here: a place going out of
+/// [`Place`]'s release, and an admission the permit refused in
+/// [`PrivateMessage::take_place`]. The refusal needs it as much as the release
+/// does. [`PrivateMessage::take_place`] raises the count under the table's lock
+/// before it tries the permit, so while a refusal's own count is up every place
+/// that goes out reads another holder and returns at the release's own `held > 1`
+/// test without looking at the map — and when the refusal's decrement is the one
+/// that brings the count down, nothing else is left to take the slot out. It
+/// would then sit in the map holding no place at all, and the depth test in
+/// [`PrivateMessage::take_place`] counts entries rather than holders, so it would
+/// be spent against the next recipient until that recipient sent something and
+/// took it out again.
+///
+/// The two tests are the release's and not new ones: the slot is taken out only
+/// when the map still holds this very slot and its count reads zero, so a post
+/// that arrived while this one was leaving finds its own slot and leaves it
+/// standing.
+fn release_slot(viewers: &Arc<Mutex<Viewers>>, agent: Uuid, slot: &Arc<Slot>) {
+    let mut table = viewers.lock().unwrap_or_else(PoisonError::into_inner);
+    let still_ours = table
+        .slots
+        .get(&agent)
+        .is_some_and(|held| Arc::ptr_eq(held, slot))
+        && slot.held.load(Ordering::Acquire) == 0;
+    if still_ours {
+        table.slots.remove(&agent);
     }
 }
 
