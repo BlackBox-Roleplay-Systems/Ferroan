@@ -2515,6 +2515,49 @@ fn a_take_off_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() 
     );
 }
 
+/// The inventory form's own take-off door: a take-off the wearer asks for
+/// through packet 113 (`Client_OnObjectDetach` 1505–1516) records the change at
+/// the arm beside `AttachmentsModule.cs` 970–972 and **not** at the ground
+/// detach's 858–861. The two sites are separate lines of production code and a
+/// case that drives only one of them leaves the other deletable with the suite
+/// green, so this one drives this arm's own request.
+///
+/// The wear rides with its append bit still on, because `ShowAttachInUserInventory`
+/// (1414) hands `SetAttachment` the raw point and the record strips it (678–679).
+/// The two changes the job therefore carries are `0x80 | 1` for the wear and `1`
+/// for the take-off: a take-off carries the map key the lift found and not the
+/// point the wearer asked for, which is what `AttachmentChange::point` documents
+/// for that direction and what lets the worker lift the item out of the rows it
+/// reads back whatever point the wear was given at.
+#[test]
+fn an_inventory_form_take_off_rides_the_job_with_the_point_the_lift_found() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1 | 0x80);
+    apply(
+        Inbound::ObjectDetach {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments, None,
+        "the presence still knows nothing, so the job carries no list"
+    );
+    assert_eq!(
+        job.changes,
+        vec![
+            crate::AttachmentChange::worn(0x80 | 1, worn_item()),
+            crate::AttachmentChange::taken_off(1, worn_item()),
+        ],
+        "the inventory form's arm recorded the take-off beside the wear, at the stripped point the lifted record sat at"
+    );
+}
+
 /// The leg Q571g's preservation belongs to, and the gate that keeps it: a
 /// presence whose rows **were** read records no change, because its own model
 /// already carries the wear and its save writes the model. Without that gate a
