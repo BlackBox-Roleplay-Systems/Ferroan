@@ -944,7 +944,7 @@ mod tests {
     /// over it would take the saved attachments off: the service deletes every
     /// appearance row the written one does not carry (`AvatarService.cs` 112 at
     /// Pin10 `7dbaf74dd6`). The pin has no such write to make, its connector
-    /// answering a failed call with `null` (`AvatarServicesConnector.cs` 99–137)
+    /// answering a failed call with `null` (`AvatarServicesConnector.cs` 99–140)
     /// and the appearance never built from it, and it states the same rule for
     /// the wearable half of this same save: an item this region cannot resolve
     /// "is a statement about the inventory lookup, not about what the avatar is

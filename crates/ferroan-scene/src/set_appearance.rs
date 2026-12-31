@@ -280,7 +280,7 @@ pub struct WornAttachment {
 /// read, and nothing worn — and the two must not meet at the same write, or one
 /// transient service failure would take a resident's saved attachments off at
 /// the next save. The pin has no such write to make: its connector answers a
-/// failed call with `null` (`AvatarServicesConnector.cs` 99–137) and the
+/// failed call with `null` (`AvatarServicesConnector.cs` 99–140) and the
 /// appearance it would hand `SetAppearance` is never built, so the row is never
 /// rewritten from a lookup that failed. Ferroan seats the avatar anyway (D6 —
 /// the login must not be refused on a service hiccup), and this is the half of

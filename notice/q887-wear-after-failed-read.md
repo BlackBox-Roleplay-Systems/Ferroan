@@ -25,10 +25,12 @@ reads them back — `ToAvatarAppearance` 274 over the `_ap_` block 398–412, wh
 asset as nil — and the write deletes what it does not carry in
 `Source/OpenSim.Services.AvatarService/AvatarService.cs` 109–112. The two reads
 this row's divergence rests on are `Source/OpenSim.Services.LLLoginService/LLLoginService.cs`
-632–635 and `MakeAgent` 1061–1075, whose `else` at 1070–1073 gives a presence an
-empty appearance where no avatar service answered, over
+632–635 and `MakeAgent` 1061, whose 1070–1073 gives a presence an empty
+appearance where no avatar service answered, over
 `Source/OpenSim.Services.Connectors/Avatar/AvatarServicesConnector.cs`
-`GetAppearance` 86–90 and `GetAvatar` 99–137; the bound's neighbour is
+`GetAppearance` 87–91, whose 90 dereferences the `null` `GetAvatar` 99–140
+answers at 119 and 138, and the login's own `try` at 376 whose `catch` at
+691–696 fails it; the bound's neighbour is
 `Source/OpenSim.Framework/Constants.cs` 33, `MaxAgentAttachments` 38.
 
 One file is a port and the rest are not.
