@@ -395,7 +395,7 @@ fn circuit_of(id: &str) -> Where {
         // `LLClientView.SendAvatarProperties` (3380-3397 at Pin10) writes the
         // reply on the circuit that asked for it.
         "look-at-profile" => Where::Owner,
-        // `InventoryAccessModule.CopyBundleToInventory` (634-636 at Pin10
+        // `InventoryAccessModule.CopyBundleToInventory` (633-636 at Pin10
         // `7dbaf74dd6`) writes a take's answer to the taker's own client, and
         // nothing else sends the message. The step's own wait drives this circuit
         // alone rather than reaching [`wait_for_answer`], so the arm is a record
@@ -1310,10 +1310,13 @@ fn no_builder(step: &Step) -> &'static str {
             "the door's answer is not bounded yet"
         }
         // Not a reason the walk could outgrow by bounding an answer: the pin's own
-        // dispatch answers this one only for the parcel's owner. `ParcelSelectObjects`
-        // (202) reaches `LandChannel.SendForceObjectSelect`, which opens with
-        // `CanEditParcelProperties(remote_client.AgentId, this, GroupPowers.LandOptions,
-        // true)` (`LandObject.cs` 1745 at Pin10 `7dbaf74dd6`) and has no else, so
+        // dispatch answers this one only for the parcel's owner.
+        // `HandleParcelSelectObjects` (`LLClientView.cs` 10935 at Pin10
+        // `7dbaf74dd6`) invokes the event `LandManagementModule.ClientOnParcelSelectObjects`
+        // (1705) answers by calling `LandChannel.SendForceObjectSelect` (1708), which
+        // opens with `CanEditParcelProperties(remote_client.AgentId, this,
+        // GroupPowers.LandOptions, true)` (`LandObject.cs` 1745) and closes at 1781
+        // with no else, so
         // an agent who holds no land power on the parcel is sent nothing and the row
         // would be a MISSING against the reference region -- which no gaps line
         // excuses. The item that closes the door is a land grant to the first-hour
@@ -1914,15 +1917,16 @@ struct Taker {
 /// item, and say what that wait heard.
 ///
 /// This is [`built_local`] for the take, and for the same two reasons. The item's
-/// id is on no packet but the region's own answer -- `DeRezAck` (292) is not sent
-/// anywhere in the tree, and the `KillObject` the deletion broadcasts names a
+/// id is on no packet but the region's own answer -- `DeRezAck`, 292 in the
+/// message template, has zero occurrences in the pinned C# tree, and the
+/// `KillObject` the deletion broadcasts names a
 /// local id the walk already holds -- so a step that waited behind this one would
 /// be waiting a second time for an answer in hand, and a step that found no id
 /// would have nothing to send and would record a MISSING for a packet that never
 /// went out.
 ///
 /// Only this circuit is driven, which is the circuit [`circuit_of`] names for the
-/// step and the one `InventoryAccessModule.CopyBundleToInventory` (634-636 at
+/// step and the one `InventoryAccessModule.CopyBundleToInventory` (633-636 at
 /// Pin10 `7dbaf74dd6`) writes to: `SendInventoryItemCreateUpdate` is called on the
 /// taker's own client. The predicate is [`first_hour_objects::take_read`] and not
 /// [`read_of`], because the fact it reads -- an item id -- has nowhere to go

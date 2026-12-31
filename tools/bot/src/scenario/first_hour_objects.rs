@@ -16,36 +16,40 @@
 //! The door is `DeRezObject` (291) with `AgentBlock.Destination` set to
 //! `DeRezAction.Take`, which is 4 at `IScene.cs` 47-55. `LLClientView`'s
 //! `HandlerDeRezObject` (9217-9275 at Pin10 `7dbaf74dd6`) collects the local ids
-//! and invokes `OnDeRezObject` with `AgentBlock.DestinationID`; a
-//! `PacketCount` of one takes the simple branch at 9264-9272 and so needs no
-//! transaction id.
+//! and invokes `OnDeRezObject` (9273-9274) with `AgentBlock.DestinationID`;
+//! `numberPackets` is read at 9226 and a `PacketCount` of one falls to the `else`
+//! at 9264 and so needs no transaction id from 9227.
 //!
 //! `Scene.DeRezObjects` (`Scene.Inventory.cs` 2870) puts a group whose take
-//! permission passes into `takeDeleteGroups` (2941-2946) and hands those to
+//! permission passes into `takeDeleteGroups` (declared 2878, added at 2947, 2963,
+//! 2976 and 2984) and hands those to
 //! `m_asyncSceneObjectDeleter.DeleteToInventory(action, destinationID,
-//! takeDeleteGroups, remoteClient, true)` (3015-3019), the last argument being
-//! `permissionToDelete`. `AsyncSceneObjectGroupDeleter` (118-137) runs that on a
-//! background thread: `invAccess.CopyToInventory(...)` first, and then, because
-//! `permissionToDelete` is true, `m_scene.DeleteSceneObject(g, true)` for every
-//! group.
+//! takeDeleteGroups, remoteClient, true)` (3018-3019), the last argument being
+//! `permissionToDelete`. `AsyncSceneObjectGroupDeleter.InventoryDeQueueAndDelete`
+//! (114) runs that on a background thread: `invAccess.CopyToInventory(...)` at
+//! 130, and then, because `permissionToDelete` is true,
+//! `m_scene.DeleteSceneObject(g, true)` at 131-135 for every group.
 //!
-//! `InventoryAccessModule.CopyBundleToInventory` (569-641) is what answers.
-//! `CreateItemForObject` (722-887) numbers the item with `ID = UUID.Random()`
-//! (877-884) and the bundle's own code stores a real asset for it --
-//! `CreateAsset(name, desc, (sbyte)AssetType.Object, ...)` and
-//! `m_Scene.AssetService.Store(asset)` at 604-615, then `item.AssetType` and
-//! `item.AssetID` at 617-619 -- so `m_Scene.AddInventoryItem(item)` at 631 and,
-//! because the taker is the object's owner, `remoteClient.SendInventoryItemCreateUpdate(item, 0)`
-//! at 634-636. That sender (`LLClientView.cs` 2867-2921) is the
-//! `UpdateCreateInventoryItem` (267) packet: `AgentData.AgentID` is the
-//! recipient's own id, `AgentData.TransactionID` is the zero it was called with,
-//! and one `InventoryData` block carries `ItemID = Item.ID`, `FolderID`,
-//! `AssetID`, `Type`, `InvType`, `Name` and `Description`.
+//! `InventoryAccessModule.CopyBundleToInventory` (496, 569-641) is what answers.
+//! `CreateItemForObject` (722-889) numbers the item with `ID = UUID.Random()`
+//! (879-886, the id at 881) and the bundle's own code stores a real asset for it
+//! -- `CreateAsset(name, desc, (sbyte)AssetType.Object, ...)` and
+//! `m_Scene.AssetService.Store(asset)` at 605-610, then `item.AssetType` and
+//! `item.AssetID` at 614-615 -- so `m_Scene.AddInventoryItem(item)` at 631 and,
+//! because the taker is the object's owner, `if (isowner)` at 633 holds and
+//! `remoteClient.SendInventoryItemCreateUpdate(item, 0)` runs at 635. That sender
+//! (`LLClientView.cs` 2867-2918) is the `UpdateCreateInventoryItem` (267) packet:
+//! `AgentData.AgentID` is the recipient's own id (2876), `AgentData.TransactionID`
+//! is the zero it was called with (2878), and one `InventoryData` block carries
+//! `ItemID = Item.ID` (2883), `AssetID` (2884), `Description` (2887),
+//! `FolderID = Item.Folder` (2889), `InvType` (2890), `Name` (2891) and `Type`
+//! (2895), and `OutPacket` sends it on the Asset throttle at 2917.
 //!
 //! **The 267 on the taker's own circuit is the step's answer, and it is the only
 //! packet that carries the item's id**, which is what `rez-object` has to ask
-//! for. `DeRezAck` (292) is not sent anywhere in the tree, so it is not a
-//! candidate. The second thing the pin sends is the `KillObject` (16) that
+//! for. `DeRezAck`, 292 in the message template, has **zero occurrences in the
+//! pinned C# tree** -- the symbol is never named there, sent or received -- so
+//! it is not a candidate. The second thing the pin sends is the `KillObject` (16) that
 //! `DeleteSceneObject` broadcasts, and it is deliberately not the answer: it is
 //! a broadcast the standing observer's circuit carries too, it names a local id
 //! the walk already holds from the build, and an auto-return sends the same
@@ -54,10 +58,16 @@
 //! Two things this leaves in the region, recorded because the brief asks that a
 //! second run give the same table. With `Take` the object is deleted, so
 //! `Built::first` is stale afterwards; no later step of this walk reads it. And
-//! the walk knows no inventory folder, so `AgentBlock.DestinationID` stays zero
-//! and `CreateItemForObject` puts the item in folder `UUID.Zero` (868-870) --
-//! the 267 carries `FolderID = 0`. Nothing in this walk fetches inventory, so
-//! nothing reads that folder, and the item stays numbered for the rez.
+//! the walk names no destination folder, so `AgentBlock.DestinationID` stays zero
+//! and the pin routes the item itself: neither the `Delete` branch at 794 nor the
+//! `Return` branch at 807 fires for a `Take`, `folder` is still null at 813, and
+//! the take of one's own object reaches the catch-all at 829-833, which puts it in
+//! the taker's **Lost and Found** folder. `FolderID = Item.Folder` (2889) carries
+//! that folder's id and not a zero, and the `Take` override at 839-867 leaves it
+//! alone because a freshly built prim has no `FromFolderID`. Nothing in this walk
+//! fetches inventory, so nothing reads that folder and the item stays numbered for
+//! the rez. [tools/take-oracle](../../../tools/take-oracle/README.md) records the
+//! same routing from compiled C# and its `FromFolderID` gap is untouched here.
 //!
 //! # `rez-object`
 //!
@@ -68,12 +78,14 @@
 //! `BypassRaycast`, `RayEndIsIntersection`, `RezSelected`, `RemoveItem` and
 //! `FromTaskID` to `OnRezObject`.
 //!
-//! `Scene.RezObject` (`Scene.Inventory.cs` 3269-3287) takes the user-inventory
-//! route when `FromTaskID` is zero, which is what this sends.
-//! `InventoryAccessModule.RezObject` (902-931) then does
-//! `GetItem(remoteClient.AgentId, itemID)`, falls back to the script library and
-//! returns null -- sending nothing at all -- when the item is absent; at 949-951
-//! it returns null on a zero `AssetID`, which is why the take's asset matters.
+//! `Scene.RezObject` (`Scene.Inventory.cs` 3269) takes the user-inventory route
+//! when `fromTaskID.IsZero()` (3278), which is what this sends: the call at 3284
+//! and not the `GetSceneObjectPart(fromTaskID)` route at 3289.
+//! `InventoryAccessModule.RezObject` (902-930) then does
+//! `GetItem(remoteClient.AgentId, itemID)` (908), falls back to the script library
+//! (912) and returns null -- sending nothing at all -- when the item is absent
+//! (914, 921); at 949-950 it returns null on a zero `AssetID`, which is why the
+//! take's asset matters.
 //! `Scene.GetNewRezLocation` (`Scene.cs` 2517-2675) skips the raycast when
 //! `RayEndIsIntersection` is set and takes `pos = RayEnd` (2667), so the prim is
 //! created at the place the walk drew.
@@ -93,7 +105,7 @@ use uuid::Uuid;
 /// `DeRezAction.Take` (`IScene.cs` 47-55 at Pin10 `7dbaf74dd6`): the object goes
 /// into the taker's inventory *and* out of the region, because
 /// `Scene.DeRezObjects` hands it to the deleter with `permissionToDelete` true
-/// (`Scene.Inventory.cs` 3015-3019).
+/// (`Scene.Inventory.cs` 3018-3019).
 ///
 /// Not `TakeCopy` (1), which `world::take_copy` sends: that one copies and leaves
 /// the object standing, and answers with the same 267 but no `KillObject`. "Take
