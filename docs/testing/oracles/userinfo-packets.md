@@ -2,8 +2,9 @@
 
 `tools/profiles-oracle userinfo` (Q921, row P5.120) writes
 [fixtures/profiles/userinfo.json](../../../fixtures/profiles/userinfo.json). It is
-the second of that oracle's two modes whose product is a *packet* rather than a
-reply body, a grammar or a database row, and the cheaper of them: `SendUserInfoReply`
+the second of the two modes whose product is a *packet* rather than a reply
+body, a grammar or a database row — `picker` is a third and records datagrams,
+with no packet object — and the cheaper of them: `SendUserInfoReply`
 (`LLClientView.cs` 4453-4468 at Pin10 `7dbaf74dd6`) is a public instance method
 that reads two things off the client and nothing else — `m_agentId` at 4457 and
 `m_udpServer`, which `OutPacket` (12895) reaches — so unlike `botprofile` the probe

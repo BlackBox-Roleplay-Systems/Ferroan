@@ -1787,7 +1787,7 @@ mod tests {
     /// agreements, so the twenty-three is a measurement here and not a count
     /// carried between documents. The row the review named is
     /// `reviewer-final-sigma`, whose `URI` is where the three writes are posted at
-    /// `crates/ferroan-region/src/profiles.rs` 861.
+    /// `crates/ferroan-region/src/profiles.rs` 1665.
     ///
     /// The gate itself is not asserted here against a second implementation: it is
     /// [`pin_host_gate`]'s port of `Uri.CheckHostName`, and

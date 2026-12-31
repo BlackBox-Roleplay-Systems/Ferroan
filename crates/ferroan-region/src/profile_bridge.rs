@@ -1255,7 +1255,7 @@ mod tests {
 
     /// A member the reply does not answer keeps what the request carried, because
     /// [`ProfilesClient::request_members`] applies the reply over a clone of the
-    /// request (`crates/ferroan-region/src/profiles.rs` 686-688) and not over a
+    /// request (`crates/ferroan-region/src/profiles.rs` 1631-1632) and not over a
     /// fresh model. The `applied` array of
     /// [fixtures/profiles/reads.json](../../../fixtures/profiles/reads.json)
     /// measured this over five shapes; its first is the pick half below, a

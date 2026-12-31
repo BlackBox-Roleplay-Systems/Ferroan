@@ -273,7 +273,7 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     /// A serving task that stops with the test that started it, under the name
-    /// `profiles.rs` 1667 gives: dropping a `JoinHandle` detaches its task rather
+    /// `profiles.rs` 1827 gives: dropping a `JoinHandle` detaches its task rather
     /// than cancelling it, so a stub whose handle is thrown away keeps serving
     /// until the runtime ends.
     struct Server(tokio::task::JoinHandle<()>);
