@@ -933,12 +933,18 @@ fn main() -> ExitCode {
         // started listener at the pin over a loopback socket. Two ports because
         // the recording covers the pin's plain and TLS listeners alike, and the
         // fixture carries a token for each rather than either number.
-        ["url-listener", "generate"] => {
-            access_oracle::run_url_listener("url-listener", "UrlListenerOracle", "url-listener", true)
-        }
-        ["url-listener", "verify"] => {
-            access_oracle::run_url_listener("url-listener", "UrlListenerOracle", "url-listener", false)
-        }
+        ["url-listener", "generate"] => access_oracle::run_url_listener(
+            "url-listener",
+            "UrlListenerOracle",
+            "url-listener",
+            true,
+        ),
+        ["url-listener", "verify"] => access_oracle::run_url_listener(
+            "url-listener",
+            "UrlListenerOracle",
+            "url-listener",
+            false,
+        ),
         ["ossl-gate-oracle", "generate"] => {
             access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", true)
         }

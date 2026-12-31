@@ -146,13 +146,12 @@ internal static class Program
         Console.Error.WriteLine("url listener oracle: " + path + " is not what the pin answers now");
         for (int i = 0; i < Math.Max(have.Length, want.Length); i++)
         {
-            string left = i < have.Length ? Short(have[i]) : "<no such line>";
-            string right = i < want.Length ? Short(want[i]) : "<no such line>";
+            string left = i < have.Length ? have[i] : "<no such line>";
+            string right = i < want.Length ? want[i] : "<no such line>";
             if (left == right)
                 continue;
 
-            Console.Error.WriteLine("  line " + (i + 1) + " of the fixture: " + left);
-            Console.Error.WriteLine("  line " + (i + 1) + " recorded now:  " + right);
+            Console.Error.WriteLine(Difference(i + 1, left, right));
             break;
         }
 
@@ -185,8 +184,43 @@ internal static class Program
         return cases;
     }
 
-    /// <summary>A line short enough to read, for the one difference a failed verify reports.</summary>
-    private static string Short(string line) => line.Length <= 400 ? line : line[..400] + "…";
+    /// <summary>
+    /// The one line that differs, with a window of both sides around the character
+    /// they part at. The window is centred on the difference and not cut at a fixed
+    /// width from the start of the line, because the longest recorded answer is 625
+    /// characters and the difference a one-byte change makes is usually past any
+    /// fixed cut. Measured, not reasoned: with the cut at 400 characters, one byte
+    /// changed at offset 607 of a 629-character line made `verify` refuse the
+    /// recording and print **no** difference at all, the two lines it compared both
+    /// being the first 400 characters and both of those equal, so the run said the
+    /// fixture was wrong and said nothing about how. A refusal that names nothing
+    /// is not a diagnosis, and the mutation this was found by is in
+    /// `docs/found/Q925.md`.
+    /// </summary>
+    private static string Difference(int number, string fixtureLine, string recordedLine)
+    {
+        int shared = 0;
+        while (shared < fixtureLine.Length && shared < recordedLine.Length
+               && fixtureLine[shared] == recordedLine[shared])
+        {
+            shared++;
+        }
+
+        const int Window = 60;
+        int from = Math.Max(0, shared - Window);
+        string Cut(string line) =>
+            line.Length <= from
+                ? "<the line ends before character " + shared + ">"
+                : (from > 0 ? "…" : string.Empty)
+                  + line[from..Math.Min(line.Length, from + Window * 2)]
+                  + (from + Window * 2 < line.Length ? "…" : string.Empty);
+
+        return "  line " + number + " of the fixture differs at character " + shared
+             + "; it is " + fixtureLine.Length + " characters and the fresh line is "
+             + recordedLine.Length
+             + "\n    fixture: " + Cut(fixtureLine)
+             + "\n    recorded now: " + Cut(recordedLine);
+    }
 
     private static bool Take(string[] args, ref int i, out string value, string name)
     {

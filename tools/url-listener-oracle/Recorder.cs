@@ -91,6 +91,21 @@ internal sealed class Recorder : IDisposable
     private static readonly TimeSpan Long = TimeSpan.FromSeconds(120);
 
     /// <summary>
+    /// The most bytes one answer may accumulate in the recorder's buffer. The
+    /// <c>TimeSpan</c> a caller passes bounds how long a read may take; this
+    /// bounds how much it may hold, because a poll loop with a deadline and no
+    /// byte limit grows for as long as the peer keeps talking. The longest of the
+    /// thirty-one recorded answers is 625 characters of escaped text, and an escape
+    /// is never shorter than the byte it stands for, so no answer in the recording
+    /// is more than 625 bytes and a megabyte is over a thousand times that: the
+    /// bound cannot truncate a case the pin answers. If a
+    /// later pin ever did answer more, the read would stop with the recorder's cap
+    /// and <c>verify</c> would say so, rather than the recording carrying a
+    /// fragment of an answer as though it were the whole of one.
+    /// </summary>
+    private const int AnswerBound = 1024 * 1024;
+
+    /// <summary>
     /// One script for the whole recording. It asks for three addresses, keeps
     /// them, and answers whatever reaches it — except on the four paths whose
     /// whole point is that it does not answer, that it answers with a status or a
@@ -781,10 +796,10 @@ internal sealed class Recorder : IDisposable
     }
 
     /// <summary>
-    /// Read until the peer ends the stream, breaks it, or the cap runs out. The
-    /// socket is polled rather than read blind so that a cap can end a read that
-    /// would otherwise block, and so that "the peer closed" and "the recorder
-    /// gave up" stay two different words in the fixture.
+    /// Read until the peer ends the stream, breaks it, or the recorder's cap runs
+    /// out — its time or its bytes. The socket is polled rather than read blind so
+    /// that a cap can end a read that would otherwise block, and so that "the peer
+    /// closed" and "the recorder gave up" stay two different words in the fixture.
     /// </summary>
     private static Answer Read(TcpClient client, Stream wire, TimeSpan cap)
     {
@@ -814,6 +829,12 @@ internal sealed class Recorder : IDisposable
             }
 
             answer.Write(buffer, 0, read);
+
+            // Both ways out of this loop that are not "the peer ended it" leave
+            // `end` at its initial value, which is the recorder's cap: running out
+            // of time and running out of buffer are the same fact in the fixture.
+            if (answer.Length >= AnswerBound)
+                break;
         }
 
         return new Answer(answer.ToArray(), end);
