@@ -4199,31 +4199,6 @@ pub(crate) enum Request {
         policy: crate::persist::BackupPolicy,
         reply: oneshot::Sender<()>,
     },
-    /// Install the instant-message door (Q369), or remove it with `None`.
-    InstantMessageDoor {
-        door: Option<Arc<dyn InstantMessageDoor>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// One viewer's instant-message packet (Q847), posted by the region's
-    /// instant-message worker for a recipient this frame holds a presence for:
-    /// `sp.ControllingClient.SendInstantMessage(im)`
-    /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
-    /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
-    /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
-    ///
-    /// `guard` is opaque to this crate (Q754) and is dropped at the end of the
-    /// arm, after `scene.send` has handed the packet on and not before. The
-    /// region's group chat fan-out puts one delivery permit in it, because
-    /// [`TerrainFrame::request`] writes to a channel that never refuses while
-    /// the receiver lives (12918-12920) and a request with no reply has nothing
-    /// else that could give a place back. Every exit drops it: the channel's own
-    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
-    /// still queued when the loop stops.
-    InstantMessageSend {
-        to: Uuid,
-        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
-        guard: Option<Box<dyn Send>>,
-    },
     /// [`Self::InstantMessageSend`] with the presence the pin's loop reads in
     /// the same step as the client it writes to (Q943).
     ///
@@ -4252,25 +4227,30 @@ pub(crate) enum Request {
         guard: Option<Box<dyn Send>>,
         reply: oneshot::Sender<Option<Seat>>,
     },
-    /// The feed one agent's circuit writes to, taken out of the scene's registry
-    /// at the call and carried back to the caller (Q943).
+    /// Install the instant-message door (Q369), or remove it with `None`.
+    InstantMessageDoor {
+        door: Option<Arc<dyn InstantMessageDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// One viewer's instant-message packet (Q847), posted by the region's
+    /// instant-message worker for a recipient this frame holds a presence for:
+    /// `sp.ControllingClient.SendInstantMessage(im)`
+    /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
+    /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
+    /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
     ///
-    /// This is [`crate::dialog_seats`]'s text-box shape applied to a reply: the
-    /// module that raises the send holds the feed the circuit that *posted* had,
-    /// and a later lookup by agent id names whichever viewer holds the key when
-    /// the send runs. `dialog_seats.rs` 28-38 records what that costs — "a
-    /// uuid resolved again on the answer names whichever viewer holds the key
-    /// then" — and the same deferral sits between a viewer's packet and the
-    /// answer to it, because the answer is built after a queue and two frame
-    /// round trips. `InstantMessageModule.cs` 181 at Pin10 replies to the
-    /// `LLClientView` that raised `OnInstantMessage`, so the reply belongs to
-    /// the circuit that posted and to no other.
-    ///
-    /// `None` is an agent the scene holds no viewer for, which is the pin's
-    /// client already closed: the reply is built and written nowhere.
-    SeatedFeed {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
+    /// `guard` is opaque to this crate (Q754) and is dropped at the end of the
+    /// arm, after `scene.send` has handed the packet on and not before. The
+    /// region's group chat fan-out puts one delivery permit in it, because
+    /// [`TerrainFrame::request`] writes to a channel that never refuses while
+    /// the receiver lives (12918-12920) and a request with no reply has nothing
+    /// else that could give a place back. Every exit drops it: the channel's own
+    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
+    /// still queued when the loop stops.
+    InstantMessageSend {
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -5357,6 +5337,26 @@ pub(crate) enum Request {
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
+    },
+    /// The feed one agent's circuit writes to, taken out of the scene's registry
+    /// at the call and carried back to the caller (Q943).
+    ///
+    /// This is [`crate::dialog_seats`]'s text-box shape applied to a reply: the
+    /// module that raises the send holds the feed the circuit that *posted* had,
+    /// and a later lookup by agent id names whichever viewer holds the key when
+    /// the send runs. `dialog_seats.rs` 28-38 records what that costs — "a
+    /// uuid resolved again on the answer names whichever viewer holds the key
+    /// then" — and the same deferral sits between a viewer's packet and the
+    /// answer to it, because the answer is built after a queue and two frame
+    /// round trips. `InstantMessageModule.cs` 181 at Pin10 replies to the
+    /// `LLClientView` that raised `OnInstantMessage`, so the reply belongs to
+    /// the circuit that posted and to no other.
+    ///
+    /// `None` is an agent the scene holds no viewer for, which is the pin's
+    /// client already closed: the reply is built and written nowhere.
+    SeatedFeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
     },
     /// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207, Q636) behind
     /// `BotManager`'s gate: the bot's own instant message, built with the bot's
@@ -15072,17 +15072,6 @@ fn answer(
             scene.backup = policy;
             let _ = reply.send(());
         }
-        Request::InstantMessageDoor { door, reply } => {
-            scene.instant_message = door;
-            let _ = reply.send(());
-        }
-        Request::InstantMessageSend { to, message, guard } => {
-            scene.send(&to, AvatarPacket::InstantMessage(message));
-            // Given back here and not before: the packet is on the recipient's
-            // feed, so the place the region took for this delivery is spent
-            // (Q754). `None` is the instant-message door's and costs nothing.
-            drop(guard);
-        }
         Request::InstantMessageDelivery {
             to,
             message,
@@ -15122,6 +15111,17 @@ fn answer(
             // nobody is still a packet the region will not send again (Q943).
             drop(guard);
             let _ = reply.send(if delivered { seat } else { None });
+        }
+        Request::InstantMessageDoor { door, reply } => {
+            scene.instant_message = door;
+            let _ = reply.send(());
+        }
+        Request::InstantMessageSend { to, message, guard } => {
+            scene.send(&to, AvatarPacket::InstantMessage(message));
+            // Given back here and not before: the packet is on the recipient's
+            // feed, so the place the region took for this delivery is spent
+            // (Q754). `None` is the instant-message door's and costs nothing.
+            drop(guard);
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
