@@ -1,19 +1,23 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The viewer's own inventory operations (Q854, P5.101; Q855, P5.102; Q912,
-//! P5.118; and Q929): the packets a viewer sends to reorganise and to edit the
-//! inventory of the agent on the circuit, as `LLClientView` decoded them and
-//! the region's inventory worker answers. Q854 is the move,
+//! The viewer's own inventory operations (Q854, P5.101; Q855, P5.102; Q911,
+//! P5.117; Q912, P5.118; and Q929): the packets a viewer sends to reorganise
+//! and to edit the inventory of the agent on the circuit, as `LLClientView`
+//! decoded them and the region's inventory worker answers. Q854 is the move,
 //! `MoveInventoryItem` (268), which reads rows back and seats them on the
 //! mover's viewer; Q855 is the removal family, `RemoveInventoryItem` (270),
 //! `RemoveInventoryFolder` (276) and `RemoveInventoryObjects` (284), which
-//! delete and answer nothing; Q912 is the edit family, `UpdateInventoryItem`
-//! (266), `CopyInventoryItem` (269) and `LinkInventoryItem` (426), which write
-//! the item and answer with the item; Q929 is the gesture pair,
-//! `ActivateGestures` (316) and `DeactivateGestures` (317), which set or clear
-//! bit 1 of the items they list and answer nothing. All of them are one job on
-//! the frame's one queue under one bound, [`OpJob`].
+//! delete and answer nothing; Q911 is the create family — `CreateInventoryItem`
+//! (305), whose answer is the `UpdateCreateInventoryItem` (267) carrying the
+//! viewer's callback id — and the folder family, `CreateInventoryFolder` (273),
+//! `UpdateInventoryFolder` (274), `MoveInventoryFolder` (275) and
+//! `PurgeInventoryDescendents` (285); Q912 is the edit family,
+//! `UpdateInventoryItem` (266), `CopyInventoryItem` (269) and
+//! `LinkInventoryItem` (426), which write the item and answer with the item;
+//! Q929 is the gesture pair, `ActivateGestures` (316) and `DeactivateGestures`
+//! (317), which set or clear bit 1 of the items they list and answer nothing.
+//! All of them are one job on the frame's one queue under one bound, [`OpJob`].
 //!
 //! The pin's half of each of these is a handler in
 //! `Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` that reads the
@@ -101,6 +105,14 @@ pub struct MoveItems {
 }
 
 /// One admitted move, queued by the frame for the region's inventory worker.
+///
+/// No circuit, and the reason is the shape of its answer: a move replies with
+/// `BulkUpdateInventory` **event-queue elements** and not with a packet of the
+/// client's, so [`move_item_done`](crate::TerrainFrame::move_item_done) queues
+/// them through the region-installed sink and no viewer lookup is on that road
+/// for a reconnect to misdirect (Q911 finding 5, which is why this job and
+/// [`RemoveJob`] and [`FolderJob`] carry no circuit where [`CreateJob`],
+/// [`UpdateJob`], [`CopyJob`] and [`LinkJob`] do).
 #[derive(Debug)]
 pub struct MoveJob {
     /// The mover: the circuit's authenticated agent, which is the principal
@@ -230,6 +242,256 @@ pub struct RemoveJob {
     /// frame to apply and the worker frees this place itself
     /// ([`MoveSlot`]), as a move whose read-backs found no row does.
     pub slot: MoveSlot,
+}
+
+/// The fields of one `CreateInventoryItem` (id 305) packet, as
+/// `LLClientView.HandleCreateInventoryItem` (10411-10427 at Pin10
+/// `7dbaf74dd6`) read them and raised the `OnCreateNewInventoryItem` event:
+/// one `InventoryBlock`, and the event's argument list is the block's fields
+/// in the handler's reading order plus `Util.UnixTimeSinceEpoch()` captured
+/// where the handler runs (10426). `InventoryBlock` is a single block
+/// (`message_template.msg` 6768), so one packet raises the event once.
+///
+/// The strings ride `Util.FieldToString` the way the handler reads them:
+/// ferroan's `field_to_string` (`crates/ferroan-protocol/src/lib.rs`), the
+/// port of `Util.cs` 1680-1740 through the one-argument overload at
+/// 1659-1661. `Variable 1` reads a one-byte length, so each field is at
+/// most 255 bytes and needs no bound of its own. `Type` and `InvType`
+/// are the wire's signed bytes and `WearableType` the unsigned one; the pin
+/// passes all three through the delegate (`IClientAPI.cs` 240-242) to
+/// `InventoryAccessModule.CreateNewInventoryItem` (162-165), where
+/// `WearableType` is the `subType` parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateItem {
+    /// `InventoryBlock.CallbackID`: the viewer's own counter, which the
+    /// `UpdateCreateInventoryItem` (267) answer must carry back — the pin's
+    /// `SendInventoryItemCreateUpdate` (LLClientView.cs 2896) passes it
+    /// through unmasked, and a viewer that sent none waits on an answer it
+    /// can never match.
+    pub callback_id: u32,
+    /// `InventoryBlock.FolderID`: the folder the item is created in. The
+    /// module resolves it (`GetFolder`, then the type folder when the id
+    /// names no folder and `Enum.IsDefined(typeof(FolderType), invType)`
+    /// holds), and a nil or another agent's folder stops the create before
+    /// any asset is made.
+    pub folder_id: Uuid,
+    /// `InventoryBlock.TransactionID`: the pin reads it for the agent
+    /// transaction branch only (185-197), and that branch needs
+    /// `m_Scene.AgentTransactionsModule`, which Ferroan does not register —
+    /// the pin's null. The id rides the job so a recording's argument list
+    /// matches the pin's, and nothing else reads it.
+    pub transaction_id: Uuid,
+    /// `InventoryBlock.NextOwnerMask`: the packet's own, which the pin's
+    /// delegate carries in its `everyoneMask` position (`IClientAPI.cs`
+    /// 241) and the module hands to `Scene.CreateNewInventoryItem` as
+    /// `nextOwnerMask`, which the private body writes to the item's
+    /// `NextPermissions` (`Scene.Inventory.cs` 1765). Every branch passes it
+    /// through.
+    pub next_owner_mask: u32,
+    /// `InventoryBlock.Type`: the `AssetType` the item's asset carries, read
+    /// as the wire's signed byte. The module's branch switch (224-287) keys
+    /// on it.
+    pub asset_type: i8,
+    /// `InventoryBlock.InvType`: the `InventoryType` the item carries, the
+    /// wire's signed byte. The landmark branch (205) and the permission
+    /// gate's LSL test key on it.
+    pub inv_type: i8,
+    /// `InventoryBlock.WearableType`: the wire's unsigned byte, the module's
+    /// `subType` parameter. The Settings, LSLText, Clothing and Bodypart
+    /// branches read it into the item's flags; every other branch leaves the
+    /// flags at zero.
+    pub sub_type: u8,
+    /// `InventoryBlock.Name` through `Util.FieldToString`. The landmark
+    /// branch prefixes it with `GenerateLandmark`'s prefix, which is the
+    /// empty string at this pin (304-313), so the name rides unchanged.
+    pub name: String,
+    /// `InventoryBlock.Description` through `Util.FieldToString`. The
+    /// landmark branch appends `GenerateLandmark`'s suffix, likewise empty.
+    pub description: String,
+    /// `Util.UnixTimeSinceEpoch()` (`Util.cs` 1143), captured where the
+    /// handler runs — the circuit's decode, which is Ferroan's handler
+    /// thread — as C# `int` seconds. The item's `CreationDate` and the
+    /// answer's creation-date field both carry it.
+    pub creation_date: i32,
+}
+
+/// One admitted `CreateInventoryItem` (305, Q911), queued by the frame for
+/// the region's inventory worker. The worker runs the pin's
+/// `InventoryAccessModule.CreateNewInventoryItem` (162-302) over the job's
+/// fields: the permission gate, the folder resolution, the presence test,
+/// the branch switch, the add and the `UpdateCreateInventoryItem` answer
+/// carrying [`CreateItem::callback_id`].
+#[derive(Debug)]
+pub struct CreateJob {
+    /// The creator: the circuit's authenticated agent. The pin's module
+    /// reads `remoteClient.AgentId` for the gate, the folder lookup, the
+    /// presence test, the item's owner and creator, and the landmark asset's
+    /// key scope; no field of the packet names an agent, and
+    /// `valid_packet_ids` has already compared the packet's `AgentData`
+    /// with this circuit's.
+    pub actor: Uuid,
+    /// The packet's fields, as the handler read them.
+    pub item: CreateItem,
+    /// The circuit the packet arrived on, captured by the frame when it admitted
+    /// the job and stamped into every [`OpAnswer`] the worker posts, as
+    /// [`UpdateJob::circuit`] is (Q912 FIX 6). `None` when no viewer was
+    /// attached to [`Self::actor`] at admission, which is the pin's `OutPacket`
+    /// with no circuit: the frame drops the payload instead of sending it.
+    ///
+    /// 1777's `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` both
+    /// take `remoteClient` — the client the packet came in on — and neither
+    /// re-resolves it, so a creator that reconnected while the add was
+    /// outstanding is told nothing on its new circuit and the old one is not
+    /// answered (Q911).
+    pub circuit: Option<Arc<ViewerFeed>>,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission. A create answers the creator with the 267 when the item
+    /// was stored, so the place is freed when the frame applies that
+    /// delivery, and by the worker itself when no delivery comes — a refusal,
+    /// a failed add or an alert instead ([`MoveSlot`]).
+    pub slot: MoveSlot,
+}
+
+/// One `FolderData` block, as the pin's create and update folder handlers
+/// read them (`LLClientView.cs` 10372-10396 at Pin10): `FolderID`,
+/// `ParentID`, `Type` and `Name`. The wire's `Type` is a signed byte
+/// (`message_template.msg` 6085, 6101) and the pin's casts — `(ushort)` at
+/// the raise and `(short)` at the `InventoryFolderBase` — round-trip it
+/// unchanged, so the stored type is the byte's own value. `Name` is a
+/// `Variable 1` field through `Util.FieldToString` — ferroan's
+/// `field_to_string`, as above — at most 255 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderBlock {
+    /// `FolderData.FolderID`: the folder the packet names.
+    pub folder_id: Uuid,
+    /// `FolderData.ParentID`: the folder it goes under (create and update)
+    /// or moves to (move).
+    pub parent_id: Uuid,
+    /// `FolderData.Type` as the wire's signed byte. Create and update store
+    /// it; move never reads it.
+    pub type_code: i8,
+    /// `FolderData.Name` through `Util.FieldToString`. Create and update
+    /// store it; move never reads it.
+    pub name: String,
+}
+
+/// One folder the `MoveInventoryFolder` (275) packet names. The handler
+/// (10398-10409) reads only the two ids of each block — `Type` and `Name`
+/// are not in the packet's `InventoryData` at all (`message_template.msg`
+/// 6117) — and `AgentData.Stamp` is unread by the pin: the template's own
+/// comment beside it (6122) asks whether the server should re-timestamp
+/// children and nothing in the raise or the scene method answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderMove {
+    /// `InventoryData.FolderID`: the folder to move.
+    pub folder_id: Uuid,
+    /// `InventoryData.ParentID`: its new parent.
+    pub parent_id: Uuid,
+}
+
+/// What one folder-family packet asked the worker to do. The four packets
+/// raise four different `IClientAPI` events with four different scene
+/// methods behind them (`Scene.PacketHandlers.cs` 639-735 at Pin10), and
+/// each method's shape is its own: create adds one folder, update reads each
+/// block's folder back before writing it, move reads each one back and moves
+/// what it finds, purge empties one folder's descendants and answers nothing.
+/// One job kind carries all four because none of them needs a frame read and
+/// none answers the viewer; the op says which scene method runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderOp {
+    /// `CreateInventoryFolder` (273): `Scene.HandleCreateInventoryFolder`
+    /// (639-649) builds `new InventoryFolderBase(folderID, folderName,
+    /// remoteClient.AgentId, (short)folderType, parentID, 1)` and calls
+    /// `AddFolder`, warning with the user's name and id when it refuses.
+    Create(FolderBlock),
+    /// `UpdateInventoryFolder` (274): `Scene.HandleUpdateInventoryFolder`
+    /// (660-679) runs once per block the viewer's packet raised, and per
+    /// block reads the folder back with `GetFolder(remoteClient.AgentId,
+    /// folderID)`; a folder that is found takes the packet's `Name`, `Type`
+    /// and `ParentID` and goes to `UpdateFolder`, which logs an error when
+    /// it refuses; a folder that is not found is passed over with no word.
+    Update(Vec<FolderBlock>),
+    /// `MoveInventoryFolder` (275): `Scene.HandleMoveInventoryFolder`
+    /// (681-696) runs once per block the viewer's packet raised, reads each
+    /// folder back, sets its `ParentID` and calls `MoveFolder`, warning on a
+    /// refusal and logging the move on a success; a folder that is not found
+    /// warns "request to move folder {0} but folder not found".
+    Move(Vec<FolderMove>),
+    /// `PurgeInventoryDescendents` (285): `Scene.HandlePurgeInventoryDescendents`
+    /// (703-718) raises once and runs `PurgeFolderAsync` (720-735) on the
+    /// thread pool: `new InventoryFolderBase(folderID, userID)` and
+    /// `PurgeFolder`, logging the success or the refusal. The connector's
+    /// call carries the folder's id alone (`XInventoryServicesConnector.cs`
+    /// 406-411), with no principal.
+    Purge(Uuid),
+}
+
+/// One admitted folder-family packet (273, 274, 275 or 285, Q911), queued by
+/// the frame for the region's inventory worker. None of the four needs a
+/// frame read — the worker's service calls carry the circuit's agent and
+/// nothing else the frame holds — and none answers the viewer: the pin's
+/// four scene methods send the creator no event, so the job's place in the
+/// bound is freed by the worker, as a removal's is.
+///
+/// The same sentence is the reason this job carries no circuit (Q911 finding 5):
+/// with no packet for the creator, there is no delivery for a reconnect to
+/// misdirect, and an unread field on an admitted job is a door the next change
+/// walks through.
+#[derive(Debug)]
+pub struct FolderJob {
+    /// The actor: the circuit's authenticated agent, the principal all four
+    /// scene methods pass as `remoteClient.AgentId`.
+    pub actor: Uuid,
+    /// What the packet asked for.
+    pub op: FolderOp,
+    /// The job's place in `region.inventory-op-jobs` ([`MoveSlot`]).
+    pub slot: MoveSlot,
+}
+
+/// The facts one `CreateInventoryItem` needs that only the frame thread
+/// holds, read in one request so the worker awaits once per create. They
+/// are the frame's answers to the pin's live scene reads inside
+/// `InventoryAccessModule.CreateNewInventoryItem` (162-302): the
+/// `TryGetScenePresence` that wraps every branch (199), the presence's
+/// `AbsolutePosition`, `Scene.RegionInfo.RegionID` and `RegionHandle` the
+/// landmark branch formats (205-223, `GenerateLandmark` 304-313), and the
+/// `IEnvironmentModule` the Settings branch asks for its default asset
+/// (226-232).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InventoryCreateFacts {
+    /// `TryGetScenePresence` (199): whether the creator holds a presence.
+    /// The pin wraps every branch in it and logs an error creating nothing
+    /// when the answer is no (296-301).
+    pub present: bool,
+    /// `presence.AbsolutePosition` (308), the landmark's `local_pos`. Zero
+    /// when there is no presence, which no branch reads.
+    pub position: [f32; 3],
+    /// `RegionInfo.RegionID` (310), the landmark's `region_id`.
+    pub region_id: Uuid,
+    /// `presence.RegionHandle` (312), the landmark's `region_handle` — the
+    /// region's own handle, which `ScenePresence` reads off its scene.
+    pub region_handle: u64,
+    /// Whether the region registered an `IEnvironmentModule` (229-231): the
+    /// pin's null module stops the Settings branch with no word.
+    pub environment: bool,
+    /// `envModule.GetDefaultAsset(subType)` (232): the default asset the
+    /// Settings branch creates its item over. `Uuid::nil` is the pin's
+    /// `UUID.Zero`, which the branch answers with an error log and no item
+    /// (233-238); nil when no module is registered, which no branch reads.
+    pub settings_asset: Uuid,
+}
+
+impl Default for InventoryCreateFacts {
+    fn default() -> Self {
+        Self {
+            present: false,
+            position: [0.0; 3],
+            region_id: Uuid::nil(),
+            region_handle: 0,
+            environment: false,
+            settings_asset: Uuid::nil(),
+        }
+    }
 }
 
 /// One `UpdateInventoryItem` block (id 266, Q912), as
@@ -468,25 +730,27 @@ pub struct LinkJob {
     pub slot: MoveSlot,
 }
 
-/// One of the three viewer inventory edits the circuit posted, waiting for the
-/// frame thread to admit it (Q912 FIX 6).
+/// One of the viewer inventory jobs the circuit posted, waiting for the frame
+/// thread to admit it (Q912 FIX 6, and Q911's create).
 ///
 /// The admission needs the frame thread and not the circuit task, and the
 /// reservation does not: the circuit the reply rides is the one attached to
 /// `agent` **now**, and the frame's `viewers` map is that thread's own state
 /// (D39), while `region.inventory-op-jobs`'s counter is an `Arc<AtomicUsize>`
 /// any thread may take. Ferroan keeps one source of truth for that map and no
-/// thread-safe mirror of it, so the three doors
+/// thread-safe mirror of it, so the doors
 /// ([`TerrainFrame::inventory_update_items`](crate::TerrainFrame::inventory_update_items)
-/// and its two siblings) take the place, post one of these carrying it, and the
-/// frame's `Scene` resolves the feed, stamps it into the job and queues it. The
-/// place is taken on the posting thread because the frame's request channel is
-/// an unbounded send: a place reserved only on the far side would leave the
-/// packets queued there unbilled against the bound.
+/// and its three siblings, Q911's
+/// [`TerrainFrame::inventory_create_item`](crate::TerrainFrame::inventory_create_item)
+/// among them) take the place, post one of these carrying it, and the frame's
+/// `Scene` resolves the feed, stamps it into the job and queues it. The place is
+/// taken on the posting thread because the frame's request channel is an
+/// unbounded send: a place reserved only on the far side would leave the packets
+/// queued there unbilled against the bound.
 ///
-/// The three variants are the three jobs' own packets, carried whole: the frame
-/// decides nothing about a block, a mask or a field, as the doors' docs say. The
-/// job's place is not a variant of the packet and rides beside it on the
+/// The variants are the jobs' own packets, carried whole: the frame decides
+/// nothing about a block, a mask or a field, as the doors' docs say. The job's
+/// place is not a variant of the packet and rides beside it on the
 /// `Request::InventoryEdit` the doors post.
 pub enum EditAdmission {
     /// An `UpdateInventoryItem` (266) packet's blocks.
@@ -495,6 +759,14 @@ pub enum EditAdmission {
     Copy(CopyItems),
     /// A `LinkInventoryItem` (426) packet's one block.
     Link(LinkItem),
+    /// A `CreateInventoryItem` (305) packet's one item (Q911), admitted here for
+    /// the reason the three edits are: 1777's create-update and 1781's alert are
+    /// both calls on the `remoteClient` the packet arrived on, and that circuit
+    /// is known at no other moment. The folder packet (273, 274, 275, 285) is
+    /// not one of these, because the pin's four folder handlers send the creator
+    /// nothing (`Scene.PacketHandlers.cs` 639-735) and so have no circuit to
+    /// bind.
+    Create(CreateItem),
 }
 
 /// `m_dialogModule.SendAlertToUser(remoteClient, "Failed to create item")`
@@ -688,9 +960,41 @@ pub struct GestureJob {
 
 /// One admitted viewer inventory operation, whichever of the region's packets
 /// raised it. The region holds one inventory worker and one bound
-/// (`region.inventory-op-jobs`), and the frame's one queue carries every kind,
-/// so a move, a removal, an edit, a copy, a link and a gesture toggle compete
-/// for the same places and no worker can be starved by another's queue.
+/// (`region.inventory-op-jobs`), and the frame's one queue carries all eight
+/// kinds, so a move, a removal, a create, a folder op, the three edits and a
+/// gesture toggle compete for the same places and no worker can be starved
+/// by another's queue.
+///
+/// **Four of the eight carry the circuit their packet arrived on and four do
+/// not, and the difference is what each one sends back** (Q911 finding 5). A job
+/// whose answer is a packet of its own — [`CreateJob`], [`UpdateJob`],
+/// [`CopyJob`] and [`LinkJob`] — holds [`OpAnswer::circuit`], stamped by the
+/// frame's admission at the one moment it can be read (`Scene::viewers` is the
+/// frame thread's own state, D39) and cloned into every post the worker makes.
+/// The pin sends all four to the `remoteClient` the packet arrived on and
+/// re-resolves nothing, so a job that resolved its feed by agent id at delivery
+/// would hand a creator who reconnected during the write the old circuit's
+/// callback id — which is what Q912 FIX 6 closed for the three edits and what
+/// the create now shares.
+///
+/// A job that sends no packet of the client's holds no circuit, because there is
+/// no delivery for a reconnect to misdirect:
+///
+/// - [`MoveJob`] (Q854) answers with `BulkUpdateInventory` elements, which the
+///   pin hands to the agent's event queue module and not to a packet of the
+///   client's (`SendBulkUpdateInventoryItem`, `LLClientView.cs` 2855-2859), and
+///   Ferroan queues them through the region-installed sink at
+///   [`move_item_done`](crate::TerrainFrame::move_item_done) — a resolution path
+///   of its own with no viewer lookup in it, so there is no moment for a
+///   reconnect to slip between. Its completions do not ride [`OpAnswer`] at all.
+/// - [`RemoveJob`] (Q855) and [`FolderJob`] (Q911) answer nothing: the pin's three
+///   removal handlers and its four folder scene methods send the creator no event,
+///   and a refusal is a log line and not a packet
+///   (`Scene.PacketHandlers.cs` 639-735).
+///
+/// A circuit field on either of those last two would be unread, and an unread
+/// field on an admitted job is a door the next change walks through without
+/// noticing that nothing seats it.
 #[derive(Debug)]
 pub enum OpJob {
     /// A `MoveInventoryItem` (268, Q854): the service half posts a
@@ -708,6 +1012,14 @@ pub enum OpJob {
     /// the part when it cannot be copied — runs on the frame after this job's
     /// completion, as 2069 runs it after 2067's add and not before.
     MoveTaskItem(MoveTaskItemJob),
+    /// A `CreateInventoryItem` (305, Q911): the service half stores the
+    /// item and answers the creator's 267 with the packet's callback id.
+    Create(CreateJob),
+    /// A folder-family packet — `CreateInventoryFolder` (273),
+    /// `UpdateInventoryFolder` (274), `MoveInventoryFolder` (275) or
+    /// `PurgeInventoryDescendents` (285) (Q911): the service half writes the
+    /// folder and answers nothing.
+    Folder(FolderJob),
     /// An `UpdateInventoryItem` (266, Q912): the service half writes the item
     /// back and answers with one bulk element per block that asked for one.
     Update(UpdateJob),
@@ -777,9 +1089,10 @@ pub struct MoveTaskItemJob {
 /// One admitted operation's place in the bound `region.inventory-op-jobs`
 /// (Q854's independent review, the finding "completed moves bypass the queue
 /// bound"). The name is Q854's and says "move" because a move was the only job
-/// then; Q855's removals hold the same place under the same bound, so what the
-/// slot counts is operations and not moves; Q929's gesture toggles hold the
-/// same place under the same bound for the same reason.
+/// then; Q855's removals hold the same place under the same bound, Q911's
+/// create and its four folder operations join them, and Q929's gesture toggles
+/// hold the same place for the same reason, so what the slot counts is
+/// operations and not moves.
 ///
 /// The frame's inbox is a channel of [`INVENTORY_OP_JOBS`] slots, and a tokio
 /// channel gives a slot back when the receiver takes its job — so the worker
@@ -798,6 +1111,15 @@ pub struct MoveTaskItemJob {
 /// - a **removal** (Q855) and a **gesture toggle** (Q929) each always deliver
 ///   nothing, so their workers always free the place themselves when the job
 ///   drops;
+/// - a **create** (Q911) posts its `UpdateCreateInventoryItem` (267), or the
+///   pin's "Failed to create item" alert in its place, as one [`OpAnswer`]
+///   each and every one of those values holds a place, exactly as an edit's
+///   does; a create the service refused, whose add failed or whose folder
+///   could not be resolved, sends nothing and its worker frees the place
+///   itself;
+/// - a **folder operation** (Q911) delivers nothing — the pin's four scene
+///   methods send the creator no event — so its worker always frees the place
+///   itself when the job drops;
 /// - an **edit, a copy or a link** (Q912) posts one [`OpAnswer`] per thing it
 ///   sends and **every one of those values holds a place**
 ///   ([`TerrainFrame::op_answer`](crate::TerrainFrame::op_answer)), so the

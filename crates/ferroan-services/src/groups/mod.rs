@@ -114,6 +114,7 @@ pub use change_notice::{
 pub use hg::{
     GroupsServiceHGConnector, HgError, HgGroupsHttp, HgGroupsService, HttpNoticeOrigin,
     NoticeOrigin, REPLY_BYTES as HG_REPLY_BYTES, REQUEST_BYTES as HG_REQUEST_BYTES,
+    UniversalUserIdentifier, parse_universal_user_identifier,
 };
 pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{

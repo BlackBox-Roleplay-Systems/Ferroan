@@ -61,6 +61,18 @@ pub(crate) const LAND: usize = 1;
 /// 1750 B/s default as the cloud slot beside it.
 pub(crate) const WIND: usize = 2;
 pub(crate) const TASK: usize = 4;
+/// `ThrottleOutPacketType.Asset`: the non-texture asset bucket, at the seventh
+/// of the viewer's blob and the seventh slot beside it. The pin writes the whole
+/// transfer family on it — a `SendAsset` header, each of its chunks and a
+/// `SendAssetNotFound` (`LLClientView.cs` 3758, 3769, 3802 and 3820) — and a
+/// texture takes `Texture` (5) instead. Its default is 10,500 B/s, below the
+/// task outbox's 18,500 and above the land bucket's 9,125.
+///
+/// The pin writes eight packets this circuit encodes on `Asset` besides those,
+/// and every one stays on the task outbox here as a deviation its own row
+/// records; the circuit's `AvatarBucket` names them and says why they do not
+/// move with this one.
+pub(crate) const ASSET: usize = 6;
 const SLOTS: usize = 8;
 
 const MIN_DRIP: f32 = 500.0;

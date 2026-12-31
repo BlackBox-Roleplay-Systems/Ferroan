@@ -575,8 +575,11 @@ impl Scene {
     /// ordinary resident who owns a modifiable object with a copyable,
     /// modifiable script is therefore refused under `gods`, and an
     /// administrator is not. The sibling key `allowed_script_creators`
-    /// (175–176) and the `GrantLSL` compile gate (185–194) are read nowhere in
-    /// the workspace and stay unapplied, recorded at
+    /// (175–176) is read, but by the inventory side's gate and not by this one:
+    /// it moves `m_allowedScriptCreators`, which only `CanCreateUserInventory`
+    /// (2478–2488) tests, and that is the create's and the link's gate in
+    /// `ferroan-region` (Q911 finding 2). The `GrantLSL` compile gate (185–194)
+    /// is read nowhere in the workspace and stays unapplied, recorded at
     /// [docs/found/Q846.md](../../../../docs/found/Q846.md).
     fn allows_script_edit(&self, agent: Uuid, local_id: u32, item_id: Uuid) -> bool {
         let groups = self.login_groups(agent);
