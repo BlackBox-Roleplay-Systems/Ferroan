@@ -1593,11 +1593,19 @@ fn the_lane_grammar_refuses_what_the_scene_grammar_admits() {
     // vector and rotation — and void int text and key. The argument kinds are
     // admitted at both ends of the range and refused past it: `sl` above is the
     // one kind `LaneArg` does not hold.
+    //
+    // Every admitted kind appears here, including the two Q474 added and the
+    // two Q450f adds, because a kind the guard admits and no admitted line
+    // carries is a kind the guard could drop and nothing would notice: the float
+    // below is the Q474 `llDamage` shape (`key target, float damage`), which is
+    // hand-registered and so ships no marker of its own, and the id is the next
+    // free one in that family's range rather than a real binding's.
     let admitted = [
         "// ferroan-binding id=37000 name=EMAIL args=s result=void lsl=Email tables=ll lane=async",
         "// ferroan-binding id=37001 name=TARGETED_EMAIL args=kis result=int lsl=TargetedEmail tables=ll,llcompat lane=service",
         "// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=ssss result=text lsl=TargetedEmail tables=ll,llcompat lane=service",
         "// ferroan-binding id=37003 name=KEYED args=k result=key lsl=Keyed tables=llcompat lane=async",
+        "// ferroan-binding id=37004 name=DAMAGE args=kf result=void lsl=Damage tables=ll,llcompat lane=async",
         "// ferroan-binding id=45000 name=REZ_OBJECT args=svvri result=void lsl=RezObject tables=ll,llcompat lane=async",
         "// ferroan-binding id=45001 name=REZ_AT_ROOT args=svvri result=void lsl=RezAtRoot tables=ll,llcompat lane=async",
     ];

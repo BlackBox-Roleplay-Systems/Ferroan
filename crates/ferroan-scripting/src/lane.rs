@@ -1970,8 +1970,9 @@ mod tests {
         );
     }
 
-    /// One f32's four little-endian bits, the shape `executor.cpp`'s
-    /// `lane_wire_arg_float` and Q450f's two fixed-width arms pack.
+    /// One f32's four little-endian bits. `to_bits` is the language's own
+    /// statement of a value's bits and not a re-implementation of the packer's,
+    /// so the byte order asserted below is the order the wire's doc states.
     fn wire_f32(value: f32) -> [u8; 4] {
         value.to_bits().to_le_bytes()
     }
@@ -1999,11 +2000,32 @@ mod tests {
         wire
     }
 
-    /// Q450f: the two fixed-width kinds the rez calls cross on. The wire is
-    /// built here in the order `executor.cpp` packs it and read back into the
-    /// two variants, so a kind byte the two sides disagree on, a component
-    /// order that is not the engine's, or a width that is not three and four
-    /// faults here rather than in a region.
+    // The three tests below write their kind bytes as literals quoted from
+    // `executor.cpp`'s `LaneArgKind` — string 0, integer 2, vector 4, rotation
+    // 5 — and not from this module's `WIRE_ARG_*` constants. A test that took
+    // its own constants could agree with a renumbering on this side and still
+    // disagree with the packer's, and the kind byte is the one part of the wire
+    // the two sides cannot check against each other at run time.
+
+    /// Q450f: the two fixed-width kinds the rez calls cross on, read back into
+    /// the two variants at the widths and in the orders the packer states.
+    ///
+    /// What this proves is the parser's half of the contract. The kind bytes
+    /// are quoted from the packer's enum and not read from this module's
+    /// constants, so a renumbering on either side alone fails here; every
+    /// component is four little-endian bits, so a width that was not three and
+    /// four fails; and a rotation's components come back x, y, z and w, so an
+    /// order that was not the engine's fails.
+    ///
+    /// What it does **not** prove is that `lane_wire_arg_components` emits
+    /// these bytes. No function registered on the lane takes a vector or a
+    /// rotation until Q450f's second part binds the two rez calls, so no LSL
+    /// script can yet drive the packer and there is no recording to capture it
+    /// from: the C++ side is witnessed by its compiling and by the numbers
+    /// quoted above, and the end-to-end witness arrives with the bound
+    /// functions. `WIRE_ARG_VECTOR` and `WIRE_ARG_ROTATION` are checked against
+    /// the packer's numbers by hand, in `executor.cpp`'s `LaneArgKind`, and
+    /// nothing else today.
     #[test]
     fn the_request_wire_carries_a_vector_and_a_rotation() {
         let mut vector = Vec::new();
@@ -2028,11 +2050,11 @@ mod tests {
         let wire = request_wire(
             "llRezObject",
             &[
-                wire_arg(WIRE_ARG_STRING, &name),
-                wire_arg(WIRE_ARG_VECTOR, &vector),
-                wire_arg(WIRE_ARG_VECTOR, &zero),
-                wire_arg(WIRE_ARG_ROTATION, &rotation),
-                wire_arg(WIRE_ARG_INT, &param),
+                wire_arg(0, &name),
+                wire_arg(4, &vector),
+                wire_arg(4, &zero),
+                wire_arg(5, &rotation),
+                wire_arg(2, &param),
             ],
         );
         let (function, args) = parse_request(&wire).expect("the wire the shim packs");
@@ -2060,7 +2082,7 @@ mod tests {
         for component in [0.0f32, 0.0, 1.0] {
             rotation.extend_from_slice(&wire_f32(component));
         }
-        let wire = request_wire("llRezAtRoot", &[wire_arg(WIRE_ARG_ROTATION, &rotation)]);
+        let wire = request_wire("llRezAtRoot", &[wire_arg(5, &rotation)]);
         let (_, args) = parse_request(&wire).expect("the wire the shim packs");
         assert_eq!(args.len(), 1);
         let LaneArg::Rotation(components) = args[0] else {
@@ -2079,7 +2101,7 @@ mod tests {
         let mut short = Vec::new();
         short.extend_from_slice(&wire_f32(0.0));
         short.extend_from_slice(&wire_f32(0.0));
-        let wire = request_wire("llRezObject", &[wire_arg(WIRE_ARG_ROTATION, &short)]);
+        let wire = request_wire("llRezObject", &[wire_arg(5, &short)]);
         let problem = parse_request(&wire).expect_err("a two-component rotation is not one");
         assert_eq!(problem.message, "lane request is truncated");
 
