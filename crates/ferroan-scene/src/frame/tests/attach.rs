@@ -2762,6 +2762,79 @@ fn a_second_arrival_that_reads_the_point_back_keeps_the_wear_the_save_has_not_ca
     );
 }
 
+/// The take-off half of the replay, which no case above drives. A wear-then-
+/// take-off leaves the item off and the record holds both halves, so a read that
+/// follows has to lift the item out of the model the rows it loaded now carry:
+/// `AvatarAppearance.DetachAttachment` (`Source/OpenSim.Framework/AvatarAppearance.cs`
+/// 724–745 at Pin10 `7dbaf74dd6`) searches by item id and not by point, and the
+/// replay goes back in through that same call. Left out, the taken-off item stays
+/// in the model and the next save writes it back over the row the resident took
+/// off — the divergence this row exists to close, seen from the model's side
+/// rather than the service's.
+///
+/// The wear alone cannot witness it: the case above and the re-arrival case carry
+/// only wears, and the region's
+/// `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` does replay a
+/// take-off but reads the service's rows and the recorded relog and never the
+/// presence's model. The model is asserted here because `Scene::queue_save` reads
+/// it when the save fires, and the job is the same divergence from the worker's
+/// side.
+///
+/// The session sits at a point of its own and the stored row at another, so the
+/// model the read brings back is not empty: an assertion of "neither item" over
+/// an empty model would also pass on a replay that did nothing at all.
+#[test]
+fn a_read_after_a_wear_and_a_take_off_leaves_neither_item_in_the_model() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    // The wearer puts their own item on at point 1 and takes it off again, both
+    // while the rows are unknown, so the record holds a wear and a take-off.
+    attach_post(&mut scene, wearer(), local, 1);
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+    assert_eq!(
+        scene.presences[&wearer()].attachment_changes.snapshot(),
+        vec![
+            crate::AttachmentChange::worn(1, worn_item()),
+            crate::AttachmentChange::taken_off(1, worn_item()),
+        ],
+        "both halves of the session rode while the rows were unknown"
+    );
+
+    // Before either save fires, a second arrival reads the rows the service
+    // still holds: a stored item at another point, which the replay must leave
+    // where the read put it.
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![(4, stored_row_item(0x00a1), Uuid::nil())],
+        "the presence wears the stored row the read brought back and neither \
+         half of the item the session put on and took off again"
+    );
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments,
+        Some(vec![WornAttachment {
+            point: 4,
+            item: stored_row_item(0x00a1)
+        }]),
+        "so the save that fires next writes the stored row and not the \
+         taken-off item back over it"
+    );
+}
+
 /// Group `index` of a wear-and-drop run, and the run's own uuid spacing: every
 /// group [`attach_group`] builds carries a child at `uuid_tail + 1`, so two
 /// groups two slots apart share no part.
