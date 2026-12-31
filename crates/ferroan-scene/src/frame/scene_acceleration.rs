@@ -146,14 +146,25 @@
 //! branch, are the two crossings. Ferroan carries the first of
 //! those too — `StoredScene::end_crossing_kept` assigns `[0.0; 3]` to the kept
 //! root's stored velocity, angular velocity and acceleration — and the overlay
-//! needs no third writer for it: the overlay holds a nonzero figure only while a
-//! physical actor holds the part, which is the one state in which
-//! [`Scene::acceleration`] takes the worker route and never consults it, and
-//! [`StoredScene::track_actor_edits`] zeroes it on the way out — the two
-//! transitions above, plus `UpdatePrimFlags` 4974's phantom term, whose `Stop()`
-//! at 4977 runs **whatever the actor was** and so zeroes a part that never held a
-//! physical one either (Q934's review round, the finding this file's first draft
-//! recorded as a divergence). A kept root that is no longer physical therefore
+//! needs no third writer for it: a nonzero figure has one writer,
+//! [`StoredScene::record_acceleration`], which runs only while a physical actor
+//! holds the part, and [`StoredScene::track_actor_edits`] zeroes it on the way
+//! out — the two transitions above, plus `UpdatePrimFlags` 4974's phantom term
+//! and its flexible term, whose `Stop()` at 4977 runs **whatever the actor was**
+//! and so zeroes a part that never held a physical one either, and a solid
+//! physical root the script turns flexible, which keeps its physics bit and
+//! reaches 4977 by the curve term alone.
+//!
+//! A figure does not retire with the actor that wrote it. One read while a root
+//! falls refreshes it at 1131 and it stands until a zero moves it, which is what
+//! those two terms of 4974 carry: the fourth review round's case is a solid
+//! physical root read as it falls and then made flexible by its own script,
+//! which answered ⟨0, 0, −9.494384⟩ where the pin answers the zero `Stop()`
+//! wrote. That round also falsified the reason this paragraph's first draft gave
+//! for the overlay needing no third writer — that it holds a nonzero figure
+//! *only while* a physical actor holds the part, so the read never consults one.
+//! The premise is false and the conclusion stands on the two zeroes above rather
+//! than on the actor's absence. A kept root that is no longer physical therefore
 //! answers the zero the crossing wrote into the stored part, as the pin answers
 //! the zero `Stop()` wrote into the one field.
 //!
