@@ -326,6 +326,14 @@ impl FriendsClient {
     /// 240 opens the local assembly and 242-272 finds no `FriendsServicesConnector`
     /// in it.
     ///
+    /// What 240 opens is a **file**, so the assembly named here is the file the
+    /// text names and not the text: the directory part is dropped at the last path
+    /// separator of either kind and the remainder is compared with
+    /// `OpenSim.Services.Connectors.dll` exactly. `./OpenSim.Services.Connectors.dll:FriendsServicesConnector`
+    /// therefore opens the connector the bare name opens and the region starts on
+    /// it; comparing the text literally refused it, and a `[Friends] Connector`
+    /// error stops the region at `src/config.rs` 1266.
+    ///
     /// `[FriendsService] FriendsServerURI` (62-81): the connector's two throws,
     /// no section at 65-69 and an empty URI at 74-78, are caught by
     /// `LoadPlugin`'s handler and leave the service null, so `InitModule` throws
@@ -390,9 +398,30 @@ impl FriendsClient {
         // the Windows dynamic-plugin path and Ferroan's connector takes no extra
         // constructor arguments, so a text carrying one is a mismatched pair like
         // any other.
-        if assembly != "OpenSim.Services.Connectors.dll"
-            || class.trim() != "FriendsServicesConnector"
-        {
+        //
+        // What 240 hands the text to is `Assembly.LoadFrom`, and what that opens is
+        // a **file**: from the folder holding the assembly the bare name, the
+        // dot-relative name, a path into a sub-directory of it and an absolute path
+        // all open the same one, measured on .NET 10 and recorded in
+        // `docs/found/Q914.md` rather than assumed. So the file the text names is
+        // what the pair check compares, and the text's directory part is dropped at
+        // the last separator of **either** kind — the text is a Windows path on one
+        // host and a POSIX path on another, and the rule must not follow the host,
+        // which is also why this is not `Path::file_name`. Whether another folder
+        // holds a different file of that name, and every other way to spell a path,
+        // is Q952's, which owns the connector choice of every service. The
+        // three-field form stays refused because 207 folds the framework field into
+        // the text, and the file that leaves still carries a colon no file name has.
+        //
+        // Both separators are one byte, so the index after a match is a character
+        // boundary and the slice cannot panic; a text with no separator at all is
+        // the whole of it, which is how the bare name and the three-field form are
+        // both read.
+        let file = match assembly.rfind(['/', '\\']) {
+            Some(byte) => &assembly[byte + 1..],
+            None => assembly.as_str(),
+        };
+        if file != "OpenSim.Services.Connectors.dll" || class.trim() != "FriendsServicesConnector" {
             return Err(value(
                 "Friends",
                 "Connector",
@@ -1881,6 +1910,148 @@ mod tests {
             "a module that names itself, a connector Ferroan can load and a URI the \
              connector's two guards pass are the whole of it"
         );
+    }
+
+    /// **The assembly is compared by the file its text names, and not by the text.**
+    /// `LoadPlugin` splits the connector on `:` (`ServerUtils.cs` 195), takes the
+    /// assembly from the first field — or from the first two joined with a colon at
+    /// 207, the `assembly:framework:class` form — and hands **that text** to
+    /// `Assembly.LoadFrom` at 240, which opens a file: from the directory holding
+    /// the assembly the bare name, the dot-relative name and an absolute path to it
+    /// open the same file, and 242-272 then scans the types that assembly holds for
+    /// one named as the class. So `./OpenSim.Services.Connectors.dll:FriendsServicesConnector`
+    /// starts a region on the pin's connector (`FriendsModule.cs` 178 passes the
+    /// configured text through unaltered), and a port that compared the text
+    /// literally refused it — a `[Friends] Connector` error, which aborts the
+    /// region's start at `src/config.rs` 1266 and is the outcome the pin reaches by
+    /// throwing at 187-190.
+    ///
+    /// The rule this table witnesses is the narrower of the two the review could
+    /// have asked for: what follows the **last path separator of either kind** is
+    /// the file the text names, and that file is compared with
+    /// `OpenSim.Services.Connectors.dll` exactly. Whether another directory holds a
+    /// different file of that name, and every other way to spell a path, is Q952's
+    /// — the connector choice of every service — and is not a finding on this row.
+    #[test]
+    fn the_connector_assembly_is_compared_by_the_file_its_text_names() {
+        /// A URI the pin's own two guards would pass.
+        const SERVICE: &str = "http://127.0.0.1:914/";
+
+        /// The class `OpenSim.Services.Connectors.dll` holds
+        /// (`FriendsServicesConnector.cs` 41).
+        const CLASS: &str = "FriendsServicesConnector";
+
+        /// The assembly that holds it, and the one the grid's own ini names.
+        const ASSEMBLY: &str = "OpenSim.Services.Connectors.dll";
+
+        /// The assembly that holds the **local** service instead
+        /// (`OpenSim.Services.Friends/FriendsService.cs` 37) and no class of the
+        /// remote one, which is what `Standalone.ini` 94-95 names.
+        const LOCAL: &str = "OpenSim.Services.FriendsService.dll";
+
+        /// A fully selected connector over [`SERVICE`] naming `connector`: the
+        /// module section that reaches `InitModule`, the connector it names, and
+        /// the section the connector itself reads.
+        fn selected(connector: &str) -> Config {
+            Config::parse(&format!(
+                "[Modules]\nFriendsModule = FriendsModule\n\
+                 [Friends]\nConnector = {connector}\n\
+                 [FriendsService]\nFriendsServerURI = {SERVICE}\n"
+            ))
+            .expect("the test's own ini")
+        }
+
+        /// Whether `connector` opens the connector, which is the answer the five
+        /// spellings of the file the pin loads must all give.
+        fn opens(connector: &str) {
+            match FriendsClient::from_config(&selected(connector)) {
+                Ok(client) => assert!(
+                    client.registered(),
+                    "{connector} names the file the pin loads and opens nothing"
+                ),
+                Err(why) => panic!(
+                    "{connector} names the file the pin loads from the directory \
+                     holding it, so 240 opens it and the region starts; refused: {why}"
+                ),
+            }
+        }
+
+        /// The `Friends.Connector` refusal `connector` gives, with its section and
+        /// key checked and its reason returned.
+        fn refuses(connector: &str) -> String {
+            match FriendsClient::from_config(&selected(connector)) {
+                Err(RegionConfigError::Value {
+                    section,
+                    key,
+                    reason,
+                }) => {
+                    assert_eq!(section, "Friends", "the section the error names");
+                    assert_eq!(key, "Connector", "and the key inside it");
+                    reason.to_owned()
+                }
+                Err(why) => panic!(
+                    "{connector} is a config error, but not one naming \
+                     Friends.Connector: {why}"
+                ),
+                Ok(client) => panic!(
+                    "{connector} names no file Ferroan loads, yet the region started \
+                     on it (registered={})",
+                    client.registered()
+                ),
+            }
+        }
+
+        // --- the five spellings of the one file Ferroan can load ---
+
+        for text in [
+            ASSEMBLY.to_owned(),
+            format!("./{ASSEMBLY}"),
+            format!("bin/{ASSEMBLY}"),
+            format!("/opt/opensim/bin/{ASSEMBLY}"),
+            format!(r"C:\OpenSim\bin\{ASSEMBLY}"),
+        ] {
+            opens(&format!("{text}:{CLASS}"));
+        }
+
+        // --- the same five spellings of another file, of no file, and of a text
+        // --- whose last separator leaves nothing behind it ---
+
+        for text in [
+            LOCAL.to_owned(),
+            format!("./{LOCAL}"),
+            format!("/opt/opensim/bin/{LOCAL}"),
+            format!(r"C:\OpenSim\bin\{LOCAL}"),
+            "./OpenSim.Services.Connectors".to_owned(),
+            format!("./{ASSEMBLY}/"),
+        ] {
+            let reason = refuses(&format!("{text}:{CLASS}"));
+            assert!(
+                reason.contains(ASSEMBLY),
+                "the error has to name the assembly that holds the class, because 240 \
+                 opens the file the text names and not the one the class lives in; \
+                 {text} gave {reason:?}"
+            );
+        }
+
+        // --- the three-field form, bare and behind a path ---
+        //
+        // 207 folds the framework field into the assembly text, so the file 240 is
+        // handed still carries the colon and no file name has one. The class is
+        // right in all three and the pair is not, which is why the class alone was
+        // never the test.
+
+        for text in [
+            ASSEMBLY.to_owned(),
+            format!("./{ASSEMBLY}"),
+            format!(r"C:\OpenSim\bin\{ASSEMBLY}"),
+        ] {
+            refuses(&format!("{text}:net45:{CLASS}"));
+        }
+
+        // --- the right file and the wrong class, bare and behind a path ---
+
+        refuses(&format!("{ASSEMBLY}:SomeOtherConnector"));
+        refuses(&format!("./{ASSEMBLY}:SomeOtherConnector"));
     }
 
     /// A friends endpoint that answers `getfriends` after a delay and counts the
