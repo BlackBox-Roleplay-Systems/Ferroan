@@ -72,14 +72,14 @@
 //
 // Two packets cannot be recorded as bytes at all, and the row's
 // reproducibility rule is what keeps them out rather than this file's
-// discretion. InstantMessageModule.cs 162-163 stamps a zero timestamp from the
-// clock, and the BusyAutoResponse reply the module builds at 181-187 goes
-// through the eight-argument GridInstantMessage constructor (105-112), which
-// also passes addTimestamp true. Both values are wall clock, so for the
-// timestamp-zero case and for recipient-not-here's sender_reply the fixture
-// carries the datagram's length, its header, its other thirteen fields and a
-// timestamp_nonzero verdict, and sets hex, sha256 and fields.timestamp to
-// null with a reason. See fixtures/private-message/README.md.
+// discretion. InstantMessageModule.cs 162-163 replaces a zero timestamp with
+// one from the clock, and the BusyAutoResponse reply the module builds at
+// 181-187 goes through the eight-argument GridInstantMessage constructor
+// (105-112), which also passes addTimestamp true. Both values are wall clock,
+// so for the timestamp-zero case and for recipient-not-here's sender_reply the
+// fixture carries the datagram's length, its header, its other thirteen fields
+// and a timestamp_nonzero verdict, and sets hex, sha256 and fields.timestamp
+// to null with a reason. See fixtures/private-message/README.md.
 //
 // Ordinary `cargo xtask check` does not run this; `cargo xtask
 // private-message verify` does. See README.md.
@@ -831,13 +831,16 @@ public static class Program
         }
         if (spec.ZeroTimestamp)
         {
-            // The case's whole point: the module stamped what the rig zeroed,
-            // at InstantMessageModule.cs 162-163. The stamp itself is wall
-            // clock and is measured rather than recorded, so the verdict is the
-            // only thing this row can carry about it.
+            // The case's whole point: the rig injected 0 in stage two and
+            // InstantMessageModule.cs 162-163 — `if(im.timestamp == 0)
+            // im.timestamp = (uint)Util.UnixTimeSinceEpoch();` — overwrote it
+            // with a fresh wall-clock stamp. The stamp itself is wall clock and
+            // is measured rather than recorded, so the only verdict this row can
+            // carry is that the zero was replaced and not carried to the wire.
             Require(row["recipient_packet"]?["timestamp_nonzero"]?.GetValue<bool>() == true,
-                $"case {spec.Name}: the module did not stamp the zero timestamp "
-                + "InstantMessageModule.cs 162-163 is there for");
+                $"case {spec.Name}: the delivered packet's timestamp is zero, so the rig's "
+                + "injected 0 reached the wire instead of the fresh wall-clock stamp "
+                + "InstantMessageModule.cs 162-163 puts in its place");
         }
         if (spec.Name is "busy-auto-response" or "recipient-not-here")
         {
