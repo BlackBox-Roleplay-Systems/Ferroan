@@ -2374,9 +2374,13 @@ async fn a_member_who_dropped_the_session_is_skipped() {
 /// names, and the last assertion below is that hand-off. What 388 stops is the
 /// local route — 413-419 — and 571 in `ProcessMessageFromGroupSession`, the arm
 /// every delivery goes through, asks the same question again, so cutting 388 out
-/// alone still delivers nothing here. This is the only test in the file with an
-/// online member nobody is seated for, which is why it is the one that can see
-/// 662 answer `Absent` where 388 had answered "skip".
+/// alone still delivers nothing here. What the test isolates is that duplication
+/// rather than either check on its own: it asserts 389-411's hand-off and the
+/// absence of a delivery in one run, so a reader can see that neither route
+/// carried the line. It was the only test in the file with an online member
+/// nobody is seated for when Q754 wrote it, which is why it was the only one that
+/// could see 662 answer `Absent` where 388 had answered "skip"; Q755's forward
+/// tests seat such a member too, and each asserts its own hand-off instead.
 ///
 /// The member is invited first, through 560-562 as the grid fan-out reaches it,
 /// so that 579's `AddAgentToSession` is not a second reason they are not reached.
