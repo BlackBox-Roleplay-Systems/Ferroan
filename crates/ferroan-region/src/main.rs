@@ -22347,9 +22347,11 @@ mod tests {
         // The six calls below carry two principals, and five of the six are the
         // changing viewer's own: its login read, the save worker's read-back and
         // write, and the returning admission's first read and its second. The
-        // sixth is the watcher's login read against the same endpoint, so the
-        // first vector — which records the method and not the caller — shows five
-        // reads and one write, and the second shows who made each of the six.
+        // watcher's login read against the same endpoint is the other one, and it
+        // is the *second* of the six and not the last. The first vector — which
+        // records the method and not the caller — therefore shows five reads and
+        // one write in the order they happened, and the second shows who made
+        // each one.
         assert_eq!(
             log.lock().unwrap().clone(),
             vec!["read", "read", "read", "write", "read", "read"],
@@ -22365,7 +22367,7 @@ mod tests {
                 agent.to_string(),
                 agent.to_string(),
             ],
-            "the six calls above, each for the principal that made it: the two logins, the save worker's read-back and write, and the returning admission's two reads — five of them the changing viewer's own, the sixth the watcher's login"
+            "the six calls above, each for the principal that made it: the changing viewer's login read, then the watcher's login read, then the save worker's read-back and its write, then the returning admission's two reads — five of the six the changing viewer's own, and the watcher's the second"
         );
 
         // And the wearables reply that names it. `WEARABLES_DELAY` is four
