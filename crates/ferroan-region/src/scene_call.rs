@@ -214,6 +214,12 @@ pub(super) fn scene_call_with_address(
                     // the frame's receiver lands them once the pose is stored
                     // (Q571i).
                     attachments: cross_attachments(pose.attachments),
+                    // The crossing's group restore, resolved at the PUT against
+                    // the membership the group service answers (`ScenePresence.cs`
+                    // 5462–5479). `None` for a teleport, which carries no group
+                    // and so leaves the presence's own cached active group alone
+                    // (Q762).
+                    active_group: pose.active_group,
                 },
             ),
             |stored| Ok(pose_reply(stored)),
@@ -316,7 +322,9 @@ pub(super) fn scene_call_with_address(
         }),
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
-        SceneCall::InTransit(transit) => queued(frame.set_in_transit(agent, transit)),
+        SceneCall::InTransit(transit, local_transit) => {
+            queued(frame.set_in_transit(agent, transit, local_transit))
+        }
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
@@ -367,6 +375,8 @@ pub(super) fn scene_call_with_address(
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
         SceneCall::InventoryRemove(items) => queued(frame.inventory_remove_items(agent, items)),
+        SceneCall::InventoryCreate(item) => queued(frame.inventory_create_item(agent, item)),
+        SceneCall::InventoryFolder(op) => queued(frame.inventory_folder_op(agent, op)),
         SceneCall::InventoryUpdate(items) => queued(frame.inventory_update_items(agent, items)),
         SceneCall::InventoryCopy(items) => queued(frame.inventory_copy_items(agent, items)),
         SceneCall::InventoryLink(link) => queued(frame.inventory_link_items(agent, link)),
@@ -664,15 +674,28 @@ pub(super) fn scene_call_with_address(
             // answer is the post's own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
-        // Q758's four group requests take the same routing as the 386 above:
-        // the login-scene closure answers them from the groups bridge, which is
-        // where the pin's `GroupsModule` does it too, and the frame holds no
-        // group record of its own. Each arm answers with nothing if the call is
-        // reached directly, which is the pin's module-null shape — no packet, no
-        // error, and the viewer's request simply goes unanswered
-        // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
-        // names handler is the module's own method at `GroupsModule.cs` 323, so
-        // its registration at 8534 is the test and there is no null to read).
+        SceneCall::PrivateMessage(_) => {
+            // Q943: the same routing, and the same shape of absence. The pin's
+            // first line in `OnInstantMessage` is the null transfer-module guard
+            // (143-144): with no `IMessageTransferModule` the module returns,
+            // nothing is delivered and the sender is given nothing, which
+            // `InstantMessageModule.RegionLoaded` (77-97) logs once as "No
+            // message transfer module, IM will not work!". Ferroan's transfer
+            // module is the frame and a region always has one, so reaching this
+            // arm means the dispatch closure did not route the post, and the
+            // answer is the post's own: accepted, nothing to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
+        // Q758's four group requests, and Q762's (366), take the same routing as
+        // the 386 above: the login-scene closure answers them from the groups
+        // bridge, which is where the pin's `GroupsModule` does it too, and the
+        // frame holds no group record of its own. Each arm answers with nothing
+        // if the call is reached directly, which is the pin's module-null shape —
+        // no packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 11808-11809, 11848-11849, 11883-11884 and
+        // 11943-11944; the names handler is the module's own method at
+        // `GroupsModule.cs` 323, so its registration at 8534 is the test and
+        // there is no null to read).
         // Q767's two group notice packets take the same routing as the four
         // above: `HandleGroupNoticesListRequest` and `HandleGroupNoticeRequest`
         // (`LLClientView.cs` 12135-12167 and 12169-12176) each return at their
@@ -683,6 +706,7 @@ pub(super) fn scene_call_with_address(
         // packet, `HandleSetGroupAcceptNotices` (12105-12115), is not routed
         // here: P5.24c (Q759) names that handler and owns it.
         SceneCall::ActivateGroup(_)
+        | SceneCall::GroupMembers(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_)
@@ -730,6 +754,12 @@ pub(super) fn scene_call_with_address(
         // where the pin runs it (`GroupsModule.cs` 1644), so it is one post and
         // no answer the circuit reads.
         SceneCall::GroupTitle(title) => queued(frame.group_title(agent, title)),
+        // `LLClientView.SendAgentDataUpdate` (3164-3168) caches the id it is
+        // handed and the circuit posts it here on the send's way (Q762). The
+        // frame holds no client to cache it on, so the word rides on the
+        // presence record and `Seat::active_group` reads it back for the cap's
+        // zero-id fallback at `BunchOfCaps.cs` 2210. One post, no answer.
+        SceneCall::ActiveGroup(group) => queued(frame.set_active_group(agent, group)),
         SceneCall::RequestOnlineNotification(_) => {
             // Q862: the login-scene closure routes this call to the presence
             // bridge before it reaches the frame, as
@@ -740,6 +770,31 @@ pub(super) fn scene_call_with_address(
             // directly, which is the pin's null `IPresenceService` reaching
             // `HandleGenericMessage`'s catch (`LLClientView.cs` 9008-9012): no
             // packet, no error, and the viewer's message simply goes unanswered.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::FriendshipOffer(_) => {
+            // Q914: the login-scene closure routes this call to the region's
+            // friends module before it reaches the frame, as
+            // `FriendsModule.OnInstantMessage` (667-696 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers it from the
+            // friends service and from the frame's own per-agent sends and not
+            // from the scene. The frame holds no friend list of its own, so the
+            // arm keeps the match exhaustive and answers with nothing if the call
+            // is reached directly — the same shape Q862's arm above gives, and
+            // the same outcome the pin's null `IFriendsService` reaches.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::FriendshipAccept { .. } => {
+            // The same routing as `FriendshipOffer` above, for the same reason.
+            // This is the one of the three whose answer carries a packet — the
+            // (322) `AddFriendship` writes at 757 — and a call reached directly
+            // would have no module to write it from.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::FriendshipDecline { .. } => {
+            // The same routing as `FriendshipOffer` above, for the same reason.
+            // `OnDenyFriendRequest` (775-802) answers no packet, so this arm's
+            // `Missing` is what the pin's own nothing looks like from here.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         }
         SceneCall::AvatarPicker { .. } => {
@@ -981,6 +1036,41 @@ pub(super) fn scene_call_with_address(
             folder_id,
             generation,
         } => queued(frame.move_task_inventory(agent, local_id, item_id, folder_id, generation)),
+        // Q939's asset transfer (P5.117): the viewer opened a notecard or a
+        // script. `HandleTransferRequest` (`LLClientView.cs` 10192-10221 at
+        // Pin10) reads the packet's source and branches on it, and the gate is
+        // `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332); both
+        // run on the frame, so this arm carries the packet's four fields and the
+        // agent the packet arrived on. The answer is a `TransferInfo` and one or
+        // more `TransferPacket`s on that viewer's feed, or silence: every
+        // refusal in the gate is a bare `return`. This arm carries no reply, as
+        // Q735's and Q856's do.
+        SceneCall::TransferRequest {
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        } => queued(frame.transfer_request(agent, transfer_id, channel_type, source_type, params)),
+        // Q939's (155) abort: `HandleTransferAbort` (11586-11588) is registered
+        // at 8530 and empty, and `SendTransferAbort` (3318-3325) has no caller
+        // in the tree. The post carries the packet to a frame arm that answers
+        // nothing, so the packet is recognised rather than dropped unexamined.
+        SceneCall::TransferAbort {
+            transfer_id,
+            channel_type,
+        } => queued(frame.transfer_abort(agent, transfer_id, channel_type)),
+        // Q897's new script: the viewer put a script into an object's Contents.
+        // The pin's handler (`LLClientView.cs` 10652-10686) compares the
+        // packet's `AgentData` with its own client and then invokes
+        // `OnRezScript`, whose subscriber is the scene; the gate
+        // (`PermissionsModule.cs` 2445-2470) and the write
+        // (`SceneObjectPartInventory.cs` 1072-1108) run on the frame, and the
+        // script's text is an asset the frame thread cannot fetch (D39), so
+        // this arm carries the job the circuit decoded and posts it to the
+        // frame's queue. The viewer's reply is the `SendPropertiesToClient`
+        // (`Scene.Inventory.cs` 2584) the region puts on its feed, and this arm
+        // carries no reply, as Q856's does not.
+        SceneCall::RezScript(job) => queued(frame.rez_new_script(job)),
         // Q885's viewer profile row (P5.47d): the (169)
         // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
         // **not answer** this call, unlike Q758's four group requests and Q860's
@@ -1419,6 +1509,77 @@ mod tests {
         );
     }
 
+    /// Q762's cached active group through the region's own arm and onto the
+    /// frame's presence record, read back the way the cap reads it.
+    /// `circuit_tests.rs` 1436 stops at the posted `SceneCall` and asserts the
+    /// word the packet carried, and `group_member_data.rs`'s rows stop at the
+    /// seat the cap reads, so neither reddens if this arm is deleted, if it
+    /// answers with something other than the post, or if the two words it hands
+    /// `set_active_group` are swapped -- which writes one avatar's cache onto
+    /// another, since the frame holds the agent as the caller's and not as the
+    /// call's. This one does, and reads `Seat::active_group` back.
+    ///
+    /// The read-back needs no deadline: the frame thread drains the inbound
+    /// channel before it answers every request (`frame.rs` 13104-13119, and the
+    /// run loop's own note at 13425-13426), so a `Seat` request sent after the
+    /// post is answered after the post has run -- the same one queue the
+    /// lure tests above rely on. A missing avatar is left alone, as the pin's
+    /// `agentid.Equals(m_agentId)` test leaves another client's cache alone
+    /// (`GroupsModule.cs` 1658-1672), so the second avatar below is the
+    /// witness that the word landed on the caller's seat and not on every seat.
+    #[test]
+    fn the_active_group_arm_writes_the_packets_word_onto_the_callers_seat() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x762_0001);
+        let other = Uuid::from_u128(0x762_0002);
+        let group = Uuid::from_u128(0x762_0003);
+        for who in [agent, other] {
+            frame
+                .post_login(
+                    who,
+                    ferroan_scene::Presence {
+                        position: [128.0, 128.0, 25.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        velocity: [0.0, 0.0, 0.0],
+                        control_flags: 0,
+                        draw_distance: 255.0,
+                    },
+                    Uuid::nil(),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        }
+
+        let answer = super::scene_call(&frame, agent, SceneCall::ActiveGroup(group));
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the arm is one post and answers the circuit Applied"
+        );
+
+        let seat = frame
+            .seated(agent)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the arm's agent is seated");
+        assert_eq!(
+            seat.active_group, group,
+            "the word the circuit posted, on the caller's own seat"
+        );
+        let other_seat = frame
+            .seated(other)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the other agent is seated too");
+        assert_eq!(
+            other_seat.active_group,
+            Uuid::nil(),
+            "another avatar's cache is left alone, as the pin's equality test leaves it"
+        );
+    }
+
     /// This region's own world location, and the handle it packs to.
     /// `RegionInfo.RegionHandle` is `Util.UIntsToLong(WorldLocX, WorldLocY)`
     /// (`Source/OpenSim.Framework/RegionInfo.cs` 426-430 at Pin10
@@ -1556,6 +1717,7 @@ mod tests {
                 overlay: Vec::new(),
                 teleport_flags: VIA_LOGIN,
                 crossing_flags: 0,
+                active_group: Uuid::nil(),
                 avatar: None,
                 teleport: Some(TeleportRegion {
                     world_x: OWN_WORLD_X,

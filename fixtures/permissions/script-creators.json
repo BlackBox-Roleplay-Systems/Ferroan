@@ -1,0 +1,293 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "key-absent"
+      },
+      "settings": {
+        "allowed_script_creators": null,
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "all"
+      },
+      "settings": {
+        "allowed_script_creators": "All",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "gods"
+      },
+      "settings": {
+        "allowed_script_creators": "gods",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": false
+      }
+    },
+    {
+      "input": {
+        "name": "gods-upper"
+      },
+      "settings": {
+        "allowed_script_creators": "GODS",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": false
+      }
+    },
+    {
+      "input": {
+        "name": "gods-padded"
+      },
+      "settings": {
+        "allowed_script_creators": " gods ",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "administrators"
+      },
+      "settings": {
+        "allowed_script_creators": "Administrators",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one"
+      },
+      "settings": {
+        "allowed_script_creators": "1",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-all-administrators"
+      },
+      "settings": {
+        "allowed_script_creators": "All, Administrators",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": false
+      }
+    },
+    {
+      "input": {
+        "name": "word-maybe"
+      },
+      "settings": {
+        "allowed_script_creators": "maybe",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "empty"
+      },
+      "settings": {
+        "allowed_script_creators": "",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-zero"
+      },
+      "settings": {
+        "allowed_script_creators": "0",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "bypass-gods"
+      },
+      "settings": {
+        "allowed_script_creators": "gods",
+        "serverside_object_permissions": false,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": true,
+        "lsl_unknown_object": true,
+        "lsl_no_modify_owner": true,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "gods-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_creators": "gods",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "administrators-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_creators": "Administrators",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_creators": "1",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "lsl_owner": false,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    },
+    {
+      "input": {
+        "name": "all-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_creators": "All",
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "lsl_owner": true,
+        "lsl_stranger": false,
+        "lsl_unknown_object": false,
+        "lsl_no_modify_owner": false,
+        "notecard_owner": true,
+        "user_inventory_owner": true
+      }
+    }
+  ]
+}

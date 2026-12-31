@@ -273,10 +273,23 @@ async fn copy_bundle(
     };
     // C# ignores the store result and keeps the item (605–615): a refusal or
     // a transport failure leaves the item pointing at an asset the service
-    // never took, as the pin's outage does.
+    // never took, as the pin's outage does. A service that answered a UUID of
+    // its own is a third case this write does not yet follow: 615 reads the
+    // post-store id, and `AssetServicesConnector.Store` puts that id on
+    // `asset.FullID` (`AssetBase.cs` 321-330 and 303-307) while the item keeps
+    // the id `CreateAsset` drew. Queued as its own reference mismatch; meanwhile
+    // the difference is logged rather than dropped.
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(stored)) if stored != asset.id => {
+            tracing::warn!(
+                "ferroan-region: the take asset service answered {} for the asset {} the item names; \
+                 InventoryAccessModule.cs 615 reads the post-store id and this write does not yet",
+                stored,
+                asset.id
+            );
+        }
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: take asset {} was not stored; the item still points at it",
                 asset.id
@@ -814,9 +827,7 @@ mod tests {
 
     /// The .NET serializer string document the asset service answers with.
     fn asset_reply(id: Uuid) -> String {
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-        )
+        crate::remote_asset::serializer_document(&id.to_string())
     }
 
     fn result_reply(success: bool) -> String {

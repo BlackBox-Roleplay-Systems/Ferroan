@@ -37,7 +37,14 @@
 //! stored, and the collision events through [`TerrainFrame::script_collision`] —
 //! the pin's `CreateColliderArgs` consult and `SendCollisionEvent` routing —
 //! whose notifies the test then posts through [`ScriptThread::post_object`], the
-//! seam the detected-pose replay posts its touches through. The `queue` and
+//! seam the detected-pose replay posts its touches through. That seam is the
+//! test-only one Q469 built; Q928's `crate::frame::scene_collision_detect` is
+//! the production one, and the two are not the same code — the seam follows the
+//! plain order and reads the destination's `PassCollisions` before asking
+//! whether it carries a handler, where the production route asks the handler
+//! first as `SceneObjectPart.cs` 2941-2958 does, and
+//! [D-Q469-the-collision-door-is-test-only](../../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md)
+//! records the difference beside the other seven. The `queue` and
 //! `run-state` lines are the pin harness's own two diagnostics, the event-queue
 //! depth and `RunStateOf(item)`, and they are asserted to be 0 and `Waiting`
 //! rather than compared: the sink's drain answers the same two facts on this

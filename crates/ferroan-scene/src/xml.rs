@@ -593,10 +593,19 @@ fn write_item(out: &mut Out, item: &InventoryItem, write: &Write<'_>) {
     out.display("EveryonePermissions", item.everyone_permissions);
     out.display("Flags", item.flags);
     // `SceneObjectSerializer.cs` 1920, 1928 and 1934. `OwnerChanged` at 1944 is
-    // `!wipe-owners && item.OwnerChanged`; this model keeps no `OwnerChanged`,
-    // so the writer answers false and the published form is the pin's. The
-    // divergence is recorded as [D207](../../../docs/DECISIONS.md), which keeps
-    // the constant until the model row gives `InventoryItem` the field.
+    // `!wipe-owners && item.OwnerChanged`, and the writer answers the constant
+    // `false` below. [D207](../../../docs/DECISIONS.md) kept it there until the
+    // model row gives `InventoryItem` the field, and Q897's review gave it the
+    // field: [`crate::InventoryItem::owner_changed`] is the pin's word now,
+    // written by `ChangeInventoryOwner` (254) and `ApplyNextOwnerPermissions`
+    // (1827) and read and cleared by the group-wide resume
+    // (`SceneObjectPartInventory.cs` 2027-2030). It is runtime-only — no store
+    // column, and `xml_read.rs` 558 still drops the element beside `OldItemID`,
+    // `PermsGranter` and `PermsMask` — so D207's closing condition, a field
+    // *with* a store column or an XML read, is still unmet and the constant
+    // stays. Publishing the field would write a `true` Ferroan's own reader
+    // cannot take back. [found/Q897.md](../../../docs/found/Q897.md) records
+    // the divergence and the reason it is left.
     out.uuid("GroupID", wipe_owner(write.options, item.group_id));
     out.display("GroupPermissions", item.group_permissions);
     out.display("InvType", item.inv_type);

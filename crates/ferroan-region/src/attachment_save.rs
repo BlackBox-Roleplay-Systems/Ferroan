@@ -269,9 +269,16 @@ async fn save(
     // on the take and buy paths, so a refusal or a transport failure leaves the
     // item pointing at an asset the service never took. The readout is
     // Ferroan's, following `buy_drive.rs` 183–194.
+    //
+    // An id the service replaced is discarded here too, and that is the pin's
+    // and not an oversight (Q911 finding 1): `AttachmentsModule.UpdateKnownItem`
+    // writes `item.AssetID = asset.FullID` at 1101, **before** 1105 calls the
+    // module whose 430 stores and 431 persists that item, so nothing on this
+    // path reads `FullID` after the store. The landmark's 218 does read it, and
+    // is the caller this return now serves.
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: attachment asset {} was not stored; item {} of {} still points at it",
                 asset.id,
@@ -515,7 +522,7 @@ mod tests {
         item: ItemAnswer,
         update: Answer,
         /// The asset service refuses the store, which `AssetClient::store`
-        /// reports as `Ok(false)` (`remote_asset.rs` 127–129).
+        /// reports as `Ok(None)` (`remote_asset.rs` 134–148).
         store_refused: AtomicBool,
         recorded: Mutex<Vec<(String, Vec<u8>)>>,
     }
@@ -815,9 +822,7 @@ mod tests {
     /// The .NET serializer string document the asset service answers with, the
     /// id it echoes being what makes `AssetClient::store` answer true.
     fn asset_reply(id: Uuid) -> String {
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-        )
+        crate::remote_asset::serializer_document(&id.to_string())
     }
 
     fn result_reply(success: bool) -> String {
