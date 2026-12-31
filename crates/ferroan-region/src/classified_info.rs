@@ -32,15 +32,42 @@
 //! of sixty-one measured inputs and agree on every refusal; the measurement is
 //! recorded on [`parse_global_pos_single`] itself.
 //!
+//! # Whose grid the service route asks
+//!
+//! 650's `GetUserProfileServerURI(target, out serverURI)` takes `target`, and 657
+//! posts to what that answered. `target` is the asker only when nobody listed the
+//! classified: 611 starts it at `remoteClient.AgentId` and 618 replaces it with
+//! `m_classifiedCache[queryClassifiedID]`, so a classified a visitor listed is
+//! asked of **that visitor's** home grid and not this region's, and a region that
+//! cannot name it answers nothing at all (651-652).
+//!
+//! It is the only resolution in the module whose subject the handler decides for
+//! itself, and that is what makes the argument easy to reach for the wrong one.
+//! The other six take theirs from outside: 738 (`ClassifiedInfoUpdate`) and 830
+//! (`ClassifiedDelete`) pass `remoteClient.AgentId`; the three
+//! `Object sender, string method, List<String> args` handlers at 550
+//! (`ClassifiedsRequest`), 912 (`PicksRequest`) and 1049 (`PickInfoRequest`) pass
+//! the id `args[0]` named; and `GetPicks` (972) passes what its caller gave it.
+//! None of the six is a cache lookup the handler itself ran.
+//!
+//! [`profile_writes::Services::endpoint`] is the resolver, and the two probes in
+//! `profile_writes.rs`'s test block drive it over three listeners — this region's
+//! own service, the asker's home grid and the owner's — because those are the
+//! three destinations a wrong answer can land on, and a handler that resolved
+//! nobody, or resolved the asker, fails on a different one of the three.
+//!
 //! # What is not carried
 //!
 //! Two things, both recorded in [docs/found/Q921.md](../../../docs/found/Q921.md):
 //!
-//! * 668-669's `cacheForeignImage(target, ad.SnapshotId)`, which runs only on the
-//!   foreign arm and whose `foreign` half of `GetUserProfileServerURI` (1918-1934)
-//!   Q861 ports for the four writes and not for the reads. Every read here posts
-//!   to the configured endpoint, as `profile_bridge.rs`'s four do, so `foreign`
-//!   is false and the call would not run.
+//! * 668-669's `cacheForeignImage(target, ad.SnapshotId)`, which runs on the
+//!   foreign arm. That arm is reachable here — 650 resolves the owner, and a
+//!   visitor's classified is asked of their own home grid — so the call is not
+//!   dead code on this route and is still not carried: Ferroan holds no
+//!   `OpenProfileClient` and no `Scene.AssetService` on a profile path, which is
+//!   the reason `avatar_properties.rs`'s header gives for its own pair at
+//!   1835-1839. The (44) goes out carrying the snapshot id 663 merged, and nothing
+//!   is fetched or warmed behind it.
 //! * The `FindPresence` / `IsNPC` test the classifieds and picks handlers have
 //!   (516-521 and 892-897). This handler has none of its own — 609-686 asks the
 //!   books and the cache and the service, and never the scene — so there is
@@ -50,10 +77,11 @@
 //! [region.classified-interest](../../../docs/limits/region.classified-interest.md).
 
 use super::profile_bridge::{locked, locked_books};
+use super::profile_writes::{Endpoint, Services};
 use super::*;
 use ferroan_client::{SceneClassifiedInfo, SceneResult};
 use ferroan_region::global_pos::parse_global_pos_single;
-use ferroan_region::profiles::{ProfilesClient, random_json_id};
+use ferroan_region::profiles::random_json_id;
 use ferroan_services::profiles::UserClassifiedAdd;
 use std::time::Instant;
 
@@ -68,13 +96,19 @@ const CLASSIFIED_INFO_ERROR: &str = "Error getting classified info";
 /// `LLClientView.cs` 12289-12295, and `agent` is the asker — 611's
 /// `remoteClient.AgentId`, which is the target until the books name another.
 ///
+/// `services` is the copied-out pair the four writes and the (399) take, and the
+/// reason this handler takes it and not the connector alone is 650: the service
+/// route resolves the **owner's** grid, which needs `[UserAccountService]
+/// UserAccountServerURI`, `RegionInfo.ScopeID` and the owner's arriving
+/// `ProfileServerURI`, and a `ProfilesClient` holds none of the three.
+///
 /// The gate is `ProfilesClient::subscribed()` and it is applied by the caller,
 /// `circuit_dispatch.rs`, for the reason the (169) arm gives: 435 subscribes
 /// `OnClassifiedInfoRequest` inside the same `OnNewClient` as 428 and 429, so a
 /// region that configures a service and names no user-management module has no
 /// subscriber and `HandleClassifiedInfoRequest` invokes an empty delegate.
 pub(super) fn classified_info_request(
-    profiles: ProfilesClient,
+    services: Services,
     agent: Uuid,
     classified: Uuid,
 ) -> SceneAnswer {
@@ -93,7 +127,7 @@ pub(super) fn classified_info_request(
     // books hold names its owner and comes down one; at zero it leaves them, so
     // a second (43) for the same classified asks about the asker instead and the
     // pin's own answer for an id it never saw.
-    let books = profiles.books();
+    let books = services.profiles().books();
     if let Some(owner) = locked_books(&books, |books| books.take_owner(classified)) {
         target = owner;
     }
@@ -101,7 +135,7 @@ pub(super) fn classified_info_request(
     // 631-648: a cached record answers, and 645's `return` is outside 638's `if`
     // so a hit whose position will not parse answers with nothing rather than
     // falling through to the service.
-    let cache = profiles.cache();
+    let cache = services.profiles().cache();
     if let Some(cached) = locked(&cache, |cache| {
         cache
             .get(target, Instant::now())
@@ -111,34 +145,58 @@ pub(super) fn classified_info_request(
         return SceneAnswer::Ready(Ok(info_reply(&cached).unwrap_or(SceneReply::Missing)));
     }
 
-    SceneAnswer::wait(service(profiles, target, record))
+    SceneAnswer::wait(service(services, target, record))
 }
 
 /// 650 onward: the route that reaches the profile service.
-async fn service(profiles: ProfilesClient, target: Uuid, record: UserClassifiedAdd) -> SceneResult {
-    // 650-654: `GetUserProfileServerURI`'s answer, blank. Unreachable behind the
-    // caller's `subscribed()` gate — a registered connector always holds a
-    // non-empty trimmed endpoint (`ProfilesClient::build` refuses an empty one at
-    // 1067-1073) — and kept because it is the pin's own guard and because the
-    // gate is the thing more likely to move than this is.
-    if profiles.server_uri().is_empty() {
-        return Ok(SceneReply::Missing);
-    }
+async fn service(services: Services, target: Uuid, record: UserClassifiedAdd) -> SceneResult {
+    // 650-654: `GetUserProfileServerURI(target, out serverURI)` and 651's
+    // `IsNullOrWhiteSpace`. The argument is 618's `target`, which is the asker
+    // only while no book entry has named an owner, and the module header's
+    // "Whose grid the service route asks" section is the record of why that
+    // distinction is the whole of this fix.
+    //
+    // [`Endpoint::Blank`] is the whole of 651's test here: the caller's
+    // `subscribed()` gate has already proved the connector registered, so the
+    // resolver's own unregistered branch cannot fire and `Blank` can only be
+    // 1922's empty answer for an owner whose circuit carried no usable
+    // `ProfileServerURI`. The empty-endpoint guard this replaced was unreachable
+    // behind that gate for the same reason, and `Endpoint::Blank` subsumes it —
+    // `server_uri()` is empty exactly when the connector is unregistered
+    // (`ProfilesClient::build` refuses an empty one at 1067-1073), which is the
+    // resolver's first branch.
+    let endpoint = match services.endpoint(target).await {
+        // 1928-1932: the owner is local, so the URI is this region's own
+        // `[UserProfiles] ProfileServiceURL` and the connector already holds it.
+        Endpoint::Local => None,
+        // 1922-1926: the owner is a visitor and 657 posts to their home grid.
+        Endpoint::Foreign(uri) => Some(uri),
+        // 651-652: return, with no packet and no call.
+        Endpoint::Blank => return Ok(SceneReply::Missing),
+    };
 
     // 656-662: `rpc.JsonRpcRequest(ref Adobject, "classifieds_info_query", …)`,
     // the `ref object` overload (`JsonRpcRequestManager.cs` 65-122), which sends
     // `OSD.SerializeMembers(ad)` as the `params` and merges the `result` map back
-    // over the same instance at 120. [`ProfilesClient::request_members`] is that
-    // shape: a clone of the parameters with the answer's members applied, so a
-    // `result` that omits `CreatorId` leaves 612's zero there and 665 answers.
-    let asked = match profiles
-        .request_members("classifieds_info_query", &record, &random_json_id())
+    // over the same instance at 120. [`ProfilesClient::request_members_to`] is
+    // that shape: a clone of the parameters with the answer's members applied, so
+    // a `result` that omits `CreatorId` leaves 612's zero there and 665 answers.
+    let asked = match services
+        .profiles()
+        .request_members_to(
+            endpoint.as_deref(),
+            "classifieds_info_query",
+            &record,
+            &random_json_id(),
+        )
         .await
     {
         Ok(asked) => asked,
         // 658-661: a call the transport refused, an `error` member, a `_Result`
         // that is not a map or a `result` that is not one all answer `false`
-        // (95-118) and all raise the same alert.
+        // (95-118) and all raise the same alert. A foreign owner's home grid that
+        // refuses the call raises it here exactly as this region's service does:
+        // 657's `false` is the transport's answer and not the endpoint's.
         Err(_) => {
             return Ok(SceneReply::Alert {
                 message: CLASSIFIED_INFO_ERROR.to_owned(),
@@ -153,15 +211,19 @@ async fn service(profiles: ProfilesClient, target: Uuid, record: UserClassifiedA
         return Ok(SceneReply::Missing);
     }
 
-    // 668-669 would run `cacheForeignImage` here on the foreign arm; `foreign` is
-    // false on every read this crate makes, for the reason the module doc gives.
+    // 668-669 would run `cacheForeignImage(target, ad.SnapshotId)` here, and the
+    // arm is reachable now that 650 resolves the owner; nothing is carried, for
+    // the reason the module header's "What is not carried" gives.
 
     // 671-679: the answer is cached under **its own** id, which is not necessarily
     // the id the (43) asked about — 663 replaced the instance and 676 keys on
     // `ad.ClassifiedId`. An entry an earlier request cached beside this one is
-    // kept, as 673-674's `TryGetValue` and 675's `??=` both do.
+    // kept, as 673-674's `TryGetValue` and 675's `??=` both do. The key is the
+    // owner either way, so a foreign owner's answer warms **their** entry here and
+    // not the asker's, which is 678's `AddOrUpdate(target, …)` and not anything
+    // about the grid the call went to.
     let now = Instant::now();
-    locked(&profiles.cache(), |cache| {
+    locked(&services.profiles().cache(), |cache| {
         cache.merge_classified(target, asked.clone(), now)
     });
 
@@ -207,7 +269,7 @@ fn info_reply(record: &UserClassifiedAdd) -> Option<SceneReply> {
 mod tests {
     use super::*;
 
-    use ferroan_region::profiles::ClassifiedBooks;
+    use ferroan_region::profiles::{ClassifiedBooks, ProfilesClient};
     use tokio::sync::mpsc::UnboundedReceiver;
 
     /// A serving task that stops with the test that started it, under the name
@@ -257,8 +319,8 @@ mod tests {
 
     /// A connector pointed at the stub, with no `[Modules]` section and so the
     /// absent-key default for user management: `registered()` and `subscribed()`
-    /// are both true and `server_uri()` is the stub's, which is what 650's guard
-    /// needs in order to let the call through.
+    /// are both true and `server_uri()` is the stub's, which is what the
+    /// caller's gate needs in order to let the call through.
     async fn connector(addr: std::net::SocketAddr) -> ProfilesClient {
         ProfilesClient::from_config(
             &Config::parse(&format!(
@@ -267,6 +329,26 @@ mod tests {
             .expect("the ini"),
         )
         .expect("the connector")
+    }
+
+    /// A `Services` over a connector and an empty frame, with no account service
+    /// configured: 1323-1324's "no account service at all" makes
+    /// [`Services::endpoint`] answer [`Endpoint::Local`] for every id, so 650
+    /// resolves every owner to 1930's configured URI and the call reaches the
+    /// stub above exactly as it did before the resolution existed. The seven
+    /// probes below are about the books, the cache, the parameters and the three
+    /// returns; the two that are about the **destination** need an account service
+    /// and seated arrivals, and those live in `profile_writes.rs`'s test block,
+    /// whose harness already builds both and which states the rule for keeping a
+    /// `Services` probe beside its own stubs.
+    fn services(profiles: ProfilesClient) -> Services {
+        Services::new(
+            profiles,
+            String::new(),
+            Uuid::nil(),
+            Arc::new(TerrainFrame::start_without_map().expect("a frame starts")),
+            Arc::new(|_agent: Uuid| -> Option<String> { None }),
+        )
     }
 
     /// A classified with every field set to something its zero value is not, so a
@@ -360,7 +442,7 @@ mod tests {
         });
 
         let reply = info(
-            classified_info_request(profiles, asker, classified)
+            classified_info_request(services(profiles), asker, classified)
                 .reply()
                 .await
                 .expect("the handler answered"),
@@ -407,7 +489,7 @@ mod tests {
             cache.merge_classified(owner, held.clone(), Instant::now())
         });
 
-        let reply = classified_info_request(profiles, asker, classified)
+        let reply = classified_info_request(services(profiles), asker, classified)
             .reply()
             .await
             .expect("the handler answered");
@@ -438,7 +520,7 @@ mod tests {
         .await;
         let profiles = connector(addr).await;
 
-        let reply = classified_info_request(profiles.clone(), asker, asked)
+        let reply = classified_info_request(services(profiles.clone()), asker, asked)
             .reply()
             .await
             .expect("the handler answered");
@@ -521,7 +603,7 @@ mod tests {
             "the id enters the books, and the (43) below drains it"
         );
 
-        let reply = classified_info_request(profiles.clone(), asker, classified)
+        let reply = classified_info_request(services(profiles.clone()), asker, classified)
             .reply()
             .await
             .expect("the handler answered");
@@ -551,7 +633,7 @@ mod tests {
         )
         .await;
         let profiles = connector(addr).await;
-        let reply = classified_info_request(profiles, Uuid::from_u128(1), classified)
+        let reply = classified_info_request(services(profiles), Uuid::from_u128(1), classified)
             .reply()
             .await
             .expect("the handler answered");
@@ -579,7 +661,7 @@ mod tests {
         )
         .await;
         let profiles = connector(addr).await;
-        let reply = classified_info_request(profiles.clone(), asker, classified)
+        let reply = classified_info_request(services(profiles.clone()), asker, classified)
             .reply()
             .await
             .expect("the handler answered");
@@ -611,7 +693,7 @@ mod tests {
         )
         .await;
         let profiles = connector(addr).await;
-        let reply = classified_info_request(profiles.clone(), asker, classified)
+        let reply = classified_info_request(services(profiles.clone()), asker, classified)
             .reply()
             .await
             .expect("the handler answered");

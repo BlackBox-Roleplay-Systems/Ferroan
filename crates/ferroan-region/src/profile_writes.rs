@@ -2797,6 +2797,173 @@ mod tests {
         );
     }
 
+    /// A `classifieds_info_query` answer for the (43) legs below: a creator, so
+    /// 665 does not return, and a position that parses, so 681 raises the (44).
+    /// The `Name` is the witness — the two other grids answer [`SUCCESS`], whose
+    /// empty `result` leaves 612's zero creator in place and returns `Missing` at
+    /// 665, so a (44) carrying this text can only have come from this listener.
+    const HOME_GRID_ANSWER: &str = concat!(
+        r#"{"id":"1","jsonrpc":"2.0","result":{"ClassifiedId":"00000000-0000-0000-0000-0000000000a1","#,
+        r#""CreatorId":"00000000-0000-0000-0000-0000000000b2","GlobalPos":"<1,2,3>","#,
+        r#""Name":"East Ad","Description":"a classified"}}"#
+    );
+
+    /// Q921's (43) `ClassifiedInfoRequest`, and the one profile read whose
+    /// locality the handler decides for itself: 650's `GetUserProfileServerURI(target,
+    /// out serverURI)` takes the id the books named at 618, which is the asker only
+    /// when nobody listed the classified, and 657 posts to what it answered. A
+    /// handler that dropped 618's target and resolved `remoteClient.AgentId`
+    /// instead would ask a stranger's classified of the wrong grid, and one that
+    /// resolved nobody at all would ask this region's own service about an owner it
+    /// has never heard of. Neither is a compile error and both are visible to a
+    /// viewer.
+    ///
+    /// Three listeners and three ids, because the two wrong answers are two
+    /// different failures and not one: resolving nobody posts to the region's own
+    /// service, resolving the asker posts to the asker's home grid, and only 650's
+    /// own `target` lands on the owner's. Each of the three is asserted.
+    ///
+    /// A `Services`-level probe and not a wire one, for the reason [`Server`]'s
+    /// comment gives and the one at the top of this module's test block gives: the
+    /// harness is this module's and these stubs are private to it. The wire door
+    /// is `circuit_dispatch.rs`'s (43) arm, and `main.rs`'s
+    /// `a_classified_info_request_over_a_real_circuit_is_answered_by_the_profile_service`
+    /// drives a local owner through it.
+    #[tokio::test]
+    async fn a_foreign_owner_s_classified_is_asked_at_the_owner_s_home_grid() {
+        use super::profile_bridge::locked_books;
+
+        use crate::classified_info::classified_info_request;
+
+        let (owner_addr, owner_calls, _owner_grid) = stub(HOME_GRID_ANSWER).await;
+        let (asker_addr, asker_calls, _asker_grid) = stub(SUCCESS).await;
+        let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+        let (account, _account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+        let asker = Uuid::from_u128(0xc3);
+        let owner = Uuid::from_u128(0xb2);
+        let classified = Uuid::from_u128(0xa1);
+        let services = Services::new(
+            registered(local_addr),
+            account,
+            Uuid::from_u128(0x921d_0001),
+            empty_frame(),
+            // `LLLoginService.cs` 1109-1110 appends a `/` to every value, so this
+            // is the shape the arriving circuit carries. Both are visitors: the
+            // account service holds a row for neither, so 1920's
+            // `IsLocalGridUser` answers false for both and 1922 runs for both.
+            arrivals(vec![
+                (asker, format!("http://{asker_addr}/")),
+                (owner, format!("http://{owner_addr}/")),
+            ]),
+        );
+        let profiles = services.profiles().clone();
+
+        // 533-542's note, which is what moves 618's target off the asker.
+        assert!(
+            locked_books(&profiles.books(), |books| books
+                .note_listed(classified, owner)),
+            "the id enters the books"
+        );
+
+        let reply = classified_info_request(services, asker, classified)
+            .reply()
+            .await
+            .expect("the handler answered");
+
+        let methods = |calls: &Arc<Mutex<Vec<String>>>| -> Vec<Value> {
+            calls
+                .lock()
+                .expect("the calls")
+                .iter()
+                .map(|body| serde_json::from_str::<Value>(body).expect("the envelope"))
+                .map(|body| body["method"].clone())
+                .collect()
+        };
+        assert_eq!(
+            methods(&owner_calls),
+            vec![json!("classifieds_info_query")],
+            "657 posted to the URI 1922 resolved for 618's target, the owner"
+        );
+        assert!(
+            asker_calls.lock().expect("the calls").is_empty(),
+            "650 resolves the owner and not `remoteClient.AgentId`, so the asker's \
+             own home grid is not asked"
+        );
+        assert!(
+            local_calls.lock().expect("the calls").is_empty(),
+            "1928-1932's `ProfileServerUri` is the local answer, and a foreign \
+             owner's classified never reaches this region's service"
+        );
+
+        let SceneReply::ClassifiedInfo(info) = reply else {
+            panic!("681's parse holds on `<1,2,3>`, so the (44) went out: {reply:?}");
+        };
+        assert_eq!(
+            info.name, "East Ad",
+            "the (44) carries the answer 657's grid returned and not one of the \
+             other two's"
+        );
+        assert_eq!(
+            info.classified_id, classified,
+            "663 merged the answer over 612's instance, which carried this id"
+        );
+    }
+
+    /// 651-652: an owner whose home grid the region cannot name — a circuit that
+    /// carried no `ProfileServerURI`, which `UserManagementModule.cs` 897 answers
+    /// the empty string for — returns with no packet and no call, the same blank
+    /// test the four writes run at 831-832, 1355-1358 and 1460-1461. The asker is
+    /// seated and foreign, so what this witnesses is 650 reading the **owner** and
+    /// finding nothing: a handler that resolved the asker instead would post to
+    /// the asker's own grid, and [`SUCCESS`]'s empty `result` would answer `Missing`
+    /// there too, leaving the recorded call as the only thing that tells the two
+    /// apart.
+    #[tokio::test]
+    async fn an_owner_with_no_resolved_home_grid_answers_nothing_and_calls_no_service() {
+        use super::profile_bridge::locked_books;
+
+        use crate::classified_info::classified_info_request;
+
+        let (asker_addr, asker_calls, _asker_grid) = stub(SUCCESS).await;
+        let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+        let (account, _account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+        let asker = Uuid::from_u128(0xc3);
+        let owner = Uuid::from_u128(0xb2);
+        let classified = Uuid::from_u128(0xa1);
+        let services = Services::new(
+            registered(local_addr),
+            account,
+            Uuid::from_u128(0x921d_0001),
+            empty_frame(),
+            // The asker arrived on a circuit that carried one; the owner's did not.
+            arrivals(vec![(asker, format!("http://{asker_addr}/"))]),
+        );
+        let profiles = services.profiles().clone();
+        assert!(
+            locked_books(&profiles.books(), |books| books
+                .note_listed(classified, owner)),
+            "the id enters the books, so 618's target is the owner"
+        );
+
+        let reply = classified_info_request(services, asker, classified)
+            .reply()
+            .await
+            .expect("the handler answered");
+
+        assert!(
+            matches!(reply, SceneReply::Missing),
+            "652 returns with nothing: {reply:?}"
+        );
+        assert!(
+            asker_calls.lock().expect("the calls").is_empty(),
+            "the asker's grid is not the owner's, and 650 asked only for the owner's"
+        );
+        assert!(
+            local_calls.lock().expect("the calls").is_empty(),
+            "651's blank test sits ahead of 657, so no call was made anywhere"
+        );
+    }
+
     /// Q921's (174) `AvatarPropertiesUpdate` — `UserProfileModule.AvatarPropertiesUpdate`
     /// (1759-1786), which [`crate::avatar_properties::avatar_properties_update`]
     /// carries. Nothing in the region crate called it before these four, and the

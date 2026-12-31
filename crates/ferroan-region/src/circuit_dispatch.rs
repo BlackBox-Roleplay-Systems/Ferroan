@@ -568,16 +568,20 @@ pub(super) async fn dispatch_circuits(
             // service and names no user-management module has no subscriber and the
             // viewer hears nothing whatever the classified is.
             //
-            // Unlike the (169) and the (174) it needs no `Services`: the handler
-            // reads the connector's books, its cache and its endpoint and nothing
-            // the frame, the account service or the groups module holds, so
-            // `classified_info.rs` takes the connector alone.
+            // Unlike the (169) and the (174) it needs none of the frame, the
+            // groups module, the caps registry or the presence connector, but it
+            // does need `profile_services`: 650's `GetUserProfileServerURI` takes
+            // the **owner** the books named at 618 and not the asker, so the
+            // handler resolves a locality for an id the circuit never carried and
+            // posts 657 to whichever grid answered. That is the account service's
+            // URI, the scope and the owner's arriving `ProfileServerURI`, and the
+            // connector holds none of the three.
             if let SceneCall::ClassifiedInfoRequest(classified) = call {
                 if !profiles.subscribed() {
                     return SceneAnswer::Ready(Ok(SceneReply::Missing));
                 }
                 return classified_info::classified_info_request(
-                    profiles.clone(),
+                    profile_services.clone(),
                     agent,
                     classified,
                 );

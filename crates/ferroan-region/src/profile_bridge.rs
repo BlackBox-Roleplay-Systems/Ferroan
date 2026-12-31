@@ -91,8 +91,9 @@
 //! (1071-1107) with `cacheForeignImage` (1065-1066); the foreign half of
 //! `GetUserProfileServerURI` (1918-1934) for the **reads** — Q861 ports it for the
 //! four writes and reads the URI off the arriving circuit rather than fetching,
-//! and Q921's (43) posts to the connector like the four below, which is why every
-//! read here still posts to the configured endpoint; `GetPick` (1127) and the
+//! and Q921's (43) is the one read that now takes it, resolving its **owner** at
+//! 650 and posting 657 to whatever grid answered, so the four handlers below are
+//! what is left posting to the connector; `GetPick` (1127) and the
 //! write at 1334; and the one alert this row owes the viewer on a failed pick call
 //! (1061).
 //!

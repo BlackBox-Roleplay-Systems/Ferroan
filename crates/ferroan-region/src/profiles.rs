@@ -1553,8 +1553,10 @@ impl ProfilesClient {
     /// not this region's, and a foreign sender's classified delete reaches no
     /// service at all.
     ///
-    /// `None` is the configured endpoint, which is 1930's answer and what every
-    /// read and every local write posts to. `Some` is 1922's, already through the
+    /// `None` is the configured endpoint, which is 1930's answer and what a call
+    /// whose subject is **local** posts to; the four writes' subject is their own
+    /// sender and the (43)'s is its owner, so neither is local by construction.
+    /// `Some` is 1922's, already through the
     /// `OSHHTPHost` grammar `GetUserServerURL` runs it through at 915-917 and
     /// 952-954 — [`ferroan_config::grid_info::HostUri`] is that constructor, and
     /// its `URI` always carries a scheme, a host and a port and never a path, a
@@ -1602,8 +1604,13 @@ impl ProfilesClient {
 
     /// [`Self::request_members`] with the `uri` `GetUserProfileServerURI` resolved
     /// for this sender rather than the connector's own, on the same reading
-    /// [`Self::request_osd_to`] carries. 1464 and 1501 are the two calls that reach
-    /// it, both passing the URI 1918-1934 answered.
+    /// [`Self::request_osd_to`] carries. 1464, 1501 and 657 are the three calls
+    /// that reach it, each passing the URI 1918-1934 answered — and 657 is the one
+    /// of the three whose subject is not the asker: `ClassifiedInfoRequest`
+    /// resolves the **owner** the books named at 618, so the id its grid is looked
+    /// up for is one the circuit never carried. Q921's FIX is what put it there;
+    /// until then the (43) posted to the connector's own endpoint and a visiting
+    /// owner's classified was asked of this region's service.
     pub async fn request_members_to<T: OsdMembers + Clone>(
         &self,
         endpoint: Option<&str>,
