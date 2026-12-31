@@ -433,6 +433,46 @@ static class Program
                     + Ground("") + Terrain("")))],
             Estate: true, EnvVersion: SeedEnvVersion)));
 
+        // Q681's two writer branches the round trip above cannot reach. A zero
+        // telehub object writes `<Telehub />` with no children, whatever spawn
+        // points the object holds, because the guard at 336 is on the object and
+        // not on the list; and a region with no environment writes no
+        // `<Environment>` element at all, so the walk leaves the stored
+        // environment row alone. The estate is `new EstateSettings()`'s own
+        // defaults — the two field initialisers, `AllowDirectTeleport` true at
+        // 148 and `AllowEnvironmentOverride` false at 242 — which is what a
+        // region with no estate row carries, and both flags come out in the pin's
+        // own `Boolean.ToString()` spelling.
+        var bareSource = new RegionSettings
+        {
+            RegionUUID = RegionId,
+            TelehubObject = UUID.Zero,
+        };
+        bareSource.AddSpawnPoint(new SpawnPoint { Yaw = 1, Pitch = 2, Distance = 3 });
+        string bareXml = RegionSettingsSerializer.Serialize(bareSource, null, new EstateSettings());
+        cases.Add(Observe(index++, new CaseSpec(
+            "serialize-bare-telehub", false, SingleControl(),
+            [Settings("bare-telehub", bareXml)],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // The same writer over a second estate, so the `<Estate>` block is
+        // recorded with the two flags the other way round from every other case:
+        // they are read off the estate object and from nowhere else (352-353), and
+        // a writer that hardcoded `True` and `False` would still answer both the
+        // round trip above and `serialize-bare-telehub`, whose estates are exactly
+        // the two field initialisers at 148 and 242. This is the one case of the
+        // three that moves a byte against such a writer.
+        var otherSource = new RegionSettings { RegionUUID = RegionId, TelehubObject = MemberTelehub };
+        otherSource.AddSpawnPoint(new SpawnPoint { Yaw = 4, Pitch = 5, Distance = 6 });
+        string otherXml = RegionSettingsSerializer.Serialize(
+            otherSource,
+            ViewerEnvironment.FromOSDString("<? llsd/notation ?>{'day_length':i28800}"),
+            new EstateSettings { AllowDirectTeleport = false, AllowEnvironmentOverride = true });
+        cases.Add(Observe(index++, new CaseSpec(
+            "serialize-estate-false", false, SingleControl(),
+            [Settings("estate-false", otherXml)],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
         var fixture = new { revision = args[3], cases };
         string json = JsonSerializer.Serialize(
             fixture,

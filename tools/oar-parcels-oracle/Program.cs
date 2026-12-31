@@ -191,6 +191,62 @@ static class Program
         };
     }
 
+    // The writer's own output for the option dictionaries the console can leave
+    // behind, and for the names its escaping has to carry (Q681). Each entry
+    // records the dictionary handed to `LandDataSerializer.Serialize` beside the
+    // text it returned, so the comparison is of the writer's bytes and not of
+    // what the reader later made of them. The `files` block above is the same
+    // writer over one dictionary, the empty one `Xml` builds.
+    static Dictionary<string, object> Writers()
+    {
+        // `save oar --publish` and `save oar --publish-`: the same key with
+        // `true` and with `false` beside it. The serializer asks
+        // `ContainsKey("wipe-owners")` at 200, 203 and 225 and reads the value
+        // nowhere, so the two texts have to come out equal.
+        var published = Land("3a", "Publish", Local1, Group1, true, Bits(64, (x, y) => x < 32 && y < 32),
+            (Local2, AccessList.Access));
+        published.Description = "published <parcel> & \"field\"";
+
+        var marked = Land("3b", "West & field <b>\"q\" 's'", Local1, Group1, false, Bits(64, (_, y) => y < 32));
+        marked.Description = "a < parcel > & \"b\"";
+        marked.MediaURL = "http://media.example/a?x=1&y=2";
+        marked.MusicURL = "http://music.example/<m>";
+        marked.MediaType = "text/html&more";
+
+        var wide = Land("3c", "\u00dcn\u00efc\u00f8de \u6f22\u5b57 \U0001f600 caf\u00e9", Local1, Group1, false,
+            Bits(64, (x, y) => x == y));
+        wide.Description = "caf\u00e9 \u00e0 la \u6f22\u5b57";
+        wide.MediaDescription = "\u201cquoted\u201d \u00e9moticon \U0001f600";
+
+        // The control ranges and the two non-characters the writer escapes as
+        // `&#xNN;`, beside the DEL, U+0085, U+00AD, U+2028, U+2029 and U+FEFF it
+        // passes through raw, and the U+FFFE and U+FFFF it escapes.
+        var controlled = Land("3d", "ctl\u0000\u0007\u0008\u000b\u000c\u001f", Local1, Group1, false,
+            Bits(64, (_, y) => y == 1));
+        controlled.Description = "\u007f\u0085\u00ad\u2028\u2029\ufeff\ufffe\uffffe9 done";
+
+        return new()
+        {
+            ["wipe-owners-false"] = Write(published, new Dictionary<string, object> { ["wipe-owners"] = false }),
+            ["wipe-owners-true"] = Write(published, new Dictionary<string, object> { ["wipe-owners"] = true }),
+            ["markup"] = Write(marked, []),
+            ["non-ascii"] = Write(wide, []),
+            ["controls"] = Write(controlled, []),
+        };
+    }
+
+    static object Write(LandData land, Dictionary<string, object> options) => new
+    {
+        options = options.ToDictionary(kv => kv.Key,
+            kv => kv.Value switch
+            {
+                null => "null",
+                bool flag => flag ? "true" : "false",
+                _ => kv.Value.ToString(),
+            }),
+        text = LandDataSerializer.Serialize(land, options),
+    };
+
     // The global ids the files carry. A file without one gets a random id.
     static readonly Dictionary<string, UUID> FileIds = new()
     {
@@ -627,6 +683,7 @@ static class Program
                 }).ToArray(),
                 files = files.ToDictionary(kv => kv.Key, kv => kv.Value),
                 fileIds = FileIds.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()),
+                writers = Writers(),
                 cases = rows,
             };
             var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
