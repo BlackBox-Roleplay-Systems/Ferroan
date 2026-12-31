@@ -648,6 +648,39 @@ fn the_two_arrays_are_absent_when_there_are_no_rows() {
     );
 }
 
+/// [`single`]'s round trip, at the figures the widening got wrong: the tree holds
+/// the double nearest the single's text and not the single widened, and the two
+/// are a different double at every figure below. The element's figures elsewhere
+/// in this file are 1.0, 2.0, 3.0, 19.0 and 4096.0, exact in both widths, which
+/// is why they could not see the difference; `fixtures/land-stat/events.txt` is
+/// the measured side of the same claim and its `fractional-row` and `ties` cases
+/// carry the bytes.
+#[test]
+fn a_fractional_figure_carries_the_single_s_digits() {
+    assert_eq!(single(128.3), Llsd::Real(128.3));
+    assert_eq!(single(256.7), Llsd::Real(256.7));
+    assert_eq!(single(0.1), Llsd::Real(0.1));
+    // The cast at 3678 rounds past 2^24, where an `int` is no longer exact as a
+    // `float`, so the element carries the rounded value and not the byte count.
+    assert_eq!(single(16_777_217i32 as f32), Llsd::Real(16_777_216.0));
+    // The two figures Q754 measured against the pin's tie rule. Bits
+    // `0x43000003` is exactly 128.0000457763671875, where both `128.00004` and
+    // `128.00005` read back as it and the assembly keeps the nearer one; bits
+    // `0x43000400` is exactly 128.015625, an exact decimal midpoint, where .NET
+    // keeps the even final digit. Rust's `Display` breaks a midpoint the odd way,
+    // so the second is the one a widened value or an untied rule would miss.
+    assert_eq!(single(f32::from_bits(0x4300_0003)), Llsd::Real(128.00005));
+    assert_eq!(single(f32::from_bits(0x4300_0400)), Llsd::Real(128.01562));
+    // The overload's own zero branch catches `-0f`, whose text keeps the sign and
+    // whose bytes do not: the element carries a positive zero. `Llsd`'s equality
+    // compares `f64`s and `-0.0 == 0.0`, so the sign is read off the bits and not
+    // off the comparison above.
+    let Llsd::Real(zero) = single(-0.0) else {
+        panic!("the zero is not a real");
+    };
+    assert!(zero.is_sign_positive(), "the zero kept the sign of -0f");
+}
+
 /// A word above `i32::MAX` leaves unchanged. `RequestFlags` is the viewer's own
 /// word, `SendLandStatReply` takes it as a `uint` (3611), and the overload writes
 /// the word's four big-endian bytes with no branch that narrows them — so the

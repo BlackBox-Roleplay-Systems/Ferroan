@@ -664,6 +664,15 @@ pub fn joined_owner_name(pair: Option<&(String, String)>, owner: Uuid) -> String
 ///
 /// The element carries the rows' names, so it is built **after** the region's
 /// answer lands.
+///
+/// # The form it has to leave in
+///
+/// The element reaches the viewer's queue through [`ferroan_llsd::to_xml_builder`]
+/// and has to: the builder family is the one whose empty rules the pin's encoder
+/// writes, so the zero `Urls` is `<integer />`, a nil task id is `<uuid />` and an
+/// empty owner name is `<string />`. The other serializers write the paired open
+/// element for each of the three, which is a byte difference a viewer reads, and
+/// `fixtures/land-stat/events.txt` records the builder side.
 pub fn land_stat_event(send: &LandStatSend) -> Llsd {
     let mut body = Llsd::new_map();
     // 3643-3647: `AddArrayAndMap("RequestData", sb)`, three `AddElem`s, then
@@ -687,11 +696,11 @@ pub fn land_stat_event(send: &LandStatSend) -> Llsd {
             // 3656-3664: `LocationX`, `LocationY`, `LocationZ`, `OwnerName`,
             // `Score`, `TaskID`, `TaskLocalID`, `TaskName`, in that order.
             let mut item = Llsd::new_map();
-            item.insert("LocationX", Llsd::Real(f64::from(row.location[0])));
-            item.insert("LocationY", Llsd::Real(f64::from(row.location[1])));
-            item.insert("LocationZ", Llsd::Real(f64::from(row.location[2])));
+            item.insert("LocationX", single(row.location[0]));
+            item.insert("LocationY", single(row.location[1]));
+            item.insert("LocationZ", single(row.location[2]));
             item.insert("OwnerName", Llsd::String(row.owner_name.clone()));
-            item.insert("Score", Llsd::Real(f64::from(row.score)));
+            item.insert("Score", single(row.score));
             item.insert("TaskID", Llsd::Uuid(row.task_id));
             item.insert("TaskLocalID", Llsd::uint(row.task_local_id));
             item.insert("TaskName", Llsd::String(row.task_name.clone()));
@@ -700,13 +709,14 @@ pub fn land_stat_event(send: &LandStatSend) -> Llsd {
             // 3669-3680: `MonoScore`, `OwnerID`, `ParcelName`, `PublicURLs`,
             // `Size`, `TimeStamp`. `MonoScore` is the literal `0.0f` (3674) —
             // Ferroan runs no Mono engine — and `Size` is `(float)item.Bytes`
-            // (3678), a byte count read as a float.
+            // (3678), a byte count read as a float, so the cast's own rounding is
+            // part of the element and `16777217` leaves as `16777216`.
             let mut extended = Llsd::new_map();
-            extended.insert("MonoScore", Llsd::Real(0.0));
+            extended.insert("MonoScore", single(0.0));
             extended.insert("OwnerID", Llsd::Uuid(row.owner_id));
             extended.insert("ParcelName", Llsd::String(row.parcel_name.clone()));
             extended.insert("PublicURLs", Llsd::Integer(row.urls));
-            extended.insert("Size", Llsd::Real(f64::from(row.bytes)));
+            extended.insert("Size", single(row.bytes as f32));
             extended.insert("TimeStamp", Llsd::uint(row.time));
             data_extended.push(extended);
         }
@@ -720,6 +730,54 @@ pub fn land_stat_event(send: &LandStatSend) -> Llsd {
     event.insert("message", "LandStatReply");
     event.insert("body", body);
     event
+}
+
+/// One row's `float` as the `Llsd` real the pin's `AddElem(string, float)`
+/// writes.
+///
+/// The overload writes `Single.ToString(CultureInfo.InvariantCulture)`
+/// (`LLSDxmlEncode.cs` 545-559), which is the single's own digits: `0.1f` is
+/// `<real>0.1</real>` and not the `0.10000000149011612` a widened `f64` prints,
+/// and `128.3f` is `<real>128.3</real>` and not `<real>128.3000030517578</real>`.
+/// [`Llsd::Real`] holds an `f64` and `ferroan_llsd`'s writer prints that double's
+/// digits, so the single's text has to come back through the double nearest it —
+/// the round trip Q754 took for the group invitation's position,
+/// `crates/ferroan-region/src/group_chat.rs`'s `position_component` — and the
+/// spelling is the one the parcel writer already carries,
+/// `crate::parcels::format_single`.
+///
+/// The overload's own zero branch is applied first and catches `-0f`, whose text
+/// keeps the sign while its bytes do not: `<real>0</real>`.
+///
+/// Every float the element carries goes through here, the literal `0.0f` of
+/// `MonoScore` included, so one path moves all six if the writer's rules change.
+///
+/// The round trip is digit-exact for every finite value whose exponent the single
+/// keeps in fixed notation, because the spelling never carries more than nine
+/// significant digits and a double's rounding interval at one magnitude is
+/// narrower than the gap between two decimals of nine digits or fewer. Three
+/// shapes it does not carry, each measured at Q754 and none of them a digit loss:
+/// a value at or above 1e9 keeps the pin's digits and loses its scientific
+/// notation, a value the pin writes in scientific loses the case of its `E`
+/// marker, and a non-finite value writes `ferroan_llsd`'s infinity byte 0x1E
+/// where the pin writes the ASCII word. The first two are reachable here from
+/// `Score` at 1e9 milliseconds and from `Size` at 1e9 bytes, and the third from a
+/// position the object's own transform carries, so this element stands on the
+/// same deferral as the invitation: `docs/decisions/
+/// D-Q754-the-queued-real-infinity-diverges.md` records what the pin answers and
+/// what closing it would move, and the byte rule is `ferroan-llsd`'s.
+fn single(value: f32) -> Llsd {
+    if value == 0.0 {
+        return Llsd::Real(0.0);
+    }
+    // Every text `format_single` writes — a decimal, a scientific form, `NaN`,
+    // `Infinity` or `-Infinity` — `f64::from_str` reads, so the fallback is
+    // unreachable; that was checked against the toolchain at Q754 rather than
+    // assumed. It stays a fallback and not an `unwrap` because the value came off
+    // the wire, and what it falls back to is the widening this element used
+    // before the round trip.
+    let text = crate::parcels::format_single(value);
+    Llsd::Real(text.parse::<f64>().unwrap_or(f64::from(value)))
 }
 
 #[cfg(test)]
