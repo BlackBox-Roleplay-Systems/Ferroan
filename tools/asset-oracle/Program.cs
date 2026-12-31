@@ -480,8 +480,16 @@ static class Program
         AddReply(cases, "nil-declared-empty", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"\">{Id}</string>");
         AddReply(cases, "nil-declared-yes", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"yes\">{Id}</string>");
         // A prefix that names some other namespace, an undeclared prefix, and an
-        // unprefixed `nil` in no namespace: the reference reads content from all
-        // three, and Ferroan refuses the first two and ignores the third.
+        // unprefixed `nil` in no namespace. These are not one shape. `urn:wrong` is
+        // declared, so the reference resolves the prefix, finds it is not the
+        // serializer's namespace, ignores the attribute and answers the content; an
+        // unprefixed `nil` is ignored the same way. An undeclared `xsi` is a
+        // different matter: the document is not well-formed, the reference throws,
+        // and the fixture records `threw: true` with an `InvalidOperationException`
+        // beside it. Ferroan answers `None` on all three — for the undeclared
+        // prefix through the same rule that refuses any prefix that does not
+        // resolve to the serializer's namespace — so the first two are divergences
+        // and the third is an agreement the two reach by different roads.
         AddReply(cases, "nil-wrong-namespace", $"<string xmlns:xsi=\"urn:wrong\" xsi:nil=\"true\">{Id}</string>");
         AddReply(cases, "nil-undeclared-prefix", $"<string xsi:nil=\"true\">{Id}</string>");
         AddReply(cases, "nil-unprefixed-no-namespace", $"<string nil=\"true\">{Id}</string>");
