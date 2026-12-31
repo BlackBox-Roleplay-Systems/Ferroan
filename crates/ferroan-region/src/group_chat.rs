@@ -558,9 +558,17 @@ impl FrameDelivery {
     /// closure that reaches it is stored on the circuit, and
     /// `estate_connector.rs` 219 holds the frame the same way.
     ///
-    /// The budget comes with it, and a clone shares that one `Arc`: the counter
-    /// is the region's and not the delivery's, so every handle a caller holds
-    /// spends from the same [`MAX_DELIVERIES`] places.
+    /// The budget comes with it, and a **clone** shares that one `Arc`: the counter
+    /// is the region's and not the delivery's. Two **calls** do not. Every
+    /// construction builds its own [`DeliveryBudget`], so a region that builds one
+    /// handle per path has one budget per path and each path's bound is
+    /// [`MAX_DELIVERIES`] on its own — which is what Q942's second finding measured:
+    /// group chat and the group notice create path each called this, so a region
+    /// whose chat had spent all 4,096 places could still deliver 4,096 notices.
+    /// A region builds **one** handle and clones it into every path
+    /// (`crates/ferroan-region/src/circuit_dispatch.rs` does so for the two of
+    /// them), and [`FrameDelivery::with_budget`] is the door that does the same at
+    /// a count a test can reach.
     pub fn new(frame: Arc<TerrainFrame>) -> Self {
         Self {
             frame,

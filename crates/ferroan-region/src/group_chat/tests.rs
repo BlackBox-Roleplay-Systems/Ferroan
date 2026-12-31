@@ -4013,6 +4013,102 @@ async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused
     );
 }
 
+/// The region's two delivery paths spend from **one** budget and not from one
+/// each (Q942's second finding).
+///
+/// Group chat and the group notice create path each built their own
+/// [`FrameDelivery`], and every construction allocates a fresh
+/// [`DeliveryBudget`] of [`MAX_DELIVERIES`] places, so a region whose chat had
+/// spent all 4,096 could still deliver 4,096 notices. That is the first half of
+/// this test, and it is the defect held as a state rather than argued about:
+/// chat's budget is spent, chat refuses, and the notice path posts against a
+/// region that has none left. The second half is the shape `circuit_dispatch.rs`
+/// now builds — one `Arc` handle cloned into both paths, the clone sharing the
+/// budget's `Arc<Semaphore>` — and the review's own test of it: exhausting the
+/// budget through one path prevents the other from posting.
+///
+/// The two handles here stand in for the two paths. What makes them one path's
+/// figure is the `Arc<DeliveryBudget>` inside, and the review's ask is answered
+/// at that seam: `DeliveryBudget::take` is private to this module, so a test that
+/// holds every place by hand can only be written here, and the create path's own
+/// half of the claim is
+/// `the_notice_path_spends_from_the_handle_it_was_given` in the binary's tests.
+///
+/// Not recorded, and the source is [docs/limits/region.group-chat-deliveries.md](../../../../docs/limits/region.group-chat-deliveries.md),
+/// which registers one aggregate for the region and names no per-path figure.
+/// [`MAX_DELIVERIES`] is checked against the registered 4096 by the test above
+/// and is not repeated here.
+#[tokio::test]
+async fn one_budget_behind_two_handles_refuses_either_path_when_it_is_spent() {
+    let frame = Arc::new(
+        ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+            .expect("the frame opens"),
+    );
+
+    // ---- the defect: two constructions, two budgets ----
+    let chat_budget = DeliveryBudget::new();
+    let chat = FrameDelivery::with_budget(Arc::clone(&frame), chat_budget.clone());
+    let notices = FrameDelivery::with_budget(Arc::clone(&frame), DeliveryBudget::new());
+    let held: Vec<OwnedSemaphorePermit> = (0..MAX_DELIVERIES)
+        .filter_map(|_| chat_budget.take())
+        .collect();
+    assert_eq!(
+        held.len(),
+        MAX_DELIVERIES,
+        "the region's budget holds every one of its {} places",
+        MAX_DELIVERIES
+    );
+    assert_eq!(
+        chat.send(owner(), &delivery_message()),
+        Err(DeliveryError::NoPermit),
+        "chat, having spent the budget, is refused"
+    );
+    assert_eq!(
+        notices.send(owner(), &delivery_message()),
+        Ok(()),
+        "the defect, and the reason the two paths now share one handle: the notice \
+         path builds its own budget and posts against a region that has none left"
+    );
+    drop(held);
+
+    // ---- the fix: one handle, cloned into both ----
+    let budget = DeliveryBudget::new();
+    let delivery: Arc<dyn Delivery> = Arc::new(FrameDelivery::with_budget(
+        Arc::clone(&frame),
+        budget.clone(),
+    ));
+    let chat: Arc<dyn Delivery> = Arc::clone(&delivery);
+    let notices: Arc<dyn Delivery> = Arc::clone(&delivery);
+    let mut held: Vec<OwnedSemaphorePermit> =
+        (0..MAX_DELIVERIES).filter_map(|_| budget.take()).collect();
+    assert_eq!(held.len(), MAX_DELIVERIES, "every place is held again");
+    assert_eq!(
+        chat.send(owner(), &delivery_message()),
+        Err(DeliveryError::NoPermit),
+        "chat is refused, as before"
+    );
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse");
+    assert_eq!(
+        notices.send(owner(), &delivery_message()),
+        Err(DeliveryError::NoPermit),
+        "exhausted through chat, the notice path posts nothing: one aggregate for \
+         the region, not one per path"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse") - before,
+        1,
+        "the refusal is reported once, under the region's one id"
+    );
+    // And it is the budget and not the handle: one place comes back and the path
+    // that was refused posts.
+    drop(held.pop());
+    assert_eq!(
+        notices.send(owner(), &delivery_message()),
+        Ok(()),
+        "the notice path posts once a place is free"
+    );
+}
+
 /// Attach a viewer so the frame's delivery is observable. The attach registers
 /// the viewer in the scene's registry and `Scene.send` checks nothing but that
 /// registry (`frame.rs` 20820-20824), so a packet rides with no presence behind

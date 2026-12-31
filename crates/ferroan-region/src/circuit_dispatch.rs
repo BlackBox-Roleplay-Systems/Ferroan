@@ -240,6 +240,17 @@ pub(super) async fn dispatch_circuits(
         // next line. Reading it once at region start, as an earlier pass of this
         // row did, left a changed parent to the next start;
         // `docs/found/Q754.md` records the divergence and its closing.
+        // Q942's second finding: **one** delivery handle for the region's paths and
+        // not one each. `FrameDelivery::new` builds a fresh `DeliveryBudget` of
+        // `MAX_DELIVERIES` places, so two constructions are two budgets and each
+        // path's bound is the region's whole figure on its own: chat spending all
+        // 4,096 places left the notice path free to spend 4,096 more, and
+        // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
+        // The handle is built here, cloned into `GroupChat` below and into
+        // `GroupNoticeSend` after it, and a clone shares the budget's `Arc`.
+        let delivery: Arc<dyn ferroan_region::group_chat::Delivery> = Arc::new(
+            ferroan_region::group_chat::FrameDelivery::new(Arc::clone(&frame)),
+        );
         let group_chat = ferroan_region::group_chat::GroupChat::new(
             config.group_chat.clone(),
             groups.clone(),
@@ -247,9 +258,7 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::RegionPresence::new(
                 presence.clone(),
             )),
-            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
-                &frame,
-            ))),
+            Arc::clone(&delivery),
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
@@ -266,8 +275,12 @@ pub(super) async fn dispatch_circuits(
         // walk's, the one 485's `GetItem` has: a region naming no
         // `[InventoryService] InventoryServerURI` has none, and the arm answers that
         // read with the pin's null item rather than losing the notice.
-        let group_notices =
-            GroupNoticeSend::new(groups.clone(), Arc::clone(&frame), walk_inventory.clone());
+        let group_notices = GroupNoticeSend::new(
+            groups.clone(),
+            Arc::clone(&frame),
+            walk_inventory.clone(),
+            Arc::clone(&delivery),
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();

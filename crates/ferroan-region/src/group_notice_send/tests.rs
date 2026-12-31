@@ -109,6 +109,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ferroan_region::group_chat::{DeliveryBudget, FrameDelivery};
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, Presence, ViewerLink, terse::ViewerFeed,
 };
@@ -702,7 +703,8 @@ struct Region {
 
 impl Region {
     /// A region over a copy of the groups fixture with `sql` applied over the
-    /// committed seed and the rig's own rows.
+    /// committed seed and the rig's own rows, delivered through the region's whole
+    /// budget of places.
     ///
     /// `notices` is the `[Groups] NoticesEnabled` key, left out for case 0a's
     /// unset state. `item` is `None` for a region that names no inventory service
@@ -710,6 +712,25 @@ impl Region {
     /// service answers null, and `Some(Answer::Item { .. })` for one whose service
     /// answers the rig's item.
     async fn open(sql: &str, notices: Option<&str>, item: Option<Answer>) -> Region {
+        Self::open_over(sql, notices, item, DeliveryBudget::new()).await
+    }
+
+    /// The same, over a delivery budget of `budget` places.
+    ///
+    /// The handle is built here and **passed in**, which is the shape
+    /// `circuit_dispatch.rs` builds and the shape `GroupNoticeSend::new` now takes:
+    /// the create path builds no delivery of its own, because a construction is a
+    /// budget and a second budget is a second aggregate where
+    /// `docs/limits/region.group-chat-deliveries.md` registers one.
+    /// [`DeliveryBudget::new`] is the region's own figure, so `open` above is the
+    /// shape production builds and `budget` is the door
+    /// `the_notice_path_spends_from_the_handle_it_was_given` opens.
+    async fn open_over(
+        sql: &str,
+        notices: Option<&str>,
+        item: Option<Answer>,
+        budget: DeliveryBudget,
+    ) -> Region {
         let seeded = Seeded::new(sql, notices).await;
         let (inventory, book) = match item {
             None => (None, None),
@@ -729,10 +750,16 @@ impl Region {
             TerrainFrame::start_without_map()
                 .expect("a region with no heightmap still starts a frame"),
         );
+        let delivery = Arc::new(FrameDelivery::with_budget(Arc::clone(&frame), budget));
         // Built before the struct: a struct literal's fields are evaluated in
         // order, so reading `seeded.client` after moving `seeded` into it is a
         // move-before-use.
-        let notices = GroupNoticeSend::new(seeded.client.clone(), Arc::clone(&frame), inventory);
+        let notices = GroupNoticeSend::new(
+            seeded.client.clone(),
+            Arc::clone(&frame),
+            inventory,
+            delivery,
+        );
         Region {
             seeded,
             frame: Arc::clone(&frame),
@@ -3376,5 +3403,80 @@ async fn a_sender_without_send_notices_raises_nothing() {
         messages(&feed).is_empty(),
         "442's alert is an alert and not an instant message, and 515 never ran"
     );
+    region.finish().await;
+}
+
+// ------------------------------------------------- the region's one budget
+
+/// The create path spends from the delivery handle it was **given** and not from a
+/// budget of its own.
+///
+/// Q942's second finding. `GroupNoticeSend::new` built its own `FrameDelivery`, and
+/// every construction of one spends from a fresh [`DeliveryBudget`] of
+/// `MAX_DELIVERIES` places, so a region whose group chat had spent all 4,096 could
+/// still deliver 4,096 notices: two bounds where
+/// [docs/limits/region.group-chat-deliveries.md](../../../../docs/limits/region.group-chat-deliveries.md)
+/// registers one aggregate for the region. The handle is now a parameter and
+/// `circuit_dispatch.rs` builds one for both paths.
+///
+/// **Not recorded**, and the source is that limits row and the C# it describes —
+/// `GroupsModule.cs` 526's `local.SendInstantMessage(msg)`, which the pin makes
+/// through a client the region holds and which therefore spends nothing the region
+/// counts. The bound is Ferroan's, Q754's, and what this test holds is that the
+/// notice path answers it out of the region's one figure.
+///
+/// The budget is given **zero** places rather than spent by posting, and the reason
+/// is the one `group_chat`'s own
+/// `a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused`
+/// records: every [`TerrainFrame`] constructor spawns the loop that drains the
+/// request channel, that channel refuses nothing while the loop lives, and the loop
+/// drains as fast as the deliveries arrive — so a live frame gives every place back
+/// before the next post and a test that posted at 4,096 would be reading the
+/// scheduler rather than the bound. A budget with none in it refuses on the same
+/// `take` the spent one does, and refuses deterministically.
+#[tokio::test]
+async fn the_notice_path_spends_from_the_handle_it_was_given() {
+    let sender = rig_sender();
+    let region = Region::open_over(
+        FAN_OUT,
+        None,
+        Some(Answer::Null),
+        DeliveryBudget::with_total(0),
+    )
+    .await;
+    let mut feeds = Vec::new();
+    for index in 0..5 {
+        let agent = member_agent(index);
+        feeds.push((agent, region.seat(agent).await));
+    }
+
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse");
+    let outcome = region.send(sender, packet(&body(), Vec::new())).await;
+    let Outcome::Stored { delivered } = outcome else {
+        panic!("503's true branch stored a notice, got {outcome:?}");
+    };
+    assert_eq!(
+        delivered, 0,
+        "515's three admitted members were all refused at 526, and a refusal is not a \
+         delivery"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse") - before,
+        3,
+        "one refusal per member 518 admitted, each reported under the one id the row \
+         registers rather than under one of this path's own"
+    );
+
+    // The store is not the delivery: 503 wrote the row before 515 walked, and a
+    // region whose budget is spent still stores.
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1, "503's write is ahead of 526's send");
+    for (agent, feed) in &feeds {
+        assert!(
+            messages(feed).is_empty(),
+            "{agent}: nothing was posted, and the frame's queue was empty when the \
+             arm answered"
+        );
+    }
     region.finish().await;
 }

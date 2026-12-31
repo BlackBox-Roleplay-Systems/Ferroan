@@ -142,7 +142,7 @@
 use super::group_notices::notice_im;
 use super::*;
 use ferroan_client::DIALOG_GROUP_NOTICE;
-use ferroan_region::group_chat::{FrameDelivery, member_avatar};
+use ferroan_region::group_chat::{Delivery, member_avatar};
 use ferroan_region::group_notice_delivery::{FrameRoots, GroupNoticeDelivery};
 use ferroan_region::inventory::{InvItem, InventoryClient};
 use ferroan_scene::ViewerAlert;
@@ -435,17 +435,25 @@ pub(super) struct GroupNoticeSend {
 }
 
 impl GroupNoticeSend {
-    /// The connector, the frame the alerts and the deliveries ride, and the
-    /// inventory client the attachment read asks.
+    /// The connector, the frame the alerts and the deliveries ride, the inventory
+    /// client the attachment read asks, and **the region's one delivery handle**.
+    ///
+    /// The handle is a parameter and not built here, because Q942's second finding
+    /// is that building it here made a second budget: `FrameDelivery::new` spends
+    /// from a fresh `DeliveryBudget` of `MAX_DELIVERIES` places, so a path that
+    /// constructs its own has the region's whole aggregate to itself, while
+    /// `docs/limits/region.group-chat-deliveries.md` registers one figure for the
+    /// region and not one per path. `circuit_dispatch.rs` builds one from the frame
+    /// and clones it into group chat and into this, and a clone shares the budget's
+    /// `Arc` where a construction does not.
     pub(super) fn new(
         groups: GroupsClient,
         frame: Arc<TerrainFrame>,
         inventory: Option<InventoryClient>,
+        delivery: Arc<dyn Delivery>,
     ) -> Self {
-        let delivery = GroupNoticeDelivery::new(
-            Arc::new(FrameRoots::new(Arc::clone(&frame))),
-            Arc::new(FrameDelivery::new(Arc::clone(&frame))),
-        );
+        let delivery =
+            GroupNoticeDelivery::new(Arc::new(FrameRoots::new(Arc::clone(&frame))), delivery);
         Self {
             groups,
             frame,
