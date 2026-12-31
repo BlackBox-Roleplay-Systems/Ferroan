@@ -2576,7 +2576,26 @@ mod tests {
     }
 
     impl MockGrid {
-        async fn start(region: Uuid, served: &str, port: u16) -> Self {
+        /// One row for the region, registered the way a region registers itself.
+        ///
+        /// `serverPort` is the region's **UDP** port and `serverHttpPort` its HTTP
+        /// one, which is the pair `grid.rs` 2551-2554 writes when a region
+        /// registers: `serverIP` from `external_host`, `serverHttpPort` from
+        /// `http_bind`, `serverURI` from `server_uri` and `serverPort` from
+        /// `udp_bind`. The pin reads the two cells apart the same way —
+        /// `serverPort` into `InternalEndPoint` and `serverHttpPort` into
+        /// `HttpPort` (`IGridService.cs` 370-381) — and `GridRegion.ExternalEndPoint`
+        /// (473-476) pairs the external host with the **internal** port, so the
+        /// endpoint a viewer is handed is the UDP one.
+        /// `EntityTransferModule.ViewerEndPoint` 418-429 reads that endpoint and
+        /// 1241 sends it in the teleport finish.
+        ///
+        /// This rig used to pass the HTTP listener's port as `serverPort`, which
+        /// made the finish name a port nothing serves UDP on: the review measured
+        /// the two cases advertising 37169 and 33893 with the circuits on 42017
+        /// and 56478, and both passed only because the case connected its viewer
+        /// to `second.udp` directly instead of to what its own row said.
+        async fn start(region: Uuid, served: &str, http_port: u16, udp_port: u16) -> Self {
             let mut row = ferroan_http::FieldMap::new();
             for (key, value) in [
                 ("uuid", region.to_string()),
@@ -2586,8 +2605,9 @@ mod tests {
                 ("sizeY", SECOND_SIZE.to_string()),
                 ("regionName", "Second region".to_string()),
                 ("serverIP", "127.0.0.1".to_string()),
-                ("serverPort", port.to_string()),
+                ("serverHttpPort", http_port.to_string()),
                 ("serverURI", served.to_string()),
+                ("serverPort", udp_port.to_string()),
             ] {
                 row.insert(key.to_owned(), ferroan_http::Field::Str(value));
             }
@@ -2750,8 +2770,10 @@ mod tests {
     /// of its own accept queue and out of the seat it stored, and nothing on the
     /// way in is recorded.
     struct SecondRegion {
-        /// The address the grid row names for it, which is also the endpoint the
-        /// teleport finish carries as `SimIP` and `SimPort`.
+        /// The HTTP listener's own address, which `base` is built from and which
+        /// the grid row carries as `serverHttpPort`. It is **not** the endpoint a
+        /// viewer is told to reach: that is the circuit's UDP port, `udp` below,
+        /// and the row names it as `serverPort`.
         endpoint: SocketAddr,
         /// The base its own routes are served on, which the grid row names as
         /// the region's `serverURI`.
@@ -2763,9 +2785,15 @@ mod tests {
         /// The region's own state, kept so the case can read the root avatar
         /// back out of it after the dispatcher has promoted the arrival.
         state: SimulationState,
-        /// The circuit the region's dispatcher serves, and the UDP address the
-        /// destination viewer connects to. Taken by [`Self::spawn_dispatcher`].
+        /// The circuit the region's dispatcher serves. Taken by
+        /// [`Self::spawn_dispatcher`].
         circuit: Option<CircuitServer>,
+        /// The circuit's own bound address: what the grid row registers as
+        /// `serverPort`, what `source_hop.rs` 620 reads back off the row and 713
+        /// packs into the teleport finish, and the endpoint the case's viewer
+        /// decodes out of that event and connects to. The case does not hand this
+        /// address to the viewer directly, which is what let the review's finding
+        /// stand: a row naming another port passed both cases.
         udp: SocketAddr,
         /// The region's configuration, taken by the dispatcher with the circuit.
         config: Option<RegionConfig>,
@@ -2994,6 +3022,48 @@ mod tests {
         }
     }
 
+    /// The `TeleportFinish` event off the source's own event queue.
+    ///
+    /// A poll and not one post, because the hop enqueues the finish at
+    /// `source_hop.rs` 720 only after the create response the case released at its
+    /// gate comes back, and the arrival `second.arrival()` waits for is posted
+    /// while that response is still in flight. The queue long-polls an empty one
+    /// for `HOLD` — 58 s, `event_queue.rs` 53 — and wakes on an enqueue
+    /// (`notify_waiters()` at 248), so the post returns the event as soon as it
+    /// stands there; the loop is for the other two answers, an expired hold and a
+    /// concurrent poll, which `caps.rs` 1203 and 1206 write as 502 and 503 over
+    /// `PollReply::Empty` and `PollReply::Busy`. A non-success status is therefore
+    /// the queue saying it has nothing yet and not a failed read. Events drain on
+    /// a reply (`state.events.drain(..)` at 280), so each poll answers with what
+    /// stands on the queue at that instant and the loop keeps looking for the one
+    /// it names.
+    async fn teleport_finish(events: &str) -> ferroan_llsd::Llsd {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let reply = reqwest::Client::new()
+                .post(events)
+                .body(Vec::new())
+                .send()
+                .await
+                .expect("the event queue answers");
+            let status = reply.status();
+            if status.is_success() {
+                let value = ferroan_llsd::from_xml(&reply.bytes().await.expect("its body"))
+                    .expect("the queue reply is LLSD");
+                for event in value.get("events").as_array() {
+                    if event.get("message").as_str() == "TeleportFinish" {
+                        return event.clone();
+                    }
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no TeleportFinish stood on the source's event queue within the \
+                 bound, so the hop never enqueued one; the last poll answered {status}"
+            );
+        }
+    }
+
     /// Both forms of packet 65, driven to the second region of the same grid and
     /// read back **at that region** (Q916, the review's finding 6).
     ///
@@ -3007,6 +3077,15 @@ mod tests {
     /// through a grid that answers with that region's row. No argument of the
     /// transfer is written here: the handle comes from the packet's own leg, the
     /// position from the module's reduction and the endpoint from the grid row.
+    ///
+    /// The endpoint reaches the viewer decoded and not handed over. The row
+    /// registers the circuit's UDP port as `serverPort` beside the HTTP
+    /// `serverURI`, `source_hop.rs` 620 reads that endpoint off the row and 713
+    /// packs it into `TeleportFinish`, and the case connects to the address and
+    /// port it decodes back out. The review's finding was that both cases passed
+    /// with an unreachable destination: the row named the HTTP listener's port
+    /// while the case connected its viewer to the circuit's socket directly, and
+    /// read the finish only after the root promotion that connection had caused.
     ///
     /// The source's presence is [`HopPresence::Idle`], which is what this rig's
     /// viewer is: it opens one circuit on a bare `CircuitServer` and never goes
@@ -3043,7 +3122,13 @@ mod tests {
         stored: [f32; 3],
     ) {
         let mut second = SecondRegion::start(FAR_REGION, agent).await;
-        let grid = MockGrid::start(FAR_REGION, &second.base, second.endpoint.port()).await;
+        let grid = MockGrid::start(
+            FAR_REGION,
+            &second.base,
+            second.endpoint.port(),
+            second.udp.port(),
+        )
+        .await;
         let caps_listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback port");
@@ -3207,12 +3292,80 @@ mod tests {
         );
         second.spawn_dispatcher(accepted);
 
-        // The viewer completes movement on the destination circuit, the way the
-        // pin's `EntityTransferModule.cs` 1250-1251 says it does: `TeleportFinish`
-        // makes the client send `CompleteMovementIntoRegion` at the destination,
-        // which is what triggers `MakeRoot` there. The circuit code the viewer
-        // answers with is the one the destination handed back in the accept.
-        let destination = DestinationViewer::connect(second.udp).await;
+        // The viewer reads the finish **before** it contacts the destination,
+        // which is the order the pin puts the two in: `EntityTransferModule.cs`
+        // 1241 sends the viewer's endpoint inside `TeleportFinish`, and 1250-1251
+        // says receipt of it is what makes the client send
+        // `CompleteMovementIntoRegion` at the destination, "which triggers a whole
+        // shebang of things there, including MakeRoot". The hop enqueues the
+        // finish at `source_hop.rs` 720 and posts its `update_agent` only after
+        // that, so the event stands on the source's queue while the dispatcher
+        // this case just started is still taking the arrival.
+        assert!(
+            viewer
+                .hits(ferroan_protocol::msgs::TeleportFinish::ID)
+                .is_empty(),
+            "TeleportFinish is an event on the caps queue and never a packet"
+        );
+        let finish = teleport_finish(&events).await;
+        let body = finish.get("body").get("Info").at(0);
+        assert_eq!(
+            body.get("RegionHandle").as_u64(),
+            FAR_HANDLE,
+            "the finish names the second region and not the one the viewer left"
+        );
+        // Not the flags above. The pin overwrites them here: `EventQueueGetHandlers.cs`
+        // 118-122, under its own comment "not sure why flags get overwritten here",
+        // reduces whatever the caller passed to `ViaLocation`, or
+        // `ViaLocation | IsFlying` for a flying avatar. The module's own pair is
+        // what the **start** packet carries; the finish carries the reduction, and
+        // the expected value is read out of the same compiled enum as `flags` is.
+        assert_eq!(
+            body.get("TeleportFlags").as_u32(),
+            pin_flag("ViaLocation"),
+            "the finish carries the pin's reduction of the flags, not the \
+             module's pair the start carried"
+        );
+        assert_eq!(
+            body.get("RegionSizeX").as_u32(),
+            SECOND_SIZE,
+            "the second region's own size, from the grid row"
+        );
+        assert_eq!(body.get("SimIP").as_binary(), [127, 0, 0, 1]);
+        // The port is the circuit's and not the HTTP listener's: `serverPort` is
+        // the UDP cell a region registers (`grid.rs` 2554) and the one
+        // `GridRegion.ExternalEndPoint` pairs with the host the viewer is told to
+        // reach (`IGridService.cs` 473-476). The rig used to advertise the HTTP
+        // port here — 37169 and 33893 against circuits on 42017 and 56478 — and
+        // both cases passed anyway, because the case connected its viewer to
+        // `second.udp` rather than to what its own row said.
+        assert_eq!(
+            body.get("SimPort").as_i32(),
+            i32::from(second.udp.port()),
+            "the circuit the destination's dispatcher serves"
+        );
+        // The viewer connects where the finish told it to. Decoding the event is
+        // what makes the destination the rig's witness and not the case's: this
+        // endpoint is the one `source_hop.rs` 620 read off the grid row and 713
+        // packed into the event, so a row naming an unreachable port fails here
+        // instead of the case reaching past it to a socket of its own choosing.
+        let octets: [u8; 4] = body
+            .get("SimIP")
+            .as_binary()
+            .try_into()
+            .expect("SimIP is four address bytes");
+        let decoded = SocketAddr::from((
+            std::net::Ipv4Addr::from(octets),
+            u16::try_from(body.get("SimPort").as_i32()).expect("SimPort is a port"),
+        ));
+        assert_eq!(
+            decoded, second.udp,
+            "the endpoint the finish decodes to is the circuit the dispatcher serves"
+        );
+        let destination = DestinationViewer::connect(decoded).await;
+        // The circuit code the viewer answers with is the one the destination
+        // handed back in the accept, and the movement completion below is what the
+        // pin says receipt of the finish triggers.
         let mut code = UseCircuitCode::default();
         code.circuit_code.id = dest_agent;
         code.circuit_code.session_id = dest_session;
@@ -3290,52 +3443,6 @@ mod tests {
             root_pose.look_at, stored,
             "and the look-at the destination stored, reduced the way the pin \
              reduces it"
-        );
-        assert!(
-            viewer
-                .hits(ferroan_protocol::msgs::TeleportFinish::ID)
-                .is_empty(),
-            "TeleportFinish is an event on the caps queue and never a packet"
-        );
-        let reply = reqwest::Client::new()
-            .post(&events)
-            .body(Vec::new())
-            .send()
-            .await
-            .expect("the event queue answers");
-        assert!(reply.status().is_success(), "the event queue answers");
-        let event = ferroan_llsd::from_xml(&reply.bytes().await.expect("its body"))
-            .expect("the finish event is LLSD");
-        let info = event.get("events").at(0);
-        assert_eq!(info.get("message").as_str(), "TeleportFinish");
-        let body = info.get("body").get("Info").at(0);
-        assert_eq!(
-            body.get("RegionHandle").as_u64(),
-            FAR_HANDLE,
-            "the finish names the second region and not the one the viewer left"
-        );
-        // Not the flags above. The pin overwrites them here: `EventQueueGetHandlers.cs`
-        // 118-122, under its own comment "not sure why flags get overwritten here",
-        // reduces whatever the caller passed to `ViaLocation`, or
-        // `ViaLocation | IsFlying` for a flying avatar. The module's own pair is
-        // what the **start** packet carries; the finish carries the reduction, and
-        // the expected value is read out of the same compiled enum as `flags` is.
-        assert_eq!(
-            body.get("TeleportFlags").as_u32(),
-            pin_flag("ViaLocation"),
-            "the finish carries the pin's reduction of the flags, not the \
-             module's pair the start carried"
-        );
-        assert_eq!(
-            body.get("RegionSizeX").as_u32(),
-            SECOND_SIZE,
-            "the second region's own size, from the grid row"
-        );
-        assert_eq!(body.get("SimIP").as_binary(), [127, 0, 0, 1]);
-        assert_eq!(
-            body.get("SimPort").as_i32(),
-            i32::from(second.endpoint.port()),
-            "the endpoint the grid row named for it"
         );
         assert!(
             viewer.hits(TeleportFailed::ID).is_empty(),
