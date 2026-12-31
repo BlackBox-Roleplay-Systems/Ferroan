@@ -1464,6 +1464,18 @@ mod tests {
     const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
     const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 
+    /// A stored home look-at the same-region landing cannot produce, for the home
+    /// form whose home is this region. `TeleportAgentWithinRegion` zeroes
+    /// `lookAt.Z` and replaces a horizontal whose x and y are both under 0.01 with
+    /// (1, 0) (`EntityTransferModule.cs` 753-759), so a **zero** ask comes back as
+    /// [`LOOK`]: a case that stored [`LOOK`] could not tell a home leg that passed
+    /// `uinfo.HomeLookAt` through at 1753 from one that dropped it, because both
+    /// write the same three numbers. Flat, so 753 leaves it alone and north, so
+    /// 755-759 does not replace it: what the wire carries is what the stored row
+    /// carried. Not [`HOME_LOOK`], which is the hop leg's ask and is reduced on
+    /// the way there by the pin's own two steps.
+    const HOME_HERE_LOOK: [f32; 3] = [0.0, 1.0, 0.0];
+
     /// The five grid reads `CircuitServer::install_server_teleport` takes beside
     /// the hub, and which a lure never reaches: `ServerTeleport::Region` carries
     /// its own handle, so the leg resolves nothing (`EntityTransferModule.Teleport`
@@ -3423,6 +3435,15 @@ mod tests {
     /// `SetLastToTarget | ViaHome` is `EntityTransferModule.TeleportHome` 1753-1754's
     /// own pair, and a door that reached the landmark leg instead would carry
     /// `ViaLandmark`.
+    ///
+    /// The look-at is the third, and it only witnesses because of what it is.
+    /// `TeleportHome` passes `uinfo.HomeLookAt` through at 1753 and this home is
+    /// the region's own, so the landing is `TeleportAgentWithinRegion` and 753-759
+    /// runs on it: Z is zeroed and a horizontal under 0.01 becomes (1, 0). A
+    /// stored [`LOOK`] is therefore the same three numbers a **dropped** look-at
+    /// produces, and the case would stay green over a leg that never read the
+    /// stored row's look-at at all. [`HOME_HERE_LOOK`] is flat and north, so the
+    /// rewrite leaves it alone and the wire carries exactly what the row carried.
     #[tokio::test]
     async fn a_landmark_request_with_a_zero_identifier_sends_the_viewer_home() {
         let agent = Uuid::from_u128(0x916_0006);
@@ -3435,7 +3456,7 @@ mod tests {
                 answer: HomeOutcome::Found(HomeInfo {
                     handle: OWN_HANDLE,
                     position: LEG_TARGET,
-                    look_at: LOOK,
+                    look_at: HOME_HERE_LOOK,
                 }),
             }),
             landmark_asset: Arc::new(FixedLandmarkAsset {
@@ -3488,8 +3509,11 @@ mod tests {
         assert_eq!(landed.info.position.to_array(), LEG_TARGET);
         assert_eq!(
             landed.info.look_at.to_array(),
-            LOOK,
-            "the stored home look-at, which is not zero and so is not rewritten by 754-758"
+            HOME_HERE_LOOK,
+            "the stored home look-at, passed through at 1753 and left alone by \
+             753-759, which zeroes its Z and replaces a horizontal under 0.01 with \
+             (1, 0): a home leg that dropped the stored look-at would write \
+             (1, 0, 0) here instead"
         );
         assert_eq!(
             asked.lock().unwrap().as_slice(),
@@ -3520,11 +3544,13 @@ mod tests {
     /// `look_at` is the third witness and the weakest-looking one. The asset
     /// carries no look-at, the pin's viewer-side caller hands the module
     /// `Vector3.Zero` (1640) and the module passes that unchanged to both of its
-    /// `RequestTeleportLocation` calls (1663, 1667); the landing then rewrites a
-    /// look-at whose x and y are both under 0.01 to `(1, 0, 0)` and zeroes its z
-    /// (754-758). So the pair on the wire witnesses that the zero arrived — a
-    /// door that passed the presence's own look-at, or the region's default
-    /// landing point, would carry something else.
+    /// `RequestTeleportLocation` calls (1663, 1667); the landing then zeroes its z
+    /// and replaces a horizontal whose x and y are both under 0.01 with
+    /// `(1, 0, 0)` (753-759). The pair on the wire therefore witnesses that the
+    /// rewrite ran on a zero, and not that a zero is what arrived: this rig's
+    /// presence carries [`LOOK`] as its own look-at and the rewrite leaves that
+    /// alone, so a door that passed the presence's look-at instead would write the
+    /// same three numbers. The case does not claim to tell the two apart.
     #[tokio::test]
     async fn a_landmark_request_reaches_the_viewer_where_the_landmark_names() {
         let agent = Uuid::from_u128(0x916_0009);
@@ -3576,7 +3602,7 @@ mod tests {
         assert_eq!(
             landed.info.look_at.to_array(),
             LOOK,
-            "the pin's `Vector3.Zero` at 1640, rewritten by the landing at 754-758"
+            "the pin's `Vector3.Zero` at 1640, rewritten by the landing at 753-759"
         );
         assert_eq!(
             asked.lock().unwrap().as_slice(),
