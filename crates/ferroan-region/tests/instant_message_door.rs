@@ -1293,9 +1293,10 @@ async fn under_the_hypergrid_selection_a_local_recipient_whose_send_failed_is_st
 /// stays Q37e's and spends no local offline slot on one a home grid was still
 /// routing.
 ///
-/// Nothing arrives anywhere in this case, so the positive witness is the door's
-/// own count: the seat miss happened and the message reached the route, which is
-/// what makes the four zeros below an answer and not an absence of one.
+/// Nothing arrives anywhere in this case, so its positive witness is the one read
+/// the route does make — `HGMessageTransferModule.cs` 173's locality read — and
+/// the seat miss counted on the way to the route, which is what makes the five
+/// zeros below an answer and not an absence of one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn under_the_hypergrid_selection_a_foreign_recipient_is_sent_for_nowhere() {
     let services = Services::start().await;
@@ -1307,6 +1308,16 @@ async fn under_the_hypergrid_selection_a_foreign_recipient_is_sent_for_nowhere()
     let mut joined = join(&frame, &services, true).await;
     let mut notes = start_sender(&frame, &source_for(ABSENT, ABSENT_TEXT)).await;
 
+    // The locality read is this case's positive witness and not one of its zeros:
+    // nothing else arrives anywhere in it, and the script's own call puts 2000 ms
+    // on the clock before it sends (`LSLSystemAPI.cs` 1680), so the quiet reading
+    // below has to be taken after the read and not after a sleep. The seat miss is
+    // counted before the message is enqueued, so a read that has arrived implies
+    // the count has risen.
+    arrives("the locality read", || {
+        (services.account_calls() == 1).then_some(())
+    })
+    .await;
     let (accounts, presence, grid, posts, stores, undelivered) = after(|| {
         (
             services.account_calls(),
