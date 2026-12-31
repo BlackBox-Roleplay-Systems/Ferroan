@@ -810,6 +810,23 @@ pub enum OpDelivery {
     ///
     /// [`TerrainFrame::move_item_done`]: crate::TerrainFrame::move_item_done
     Bulk(GiveCopy),
+    /// `Scene.ChangePlacement`'s three messages (681, 682, 686), which
+    /// `Scene.AddInventoryItem`'s fallback buys when it moves an item off a
+    /// folder the packet named and a viewer is attached to hear them (677).
+    ///
+    /// Q941. The worker posts this **before** the `CreateUpdate` of the same
+    /// add, which is the pin's order: 661 runs inside 652's success arm and
+    /// 1777's reply follows it. The frame writes the three in 681, 682, 686
+    /// order from this one value, so the order the viewer sees is one
+    /// delivery's and not two posts' race.
+    ///
+    /// It carries the notice whole rather than three fields because the three
+    /// messages are one method's: the item 13662-13693 reads, the folder
+    /// 683 names and the parent 684-685 appends travel together or not at all —
+    /// and so does the seat, the owner's own `ViewerFeed` resolved at 676-679
+    /// **before** 680's read, which is why a reconnection landing during the
+    /// read cannot move the session 13574 writes (Q941 FIX 3).
+    Placement(crate::placement::PlacementNotice),
     /// `SendInventoryItemCreateUpdate(item, callbackID)`
     /// (`LLClientView.cs` 2861-2920): the `UpdateCreateInventoryItem` (267)
     /// packet over the item that was just added, with the block's own callback

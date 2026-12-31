@@ -826,6 +826,14 @@ mod scene_object_owner;
 // dispatch arms below are the only edits it carries, as Q474's and Q533's rows
 // set.
 mod scene_ossl_health;
+// Q941's own module, written into `frame/` from the start as Q795c's split asks
+// of a feature: `Scene.ChangePlacement`'s three viewer messages (681, 682, 686),
+// which `Scene.AddInventoryItem`'s fallback buys at 661 when the folder the
+// packet named was not zero and the item went somewhere else. As with
+// `scene_forced_link_counts` above, this file carries the module line, the one
+// `Request` declaration and its dispatch arm below, and no body; the two element
+// writers and the alert text are `crate::placement`'s.
+mod scene_placement;
 mod scene_position;
 // Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
 // below is: the row adds no banner group to this file, so the face, material and
@@ -4578,6 +4586,27 @@ pub(crate) enum Request {
         edit: crate::inventory_ops::EditAdmission,
         slot: crate::inventory_ops::MoveSlot,
     },
+    /// One fallback's `ChangePlacement` trio (`Scene.Inventory.cs` 674–688),
+    /// posted by a region worker that added an item into a folder the packet did
+    /// not name (661) and holds no place on the job queue of its own. The notice
+    /// carries the seat the worker resolved with [`Request::PlacementSeat`]
+    /// **before** 680's read, which is the pin's order: 676-679 resolve the
+    /// presence and save the client, and 680's service call runs after. The
+    /// frame writes the removal (681), the bulk update (682) and the alert
+    /// naming both folders (686) on the seat the notice carries, so a
+    /// replacement attach landing while 680's read is in flight cannot move the
+    /// session 13574 writes; an agent with no seated viewer never gets here —
+    /// its worker made no 680 read and posted no trio, as 677's gate says.
+    /// The body is `Scene::deliver_placement` in `frame/scene_placement.rs`.
+    ///
+    /// This is the take's door and not Q912's three: those ride
+    /// [`OpDelivery::Placement`](crate::inventory_ops::OpDelivery::Placement) on
+    /// `OpAnswer`, because their order against the same add's create reply is
+    /// held by the job's place and its one queue. No answer: the worker does not
+    /// wait on the delivery, as `InventoryCreateUpdate` above does not.
+    InventoryPlacement {
+        notice: crate::placement::PlacementNotice,
+    },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
     /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
     /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
@@ -5202,6 +5231,19 @@ pub(crate) enum Request {
     #[cfg(test)]
     PhysicsPose {
         reply: oneshot::Sender<Pose>,
+    },
+    /// The 676-679 read of one item owner's seat — `GetScenePresence(item.Owner)`,
+    /// its `IsActive` and its `ControllingClient` — answered **before** the
+    /// caller makes 680's parent read, which is the pin's order in
+    /// `ChangePlacement` (674-688). `None` is 677's gate closed, no presence or
+    /// one that is not active, and a caller holding a `None` makes no 680 read
+    /// and posts no trio, as the pin's `return` says. The answer is the seat's
+    /// own feed, `Arc`-cloned off `viewers`, so a later attach of the same agent
+    /// replaces the entry without moving the value in the caller's hands. This
+    /// does not take an inbound slot.
+    PlacementSeat {
+        owner: Uuid,
+        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
     },
     Places {
         agents: Vec<Uuid>,
@@ -9273,12 +9315,40 @@ impl TerrainFrame {
     }
 
     /// A feed for one viewer, reading this frame's board.
+    ///
+    /// The feed carries no circuit session (Q941), which is right for every
+    /// caller but one: a viewer's own feed is built by [`Self::new_feed_for`] at
+    /// attach, and this one is the seam and test path.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
         Arc::new(ViewerFeed::sharing(
             self.board.clone(),
             Arc::clone(&self.objects),
             Arc::clone(&self.time_dilation),
         ))
+    }
+
+    /// A seated viewer's feed, reading this frame's board and carrying the
+    /// circuit's own session (Q941).
+    ///
+    /// `session` is the `CircuitExpect::session_id` the region's attach site
+    /// holds (`ferroan-region`'s `circuit_dispatch.rs`, at attach), the value
+    /// `LLClientView.SessionId` (404) carries and `SendRemoveInventoryItems`
+    /// writes at 13574. The frame has no other handle on it: the circuit stamps
+    /// it onto the packets it sends and never posts it, and
+    /// [`Request::InventoryEdit`](crate::frame) carries an agent id and a place
+    /// and nothing else. A feed built here is the one
+    /// [`Request::Attach`](crate::frame) seats, so an admitted job captures it
+    /// and every element that job's answer writes carries the session of the
+    /// circuit that raised the packet.
+    pub fn new_feed_for(&self, session: Uuid) -> Arc<ViewerFeed> {
+        Arc::new(
+            ViewerFeed::sharing(
+                self.board.clone(),
+                Arc::clone(&self.objects),
+                Arc::clone(&self.time_dilation),
+            )
+            .with_session(session),
+        )
     }
 
     /// Attach one viewer before its login pose. The answer is the avatar's
@@ -16308,6 +16378,13 @@ fn answer(
         Request::InventoryEdit { agent, edit, slot } => {
             scene.admit_inventory_edit(agent, edit, slot);
         }
+        // Q941's take-side door: the trio writes on the seat the worker resolved
+        // with `PlacementSeat` before 680's read, so this arm resolves nothing
+        // and reads nothing — 676-679 already ran, on this thread and ahead of
+        // the service call, which is the order the pin's `ChangePlacement` keeps.
+        Request::InventoryPlacement { notice } => {
+            scene.deliver_placement(notice);
+        }
         Request::Invulnerable {
             agent,
             invulnerable,
@@ -16834,6 +16911,17 @@ fn answer(
         #[cfg(test)]
         Request::PhysicsPose { reply } => {
             let _ = reply.send(physics_pose);
+        }
+        // Q941's seat read: `viewers` is this thread's state (D39) and the
+        // worker cannot read it, so 676-679 answer through here and the caller
+        // carries the `Arc` off until 681-686 are written on it.
+        Request::PlacementSeat { owner, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&owner)
+                    .map(|viewer| Arc::clone(&viewer.link.feed)),
+            );
         }
         Request::Places { agents, reply } => {
             let mut found = HashMap::new();
