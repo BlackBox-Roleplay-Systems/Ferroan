@@ -113,6 +113,7 @@ use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
 use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
 use ferroan_scene::{FramePermit, PresenceRead, TerrainFrame};
 
+use crate::group_notice_delivery::{FrameRoots, GroupNoticeDelivery, GroupNoticeSubscriber};
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{
@@ -212,17 +213,29 @@ impl Handler {
     /// `PostInitialise` 103-109 turns into the dictionary entry: a section naming
     /// another handler returns at 80, no name is added, and this handler answers
     /// the not-found fault for its own name like every other.
+    /// `group_subscriber` is [`group_subscriber`]'s answer: `None` is
+    /// `GroupsModule.RegionLoaded` 130-131 returning on `!m_groupsEnabled`, and
+    /// `Some` is 177's `+= OnGridInstantMessage`. It goes on the dispatch point
+    /// **after** the text subscription, which is the order the two modules'
+    /// `RegionLoaded` calls land in and the order the pin's invocation list holds;
+    /// the two never act on one message, since 146-156's five dialogs and 740-751's
+    /// two are disjoint, so the order is unobservable and is fixed here rather
+    /// than left to a load order.
     pub fn new(
         frame: Option<Arc<TerrainFrame>>,
         control_plane: ControlPlaneAccess,
         message_key: String,
         text_subscriber: bool,
         registered: bool,
+        group_subscriber: Option<Arc<GroupNoticeSubscriber>>,
     ) -> Self {
         let mut dispatch = Dispatch::new();
         let admission = Arc::new(Admission::new());
         if text_subscriber {
             dispatch.subscribe(Arc::new(TextSubscriber::new(frame.clone())));
+        }
+        if let Some(subscriber) = group_subscriber {
+            dispatch.subscribe(subscriber);
         }
         Self {
             frame,
@@ -432,7 +445,7 @@ impl Handler {
         // a request it could not finish. The sending region is then told to look
         // the recipient up again rather than to believe the text arrived.
         if report.raises() > 0 {
-            let triggered = self.dispatch.trigger(&mut message, slot);
+            let triggered = self.dispatch.trigger(&mut message, slot).await;
             if triggered.taken && !triggered.delivered {
                 tracing::warn!(
                     target: TARGET,
@@ -453,7 +466,7 @@ impl Handler {
                     target: TARGET,
                     dialog = message.dialog,
                     subscribers = triggered.invoked,
-                    "A grid instant message reached a recipient here and no subscription took it; Q907 owns the inventory offer and the remote teleport invitation"
+                    "A grid instant message reached a recipient here and no subscription took it; the groups module forwards only a dialog it has a case for and only from a group, and Q907 owns the inventory offer and the remote teleport invitation"
                 );
             }
         }
@@ -542,6 +555,13 @@ pub async fn attach(
     terrain: &Option<Arc<TerrainFrame>>,
     control_plane: &ControlPlaneAccess,
     shared: Option<&Arc<RemoteAdmin>>,
+    groups: &crate::groups::GroupsClient,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame, clones it here for the group subscription and moves the
+    // original to `stage_circuits`, which clones it into group chat and into the
+    // notice create path — the way `estate_connector` is shared between the `/estate`
+    // route and the (260) completion. A second handle would be a second budget.
+    delivery: Option<Arc<dyn crate::group_chat::Delivery>>,
 ) -> Router {
     let handler = Arc::new(Handler::new(
         terrain.clone(),
@@ -549,6 +569,7 @@ pub async fn attach(
         messaging.message_key.clone(),
         messaging.text_subscriber,
         messaging.enabled,
+        group_subscriber(groups, terrain, delivery),
     ));
     match shared {
         Some(admin) => {
@@ -562,6 +583,45 @@ pub async fn attach(
         }
         None => mount(app, handler),
     }
+}
+
+/// `GroupsModule.cs` 177's
+/// `scene.EventManager.OnIncomingInstantMessage += OnGridInstantMessage;`, or
+/// nothing, which is `RegionLoaded` 130-131's `if (!m_groupsEnabled) return;`.
+///
+/// Q942's first finding. Before it existed the region's dispatch point carried the
+/// text subscription alone, and `InstantMessageModule.cs` 146-156 refuses dialog
+/// 32 and dialog 3 — neither is one of the five the viewer shows — so a group
+/// notice arriving from another region was acknowledged, dropped and answered with
+/// the presence search's success, which is the pin's own answer and reads as a
+/// delivery. `crate::group_notice_delivery` documents the loss and the arm it
+/// mounts; this is the gate and the two seams the subscription is built from.
+///
+/// The gate is the connector's registration and **not**
+/// [`crate::groups::GroupsClient::notices_enabled`]: 177 subscribes whatever
+/// `m_groupsEnabled` says, 141-144 turns that off when the connector answers null,
+/// and 738-751 reads no notice switch. A region with `[Groups] NoticesEnabled =
+/// false` therefore still forwards a grid group notice, and the create path's own
+/// 429-430 gate is the other one.
+///
+/// `None` also answers a region with no frame, and that is not a gate but an
+/// absence: [`FrameRoots`] needs one, and a region with no frame has no presence
+/// for 402-411's search to raise on, so the dispatch never runs and nothing is
+/// subscribed to.
+pub fn group_subscriber(
+    groups: &crate::groups::GroupsClient,
+    terrain: &Option<Arc<TerrainFrame>>,
+    delivery: Option<Arc<dyn crate::group_chat::Delivery>>,
+) -> Option<Arc<GroupNoticeSubscriber>> {
+    if !groups.registered() {
+        return None;
+    }
+    let (Some(frame), Some(delivery)) = (terrain.as_ref(), delivery) else {
+        return None;
+    };
+    Some(Arc::new(GroupNoticeSubscriber::new(
+        GroupNoticeDelivery::new(Arc::new(FrameRoots::new(Arc::clone(frame))), delivery),
+    )))
 }
 
 /// Put the region's XML-RPC dispatch on an app whose own root dispatch does not
@@ -819,6 +879,7 @@ mod tests {
             String::new(),
             true,
             true,
+            None,
         );
         let mut held = Vec::new();
         for index in 0..GRID_INFLIGHT {
@@ -870,6 +931,15 @@ mod tests {
     /// one across the crate boundary, and the fifteen members are what the
     /// deserializer's own guards read.
     fn body() -> String {
+        body_over_dialog("AA==")
+    }
+
+    /// [`body`] over another dialog. Dialog 32 is `GroupNotice` and the base64 of
+    /// its byte is `IA==`; the fixture's case 11a records the same figure as
+    /// `in  dialog=32`. The other fourteen members are unchanged, and
+    /// `MessageTransferModule.cs` 243-251 tests each by name and casts none, so
+    /// the dialog is the only thing the two bodies differ in.
+    fn body_over_dialog(dialog: &str) -> String {
         let members = [
             ("from_agent_id", SENDER.to_string()),
             ("to_agent_id", RECIPIENT.to_string()),
@@ -877,7 +947,7 @@ mod tests {
             ("timestamp", "1710000000".to_owned()),
             ("from_agent_name", "Remote Sender".to_owned()),
             ("message", "hello from the next region over".to_owned()),
-            ("dialog", "AA==".to_owned()),
+            ("dialog", dialog.to_owned()),
             ("from_group", "TRUE".to_owned()),
             ("offline", "AA==".to_owned()),
             ("parent_estate_id", "4".to_owned()),
@@ -1059,6 +1129,7 @@ mod tests {
             String::new(),
             true,
             true,
+            None,
         );
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(Arc::new(TextSubscriber::new(Some(closed))));
@@ -1119,5 +1190,158 @@ mod tests {
                 "the capture carries no line containing {wanted:?}: {captured:?}"
             );
         }
+    }
+
+    /// A groups connector that answers [`crate::groups::GroupsClient::registered`], which is
+    /// [`super::group_subscriber`]'s gate: `GroupsModule.cs` 130-131's `m_groupsEnabled`,
+    /// turned off at 141-144 when the connector answers null. The remote
+    /// connector is the one that registers without opening a store, and the arm it
+    /// gates makes **no** connector call — case 11a records `connector_calls=-` —
+    /// so the URI is never dialled. Port 9 is the discard service and nothing
+    /// listens on it in a test run.
+    fn registered_groups() -> crate::groups::GroupsClient {
+        let config = ferroan_config::Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+             ServicesConnectorModule=Groups Remote Service Connector\n\
+             GroupsServerURI=http://127.0.0.1:9/\n",
+        )
+        .expect("the groups section parses");
+        let client = crate::groups::GroupsClient::from_config(&config)
+            .expect("the remote connector registers");
+        assert!(
+            client.registered(),
+            "the gate the subscription is built behind, and a client that answers \
+             false here would leave the test driving the text subscription alone"
+        );
+        client
+    }
+
+    /// Q942's first finding, replayed through the production handler: a group
+    /// notice arriving from another region reaches the seated root it names.
+    ///
+    /// Before the fix the dispatch point carried the text subscription alone and
+    /// `InstantMessageModule.cs` 146-156's `default: return;` refuses dialog 32
+    /// and dialog 3, so the message was acknowledged and dropped and the only
+    /// record left was the handler's untaken line. `GroupsModule.cs` 177
+    /// subscribes this arm and 748 forwards the message to the local root; the
+    /// subscription is [`super::group_subscriber`]'s and the gate is the connector's
+    /// registration, so this test builds one and drives `Handler::reply`.
+    ///
+    /// **The witness is the packet on the recipient's feed and not the reply.**
+    /// The reply is `TRUE` before and after, because the pin's answer at
+    /// `MessageTransferModule.cs` 409 is the presence search's and not the
+    /// delivery's — which is exactly why the loss was invisible to the sending
+    /// region. What the packet carries is the message the body carried, unedited:
+    /// the timestamp the sender posted and not one the region stamped, `offline`
+    /// 0 and not the 1 `deliver` writes for the text
+    /// path, and the session id the body named rather than the XOR the encoder's
+    /// nil branch exists for. `GroupsModule.cs` 748 hands `msg` on and case 11a
+    /// records `sent_is_the_same_object=1`, `connector_calls=-` and
+    /// `notice_stored=0`, so nothing is re-stamped, no connector is read and no
+    /// row is stored. The second witness is the **absence** of the untaken line.
+    ///
+    /// The expectations are the C# at the pin over this body's own members, and
+    /// the fixture supplies the shape of the forward and not these figures. The
+    /// field-level witness of case 11a's recorded wire block — all sixteen
+    /// `wire_0_im_*` lines against the same arm's output — is
+    /// `group_notice_delivery::tests::the_wire_block_matches`, which is where the
+    /// fixture is read; duplicating it here would put a second copy of the
+    /// encoder's expectations in a second file.
+    #[tokio::test]
+    async fn a_grid_group_notice_is_forwarded_to_the_seated_root_through_the_handler() {
+        let (frame, feed) = seated().await;
+        let groups = registered_groups();
+        let delivery: Arc<dyn crate::group_chat::Delivery> =
+            Arc::new(crate::group_chat::FrameDelivery::new(Arc::clone(&frame)));
+        let subscriber =
+            super::group_subscriber(&groups, &Some(Arc::clone(&frame)), Some(delivery))
+                .expect("a registered connector, a frame and a handle build the subscription");
+        let handler = Handler::new(
+            Some(Arc::clone(&frame)),
+            ControlPlaneAccess::default(),
+            String::new(),
+            true,
+            true,
+            Some(subscriber),
+        );
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let log = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(log);
+
+        let body = body_over_dialog("IA==");
+        let reply = handler
+            .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into())
+            .await;
+        assert_eq!(
+            reply,
+            super::success_reply(true),
+            "the presence search found the recipient and the reply is its own, \
+             which is the pin's answer at 409 whatever the delivery did"
+        );
+
+        // The whole window, not until the first packet: a second forward would
+        // be a second delivery for one message, and 748's send runs once.
+        let mut delivered = Vec::new();
+        let deadline = Instant::now() + QUIET;
+        while Instant::now() < deadline {
+            for packet in feed.take_avatar_packets(64) {
+                if let AvatarPacket::InstantMessage(message) = packet {
+                    delivered.push(message);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            delivered.len(),
+            1,
+            "one forward reached the recipient's viewer, which is the loss this \
+             test closes: before it the count was zero and the reply was still TRUE"
+        );
+        let block = &delivered[0].message_block;
+        assert_eq!(block.dialog, 32, "the dialog the switch at 743 admitted");
+        assert!(block.from_group, "738's `msg.fromGroup == true`");
+        assert_eq!(
+            block.to_agent_id, RECIPIENT,
+            "744-745's `msg.toAgentID`, the agent the walk found"
+        );
+        assert_eq!(
+            delivered[0].agent_data.agent_id, SENDER,
+            "748 hands the message on and `fromAgentID` is not rewritten"
+        );
+        assert_eq!(
+            block.id, SESSION,
+            "the session id the body named, and not the encoder's nil branch: a \
+             re-stamped or rebuilt message would carry the XOR or a new one"
+        );
+        assert_eq!(
+            block.timestamp, 1_710_000_000,
+            "the sender's timestamp, forwarded and not re-stamped"
+        );
+        assert_eq!(
+            block.offline, 0,
+            "the body's own offline byte and not the 1 [`deliver`] writes for the \
+             text path, whose five dialogs do not include 32"
+        );
+        assert_eq!(block.parent_estate_id, 4, "ParentEstateID, forwarded");
+        assert_eq!(block.region_id, REMOTE_REGION, "RegionID, forwarded");
+        assert!(
+            String::from_utf8_lossy(&block.message).starts_with("hello from the next region over"),
+            "the body the arm forwarded is the body that arrived: {:?}",
+            String::from_utf8_lossy(&block.message)
+        );
+
+        let captured =
+            String::from_utf8_lossy(&lines.lock().unwrap_or_else(|poison| poison.into_inner()))
+                .to_string();
+        assert!(
+            !captured.contains("no subscription took it"),
+            "the loss left that line behind and nothing was delivered; the message \
+             was forwarded here, so the line must be gone: {captured:?}"
+        );
     }
 }

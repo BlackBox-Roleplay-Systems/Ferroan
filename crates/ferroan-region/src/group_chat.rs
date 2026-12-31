@@ -558,9 +558,17 @@ impl FrameDelivery {
     /// closure that reaches it is stored on the circuit, and
     /// `estate_connector.rs` 219 holds the frame the same way.
     ///
-    /// The budget comes with it, and a clone shares that one `Arc`: the counter
-    /// is the region's and not the delivery's, so every handle a caller holds
-    /// spends from the same [`MAX_DELIVERIES`] places.
+    /// The budget comes with it, and a **clone** shares that one `Arc`: the counter
+    /// is the region's and not the delivery's. Two **calls** do not. Every
+    /// construction builds its own [`DeliveryBudget`], so a region that builds one
+    /// handle per path has one budget per path and each path's bound is
+    /// [`MAX_DELIVERIES`] on its own — which is what Q942's second finding measured:
+    /// group chat and the group notice create path each called this, so a region
+    /// whose chat had spent all 4,096 places could still deliver 4,096 notices.
+    /// A region builds **one** handle and clones it into every path
+    /// (`crates/ferroan-region/src/circuit_dispatch.rs` does so for the two of
+    /// them), and [`FrameDelivery::with_budget`] is the door that does the same at
+    /// a count a test can reach.
     pub fn new(frame: Arc<TerrainFrame>) -> Self {
         Self {
             frame,
@@ -867,6 +875,14 @@ struct Member {
 /// refusal therefore leaves the zero id too, and all three take this route
 /// rather than two of them.
 ///
+/// Q942's notice fan-out (`crates/ferroan-region/src/group_notice_send.rs`)
+/// narrows the same column of the same store with this function rather than with a
+/// copy of it: 515's `GetGroupMembers` answers `GroupMembersData.AgentID`, which
+/// the pin hands to `UUID` implicitly and which arrives here as text, and a
+/// hypergrid member is stored in the `<uuid>;https://…/;` form 3940-3955 admits.
+/// Two copies of that rule would drift, and the one that drifts would be the
+/// second.
+///
 /// The form's **bool** is not what the converter reads, and the difference is
 /// one refusal this answers `Some` for. `ForeignImporter.cs` 52 discards the
 /// return and keeps the `out uuid`, so the two refusals past the separator test
@@ -880,7 +896,7 @@ struct Member {
 /// 36 units or more and answers it — 4340's `value[..36]` with no separator test
 /// at all — so it routes `<uuid>;https://away.example/` where the six-argument
 /// form refuses. The member list does not go through it.
-fn member_avatar(stored: &str) -> Option<Uuid> {
+pub fn member_avatar(stored: &str) -> Option<Uuid> {
     let units = stored.encode_utf16().count();
     if units == 36 {
         // 3932-3938: a 36-unit text is parsed whole. The branch also takes a

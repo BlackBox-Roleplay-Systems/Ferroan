@@ -686,6 +686,16 @@ pub(super) fn scene_call_with_address(
             // answer is the post's own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
+        SceneCall::GroupNoticeSend(_) => {
+            // Q942: the same routing again. A group notice is answered by the
+            // groups module over the groups connector — `GroupsModule.cs`
+            // 427-533 — and carries no reply of its own, so reaching the frame
+            // means no connector was installed. The pin's arm returns at 347-348
+            // with no client, or at 436 with a membership that is not there, and
+            // gives the viewer nothing either way, so the answer is the post's
+            // own: accepted, nothing to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
         // Q758's four group requests, and Q762's (366), take the same routing as
         // the 386 above: the login-scene closure answers them from the groups
         // bridge, which is where the pin's `GroupsModule` does it too, and the
@@ -3162,7 +3172,7 @@ mod tests {
                 drop(tx);
                 let _ = crate::circuit_dispatch::dispatch_circuits(
                     circuit, config, None, rx, stop_rx, started, hop, staff, writes_tx, caps, None,
-                    None, None, state,
+                    None, None, None, state,
                 )
                 .await;
             });
