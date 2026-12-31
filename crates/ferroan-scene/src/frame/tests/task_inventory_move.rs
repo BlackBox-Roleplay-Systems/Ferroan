@@ -40,6 +40,11 @@ const WAIT: Duration = Duration::from_secs(30);
 const MOVE_PART: u128 = 0x915_0101;
 const MOVE_OWNER: u128 = 0x915_0001;
 const MOVE_ROW_A: u128 = 0x915_0010;
+/// The second distinct row the departure case drags, as the review checked the
+/// fix with two distinct non-copy items: a deferred drag re-run against a row the
+/// first move did not take would otherwise find its own row gone and post nothing,
+/// hiding the job the departed viewer must not be given.
+const MOVE_ROW_B: u128 = 0x915_0011;
 const MOVE_ASSET: u128 = 0x915_0020;
 const MOVE_FOLDER: u128 = 0x915_0030;
 /// The group the membership cases deed the part to: 2292-2293 answers only a
@@ -255,7 +260,13 @@ fn move_job(job: crate::inventory_ops::OpJob) -> crate::inventory_ops::MoveTaskI
 fn move_complete(frame: &TerrainFrame, job: crate::inventory_ops::OpJob) {
     let job = move_job(job);
     frame
-        .move_task_item_done(job.actor, job.local_id, job.item_id, job.slot)
+        .move_task_item_done(
+            job.actor,
+            job.local_id,
+            job.item_id,
+            job.slot,
+            job.generation,
+        )
         .expect("the frame is running");
     wait_frames(frame, 3);
 }
@@ -651,5 +662,94 @@ fn a_full_task_move_queue_refuses_and_reports_the_bound() {
     assert_eq!(
         queued, 1,
         "only the in-flight drag posted a job; the queue holds the rest"
+    );
+}
+
+// ── The circuit's closure: a waiting drag does not survive its viewer ───────
+
+/// The independent review's FIX (`codex-review-auto-20261230-2000.md`): a
+/// waiting drag survives the closure of its viewer circuit. The serialization
+/// fix above keeps waiting drags by agent id, so when the viewer leaves with a
+/// drag still queued, that drag stays queued — and the in-flight move's
+/// completion then submits it, posting a job for a viewer the region has
+/// already forgotten. The pin has no such job: closing the circuit stops its
+/// packet processor (`LLClientView.cs` 637), which clears the running flag,
+/// disposes the waiting queue and ends the processing loop after the current
+/// handler returns (`JobEngine.cs` 107, 123, 221). The waiting drag is
+/// discarded with the circuit; only the move already in flight is left to
+/// finish.
+///
+/// Red on the code before the fix, over two **distinct** non-copy rows as the
+/// review checked it: the first drag's job is held, the second drag queues, the
+/// viewer is removed and the first job's completion runs. The first source row
+/// leaves the part as expected, but the drain re-runs the second drag against
+/// its own row — still in the part, because it is a second row and not the one
+/// the first job took — and posts a job for the departed viewer. A single row
+/// would hide it: the re-run would find its own row gone at 2098 and post
+/// nothing, so the case that witnesses the fix needs the second row to survive
+/// the first move.
+#[test]
+fn a_departure_discards_the_waiting_drag_and_the_completion_builds_nothing() {
+    let frame = move_frame(
+        vec![
+            move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED),
+            move_row(MOVE_ROW_B, "scroll", owner_uuid(), LOCKED, LOCKED),
+        ],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row_a = row_uuid();
+    let row_b = Uuid::from_u128(MOVE_ROW_B);
+
+    // The first drag admits and posts one job. The row carries no Copy, so the
+    // completion's 2034-2036 test will take it out of the part.
+    move_drag(&frame, mover, row_a, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the first drag admits one job");
+    let first = jobs.remove(0);
+
+    // The second drag arrives while the first is still out and queues behind it,
+    // against its own distinct row — the row the review's case needed for the
+    // drain to have something to re-run.
+    move_drag(&frame, mover, row_b, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the second drag queues behind the first: the pin's circuit runs 2098's \
+         lookup only after 2069's removal"
+    );
+
+    // The viewer leaves. Pin10 stops the circuit's packet processor here
+    // (`LLClientView.cs` 637 → `JobEngine.cs` 107/123/221): the running flag
+    // clears, the waiting queue is disposed and the loop ends after the current
+    // handler returns, so the second drag is discarded and the in-flight move is
+    // left to finish.
+    frame
+        .remove(mover)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the departure answers");
+
+    // The first move's completion runs. The in-flight move still finishes, so
+    // row A leaves the part at 2069; but the waiting drag belonged to the
+    // departed circuit and was discarded with it, so the drain builds nothing
+    // for the viewer that is gone.
+    move_complete(&frame, first);
+    assert!(
+        move_stored_row(&frame, row_a).is_none(),
+        "the in-flight move still finishes: the non-copy row leaves the part (2069)"
+    );
+    assert!(
+        move_stored_row(&frame, row_b).is_some(),
+        "the discarded drag never ran: row B stays in the part"
+    );
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the completion must not submit a job for the departed viewer: Pin10 \
+         discards the waiting drag when the circuit closes (`JobEngine.cs` 123), \
+         where the pre-fix drain re-ran it against row B and posted a job"
     );
 }

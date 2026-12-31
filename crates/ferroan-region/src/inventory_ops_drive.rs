@@ -749,7 +749,7 @@ async fn move_task_item_job(
             item.id,
             job.actor
         );
-        if let Err(error) = frame.move_task_item_threw(job.actor, job.slot) {
+        if let Err(error) = frame.move_task_item_threw(job.actor, job.slot, job.generation) {
             tracing::error!(
                 "ferroan-region: the threw-move notice of task item {} out of prim {} for {} was not posted to the frame: {error}; the viewer's deferred drags are not released and the row stays in the part",
                 item.id,
@@ -781,7 +781,13 @@ async fn move_task_item_job(
     // and the completion changes the answer and nothing here decides it. The
     // completion is also the job's place in `region.inventory-op-jobs` given
     // back, as [`move_job`] gives its own back through `move_job_done`.
-    if let Err(error) = frame.move_task_item_done(job.actor, job.local_id, job.item_id, job.slot) {
+    if let Err(error) = frame.move_task_item_done(
+        job.actor,
+        job.local_id,
+        job.item_id,
+        job.slot,
+        job.generation,
+    ) {
         tracing::error!(
             "ferroan-region: the completion of the move of task item {} out of prim {} for {} was not posted to the frame: {error}; the item stays in the part",
             job.item_id,

@@ -305,11 +305,12 @@ impl Scene {
                 // posted, as Q854's moves, Q855's removals, Q683's buys and Q212's
                 // takes all reserve theirs — but it bounds the jobs the region has
                 // admitted and not yet answered, and not the work above this line:
-                // the gate has already cloned the viewer's group membership and the
-                // fold above has already built `item`, so a region at the bound
-                // declines to post this one and tells the viewer nothing, having
-                // spent the walk and the build for it. The pin has no queue to fill
-                // and its 2067 cannot fail for want of one.
+                // the gate has already borrowed the viewer's group-membership map
+                // and copied the single power it reads, and the fold above has
+                // already built `item`, so a region at the bound declines to post
+                // this one and tells the viewer nothing, having spent the walk and
+                // the build for it. The pin has no queue to fill and its 2067
+                // cannot fail for want of one.
                 let Some(slot) = MoveSlot::take(&self.inventory_op_waiting) else {
                     return;
                 };
@@ -319,6 +320,21 @@ impl Scene {
                 // removal has not yet taken. A post the channel refuses leaves no
                 // move out, so the next drag admits and the queue is not opened;
                 // the refused job's own drop frees the place it reserved.
+                //
+                // The admission stamps the circuit's generation (Q915's review
+                // FIX): the scene-wide counter never resets, the job and the entry
+                // both carry the value, and the completion drains only while its
+                // own generation still matches the entry's. A departure drops the
+                // entry and a replacement circuit stamps a generation above every
+                // one already issued, so a completion from a circuit that has
+                // closed — or that a re-arrival has replaced — leaves the waiting
+                // queue alone, as the pin disposes the closed circuit's queue with
+                // the circuit (`JobEngine.cs` 107, 123, 221). The number is taken
+                // before the post, so a post the channel refuses spends one number
+                // and opens no queue; it is never reused, which is the point of a
+                // counter that does not reset.
+                self.task_move_generation += 1;
+                let generation = self.task_move_generation;
                 if super::send_inventory_op(
                     OpJob::MoveTaskItem(MoveTaskItemJob {
                         actor: agent,
@@ -327,10 +343,13 @@ impl Scene {
                         item,
                         folder,
                         slot,
+                        generation,
                     }),
                     &self.inventory_op_tx,
                 ) {
-                    self.task_move_waits.entry(agent).or_default().in_flight = true;
+                    let wait = self.task_move_waits.entry(agent).or_default();
+                    wait.in_flight = true;
+                    wait.generation = generation;
                 }
             }
         }
@@ -417,10 +436,37 @@ impl Scene {
     /// drain carry on to the one behind. The entry leaves once no drag is queued and
     /// none is out.
     ///
+    /// The drain is tied to the circuit that asked for it (Q915's review FIX):
+    /// `generation` is the number the in-flight move was admitted under, and a
+    /// completion whose generation is no longer the entry's — one that landed after
+    /// the viewer's departure dropped the entry, or after a re-arrival stamped a
+    /// replacement — leaves the queue alone, as the pin disposes the closed
+    /// circuit's waiting queue (`JobEngine.cs` 107, 123, 221). The in-flight move's
+    /// own removal is not gated here; it ran in [`Self::apply_move_task_item_done`]
+    /// before this, so the move still finishes and only the drain is discarded.
+    ///
     /// The completion's place in `region.inventory-op-jobs` is freed before this
     /// runs, so the first re-run that admits a job takes a freed place and not a
     /// full bound reporting `region.inventory-op-jobs` for a queue only draining.
-    pub(super) fn drain_queued_task_moves(&mut self, actor: Uuid) {
+    pub(super) fn drain_queued_task_moves(&mut self, actor: Uuid, generation: u64) {
+        // The completion carries the generation of the circuit that admitted the
+        // move in flight (Q915's review FIX). A departure drops the entry
+        // (`frame.rs`'s `Remove` arm) and a replacement circuit stamps a generation
+        // above every one already issued, so a completion whose generation is no
+        // longer the entry's belongs to a circuit that has closed: it leaves the
+        // entry — and any replacement's queue — alone. This is the pin's discard of
+        // the closed circuit's waiting queue (`JobEngine.cs` 107, 123, 221): a
+        // waiting drag does not survive the closure of its viewer's circuit. The
+        // move already in flight is untouched here — its removal ran in
+        // `apply_move_task_item_done` before this — so the in-flight move still
+        // finishes and only the drain is discarded.
+        let stale = match self.task_move_waits.get(&actor) {
+            None => true,
+            Some(wait) => wait.generation != generation,
+        };
+        if stale {
+            return;
+        }
         // The move that just landed is over: this viewer has no job out, so the
         // re-runs below admit rather than defer.
         if let Some(wait) = self.task_move_waits.get_mut(&actor) {

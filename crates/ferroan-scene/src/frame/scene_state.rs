@@ -1211,6 +1211,28 @@ pub(super) struct Scene {
     /// first is out is held here and re-run when that completion drains it. An
     /// entry exists exactly while the viewer has a move out or drags queued.
     pub(super) task_move_waits: HashMap<Uuid, TaskMoveWait>,
+    /// How many task moves this scene has admitted, one more than the highest
+    /// generation any in-flight move or waiting drag carries (Q915's review FIX).
+    ///
+    /// The stand-in for the pin's per-circuit `JobEngine` identity: closing a
+    /// circuit stops its packet processor and disposes its waiting queue
+    /// (`LLClientView.cs` 637, `JobEngine.cs` 107, 123, 221), so a completion from
+    /// a circuit that has closed — or from one a re-arrival has replaced — must not
+    /// drain the queue of the circuit that is. Every admitted move stamps its entry
+    /// and its job with the next generation and a completion carries the generation
+    /// it was admitted under, so the drain lands only on the queue of the circuit
+    /// that asked for it.
+    ///
+    /// Scene-wide and **never reset**, the shape Q876's `group_powers_generation`
+    /// gives: a departure drops the entry and a re-arrival stamps a generation above
+    /// every one already issued, so a move in flight when the viewer left cannot
+    /// land on the replacement's queue. `0` is reserved for "no move admitted", so
+    /// the counter starts at zero and the first move carries one. A plain `u64`
+    /// incremented on the frame thread and never read from another one, so it needs
+    /// no atomics; its bound is the number of moves this scene admits over its life,
+    /// and 2^64 of them is unreachable, the overflow profiles being the witness that
+    /// a wrap would not be silent.
+    pub(super) task_move_generation: u64,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,
@@ -1667,6 +1689,18 @@ pub(super) struct TaskMoveWait {
     /// it. Set only when the job's post actually landed: a post the channel refuses
     /// leaves no move out, so the next drag admits.
     pub(super) in_flight: bool,
+    /// The generation of the circuit that admitted the move in flight, stamped
+    /// from the scene-wide [`Scene::task_move_generation`] when the job was posted
+    /// (Q915's review FIX). The completion the worker posts carries the same
+    /// generation, and [`Scene::drain_queued_task_moves`] drains only while the two
+    /// agree: a departure drops this entry (`frame.rs`'s `Remove` arm) and a
+    /// replacement circuit stamps a generation above every one already issued, so a
+    /// completion that lands after either is stale and leaves the entry — and any
+    /// replacement's queue — alone. This is the pin's discard of the closed
+    /// circuit's waiting queue (`JobEngine.cs` 107, 123, 221), where a waiting drag
+    /// does not survive the closure of its viewer's circuit. The entry is created
+    /// only beside a stamp, so the `Default` zero is never read.
+    pub(super) generation: u64,
     /// The drags deferred while `in_flight`, in arrival order, each the part's
     /// local id, the row's item id and the folder the packet named — enough to
     /// re-run `apply_move_task_inventory` when the completion drains. Bounded by

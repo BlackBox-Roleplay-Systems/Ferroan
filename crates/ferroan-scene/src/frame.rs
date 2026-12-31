@@ -4502,6 +4502,7 @@ pub(crate) enum Request {
         local_id: u32,
         item_id: Uuid,
         slot: crate::inventory_ops::MoveSlot,
+        generation: u64,
     },
     /// One admitted `MoveTaskInventory` (288, Q915) whose add **threw**: the pin
     /// rethrows at `Scene.Inventory.cs` 847 and 713 catches nothing, so the handler
@@ -4513,6 +4514,7 @@ pub(crate) enum Request {
     MoveTaskItemThrew {
         actor: Uuid,
         slot: crate::inventory_ops::MoveSlot,
+        generation: u64,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
@@ -9364,20 +9366,25 @@ impl TerrainFrame {
     /// buys follow) — and then re-runs any drag the viewer deferred while this job
     /// was out, as the pin's per-circuit `JobEngine` (`JobEngine.cs` 75) ran this
     /// handler to 2069's removal before the next queued packet's handler. `actor` is
-    /// the viewer whose queue that drain re-runs. A stopped frame refuses the post
-    /// and the slot frees with it.
+    /// the viewer whose queue that drain re-runs, and `generation` is the circuit's
+    /// task-move generation the move was admitted under: the drain lands only while
+    /// it still matches the entry's, so a completion from a circuit that has closed
+    /// or that a re-arrival has replaced leaves the waiting queue alone (Q915's
+    /// review FIX). A stopped frame refuses the post and the slot frees with it.
     pub fn move_task_item_done(
         &self,
         actor: Uuid,
         local_id: u32,
         item_id: Uuid,
         slot: crate::inventory_ops::MoveSlot,
+        generation: u64,
     ) -> Result<(), TerrainError> {
         self.request(Request::MoveTaskItemDone {
             actor,
             local_id,
             item_id,
             slot,
+            generation,
         })
     }
 
@@ -9389,14 +9396,21 @@ impl TerrainFrame {
     /// and re-runs the viewer's deferred drags exactly as
     /// [`Self::move_task_item_done`] does — the next drag gets its turn against the
     /// row left where it was — but posts no removal, there being no completion's
-    /// answer to re-read. A stopped frame refuses the post and the slot frees with
-    /// it.
+    /// answer to re-read. `generation` ties the drain to the circuit that admitted
+    /// the move, as in [`Self::move_task_item_done`], so a completion from a closed
+    /// or replaced circuit leaves the waiting queue alone (Q915's review FIX). A
+    /// stopped frame refuses the post and the slot frees with it.
     pub fn move_task_item_threw(
         &self,
         actor: Uuid,
         slot: crate::inventory_ops::MoveSlot,
+        generation: u64,
     ) -> Result<(), TerrainError> {
-        self.request(Request::MoveTaskItemThrew { actor, slot })
+        self.request(Request::MoveTaskItemThrew {
+            actor,
+            slot,
+            generation,
+        })
     }
 
     /// The region's user-account reach (Q484b), installed before the region's
@@ -15321,19 +15335,25 @@ fn answer(
             local_id,
             item_id,
             slot,
+            generation,
         } => {
             scene.apply_move_task_item_done(local_id, item_id);
             drop(slot);
-            scene.drain_queued_task_moves(actor);
+            scene.drain_queued_task_moves(actor, generation);
         }
         // Q915's task move whose add threw: the pin rethrows at 847 and 713
         // catches nothing, so the handler ends with no reply and no 2069 removal
         // and the row stays in the part. Free the place and give the viewer's
         // deferred drags their turn against the row left where it was, as the
-        // pin's serialized circuit would.
-        Request::MoveTaskItemThrew { actor, slot } => {
+        // pin's serialized circuit would, tied to the circuit's generation so a
+        // stale completion leaves a replacement's queue alone (Q915's review FIX).
+        Request::MoveTaskItemThrew {
+            actor,
+            slot,
+            generation,
+        } => {
             drop(slot);
-            scene.drain_queued_task_moves(actor);
+            scene.drain_queued_task_moves(actor, generation);
         }
         Request::MoveToTarget {
             agent,
@@ -15883,6 +15903,15 @@ fn answer(
             // entry per live viewer, and a re-arrival stamps a fresh one over
             // the id the arrival reuses.
             scene.group_powers.remove(&agent);
+            // Q915's review FIX: a viewer's waiting task drags die with the
+            // viewer, as the pin disposes the closed circuit's waiting queue
+            // (`JobEngine.cs` 123) when its packet processor stops at
+            // `LLClientView.cs` 637. A move already in flight is not touched
+            // here — its completion still runs the removal at 2069 — but the
+            // drain that would submit the next drag is tied to the circuit's
+            // generation and leaves this entry alone, so a stale completion from
+            // the closed circuit builds nothing for the viewer that is gone.
+            scene.task_move_waits.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one
             // entry per attached agent that has not arrived.
@@ -44108,6 +44137,7 @@ mod tests {
             take_waiting: Arc::new(AtomicUsize::new(0)),
             attach_copy_waits: HashMap::new(),
             task_move_waits: HashMap::new(),
+            task_move_generation: 0,
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -69529,6 +69559,7 @@ mod tests {
             take_waiting: Arc::new(AtomicUsize::new(0)),
             attach_copy_waits: HashMap::new(),
             task_move_waits: HashMap::new(),
+            task_move_generation: 0,
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -102746,7 +102777,13 @@ mod tests {
             // 2030-2036 over the row as the completion finds it, and the stored
             // scene compared below is where that answer meets the recording.
             frame
-                .move_task_item_done(job.actor, job.local_id, job.item_id, job.slot)
+                .move_task_item_done(
+                    job.actor,
+                    job.local_id,
+                    job.item_id,
+                    job.slot,
+                    job.generation,
+                )
                 .unwrap();
         }
         wait_frames(&frame, 3);
