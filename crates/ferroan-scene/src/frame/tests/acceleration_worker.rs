@@ -209,10 +209,15 @@ const ACCEL_PUSH: f32 = 10.0;
 const ACCEL_ONE_STEP: f64 = 1.0 / 45.0;
 
 /// A heartbeat that runs no step at all. Six heartbeats of [`ACCEL_STEP`] at 45 Hz
-/// leave `1/11 - 4/45 = 0.002020` s in the accumulator's carry, and 0.005 s on top
-/// of it is `0.007020` s against a step of `1/45 = 0.022222` s, so
-/// `SubstepAccumulator::advance` (`substep.rs`) floors to zero whole steps and
-/// `JoltScene.cs` 3262-3263's `if (n == 0) return 1f;` is the path this takes.
+/// take four steps each and leave `6/11 - 24/45 = 0.012121` s in the accumulator's
+/// carry, and 0.005 s on top of it is `0.017121` s against a step of
+/// `1/45 = 0.022222` s, so `SubstepAccumulator::advance` (`substep.rs`) floors to
+/// zero whole steps and `JoltScene.cs` 3262-3263's `if (n == 0) return 1f;` is the
+/// path this takes. The carry accumulates and is not reset by each heartbeat, which
+/// is what makes the figure six times the one a single heartbeat leaves:
+/// `fixtures/jolt/substeps.json`'s `epsilon_11hz` takes ten 1/11 s heartbeats at 45
+/// Hz four steps and the eleventh five, the fifth step being the `10/495 = 0.020202`
+/// s the first ten left behind, `1/495 = 0.002020` s each.
 const ACCEL_NO_STEP: f64 = 0.005;
 
 /// The tolerance on the pin's own quotient. [`ACCEL_STEP`] and the step rate are
