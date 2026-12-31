@@ -1300,9 +1300,9 @@ fn no_builder(step: &Step) -> &'static str {
         // Not one reason, and the one this block used to carry -- that an inventory
         // write answers only by a later fetch, which this crate does not do -- is
         // false twice over: the pin answers three of the seven on the circuit, and
-        // `fetch_folder` is in this crate (`tools/bot/src/scenario.rs` 2852, used by
-        // `attach.rs` and `perm_deny.rs`). The pin's own answer per step, each with
-        // its citation, is in `fixtures/first-hour/untried.txt`.
+        // `fetch_folder` is in this crate, in `scenario.rs` and used by `attach.rs`
+        // and `perm_deny.rs`. The pin's own answer per step, each with its citation,
+        // is in `fixtures/first-hour/untried.txt`.
         "create-notecard" | "create-script" | "copy-item" => {
             "the pin answers these on the circuit with the `UpdateCreateInventoryItem` (267) the take reads, so no fetch is owed"
         }
@@ -1326,16 +1326,15 @@ fn no_builder(step: &Step) -> &'static str {
         // reason this arm used to carry either. The walking account owns the
         // parcel: the sim-wide default parcel goes to the estate owner
         // (`LandManagementModule.cs` 321 at Pin10 `7dbaf74dd6`), both grid regions
-        // are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs` 375, 1805, 1907), and
-        // the stored land tables of this lane's own live run hold that uuid as
-        // parcel 1's `OwnerUUID` and not group owned. `CanEditParcelProperties`
-        // therefore passes on its first test (`PermissionsModule.cs` 1140), so the
-        // gate at `LandObject.cs` 1745 opens and the send at 1780 runs. What a select
-        // on its own may find is an empty `primsOverMe`, and an empty list sends
-        // nothing (`LLClientView.cs` 6928); `ParcelObjectOwnersRequest` (56)
-        // triggers the recount that refills it (`LandManagementModule.cs`
-        // 1722-1726), and Ferroan handles both packets already
-        // (`crates/ferroan-client/src/circuit.rs` 6637, 6695). So this is bot work
+        // are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs`), and the stored land
+        // tables hold that uuid as parcel 1's `OwnerUUID` and not group owned.
+        // `CanEditParcelProperties` therefore passes on its first test
+        // (`PermissionsModule.cs` 1140), so the gate at `LandObject.cs` 1745 opens
+        // and the send at 1780 runs. What a select on its own may find is an empty
+        // `primsOverMe`, and an empty list sends nothing (`LLClientView.cs` 6928);
+        // `ParcelObjectOwnersRequest` (56) triggers the recount that refills it
+        // (`LandManagementModule.cs` 1722-1726), and Ferroan handles both packets
+        // already, in `crates/ferroan-client/src/circuit.rs`. So this is bot work
         // and not a land grant, and Q967 carries it.
         "select-land" => {
             "the parcel's owner is the walking account, and a select on its own may find an empty selection list"
