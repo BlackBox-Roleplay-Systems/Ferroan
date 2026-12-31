@@ -146,10 +146,10 @@ const SPLITMIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_MIX1: u64 = 0xBF58_476D_1CE4_E5B9;
 const SPLITMIX_MIX2: u64 = 0x94D0_49BB_1331_11EB;
 
-/// Where the three object steps get the place to ask for, and the seed those
+/// Where the five object steps get the place to ask for, and the seed those
 /// places come from.
 ///
-/// Each of the three draws one at the moment its request is sent, and the drawn
+/// Four of the five draw one at the moment its request is sent, and the drawn
 /// place is the whole of what its answer has to match: a step asks for a prim at
 /// `at` and nothing else answers it. That is what replaces the fixed places and
 /// the accounts in front of them. A fixed place recognises an answer by its
@@ -546,7 +546,7 @@ struct Rez {
 /// [`built_in`] and [`new_prim_read`] refuse anything in it.
 ///
 /// It serves that one message -- "a new prim at another place" -- and nothing else.
-/// The places beside it are what keeps the three object steps' answers apart from
+/// The places beside it are what keeps the four drawing steps' answers apart from
 /// each other and from the ground: [`Draws::draw`] refuses a candidate within
 /// [`CLEAR`] of one, so a step asks for somewhere no prim the walk has noted sits.
 ///
@@ -678,7 +678,7 @@ fn note_known(built: &mut Built, packet: &IncomingPacket) {
 ///   not refused either, and refusing it is the worse of the two: `NaN` compares
 ///   false against every candidate, so one unusable number in one packet would
 ///   refuse all [`DRAW_ATTEMPTS`] candidates of every draw after it and turn the
-///   whole region into an occupied one -- three object steps recording
+///   whole region into an occupied one -- all four drawing steps recording
 ///   [`Knock::Unready`] over a region that reported one bad coordinate. The prim's
 ///   id still goes into [`Built::known`], because that bound counts prims and not
 ///   coordinates, and a finite place held for it earlier stands.
@@ -2506,15 +2506,15 @@ mod tests {
         update_with(block(pcode, local, full, 0, at))
     }
 
-    /// The three object steps share one state and the build's answer is the only
-    /// thing the other two act on, so the chain is witnessed here without a
-    /// region: the build's packet goes to the same matcher the walk feeds it, and
-    /// the two packets the link and copy steps send are built from what the
-    /// matcher reported. What this does **not** witness is the circuit -- driving
-    /// it needs a region, and the row's own live legs do that on both servers --
-    /// but the defect it was written for was that the matcher never ran, so the
-    /// build left no id and the link and copy steps said "the build step left no
-    /// object" while the build had in fact answered.
+    /// The build, the link and the copy steps share one state and the build's
+    /// answer is the only thing the other two act on, so the chain is witnessed
+    /// here without a region: the build's packet goes to the same matcher the
+    /// walk feeds it, and the two packets the link and copy steps send are built
+    /// from what the matcher reported. What this does **not** witness is the
+    /// circuit -- driving it needs a region, and the row's own live legs do that
+    /// on both servers -- but the defect it was written for was that the matcher
+    /// never ran, so the build left no id and the link and copy steps said "the
+    /// build step left no object" while the build had in fact answered.
     #[test]
     fn the_object_steps_share_the_id_the_build_reports() {
         let agent = Agent {
@@ -2633,8 +2633,8 @@ mod tests {
         assert_eq!(link.object_data[1].object_local_id, other.local);
     }
 
-    /// The three object steps ask their own question, and no one of them accepts
-    /// the packet the review replayed.
+    /// The build, the link and the copy steps ask their own question, and no one
+    /// of them accepts the packet the review replayed.
     ///
     /// The review replayed the reference capture's record 350 -- the `ObjectUpdate`
     /// the region sent for the *second* box, before the link request -- and the old
@@ -2646,7 +2646,7 @@ mod tests {
     #[test]
     fn an_old_box_update_answers_none_of_the_three_object_actions() {
         // The three places the three steps ask for, drawn from one stream so that
-        // each stands [`CLEAR`] from the others exactly as the walk's own three do.
+        // each stands [`CLEAR`] from the others exactly as the walk's own do.
         let mut draws = Draws::new(0x922);
         let first = draws
             .draw(&BTreeMap::new())
@@ -4879,15 +4879,15 @@ mod tests {
     }
 
     /// A coordinate the decode left non-finite is neither a place nor an obstacle,
-    /// and the three object steps still draw.
+    /// and the four drawing object steps still draw.
     ///
     /// The review's third finding. One unusable number in one packet was held as a
     /// place, and every comparison a draw makes against it is false, so all
     /// [`DRAW_ATTEMPTS`] candidates of every draw after it were refused and the
-    /// build, link-box and copy arms each recorded [`Knock::Unready`] over a region
-    /// that had reported one bad coordinate and nothing else. The prim's identity is
-    /// still charged to the bound, because that bound counts prims and not
-    /// coordinates.
+    /// build, link-box, copy and rez arms each recorded [`Knock::Unready`] over
+    /// a region that had reported one bad coordinate and nothing else. The prim's
+    /// identity is still charged to the bound, because that bound counts prims
+    /// and not coordinates.
     #[test]
     fn a_non_finite_reported_coordinate_is_neither_a_place_nor_an_obstacle() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -5041,14 +5041,15 @@ mod tests {
     /// Two draws of one run are never within the placement tolerance of each other,
     /// over many seeds, and neither is within it of a prim the region reported.
     ///
-    /// The three object steps each draw, and a walk draws all three in one run: the
-    /// build's place, the second box's and the copy's. Each is answered within
-    /// [`PLACE_TOLERANCE`] of where it was asked for, so two draws inside that
-    /// distance of each other would let one step's answer stand for another's -- the
-    /// same false PASS the fixed place used to earn, arrived at by crowding instead
-    /// of by repetition. The rule [`Draws::draw`] enforces is three times the
-    /// tolerance, so this measures the tolerance with room to spare rather than at
-    /// the edge of a comparison.
+    /// Four of the five object steps draw, and a walk draws all four in one run:
+    /// the build's place, the second box's, the copy's and the rez's. Each is
+    /// answered within [`PLACE_TOLERANCE`] of where it was asked for, so two draws
+    /// inside that distance of each other would let one step's answer stand for
+    /// another's -- the same false PASS the fixed place used to earn, arrived at by
+    /// crowding instead of by repetition. This measures three draws of one stream
+    /// rather than the walk's four, which is the same rule over fewer pairs. The
+    /// rule [`Draws::draw`] enforces is three times the tolerance, so this measures
+    /// the tolerance with room to spare rather than at the edge of a comparison.
     ///
     /// The reported prim sits inside the area on purpose. A draw is measured against
     /// the prims the region has reported and against the places this run has already
@@ -5099,7 +5100,7 @@ mod tests {
     }
 
     /// A run that cannot draw a place says so, in the draw's own words, and sends
-    /// nothing -- on all three object steps and not on one of them.
+    /// nothing -- on all three object steps it walks and not on one of them.
     ///
     /// [`Draws::draw`] gives up after [`DRAW_ATTEMPTS`] candidates rather than ask
     /// for a place that is not there, and the arm behind it answers
@@ -5110,7 +5111,7 @@ mod tests {
     ///
     /// The grid is [`dense_grid`]'s, so the refusal is a fact about the geometry and
     /// not about a seed. Red without the draw: a fixed place is always available, so
-    /// all three steps would have sent their request.
+    /// all three it walks would have sent their request.
     #[tokio::test]
     async fn an_object_step_with_no_free_place_sends_nothing_and_says_why() {
         let grid = dense_grid();
