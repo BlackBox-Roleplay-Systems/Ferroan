@@ -471,10 +471,13 @@ fn deliver(
 /// subscriptions in [`crate::grid_arms`] hand it. `InventoryTransferModule`
 /// 507-512 posts `im` as it arrived and `LureModule` 203-213 forwards `msg`
 /// unchanged, so neither edit `InstantMessageModule.OnInstantMessage` makes —
-/// `im.offline = 0` at 158-159 and the timestamp fill at 162-163 — runs on them,
-/// and [`on_incoming`] is not called for them either. The two values the packet
-/// carries are therefore the two the wire bound, and a zero timestamp reaches the
-/// viewer as a zero.
+/// `im.offline = 0` at 158-159 and the timestamp fill at 162-163 — runs on them.
+/// The text subscription is not skipped for them: where its gate is on, its
+/// `receive` calls [`on_incoming`] on every message it is given and the switch
+/// at 146-156 answers `passed=false` for these dialogs, returning at 155 before
+/// either edit; where the gate is folded off, there is no subscription and no
+/// call. The two values the packet carries are therefore the two the wire bound,
+/// and a zero timestamp reaches the viewer as a zero.
 pub(crate) fn deliver_untouched(
     frame: &Arc<TerrainFrame>,
     message: &GridInstantMessage,
