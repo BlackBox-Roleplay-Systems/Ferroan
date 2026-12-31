@@ -1,0 +1,246 @@
+# The inbound script address listener, recorded over a real socket from the pin's own
+# listener: BaseHttpServer bound to 127.0.0.1 with the pin's UrlModule and a rez'd LSL
+# script beside it. Every answer below is the bytes the listener put on the wire, with
+# the one normalisation named below.
+#
+# Regenerate: cargo xtask url-listener generate
+# Check:      cargo xtask url-listener verify
+#
+# A case is seven lines. `port h` is the pin's plain HTTP socket and `s` its TLS
+# socket; `req` is the request head, `body` the payload after it, `ans` the answer;
+# `end` is how the answer's stream ended (eof the peer closed it, cap the recorder's
+# read cap ran out, reset the peer broke the connection, tls the handshake failed);
+# `said` is what the script said, its lines joined with " | ". A `-` is nothing at all.
+#
+# Placeholders, by the one rule in tools/url-listener-oracle/Tokens.cs:
+#   <CODEn>   a UUID the pin made at random, numbered by first appearance in this file
+#   <DATE>    the Date header of an answer
+#   <PORT-H>  the plain listener's port, <PORT-S> the TLS listener's
+#
+# One more thing the rule does, in Recorder.OrderHeaders: an answer's X-SecondLife-*
+# headers, its User-Agent and its Accept-CH are sorted ordinally among the positions
+# they occupy. The pin writes that group from one Hashtable and .NET seeds string
+# hashing per process, so two runs of the same pin on one host put the same eight
+# headers in two different orders; their order is a fact about the process and not
+# about the pin. Every other header line keeps the order the pin wrote it in.
+#
+# Everything else is literal, so a one-byte change in an answer reddens verify.
+env pin=7dbaf74dd6d4c520d31875b7e37a31fade29323a runtime=10.0 culture=en-US tz=Europe/Berlin bind=127.0.0.1
+setup codes plain-a=<CODE1> plain-b=<CODE2> secure=<CODE3>
+case hit
+port h
+req GET /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw GET <CODE4> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/] query [] from 127.0.0.1 bytes 0 body []
+case method-post
+port h
+req POST /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 6\r\n\r\n
+body posted
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw POST <CODE5> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/] query [] from 127.0.0.1 bytes 6 body [posted]
+case method-put
+port h
+req PUT /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 6\r\n\r\n
+body put in
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw PUT <CODE6> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/] query [] from 127.0.0.1 bytes 6 body [put in]
+case method-delete
+port h
+req DELETE /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw DELETE <CODE7> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/] query [] from 127.0.0.1 bytes 0 body []
+case method-unusual
+port h
+req brew /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw BREW <CODE8> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/] query [] from 127.0.0.1 bytes 0 body []
+case path-and-query
+port h
+req GET /lslhttp/<CODE1>/echo?a=1&b=two%20c&flag HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw GET <CODE9> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/echo] query [a=1&b=two c&flag] from 127.0.0.1 bytes 0 body []
+case body-with-bom
+port h
+req POST /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 11\r\n\r\n
+body \xef\xbb\xbfbom test
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw POST <CODE10> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/] query [] from 127.0.0.1 bytes 8 body [bom test]
+case content-type-json
+port h
+req GET /lslhttp/<CODE1>/json HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 6\r\nConnection: close\r\nContent-Type: application/json\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\njson=1
+end eof
+said saw GET <CODE11> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/json] query [] from 127.0.0.1 bytes 0 body []
+case content-type-xml
+port h
+req GET /lslhttp/<CODE1>/xml HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 12\r\nConnection: close\r\nContent-Type: application/xml\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\n<xml>1</xml>
+end eof
+said saw GET <CODE12> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/xml] query [] from 127.0.0.1 bytes 0 body []
+case content-type-xhtml
+port h
+req GET /lslhttp/<CODE1>/xhtml HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 7\r\nConnection: close\r\nContent-Type: application/xhtml+xml\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nxhtml=1
+end eof
+said saw GET <CODE13> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/xhtml] query [] from 127.0.0.1 bytes 0 body []
+case content-type-atom
+port h
+req GET /lslhttp/<CODE1>/atom HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 6\r\nConnection: close\r\nContent-Type: application/atom+xml\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\natom=1
+end eof
+said saw GET <CODE14> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/atom] query [] from 127.0.0.1 bytes 0 body []
+case content-type-llsd
+port h
+req GET /lslhttp/<CODE1>/llsd HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 6\r\nConnection: close\r\nContent-Type: application/llsd+xml\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nllsd=1
+end eof
+said saw GET <CODE15> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/llsd] query [] from 127.0.0.1 bytes 0 body []
+case content-type-form
+port h
+req GET /lslhttp/<CODE1>/form HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 6\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nform=1
+end eof
+said saw GET <CODE16> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/form] query [] from 127.0.0.1 bytes 0 body []
+case content-type-rss
+port h
+req GET /lslhttp/<CODE1>/rss HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 5\r\nConnection: close\r\nContent-Type: application/rss+xml\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nrss=1
+end eof
+said saw GET <CODE17> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/rss] query [] from 127.0.0.1 bytes 0 body []
+case content-type-html
+port h
+req GET /lslhttp/<CODE1>/html HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 14\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\n<html>1</html>
+end eof
+said saw GET <CODE18> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/html] query [] from 127.0.0.1 bytes 0 body []
+case status-301
+port h
+req GET /lslhttp/<CODE1>/moved HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 301 MovedPermanently\r\nDate: <DATE>\r\nContent-Length: 0\r\nContent-Type: text/html;charset=UTF-8\r\nConnection: close\r\nLocation: \r\nServer: OSWebServer\r\n\r\n
+end eof
+said saw GET <CODE19> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/moved] query [] from 127.0.0.1 bytes 0 body []
+case status-500
+port h
+req GET /lslhttp/<CODE1>/boom HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 500 InternalServerError\r\nDate: <DATE>\r\nContent-Length: 17\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nthe script failed
+end eof
+said saw GET <CODE20> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/boom] query [] from 127.0.0.1 bytes 0 body []
+case uri-at-bound
+port h
+req GET /lslhttp/<CODE1>/a×4150 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw GET <CODE21> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/a×901
+case uri-one-over-bound
+port h
+req GET /lslhttp/<CODE1>/a×4151 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 400 BadRequest: URI too long\r\n\r\n
+end eof
+said -
+case body-one-over-bound
+port h
+req POST /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 78905345\r\n\r\n
+body -
+ans HTTP/1.1 400 BadRequest: Content length too large.\r\n\r\n
+end eof
+said -
+case body-over-content-length-ceiling
+port h
+req POST /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 262144000\r\n\r\n
+body -
+ans HTTP/1.1 400 BadRequest: Content length too large.\r\n\r\n
+end eof
+said -
+case body-at-bound
+port h
+req POST /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 78905344\r\n\r\n
+body -
+ans -
+end eof
+said -
+case script-timeout
+port h
+req GET /lslhttp/<CODE1>/silent HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 500 InternalServerError\r\nDate: <DATE>\r\nContent-Length: 14\r\nConnection: close\r\nContent-Type: text/plain\r\nServer: OSWebServer\r\n\r\nScript timeout
+end eof
+said saw GET <CODE22> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/silent] query [] from 127.0.0.1 bytes 0 body []
+case two-requests-one-connection
+port h
+req GET /lslhttp/<CODE1>/first HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\nGET /lslhttp/<CODE1>/second HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw GET <CODE23> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/first] query [] from 127.0.0.1 bytes 0 body []
+case release
+port h
+req GET /lslhttp/<CODE1>/release-other HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 8\r\nConnection: close\r\nContent-Type: text/plain\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nreleased
+end eof
+said saw GET <CODE24> at http://localhost:<PORT-H>/lslhttp/<CODE1> path [/release-other] query [] from 127.0.0.1 bytes 0 body [] | released http://localhost:<PORT-H>/lslhttp/<CODE2>/
+case released
+port h
+req GET /lslhttp/<CODE2>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 404 NotFound\r\nDate: <DATE>\r\nContent-Length: 169\r\nContent-Type: text/html\r\nConnection: close\r\nServer: OSWebServer\r\n\r\n<HTML><HEAD><TITLE>404 Page not found</TITLE><BODY><BR /><H1>Ooops!</H1><P>The page you requested has been obsconded with by knomes. Find hippos quick!</P></BODY></HTML>
+end eof
+said -
+case unknown-code
+port h
+req GET /lslhttp/00000000-0000-0000-0000-000000009999/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 404 NotFound\r\nDate: <DATE>\r\nContent-Length: 169\r\nContent-Type: text/html\r\nConnection: close\r\nServer: OSWebServer\r\n\r\n<HTML><HEAD><TITLE>404 Page not found</TITLE><BODY><BR /><H1>Ooops!</H1><P>The page you requested has been obsconded with by knomes. Find hippos quick!</P></BODY></HTML>
+end eof
+said -
+case tls-hit
+port s
+req GET /lslhttps/<CODE3>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans HTTP/1.1 200 OK\r\nDate: <DATE>\r\nContent-Length: 21\r\nConnection: close\r\nContent-Type: text/plain\r\nAccept-CH: UA\r\nX-SecondLife-Local-Position: (12.500000, 40.000000, 23.000000)\r\nX-SecondLife-Local-Rotation: (0.000000, 0.000000, 0.000000, 1.000000)\r\nX-SecondLife-Local-Velocity: (0.000000, 0.000000, 0.000000)\r\nX-SecondLife-Object-Key: 00000000-0000-0000-0000-000000001111\r\nX-SecondLife-Object-Name: Prim\r\nX-SecondLife-Owner-Key: 00000000-0000-0000-0000-000000002222\r\nX-SecondLife-Region: Unit test region (256000, 256000)\r\nX-SecondLife-Shard: OpenSim\r\nServer: OSWebServer\r\n\r\nhello from the script
+end eof
+said saw GET <CODE25> at https://localhost:<PORT-S>/lslhttps/<CODE3> path [/] query [] from 127.0.0.1 bytes 0 body []
+case plain-on-tls-port
+port s
+req GET /lslhttps/<CODE3>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\n\r\n
+body -
+ans -
+end eof
+said -
+case tls-on-plain-port
+port h
+req \x16\x03\x01\x001\x01\x00\x00-\x03\x03\x03\n\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\x00\x00\x06\x00/\x005\x00\n\x01\x00
+body -
+ans HTTP/1.1 400 BadRequest: Invalid request line.\r\n\r\n
+end eof
+said -
+case body-over-script-memory
+port h
+req POST /lslhttp/<CODE1>/ HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ferroan-url-listener\r\nContent-Length: 65536\r\n\r\n
+body b×65536
+ans HTTP/1.1 500 InternalServerError\r\nDate: <DATE>\r\nContent-Length: 14\r\nConnection: close\r\nContent-Type: text/plain\r\nServer: OSWebServer\r\n\r\nScript timeout
+end eof
+said Script error: Script <CODE26> encountered a problem and was stopped: Out of memory

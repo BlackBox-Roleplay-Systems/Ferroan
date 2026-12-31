@@ -1,0 +1,996 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// The recording itself: the pin's inbound script address listener started in a
+// process of ours, the cases written over a loopback socket, and every answer
+// kept byte for byte.
+
+using System.Net.Security;
+using System.Reflection;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+
+namespace Ferroan.UrlListenerOracle;
+
+/// <summary>
+/// Starts the pin's listener and records what it answers.
+///
+/// <para>
+/// The listener is the pin's own: <c>BaseHttpServer</c> bound to the loopback
+/// address, with the pin's <c>UrlModule</c> seated on a real test scene and real
+/// Phlox engine beside it, and one LSL script rez'd into a real prim. The module
+/// takes its two servers by injection rather than from <c>MainServer</c>:
+/// <c>AddRegion</c> only reaches for the simulator's own listener when
+/// <c>m_HttpServer</c> is null (UrlModule.cs 177-187), so handing it servers
+/// built here leaves every byte of every answer coming from the pin's code on a
+/// socket of ours, on a port the runner allocated for this run.
+/// </para>
+///
+/// <para>
+/// Nothing here changes the pin. The cases are written by the recorder and read
+/// back over a raw socket, so what is recorded is what the listener put on the
+/// wire and not what a client library made of it.
+/// </para>
+/// </summary>
+internal sealed class Recorder : IDisposable
+{
+    /// <summary>The prim the script lives in, and the avatar that owns it. Both fixed.</summary>
+    private static readonly UUID Source = new("00000000-0000-0000-0000-000000001111");
+
+    private static readonly UUID Owner = new("00000000-0000-0000-0000-000000002222");
+
+    private static readonly Vector3 PrimAt = new(12.5f, 40f, 23f);
+
+    /// <summary>
+    /// The bound <c>HttpRequestParser.OnHeader</c> puts on a request body, written
+    /// as the pin writes it and not as a number: the check is
+    /// <c>m_bodyBytesLeft &gt; 64 * 1024 * 1204</c>, so this many bytes are the
+    /// last ones allowed and one more is refused.
+    /// </summary>
+    private const int BodyBound = 64 * 1024 * 1204;
+
+    /// <summary>
+    /// The bound <c>HttpRequest.MAXCONTENTLENGTH</c> puts on the same body, and
+    /// the one the recording shows is never reached: the parser's smaller bound
+    /// fires on the header first, so the 413 branch below it is dead.
+    /// </summary>
+    private const int RequestBound = 250 * 1024 * 1024;
+
+    /// <summary>
+    /// The bound <c>HttpRequestParser.OnFirstLine</c> puts on a request URI: it
+    /// throws once the URI runs past this many characters.
+    /// </summary>
+    private const int UriBound = 4196;
+
+    /// <summary>
+    /// The ceiling on a body the script can be handed at all, and the second of
+    /// the two bounds a body runs into. <c>MemoryInfo.MAX_MEMORY</c> is
+    /// <c>0x20000</c> — 131,072 bytes for one script, a constant with no
+    /// configuration behind it (MemoryInfo.cs 26) — and the VM accounts a string
+    /// as <c>4 + length × 2</c> bytes (MemoryCalc.cs 45-46), so a body of 65,536
+    /// characters is 131,076 accounted bytes and is over the ceiling before the
+    /// script's own state is counted. The same arithmetic is why an LSL string
+    /// stops at 65,535 characters.
+    /// </summary>
+    private const int BodyOverScriptMemory = 64 * 1024;
+
+    /// <summary>An address in the shape the pin dispatches on that no script was ever granted.</summary>
+    private const string UnknownCode = "00000000-0000-0000-0000-000000009999";
+
+    private const string Agent = "ferroan-url-listener";
+
+    private const string EndEof = "eof";
+    private const string EndCap = "cap";
+    private const string EndReset = "reset";
+    private const string EndTls = "tls";
+
+    /// <summary>A read that must finish quickly, for an answer the pin gives at once.</summary>
+    private static readonly TimeSpan Quick = TimeSpan.FromSeconds(20);
+
+    /// <summary>A read that must outlast the pin's own script time limit.</summary>
+    private static readonly TimeSpan Long = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// One script for the whole recording. It asks for three addresses, keeps
+    /// them, and answers whatever reaches it — except on the four paths whose
+    /// whole point is that it does not answer, that it answers with a status or a
+    /// content type of its own choosing, or that it releases an address instead of
+    /// answering one.
+    ///
+    /// <para>
+    /// The three addresses are learned from the <c>URL_REQUEST_GRANTED</c> events
+    /// and not from the three calls: <c>llRequestURL</c> answers with the request's
+    /// code and not with the address (LSLSystemAPI.cs 15393, UrlModule.cs 223-284,
+    /// which returns the code and puts the address in the event's body), so a script
+    /// that said what the call returned would record a code where the recording
+    /// needs an address. The events carry <c>url + "/"</c> and arrive in the order
+    /// the calls were made, so the two plain addresses are told apart by value and
+    /// not by position.
+    /// </para>
+    ///
+    /// <para>
+    /// The script releases the plain address the request did <em>not</em> arrive
+    /// on, and tells which that is by comparing the request's own
+    /// <c>x-script-url</c> against the first and the third address it was granted.
+    /// Releasing the address a request arrived on loses that request's answer — a
+    /// run that tried it recorded no answer and a cap, and every case after it a
+    /// 404. Letting the recorder choose instead made the recording differ between
+    /// runs, because which of the two plain addresses is granted first is a fact
+    /// about two random UUIDs and not about the script; deciding it here, from the
+    /// address the request came in on, makes both the request and the address
+    /// released the same in every run.
+    /// </para>
+    ///
+    /// <para>
+    /// The list is declared above <c>default</c> and not inside it: the pin's
+    /// grammar takes a declaration only among the top-level statements and takes
+    /// nothing but event definitions inside a state block (LSL.g4 34-55,
+    /// <c>stateBlockContent : eventDef</c>), so a list declared inside the block is
+    /// two syntax errors and the script never runs at all.
+    /// </para>
+    ///
+    /// <para>
+    /// The release target is chosen with an <c>if</c> and not with the conditional
+    /// operator, which the pinned grammar does not have: its expression chain runs
+    /// from <c>expression</c> down to <c>primary</c> in fifteen rules and none of
+    /// them is a conditional, and no rule anywhere in the grammar uses <c>?</c> or
+    /// <c>:</c> as a token, so ANTLR has no token to recognise (LSL.g4 128-204). A
+    /// script that wrote <c>(a == here) ? third : first</c> failed to compile with
+    /// <c>token recognition error at: '?'</c>, the same for <c>':'</c>, and a
+    /// <c>no viable alternative</c> over the whole statement, so no address was
+    /// granted and the recording died before its first case. That is a gap in the
+    /// pin and not in LSL, where the operator is ordinary; it is recorded in
+    /// <c>docs/found/Q925.md</c>.
+    /// </para>
+    ///
+    /// <para>
+    /// The seven content types are the seven the pin can set from a script
+    /// (LSLSystemAPI.cs 15360-15370, against <c>SlConst.cs</c> 48-55). The eighth,
+    /// HTML, is recorded too and comes back <c>text/plain</c>: the pin serves text
+    /// and html only to the object's own owner in the region, and the gate that
+    /// checks it needs an owner present whose viewer sent the request
+    /// (LSLSystemAPI.cs 15381-15390), which a recording over a raw socket cannot
+    /// have. There is no image content type at all, so <c>image/png</c> is not
+    /// reachable from a script and is not recorded.
+    /// </para>
+    /// </summary>
+    private const string Script =
+        "list mine = [];\n"
+        + "\n"
+        + "default\n"
+        + "{\n"
+        + "    state_entry()\n"
+        + "    {\n"
+        + "        llRequestURL();\n"
+        + "        llRequestSecureURL();\n"
+        + "        llRequestURL();\n"
+        + "    }\n"
+        + "    http_request(key id, string status, string body)\n"
+        + "    {\n"
+        + "        if (status == \"URL_REQUEST_GRANTED\")\n"
+        + "        {\n"
+        + "            mine += [body];\n"
+        + "            llSay(0, \"granted [\" + body + \"]\");\n"
+        + "            return;\n"
+        + "        }\n"
+        + "        if (status == \"URL_REQUEST_DENIED\")\n"
+        + "        {\n"
+        + "            llSay(0, \"denied [\" + body + \"]\");\n"
+        + "            return;\n"
+        + "        }\n"
+        + "        string here = llGetHTTPHeader((string)id, \"x-script-url\");\n"
+        + "        string path = llGetHTTPHeader((string)id, \"x-path-info\");\n"
+        + "        string query = llGetHTTPHeader((string)id, \"x-query-string\");\n"
+        + "        string from = llGetHTTPHeader((string)id, \"x-remote-ip\");\n"
+        + "        llSay(0, \"saw \" + status + \" \" + (string)id + \" at \" + here + \" path [\" + path + \"] query [\" + query + \"] from \" + from + \" bytes \" + (string)llStringLength(body) + \" body [\" + llGetSubString(body, 0, 63) + \"]\");\n"
+        + "        if (path == \"/silent\")\n"
+        + "            return;\n"
+        + "        if (path == \"/release-other\")\n"
+        + "        {\n"
+        + "            string first = llList2String(mine, 0);\n"
+        + "            string third = llList2String(mine, 2);\n"
+        + "            string target = first;\n"
+        + "            if (llGetSubString(first, 0, llStringLength(first) - 2) == here)\n"
+        + "                target = third;\n"
+        + "            llReleaseURL(target);\n"
+        + "            llSay(0, \"released \" + target);\n"
+        + "            llHTTPResponse((string)id, 200, \"released\");\n"
+        + "            return;\n"
+        + "        }\n"
+        + "        if (path == \"/json\") { llSetContentType((string)id, 5); llHTTPResponse((string)id, 200, \"json=1\"); return; }\n"
+        + "        if (path == \"/xml\") { llSetContentType((string)id, 2); llHTTPResponse((string)id, 200, \"<xml>1</xml>\"); return; }\n"
+        + "        if (path == \"/xhtml\") { llSetContentType((string)id, 3); llHTTPResponse((string)id, 200, \"xhtml=1\"); return; }\n"
+        + "        if (path == \"/atom\") { llSetContentType((string)id, 4); llHTTPResponse((string)id, 200, \"atom=1\"); return; }\n"
+        + "        if (path == \"/llsd\") { llSetContentType((string)id, 6); llHTTPResponse((string)id, 200, \"llsd=1\"); return; }\n"
+        + "        if (path == \"/form\") { llSetContentType((string)id, 7); llHTTPResponse((string)id, 200, \"form=1\"); return; }\n"
+        + "        if (path == \"/rss\") { llSetContentType((string)id, 8); llHTTPResponse((string)id, 200, \"rss=1\"); return; }\n"
+        + "        if (path == \"/html\") { llSetContentType((string)id, 1); llHTTPResponse((string)id, 200, \"<html>1</html>\"); return; }\n"
+        + "        if (path == \"/moved\") { llHTTPResponse((string)id, 301, \"moved by the script\"); return; }\n"
+        + "        if (path == \"/boom\") { llHTTPResponse((string)id, 500, \"the script failed\"); return; }\n"
+        + "        llHTTPResponse((string)id, 200, \"hello from the script\");\n"
+        + "    }\n"
+        + "}\n";
+
+    private readonly int httpPort;
+    private readonly int httpsPort;
+    private readonly SchedulerHarness harness;
+    private readonly BaseHttpServer http;
+    private readonly BaseHttpServer https;
+    private readonly Certificate.Issue certificate;
+    private readonly UUID scriptItem;
+    private readonly List<Entry> entries = new();
+
+    /// <summary>The two plain addresses, ordered by value so the grant order cannot matter.</summary>
+    private string plainA = string.Empty;
+
+    private string plainB = string.Empty;
+
+    private string secure = string.Empty;
+
+    /// <summary>The address the script released, learned from what the script said.</summary>
+    private string released = string.Empty;
+
+    /// <summary>The prim the script was rez'd into, kept for a failed run's inventory check.</summary>
+    private SceneObjectPart rezPart;
+
+    public Recorder(int httpPort, int httpsPort)
+    {
+        this.httpPort = httpPort;
+        this.httpsPort = httpsPort;
+        certificate = Certificate.Make();
+        try
+        {
+            Action<IConfigSource> configure = config =>
+            {
+                var network = config.AddConfig("Network");
+                network.Set("ExternalHostNameForLSL", Certificate.HostName);
+                network.Set("http_listener_port", httpPort.ToString(CultureInfo.InvariantCulture));
+                network.Set("https_listener", "true");
+                network.Set("https_port", httpsPort.ToString(CultureInfo.InvariantCulture));
+                config.AddConfig("LL-Functions")
+                    .Set("max_external_urls_per_simulator", "100");
+            };
+
+            // keepMasterThread leaves the region's own scheduler thread running,
+            // as in a region, so the script runs while this thread holds a socket.
+            harness = new SchedulerHarness(configure, withYEngine: false, keepMasterThread: true);
+            http = new BaseHttpServer((uint)httpPort) { ListenIPAddress = IPAddress.Loopback };
+            https = new BaseHttpServer(
+                (uint)httpsPort, true, Certificate.HostName, certificate.Path, Certificate.Password)
+            {
+                ListenIPAddress = IPAddress.Loopback,
+            };
+
+            SceneHelpers.SetupSceneModules(harness.Scene, harness.Config, new ListenerUrlModule(http, https));
+            http.Start();
+            https.Start();
+
+            var part = new SceneObjectPart(
+                Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+            {
+                Name = "Prim",
+                UUID = Source,
+                Scale = Vector3.One,
+            };
+            var group = new SceneObjectGroup(part);
+            if (!harness.Scene.AddNewSceneObject(group, false))
+                throw new InvalidOperationException(
+                    "the scene refused the prim the script would live in (localId " + part.LocalId + ")");
+
+            group.AbsolutePosition = PrimAt;
+            rezPart = part;
+            scriptItem = harness.RezScriptInto(part, Script);
+
+            // The engine finds the script's prim by its local id and the asset its
+            // text came from in that prim's inventory (PhloxEngine.cs 798-830), and
+            // reports neither when it is missing: a load with no item behind it is
+            // published as "script item not found" and the script never runs, leaving
+            // a recording in which every answer is absent. Checked here, where the ids
+            // are still this run's, rather than 180 s later as an empty said list.
+            if (harness.Scene.GetSceneObjectPart(part.LocalId) is null)
+                throw new InvalidOperationException(
+                    "the scene does not know the prim the script was rez'd into (localId " + part.LocalId + ")");
+
+            if (part.Inventory?.GetInventoryItem(scriptItem) is null)
+                throw new InvalidOperationException(
+                    "the script item " + scriptItem + " is not in the prim's inventory, so the engine has no asset to read its text from");
+
+            CollectGrants();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Run every case and write the fixture. The text carries the addresses as
+    /// the pin made them; <see cref="Tokens.Apply"/> is what turns them into the
+    /// recording's tokens, and it runs once over the finished text.
+    /// </summary>
+    public string Fixture(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append(Header);
+        text.Append("env pin=").Append(revision)
+            .Append(" runtime=").Append(Environment.Version.Major).Append('.').Append(Environment.Version.Minor)
+            .Append(" culture=en-US tz=Europe/Berlin bind=127.0.0.1\n");
+        text.Append("setup codes plain-a=").Append(plainA)
+            .Append(" plain-b=").Append(plainB)
+            .Append(" secure=").Append(secure).Append('\n');
+
+        Cases();
+        foreach (Entry entry in entries)
+        {
+            text.Append("case ").Append(entry.Name).Append('\n');
+            text.Append("port ").Append(entry.Port).Append('\n');
+            text.Append("req ").Append(entry.Request).Append('\n');
+            text.Append("body ").Append(entry.Body).Append('\n');
+            text.Append("ans ").Append(entry.Answer).Append('\n');
+            text.Append("end ").Append(entry.End).Append('\n');
+            text.Append("said ").Append(entry.Said).Append('\n');
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The pin's <c>UrlModule</c> with its two server fields open to the recorder
+    /// (UrlModule.cs 91-92, protected). The fields are filled before
+    /// <c>SetupSceneModules</c> runs <c>Initialise</c> and <c>AddRegion</c>, so
+    /// <c>AddRegion</c> leaves them alone and the simulator's own sockets are
+    /// never bound.
+    /// </summary>
+    private sealed class ListenerUrlModule : UrlModule
+    {
+        public ListenerUrlModule(IHttpServer http, IHttpServer https)
+        {
+            m_HttpServer = http;
+            m_HttpsServer = https;
+        }
+    }
+
+    /// <summary>One recorded case: what went out, what came back, and what the script said.</summary>
+    private sealed record Entry(
+        string Name, string Port, string Request, string Body, string Answer, string End, string Said);
+
+    /// <summary>The bytes that came back, and how the stream ended.</summary>
+    private sealed record Answer(byte[] Bytes, string End);
+
+    /// <summary>
+    /// Wait for the three addresses the script asked for, then order them by
+    /// value. The order the grants arrive in is the order the script asked, and
+    /// the script's source is fixed, so it is the same every run — but ordering
+    /// by value means the recording does not depend on that being true, and a
+    /// swap would show as a different fixture rather than as a lucky match.
+    /// </summary>
+    private void CollectGrants()
+    {
+        var granted = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(180);
+        while (granted.Count < 3 && DateTime.UtcNow < until)
+        {
+            foreach (string line in harness.Said)
+                if (line.StartsWith("granted [", StringComparison.Ordinal) && seen.Add(line))
+                    granted.Add(line["granted [".Length..^1]);
+            Thread.Sleep(20);
+        }
+
+        if (granted.Count != 3)
+            throw new InvalidOperationException(
+                "the script asked for three addresses and was granted " + granted.Count
+                + "; it said [" + string.Join(" | ", harness.Said) + "]; " + WhySilent());
+
+        var plain = new List<string>();
+        foreach (string url in granted)
+        {
+            int cut = url.IndexOf("/lslhttps/", StringComparison.Ordinal);
+            if (cut >= 0)
+            {
+                secure = Code(url, cut + "/lslhttps/".Length);
+                continue;
+            }
+
+            cut = url.IndexOf("/lslhttp/", StringComparison.Ordinal);
+            if (cut < 0)
+                throw new InvalidOperationException("the granted address is neither http nor https: " + url);
+            plain.Add(Code(url, cut + "/lslhttp/".Length));
+        }
+
+        if (secure.Length == 0 || plain.Count != 2)
+            throw new InvalidOperationException(
+                "the three grants were not two plain and one secure: " + string.Join(" | ", granted));
+
+        plain.Sort(StringComparer.Ordinal);
+        plainA = plain[0];
+        plainB = plain[1];
+    }
+
+    /// <summary>
+    /// Everything a run in which the script said nothing has to answer about why:
+    /// whether the two threads that run a script were alive, what the engine and the
+    /// loader kept of the item, what the prim's inventory held, and the compile
+    /// outcome the loader published for it. The outcome is the one place the engine
+    /// says out loud that a load did not start, and it is read the way the script
+    /// oracle reads it (<c>tools/script-oracle/Program.cs</c> 921-939); the queues
+    /// and the status the way the harness reports its own two schedulers
+    /// (<c>SchedulerHarness.cs</c> 347-352 and 365-382).
+    /// </summary>
+    private string WhySilent()
+    {
+        object master = Private(harness.Engine, "m_MasterScheduler");
+        Thread region = master is null ? null : Private(master, "m_Thread") as Thread;
+        Thread compile = Private(harness.Loader, "m_CompileThread") as Thread;
+        TaskInventoryItem item = rezPart?.Inventory?.GetInventoryItem(scriptItem);
+
+        var wait = harness.Loader.GetType()
+            .GetMethod("WaitForCompileErrors", BindingFlags.NonPublic | BindingFlags.Instance);
+        object outcome = wait?.Invoke(harness.Loader, new object[] { scriptItem, TimeSpan.FromSeconds(3) });
+
+        return "region thread=" + (region?.ThreadState.ToString() ?? "none")
+            + " compile thread=" + (compile?.ThreadState.ToString() ?? "none")
+            + " inventory item=" + (item is null ? "MISSING" : "present")
+            + "; " + harness.Diagnose(scriptItem)
+            + "; " + harness.StatusOf(scriptItem)
+            + "; loader pending=" + Count(harness.Loader, "m_PendingLoads")
+            + " compileQueue=" + Count(harness.Loader, "m_CompileQueue")
+            + " outstanding=" + Number(harness.Loader, "m_CompilesOutstanding")
+            + " inFlight=" + Count(harness.Loader, "m_InFlight")
+            + "; outcome=" + (outcome is null
+                ? "null"
+                : outcome is IEnumerable<string> errors ? "[" + string.Join("; ", errors) + "]" : outcome.ToString());
+    }
+
+    /// <summary>A private field of an object, read the way the harness reads its own.</summary>
+    private static object Private(object owner, string name)
+        => owner?.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(owner);
+
+    /// <summary>How many entries a private collection field holds, or -1 when it is not one.</summary>
+    private static int Count(object owner, string name)
+        => Private(owner, name) is System.Collections.ICollection collection ? collection.Count : -1;
+
+    /// <summary>A private integer field, or -1 when it is not one.</summary>
+    private static int Number(object owner, string name)
+        => Private(owner, name) is int value ? value : -1;
+
+    /// <summary>The address code at an offset into a granted URL.</summary>
+    private static string Code(string url, int from)
+    {
+        string rest = url[from..];
+        int slash = rest.IndexOf('/');
+        return slash < 0 ? rest : rest[..slash];
+    }
+
+    /// <summary>
+    /// Every case, in the order the fixture records them. The address the script
+    /// releases is taken from what it says rather than from which grant it was,
+    /// so the case that follows can ask for exactly that address; it runs after
+    /// every case that uses the recorder's own plain address, because releasing
+    /// one of them would answer 404 from then on.
+    /// </summary>
+    private void Cases()
+    {
+        string a = "/lslhttp/" + plainA;
+        string s = "/lslhttps/" + secure;
+
+        Record("hit", "h", Head("GET", a + "/"), null, "saw ", Quick);
+        Record("method-post", "h", WithLength(Head("POST", a + "/"), 6), Ascii("posted"), "saw ", Quick);
+        Record("method-put", "h", WithLength(Head("PUT", a + "/"), 6), Ascii("put in"), "saw ", Quick);
+        Record("method-delete", "h", Head("DELETE", a + "/"), null, "saw ", Quick);
+        Record("method-unusual", "h", Head("brew", a + "/"), null, "saw ", Quick);
+        Record("path-and-query", "h", Head("GET", a + "/echo?a=1&b=two%20c&flag"), null, "saw ", Quick);
+
+        byte[] bom = [0xEF, 0xBB, 0xBF, ..Ascii("bom test")];
+        Record("body-with-bom", "h", WithLength(Head("POST", a + "/"), bom.Length), bom, "saw ", Quick);
+
+        Record("content-type-json", "h", Head("GET", a + "/json"), null, "saw ", Quick);
+        Record("content-type-xml", "h", Head("GET", a + "/xml"), null, "saw ", Quick);
+        Record("content-type-xhtml", "h", Head("GET", a + "/xhtml"), null, "saw ", Quick);
+        Record("content-type-atom", "h", Head("GET", a + "/atom"), null, "saw ", Quick);
+        Record("content-type-llsd", "h", Head("GET", a + "/llsd"), null, "saw ", Quick);
+        Record("content-type-form", "h", Head("GET", a + "/form"), null, "saw ", Quick);
+        Record("content-type-rss", "h", Head("GET", a + "/rss"), null, "saw ", Quick);
+        Record("content-type-html", "h", Head("GET", a + "/html"), null, "saw ", Quick);
+        Record("status-301", "h", Head("GET", a + "/moved"), null, "saw ", Quick);
+        Record("status-500", "h", Head("GET", a + "/boom"), null, "saw ", Quick);
+
+        Record("uri-at-bound", "h", Head("GET", a + "/" + new string('a', UriBound - a.Length - 1)), null, "saw ", Quick);
+        Record("uri-one-over-bound", "h", Head("GET", a + "/" + new string('a', UriBound - a.Length)), null, null, Quick);
+
+        Record("body-one-over-bound", "h", WithLength(Head("POST", a + "/"), BodyBound + 1), null, null, Quick);
+        Record("body-over-content-length-ceiling", "h", WithLength(Head("POST", a + "/"), RequestBound), null, null, Quick);
+
+        // The accepted side of the same bound, witnessed from the header alone:
+        // the check reads Content-Length and nothing else (HttpRequestParser.cs
+        // 172-173), so the body behind it decides nothing about the refusal. The
+        // bytes are not sent because the pin reads them whole into one string
+        // before the script sees a byte of it (UrlModule.cs 796-803) and a run
+        // that sent them ran the script out of its memory; the last case records
+        // that bound instead, at the size where it actually bites. This is the
+        // one case that ends the write side, so what is recorded is the pin
+        // disconnecting on a body that never arrived rather than the recorder's
+        // cap running out on a pin still waiting for it.
+        Record("body-at-bound", "h", WithLength(Head("POST", a + "/"), BodyBound), null, null, Quick, endRequest: true);
+
+        // The pin's own time limit: the script says it saw the request and
+        // answers nothing, so the module's 25 seconds run out and the listener
+        // answers for it with a 500 of its own and none of the script's headers.
+        // The limit is the literal 25000 at UrlModule.cs 272, 340, 539, 574 and
+        // 617 and not a configuration value, so there is no shorter way to reach
+        // it: the brief's "shortened only through its configuration" has no
+        // configuration to shorten at this pin, and the recording waits it out.
+        Record("script-timeout", "h", Head("GET", a + "/silent"), null, "saw ", Long);
+
+        Record("two-requests-one-connection", "h",
+            Concat(Head("GET", a + "/first"), Head("GET", a + "/second")), null, "saw ", Quick);
+
+        // The script releases the plain address this request did not arrive on,
+        // so the case always arrives on plain-a and always releases plain-b.
+        Record("release", "h", Head("GET", a + "/release-other"), null, "released ", Quick);
+        released = ReleasedCode();
+        if (released == plainA)
+            throw new InvalidOperationException(
+                "the script released the address this case arrived on, so the answer it owed was lost with it; it said "
+                + string.Join(" | ", harness.Said));
+
+        Record("released", "h", Head("GET", "/lslhttp/" + released + "/"), null, null, Quick);
+        Record("unknown-code", "h", Head("GET", "/lslhttp/" + UnknownCode + "/"), null, null, Quick);
+
+        Record("tls-hit", "s", Head("GET", s + "/"), null, "saw ", Quick, tls: true);
+        Record("plain-on-tls-port", "s", Head("GET", s + "/"), null, null, Quick);
+        Record("tls-on-plain-port", "h", ClientHello(), null, null, Quick);
+
+        // Last, because it may end the script: a body over the VM's ceiling is
+        // accounted into a script that has 131,072 bytes to its name
+        // (MemoryInfo.cs 26, 39-45) and one that runs over is stopped
+        // (PhloxExecutionScheduler.cs 3460-3477), after which nothing in this run
+        // has a script left to answer. It arrives on plain-a, which the release
+        // case leaves alone: an address that was released is answered 404 and
+        // would record that instead of the bound.
+        byte[] tooBig = new byte[BodyOverScriptMemory];
+        Array.Fill(tooBig, (byte)'b');
+        Record("body-over-script-memory", "h", WithLength(Head("POST", a + "/"), tooBig.Length), tooBig, null, Long);
+    }
+
+    /// <summary>
+    /// One case: clear what the script said, write the request over a socket,
+    /// read the answer to its end, then take the script's own lines. A case the
+    /// pin refuses before the script sees it waits for nothing and records an
+    /// empty witness, which is the witness.
+    ///
+    /// <para>
+    /// <paramref name="endRequest"/> ends the recorder's write side after the
+    /// request and is off for every case but one. The pin's read loop disconnects
+    /// the moment the peer ends the stream (HttpClientContext.cs 354-356), and a
+    /// script's answer is written later than the request is read, so ending the
+    /// write side everywhere would cut off every answer the script gives and
+    /// leave the recording with nothing but the pin's own refusals.
+    /// </para>
+    /// </summary>
+    private void Record(
+        string name, string port, byte[] request, byte[] body, string saidPrefix, TimeSpan cap,
+        bool tls = false, bool endRequest = false)
+    {
+        harness.ClearSaid(scriptItem);
+        Answer answer = Exchange(request, body, port, tls, cap, endRequest);
+        if (saidPrefix is not null && !WaitForSaid(saidPrefix, Quick))
+            throw new InvalidOperationException(
+                "case " + name + ": the script never said a line beginning \"" + saidPrefix + "\"; it said "
+                + (harness.Said.Count == 0 ? "nothing" : string.Join(" | ", harness.Said)));
+
+        entries.Add(new Entry(
+            name,
+            port,
+            Bytes.Escape(request),
+            body is null ? "-" : Bytes.Escape(body),
+            Bytes.Escape(OrderHeaders(answer.Bytes)),
+            answer.End,
+            SaidText()));
+    }
+
+    /// <summary>
+    /// Put an answer's header lines back into an order, because the pin does not
+    /// have one to give.
+    ///
+    /// <para>
+    /// The pin builds part of every answer's headers from a single
+    /// <c>Hashtable</c> — the eight <c>X-SecondLife-*</c> headers of the object
+    /// and its region, the shard's <c>User-Agent</c>, and the TLS listener's
+    /// <c>Accept-CH</c> (UrlModule.cs 639-663) — and writes the block by
+    /// enumerating it. A <c>Hashtable</c>'s enumeration order follows the bucket
+    /// order, which follows <c>string.GetHashCode()</c>, and .NET seeds string
+    /// hashing differently in every process: two recordings of the same pin on
+    /// the same host came back with the same eight headers in two different
+    /// orders, and nothing else in either file differed.
+    /// </para>
+    ///
+    /// <para>
+    /// So the order of that group is a fact about the process and not about the
+    /// pin, and a fixture that carried one run's order would fail the next. The
+    /// group is therefore sorted ordinally among the positions it occupied, and
+    /// every other header line keeps the position and the order the pin wrote it
+    /// in: those are the pin's, they are the same in every run, and a fixture
+    /// that dropped them would be recording less than the listener put on the
+    /// wire. The status line, the blank line that ends the headers and the body
+    /// keep their bytes and their places, so a change in any of them still
+    /// reddens <c>verify</c>, and a header added to or dropped from the group
+    /// changes its sorted form and reddens it too.
+    /// </para>
+    /// </summary>
+    private static byte[] OrderHeaders(byte[] answer)
+    {
+        if (answer.Length == 0)
+            return answer;
+
+        // Latin-1 maps every byte to one character and back, so the bytes that go
+        // in and come out are the same bytes and no header value's high half is
+        // decoded as anything but itself.
+        string text = Encoding.Latin1.GetString(answer);
+
+        // The first blank line is where the headers stop. A body may hold another
+        // one, and the body is not touched.
+        int blank = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        if (blank < 0)
+            return answer;
+
+        string[] lines = text[..blank].Split("\r\n", StringSplitOptions.None);
+        if (lines.Length <= 1)
+            return answer;
+
+        string[] group = lines[1..].Where(FromHashtable).OrderBy(line => line, StringComparer.Ordinal).ToArray();
+        var ordered = new string[lines.Length - 1];
+        int next = 0;
+        for (int i = 1; i < lines.Length; i++)
+            ordered[i - 1] = FromHashtable(lines[i]) ? group[next++] : lines[i];
+
+        string fixedUp = lines[0] + "\r\n" + string.Join("\r\n", ordered) + text[blank..];
+        return Encoding.Latin1.GetBytes(fixedUp);
+    }
+
+    /// <summary>
+    /// Whether one header line came from the <c>Hashtable</c> the pin enumerates,
+    /// and so whether its position in the answer is the pin's or the process's.
+    /// The names are the whole set UrlModule.cs 649-663 writes.
+    /// </summary>
+    private static bool FromHashtable(string headerLine)
+    {
+        int colon = headerLine.IndexOf(':');
+        if (colon < 0)
+            return false;
+
+        string name = headerLine[..colon];
+        return name.StartsWith("X-SecondLife-", StringComparison.Ordinal)
+            || name.Equals("User-Agent", StringComparison.Ordinal)
+            || name.Equals("Accept-CH", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The address the script released, read off the line it said. The script
+    /// releases the third address it was granted, which is one of the two plain
+    /// ones, and which of them is a fact about the run and not about the
+    /// recorder's ordering.
+    /// </summary>
+    private string ReleasedCode()
+    {
+        foreach (string line in harness.Said)
+        {
+            if (!line.StartsWith("released http://", StringComparison.Ordinal))
+                continue;
+
+            string url = line["released ".Length..];
+            int cut = url.IndexOf("/lslhttp/", StringComparison.Ordinal);
+            if (cut >= 0)
+                return Code(url, cut + "/lslhttp/".Length);
+        }
+
+        throw new InvalidOperationException(
+            "the script said it released an address and never said which; it said "
+            + string.Join(" | ", harness.Said));
+    }
+
+    /// <summary>
+    /// Write one request and read every byte that comes back. The end of the
+    /// stream is part of the recording: the pin answers almost everything with
+    /// <c>keepalive</c> false and closes (UrlModule.cs 673), so a reader that
+    /// stopped at the first read would record a fraction of an answer, and a
+    /// reader that only looked for a complete HTTP message would record nothing
+    /// at all for the answers that are not one.
+    /// </summary>
+    private Answer Exchange(byte[] head, byte[] body, string port, bool tls, TimeSpan cap, bool endRequest)
+    {
+        using var client = new TcpClient { NoDelay = true };
+        client.Connect(IPAddress.Loopback, port == "s" ? httpsPort : httpPort);
+        client.SendTimeout = (int)cap.TotalMilliseconds;
+        client.ReceiveTimeout = 5000;
+        NetworkStream raw = client.GetStream();
+
+        if (tls)
+        {
+            using SslStream secure = new(raw, false, TrustPeer, null);
+            try
+            {
+                secure.AuthenticateAsClient(Certificate.HostName);
+            }
+            catch (Exception error) when (error is AuthenticationException or IOException or SocketException)
+            {
+                return new Answer([], EndTls);
+            }
+
+            try
+            {
+                secure.Write(head, 0, head.Length);
+                if (body is not null)
+                    secure.Write(body, 0, body.Length);
+                secure.Flush();
+            }
+            catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException)
+            {
+                return new Answer([], EndReset);
+            }
+
+            if (endRequest)
+                EndRequest(client);
+
+            return Read(client, secure, cap);
+        }
+
+        try
+        {
+            raw.Write(head, 0, head.Length);
+            if (body is not null)
+                raw.Write(body, 0, body.Length);
+            raw.Flush();
+        }
+        catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException)
+        {
+            return new Answer([], EndReset);
+        }
+
+        if (endRequest)
+            EndRequest(client);
+
+        return Read(client, raw, cap);
+    }
+
+    /// <summary>
+    /// Tell the pin the request is over without closing the read side, so that
+    /// "the pin disconnected on a body that never came" is a fact in the fixture
+    /// and not the recorder's cap running out. The pin reads until the peer ends
+    /// the stream and then disconnects without answering
+    /// (HttpClientContext.cs 354-356).
+    ///
+    /// <para>
+    /// Only the send direction is closed and no TLS close-notify is sent. That is
+    /// still not enough to be safe for a case the script answers: the disconnect
+    /// happens as soon as the FIN arrives, which is before the script has run, so
+    /// <see cref="Record"/> ends the write side for one case only.
+    /// </para>
+    /// </summary>
+    private static void EndRequest(TcpClient client)
+    {
+        try
+        {
+            client.Client.Shutdown(SocketShutdown.Send);
+        }
+        catch (Exception error) when (error is SocketException or ObjectDisposedException)
+        {
+            // The read that follows records whatever the peer makes of it.
+        }
+    }
+
+    /// <summary>
+    /// Read until the peer ends the stream, breaks it, or the cap runs out. The
+    /// socket is polled rather than read blind so that a cap can end a read that
+    /// would otherwise block, and so that "the peer closed" and "the recorder
+    /// gave up" stay two different words in the fixture.
+    /// </summary>
+    private static Answer Read(TcpClient client, Stream wire, TimeSpan cap)
+    {
+        var answer = new MemoryStream();
+        var buffer = new byte[16384];
+        var until = DateTime.UtcNow + cap;
+        string end = EndCap;
+        while (DateTime.UtcNow < until)
+        {
+            if (!client.Client.Poll(50000, SelectMode.SelectRead))
+                continue;
+
+            int read;
+            try
+            {
+                read = wire.Read(buffer, 0, buffer.Length);
+            }
+            catch (Exception error) when (error is IOException or SocketException or AuthenticationException)
+            {
+                return new Answer(answer.ToArray(), EndReset);
+            }
+
+            if (read <= 0)
+            {
+                end = EndEof;
+                break;
+            }
+
+            answer.Write(buffer, 0, read);
+        }
+
+        return new Answer(answer.ToArray(), end);
+    }
+
+    /// <summary>
+    /// Accept the peer's certificate only when it is the one this recorder made
+    /// and wrote to the pin's listener. The handshake is to a loopback listener
+    /// in this process, so the check is not about trust; it is so the recording
+    /// cannot come from anything but the certificate the pin was started with.
+    /// </summary>
+    private bool TrustPeer(object sender, X509Certificate presented, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (presented is null)
+            return false;
+
+        return presented.GetRawCertData().AsSpan().SequenceEqual(certificate.Certificate.GetRawCertData());
+    }
+
+    /// <summary>Wait for a line the script said, or give up at the cap.</summary>
+    private bool WaitForSaid(string prefix, TimeSpan cap)
+    {
+        var until = DateTime.UtcNow + cap;
+        while (DateTime.UtcNow < until)
+        {
+            foreach (string line in harness.Said)
+                if (line.StartsWith(prefix, StringComparison.Ordinal))
+                    return true;
+
+            Thread.Sleep(20);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The script's lines, each escaped, joined with " | ". The list is waited
+    /// on until it sits still rather than taken when the answer ends: a script
+    /// line can land after the listener has already written its answer, and a
+    /// witness that depends on which of the two happened first is not a witness.
+    ///
+    /// <para>
+    /// Each line goes through the same byte encoding as every other escaped field
+    /// here, its UTF-8 bytes as input, rather than a text escaping of its own: a
+    /// said line can carry the body the script was handed, and a body carrying a
+    /// byte order mark must be recorded as those three bytes and not normalised
+    /// away on the way into the fixture.
+    /// </para>
+    /// </summary>
+    private string SaidText()
+    {
+        int last = -1;
+        int quiet = Environment.TickCount;
+        int until = Environment.TickCount + 5000;
+        while (Environment.TickCount < until)
+        {
+            int count = harness.Said.Count;
+            if (count != last)
+            {
+                last = count;
+                quiet = Environment.TickCount;
+            }
+            else if (Environment.TickCount - quiet >= 700)
+            {
+                break;
+            }
+
+            Thread.Sleep(20);
+        }
+
+        if (harness.Said.Count == 0)
+            return "-";
+
+        return string.Join(" | ", harness.Said.Select(line => Bytes.Escape(Encoding.UTF8.GetBytes(line))));
+    }
+
+    /// <summary>A request head, with the headers every case carries.</summary>
+    private static byte[] Head(string method, string target, string extra = "")
+    {
+        string text = method + " " + target + " HTTP/1.1\r\n"
+            + "Host: localhost\r\n"
+            + "User-Agent: " + Agent + "\r\n"
+            + extra
+            + "\r\n";
+        return Encoding.ASCII.GetBytes(text);
+    }
+
+    /// <summary>A head with a content length put into it, for a case that sends a body.</summary>
+    private static byte[] WithLength(byte[] head, int length)
+    {
+        string text = Encoding.ASCII.GetString(head);
+        string withoutEnd = text[..(text.Length - 2)];
+        return Encoding.ASCII.GetBytes(
+            withoutEnd + "Content-Length: " + length.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n");
+    }
+
+    private static byte[] Ascii(string text) => Encoding.ASCII.GetBytes(text);
+
+    private static byte[] Concat(byte[] first, byte[] second)
+    {
+        var all = new byte[first.Length + second.Length];
+        first.CopyTo(all, 0);
+        second.CopyTo(all, first.Length);
+        return all;
+    }
+
+    /// <summary>
+    /// A TLS 1.2 client hello, written out byte by byte with a fixed random
+    /// rather than taken from a real handshake. The case is what the pin's plain
+    /// listener makes of TLS bytes on its socket, and the first byte decides it:
+    /// 0x16 is neither a letter nor a digit nor a line break, so the parser
+    /// throws before it echoes anything. A fixed random keeps the request the
+    /// same on every run, which a handshake's own random would not.
+    /// </summary>
+    private static byte[] ClientHello()
+    {
+        var hello = new byte[54];
+        int i = 0;
+        hello[i++] = 0x16;
+        hello[i++] = 0x03;
+        hello[i++] = 0x01;
+        hello[i++] = 0x00;
+        hello[i++] = 0x31;
+        hello[i++] = 0x01;
+        hello[i++] = 0x00;
+        hello[i++] = 0x00;
+        hello[i++] = 0x2d;
+        hello[i++] = 0x03;
+        hello[i++] = 0x03;
+        for (int n = 0; n < 32; n++)
+            hello[i++] = (byte)(n * 7 + 3);
+        hello[i++] = 0x00;
+        hello[i++] = 0x00;
+        hello[i++] = 0x06;
+        foreach (byte b in new byte[] { 0x00, 0x2f, 0x00, 0x35, 0x00, 0x0a })
+            hello[i++] = b;
+        hello[i++] = 0x01;
+        hello[i++] = 0x00;
+        return hello;
+    }
+
+    /// <summary>The fixture's own front matter: what it is, and the one rule of its tokens.</summary>
+    private const string Header =
+        "# The inbound script address listener, recorded over a real socket from the pin's own\n"
+        + "# listener: BaseHttpServer bound to 127.0.0.1 with the pin's UrlModule and a rez'd LSL\n"
+        + "# script beside it. Every answer below is the bytes the listener put on the wire, with\n"
+        + "# the one normalisation named below.\n"
+        + "#\n"
+        + "# Regenerate: cargo xtask url-listener generate\n"
+        + "# Check:      cargo xtask url-listener verify\n"
+        + "#\n"
+        + "# A case is seven lines. `port h` is the pin's plain HTTP socket and `s` its TLS\n"
+        + "# socket; `req` is the request head, `body` the payload after it, `ans` the answer;\n"
+        + "# `end` is how the answer's stream ended (eof the peer closed it, cap the recorder's\n"
+        + "# read cap ran out, reset the peer broke the connection, tls the handshake failed);\n"
+        + "# `said` is what the script said, its lines joined with \" | \". A `-` is nothing at all.\n"
+        + "#\n"
+        + "# Placeholders, by the one rule in tools/url-listener-oracle/Tokens.cs:\n"
+        + "#   <CODEn>   a UUID the pin made at random, numbered by first appearance in this file\n"
+        + "#   <DATE>    the Date header of an answer\n"
+        + "#   <PORT-H>  the plain listener's port, <PORT-S> the TLS listener's\n"
+        + "#\n"
+        + "# One more thing the rule does, in Recorder.OrderHeaders: an answer's X-SecondLife-*\n"
+        + "# headers, its User-Agent and its Accept-CH are sorted ordinally among the positions\n"
+        + "# they occupy. The pin writes that group from one Hashtable and .NET seeds string\n"
+        + "# hashing per process, so two runs of the same pin on one host put the same eight\n"
+        + "# headers in two different orders; their order is a fact about the process and not\n"
+        + "# about the pin. Every other header line keeps the order the pin wrote it in.\n"
+        + "#\n"
+        + "# Everything else is literal, so a one-byte change in an answer reddens verify.\n";
+
+    public void Dispose()
+    {
+        http.Stop();
+        https.Stop();
+        harness.Dispose();
+        certificate.Certificate.Dispose();
+        File.Delete(certificate.Path);
+    }
+}
