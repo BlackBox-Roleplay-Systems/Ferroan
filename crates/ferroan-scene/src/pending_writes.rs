@@ -106,13 +106,37 @@ struct Settles {
 }
 
 impl Settles {
-    /// Raise `agent`'s counter by one, dropping the oldest when the map is full.
-    fn record(&mut self, agent: Uuid) {
+    /// Raise `agent`'s counter by one, dropping the oldest when the map is full, and
+    /// return the `observed` figure the drop is reported under — `None` when the call
+    /// dropped nothing.
+    ///
+    /// The figure is the number of agents the map held when the bound tripped, and
+    /// not the number left after the drop below: the readout says "the map is at its
+    /// bound and one more entry is being made"
+    /// (`docs/limits/region.appearance-settles.md`), so it is the bound plus one,
+    /// which is what `viewer_bakes.rs` reports for the same shape of bounded cache.
+    /// Read after the drop it was one **less** than the `configured` figure the same
+    /// line carries, and a reader could not tell a hit from a map merely under full.
+    ///
+    /// Returned rather than reported here so that the drop is made outside this
+    /// map's lock: `drop_bound` takes the diagnostics' own, and [`Self::record`]'s
+    /// caller keeps the pending and settle maps apart rather than holding two.
+    fn record(&mut self, agent: Uuid) -> Option<u64> {
         // Only a first settle of an agent the counts do not hold can grow the map,
         // so the bound is checked there and nowhere else: raising an agent already
         // held cannot evict, and a counter that is raised again after its own was
         // dropped is a first settle as far as the map is concerned.
+        //
+        // The figure is held and returned at the end and not returned from inside
+        // the bound's own arm: the arm evicts and then falls through to the insert
+        // below like every other call, and an arm that returned here would report
+        // the drop and lose the agent that caused it — which is the one agent the
+        // caller has just settled and the one the map exists to count.
+        let mut dropped = None;
         if !self.counts.contains_key(&agent) && self.counts.len() >= SETTLE_CAP {
+            let observed = u64::try_from(self.counts.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
             while self.counts.len() >= SETTLE_CAP {
                 match self.order.pop_front() {
                     Some(oldest) => {
@@ -123,15 +147,7 @@ impl Settles {
                     None => break,
                 }
             }
-            let observed = u64::try_from(self.counts.len()).unwrap_or(u64::MAX);
-            let configured = u64::try_from(SETTLE_CAP).unwrap_or(u64::MAX);
-            drop_bound(
-                REGION_APPEARANCE_SETTLES,
-                Kind::Hard,
-                configured,
-                observed,
-                "appearance-settles",
-            );
+            dropped = Some(observed);
         }
         match self.counts.get_mut(&agent) {
             Some(held) => *held = held.saturating_add(1),
@@ -140,6 +156,7 @@ impl Settles {
                 self.counts.insert(agent, 1);
             }
         }
+        dropped
     }
 }
 
@@ -216,8 +233,28 @@ impl PendingWrites {
         // counter. An admission that reads the retained entry between this and the
         // window's own `settled` finds both the entry and a moved counter, and the
         // caller's rule reads a moved counter as "this entry cannot be trusted".
-        if let Ok(mut settles) = self.settles.lock() {
-            settles.record(agent);
+        //
+        // The bound's report is made here and not inside [`Settles::record`], for
+        // the same reason and one more: `drop_bound` takes the diagnostics' own
+        // lock, and a counter map held across that is a third lock held over a call
+        // no caller can bound. `record` returns the figure, the guard goes at the
+        // end of the match, and this reports it holding nothing.
+        let observed = match self.settles.lock() {
+            Ok(mut settles) => settles.record(agent),
+            // A poisoned counter map loses this settle, as it always has, and loses
+            // the report with it: there is no figure to report from a map that
+            // could not be locked.
+            Err(_) => None,
+        };
+        if let Some(observed) = observed {
+            let configured = u64::try_from(SETTLE_CAP).unwrap_or(u64::MAX);
+            drop_bound(
+                REGION_APPEARANCE_SETTLES,
+                Kind::Hard,
+                configured,
+                observed,
+                "appearance-settles",
+            );
         }
     }
 
@@ -490,6 +527,49 @@ mod tests {
         assert!(
             settles.order.iter().all(|one| held.contains(one)),
             "the order holds no agent the counts have dropped"
+        );
+    }
+
+    /// The figure the bound reports, which is the length that **tripped** it and not
+    /// the length left after the drop.
+    ///
+    /// `docs/limits/region.appearance-settles.md` says what the line means:
+    /// "`configured` and `observed` are both counts of agents: the map is at its
+    /// bound and one more entry is being made". So `observed` is [`SETTLE_CAP`] plus
+    /// one, above the `configured` figure the same line carries — which is what
+    /// `viewer_bakes.rs` reports for the same shape of bounded cache. Read after the
+    /// eviction loop it was one **less** than the bound, and the readout then
+    /// reported a map that had not reached its bound as the one that had crossed it.
+    ///
+    /// Made on the map and not on the readout, because the readout is process-wide:
+    /// a counter another test raises between two lines here is a figure this test did
+    /// not cause, and `ferroan_diag::metrics` carries counts and not the `observed`
+    /// behind them, while the ring that does carry it is bounded at 1000 lines and
+    /// this crate's own tests fill it. `record` returns the figure so that the claim
+    /// can be made where it is decided.
+    #[test]
+    fn the_settle_drop_reports_the_length_that_tripped_the_bound() {
+        let mut settles = Settles::default();
+        let agent = |n: usize| Uuid::from_u128(918_0000 + n as u128);
+        let configured = u64::try_from(SETTLE_CAP).unwrap_or(u64::MAX);
+        for n in 0..SETTLE_CAP {
+            assert_eq!(
+                settles.record(agent(n)),
+                None,
+                "agent {n} fits under the bound and drops nothing"
+            );
+        }
+        let observed = settles
+            .record(agent(SETTLE_CAP))
+            .expect("the agent that cannot fit reports the drop");
+        assert_eq!(
+            observed,
+            configured.saturating_add(1),
+            "the map held its bound and one more entry was being made"
+        );
+        assert!(
+            observed > configured,
+            "the readout's observed is not above its own configured, so the line reads as a map that had not reached the bound it reports a drop against"
         );
     }
 }
