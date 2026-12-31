@@ -51,7 +51,7 @@ impl Scene {
     /// `RemoveInventoryItem` fires through `TriggerScriptChangedEvent` when
     /// scripts remain (`SceneObjectPartInventory.cs` 1499), the one flag of
     /// the row's three writes the scripts of the prim can hear.
-    const CHANGED_INVENTORY: i32 = 1;
+    pub(super) const CHANGED_INVENTORY: i32 = 1;
 
     /// The 1000 ms `ScriptSleep` `llRequestInventoryData` leaves on the script
     /// on **every** path, the miss's at 5903 and the hit's at 5951 — the body's

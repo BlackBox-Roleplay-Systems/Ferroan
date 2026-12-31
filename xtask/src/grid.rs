@@ -292,6 +292,15 @@ struct RegionIni<'a> {
     /// True when this region is the Ferroan one, which reads the pass-through
     /// key and carries no `[Jolt]` section.
     ferroan: bool,
+    /// Write `[Startup] PhysicsStepLog = true` (Q909, row P3.15j). The live
+    /// harness's own switch for the per-step physics record, and the one key
+    /// both servers read: Ferroan's diagnostic resolves it at
+    /// `crates/ferroan-scene/src/frame/character.rs` `step_log_from` and the
+    /// capture patch's `[PHYSICS STEP]` line reads it out of the same section, so
+    /// one run turns the record on for both sides and the two logs pair. Only the
+    /// physics course carries it, because only the course compares the two
+    /// servers step by step, and no other run's ini keeps the byte it costs.
+    step_log: bool,
     password: &'a str,
     /// `[Network] ConsoleUser`/`ConsolePass` for the Ferroan region's remote
     /// console (Q482c). The C# regions never carry it.
@@ -322,6 +331,18 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     } else {
         region.physics.csharp_startup_lines()
     };
+    // Q909's switch, on its own line beside the selection's. `[Startup]` is the
+    // one section both servers already read by name - the pin's own
+    // `UpdateTempCleaningEveryNSeconds` at `Scene.cs` 1159 is a `[Startup]` key,
+    // and Ferroan's `[Startup] physics` is the other - so the key belongs here
+    // rather than in a section of its own, and an absent key is the record's
+    // default off. The C# side reads it through the capture patch, which asks
+    // this section by name and takes nothing else from it.
+    let step_log_line = if region.step_log {
+        "\n    PhysicsStepLog = true"
+    } else {
+        ""
+    };
     // Q482c: the Ferroan home region's remote console, which the bot's
     // `teleport home` trigger speaks. The C# regions never carry it.
     let console_line = match region.console_pass {
@@ -339,7 +360,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     PrivatePort = "{private_proxy}"
 
 [Startup]
-    regionload_regionsdir = "{dir}"{physics_line}
+    regionload_regionsdir = "{dir}"{physics_line}{step_log_line}
     ConsoleHistoryFileEnabled = false
 
 [Network]
@@ -366,6 +387,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         owner = region.estate_owner,
         password = region.password,
         console_line = console_line,
+        step_log_line = step_log_line,
     );
     // Q153b: the key Pin10's loader names for a build you made yourself, and
     // only for a C# region, where the overlaid library is not one the module
@@ -1834,7 +1856,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         // into the home region and never into a region the scenario did not
         // ask for it.
         scripted: spec.scripted.clone(),
-        physics_course: scenario == "physics-course",
+        physics_course: scenario_is_the_physics_course(scenario),
         physics: spec.physics,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
@@ -4580,6 +4602,12 @@ fn start_region_with(
         capture: capture_text.as_deref(),
         physics: spec.physics,
         ferroan: spec.ferroan,
+        // Q909's switch rides the scenario and not a flag: `physics_course` is
+        // already this start's own marker, Q830's, and the course is the one run
+        // whose two servers are compared step by step. Both regions of a grid
+        // carry it, the Ferroan home and the C# neighbour alike, which is what
+        // makes the pair of logs one record read from two sides.
+        step_log: spec.physics_course,
     };
     let mut ini = region_server_ini(&region)?;
     if spec.objects_culling {
@@ -5391,6 +5419,25 @@ fn request_count(path: &Path, passwords: &[String]) -> Result<usize, String> {
     count_http_requests(&bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Q909: the one scenario whose name turns the per-step physics record on, decided
+/// here once and called by the start that installs it. `run_linux` is the only
+/// caller and it is `#[cfg(target_os = "linux")]`, so the predicate is gated with
+/// it rather than left for a non-linux build to find dead. Its three neighbours in
+/// the same literal stay inline: they pick a probe, not a switch that changes what
+/// a run writes to disk.
+///
+/// It sits at the end of the production half and not beside its caller at 1855
+/// because the largest citation into that half is 5312, carried by
+/// `docs/found/Q153a.md` and `docs/found/Q482c.md`, neither of them a file this
+/// branch owns; 1855 itself is cited by nobody, so rewriting it moves nothing.
+/// Inserting above 5312 would renumber a record of what another row read, and the
+/// end of the half is the one window that moves no citation out of a file this
+/// branch does not own.
+#[cfg(target_os = "linux")]
+fn scenario_is_the_physics_course(scenario: &str) -> bool {
+    scenario == "physics-course"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5691,6 +5738,7 @@ mod tests {
             capture,
             physics: Physics::Shipped,
             ferroan: false,
+            step_log: false,
         }
     }
 
@@ -5848,6 +5896,212 @@ mod tests {
         assert!(!ini.contains("meshing"));
     }
 
+    #[test]
+    fn the_step_log_key_reaches_both_servers_and_only_the_physics_course() {
+        // Q909's fourth item. The record is one key both sides read out of the
+        // same section, so the assertion that matters is that the key is inside
+        // `[Startup]` and byte-identical on a C# region and a Ferroan one: a
+        // key only one server reads would leave the pair of logs comparing
+        // nothing. The absent key is the default off, which is what every other
+        // run's ini keeps.
+        let mut quiet = sample_region(Some("capture-udp.cap"));
+        quiet.physics = Physics::Jolt;
+        let ini = region_server_ini(&quiet).unwrap();
+        assert!(!ini.contains("PhysicsStepLog"));
+
+        let mut loud = sample_region(Some("capture-udp.cap"));
+        loud.physics = Physics::Jolt;
+        loud.step_log = true;
+        let csharp = region_server_ini(&loud).unwrap();
+        loud.ferroan = true;
+        let ferroan = region_server_ini(&loud).unwrap();
+
+        let line = "    PhysicsStepLog = true";
+        assert!(csharp.contains(line), "a C# region lost the key");
+        assert!(ferroan.contains(line), "a Ferroan region lost the key");
+        for ini in [&csharp, &ferroan] {
+            let start = ini.find("[Startup]").expect("the [Startup] section");
+            let network = ini.find("[Network]").expect("the [Network] section");
+            let key = ini.find("PhysicsStepLog").expect("the key");
+            assert!(start < key && key < network, "the key left [Startup]");
+            // One occurrence, not two: a duplicated section would be a second
+            // `[Startup]` and the ini's last value would win on one side only.
+            assert_eq!(ini.matches("PhysicsStepLog").count(), 1);
+        }
+        // The section the two sides agree on carries the same bytes for this
+        // key, which is the whole point of choosing `[Startup]`.
+        assert_eq!(
+            csharp
+                .split('\n')
+                .find(|l| l.trim() == "PhysicsStepLog = true"),
+            ferroan
+                .split('\n')
+                .find(|l| l.trim() == "PhysicsStepLog = true")
+        );
+    }
+
+    #[test]
+    fn the_physics_course_is_the_one_start_that_turns_the_record_on() {
+        // Q909's fourth item, and the middle hop of a chain whose last hop the
+        // test immediately above witnesses. That one sets `RegionIni.step_log` by
+        // hand and proves the key lands inside `[Startup]`, byte-identical on a C#
+        // region and a Ferroan one; nothing in the tree proved that a
+        // physics-course start sets the field at all, so replacing
+        // `spec.physics_course` at 4574 with a literal `false` left the suite
+        // green while the course stopped turning the record on, which the crate
+        // entry attributes to this test.
+        //
+        // The fourteenth draw reddened that claim and it is right: a count over
+        // the production half proves the source says what the test expects and
+        // not that anything runs it. The decision has since left the unreachable
+        // half. `run_linux` calls `scenario_is_the_physics_course` at 1855, a
+        // pure predicate the test below executes against every name the scenario
+        // registry carries, so which scenario turns the record on is a call a
+        // test makes and not a string this file greps for.
+        //
+        // What is left for this witness is the one hop no test can reach: that
+        // `start_region_with`, which is `#[cfg(target_os = "linux")]`, refuses to
+        // run before a binary is built and spawns a region process, reads the
+        // start's field into `step_log` at 4574 and not a literal. Extracting
+        // that hop would move 4574 out from under the five citations
+        // `docs/found/Q153d.md` carries at 4555, 4631, 4637, 4653 and 4662, in
+        // a file this branch otherwise does not touch, so it stays a text
+        // witness and the crate entry says so rather than claiming the switch
+        // is witnessed end to end.
+        //
+        // The repository's own answer for a site a test cannot reach is the
+        // source-structure witness, in the shape `smtp.rs`'s queue-counting
+        // test and Q849's at `frame.rs` 80107 both use.
+        //
+        // The file is split at its test module, so every count below is over the
+        // production half and not over this module: `sample_region` sets
+        // `step_log: false` and the test above sets it to `true`, and either
+        // would answer a count taken over the whole file. What the witness cannot
+        // see is named here rather than left to be found. That the marker is the
+        // scenario's name is witnessed below; that `run_linux` is reached at all
+        // on a course run is witnessed by the six legs' `region.log` files and by
+        // no test; and the key's own bytes are witnessed by the test above.
+        let source = include_str!("grid.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let squashed: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+        let write = "step_log:spec.physics_course,";
+
+        // One write of the field in the production half, and it reads the start's
+        // own marker. Both mutations the finding named move one of the assertions
+        // below: a literal `false` keeps this count at one and empties the
+        // shorthand-free forms further down, and dropping the course condition
+        // empties this one.
+        assert_eq!(
+            squashed.matches(write).count(),
+            1,
+            "the record's flag is no longer written from the start's own \
+             physics-course marker, so a course run may be carrying no key: the \
+             install `step_log: spec.physics_course` is not the one write of the \
+             field the production half of `grid.rs` has"
+        );
+        // Two mentions of the field followed by a colon, and no third: its
+        // declaration at 299 and that write. A third is a second write, and the
+        // tripwire costs nothing here because the two are the only ones the tree
+        // has.
+        assert_eq!(
+            squashed.matches("step_log:").count(),
+            2,
+            "the record's flag is written from somewhere other than the course's \
+             marker, or its field is declared twice: `step_log:` is not the two \
+             mentions the production half of `grid.rs` carries"
+        );
+        // No literal switch on either side, which is the same claim as the first
+        // and is what the finding's own mutation makes.
+        assert_eq!(
+            squashed.matches("step_log:true,").count(),
+            0,
+            "a start writes the record's flag on as a literal, so a run that is \
+             not the course would carry the key and pay the byte it costs"
+        );
+        assert_eq!(
+            squashed.matches("step_log:false,").count(),
+            0,
+            "a start writes the record's flag off as a literal, so the course \
+             would carry no key however the scenario was named"
+        );
+        // The marker's own source: the course is the one scenario whose name is
+        // `physics-course`, so no other start turns the record on and the course
+        // does. This is the hop above the one the first assertion witnesses.
+        assert_eq!(
+            squashed
+                .matches("physics_course:scenario_is_the_physics_course(scenario),")
+                .count(),
+            1,
+            "the physics-course marker is no longer derived from the scenario's \
+             name, so which start carries the record is decided somewhere this \
+             witness does not read"
+        );
+        // The install sits in the literal immediately before the file's one call
+        // of `region_server_ini`, so the flag is set on the struct that is
+        // formatted and not on one built elsewhere and dropped.
+        assert_eq!(
+            squashed.matches("region_server_ini(&").count(),
+            1,
+            "`region_server_ini` is called from more than one start, so an \
+             install on one of them says nothing about the others"
+        );
+        let at = squashed.find(write).expect("the install of the flag");
+        let call = squashed
+            .find("letmutini=region_server_ini(&region)?;")
+            .expect("the call that formats the ini");
+        assert!(
+            at < call,
+            "the record's flag is installed on a `RegionIni` the formatting call \
+             does not read, so the key a course run carries comes from somewhere \
+             else"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_course_is_the_one_scenario_the_record_switch_answers_true_to() {
+        // Q909: the decision the source witness above pins is executed here, and
+        // the expectation is the registry's own and not a list this test repeats.
+        // Every name `ferroan_bot::register::SCENARIOS` carries is asked of the
+        // predicate `run_linux` calls at 1855, and exactly one may answer `true`:
+        // one that answered `true` for a second name would put the record on a run
+        // that is not the course and pay the byte the crate entry counts, and one
+        // that answered `true` for none would leave the course silent and the
+        // comparator reading two empty logs. The five names in the loop are not in
+        // the registry, so they are the same claim from the other side: the name is
+        // compared and not matched on a separator, a casing, a prefix or a suffix.
+        let named: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .filter(|scenario| scenario_is_the_physics_course(scenario.name))
+            .map(|scenario| scenario.name)
+            .collect();
+        assert_eq!(
+            named,
+            ["physics-course"],
+            "the record's switch answers true for a scenario the registry does not \
+             name as the course, so a run other than the course may carry the key"
+        );
+        assert!(
+            scenario_is_the_physics_course("physics-course"),
+            "the one scenario the record is for answers false, so a course run \
+             starts with no key and the comparator has nothing on either side"
+        );
+        for near in [
+            "physics_course",
+            "Physics-course",
+            "physics-course-2",
+            "physics-courses",
+            "course",
+        ] {
+            assert!(
+                !scenario_is_the_physics_course(near),
+                "{near:?} is not the course and answers true, so the switch is \
+                 matched on something other than the scenario's own name"
+            );
+        }
+    }
     #[test]
     fn generated_listeners_stay_inside_the_port_base() {
         let base = 25_000u16;
