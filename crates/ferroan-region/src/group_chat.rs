@@ -1348,7 +1348,12 @@ impl GroupChat {
     /// the region's `GridInstantMessage` and the frame's `OutboundMessage`, which
     /// `crates/ferroan-scene/src/instant_message.rs` 176-182 and 398-401 record
     /// as field for field the same but as two types the two crates each own.
-    fn grid_copy(&self, packet: &GroupChatPacket, stamp: &Stamp, timestamp: u32) -> GridInstantMessage {
+    fn grid_copy(
+        &self,
+        packet: &GroupChatPacket,
+        stamp: &Stamp,
+        timestamp: u32,
+    ) -> GridInstantMessage {
         GridInstantMessage {
             from_agent_id: packet.from_agent,
             from_agent_name: packet.from_agent_name.clone(),
@@ -1573,15 +1578,15 @@ impl GroupChat {
                 // already served. Unreachable today, and the unreachable arm
                 // takes the pin's other branch rather than dropping the line.
                 let mut really_send = true;
-                if let Some(rows) = &online {
-                    if let Some(row) =
-                        rows.iter().find(|row| row.user_id == member.agent.to_string())
-                    {
-                        if regions.contains(&row.region_id) {
-                            really_send = false;
-                        } else {
-                            regions.push(row.region_id);
-                        }
+                if let Some(rows) = &online
+                    && let Some(row) = rows
+                        .iter()
+                        .find(|row| row.user_id == member.agent.to_string())
+                {
+                    if regions.contains(&row.region_id) {
+                        really_send = false;
+                    } else {
+                        regions.push(row.region_id);
                     }
                 }
                 if !really_send {

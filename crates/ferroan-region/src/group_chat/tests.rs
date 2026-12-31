@@ -2510,7 +2510,9 @@ async fn the_forward_carries_the_twelve_fields_and_its_own_instant() {
         Outcome::Line
     );
 
-    let line = book.message(member()).expect("344 did not reach the sender");
+    let line = book
+        .message(member())
+        .expect("344 did not reach the sender");
     let forward = book
         .forwards()
         .into_iter()
