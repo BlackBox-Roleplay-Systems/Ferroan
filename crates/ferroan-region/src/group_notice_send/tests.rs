@@ -1122,13 +1122,40 @@ fn messages(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::ImprovedInstantMes
 
 /// What one readout of the diagnostics store says about a bound, which is where a
 /// bound reports. Read before and after, never absolute: the store is
-/// process-global and the tests in this binary run in parallel.
+/// process-global and the tests in this binary run in parallel. A test that
+/// brackets a read of an id another test in this file also drives takes
+/// [`fanout_guard`] for the span; see the guard's own note for which ids that is.
 fn limit_hits(limit: &str, action: &str) -> u64 {
     let needle = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
         .lines()
         .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
         .unwrap_or(0)
+}
+
+/// The serial guard on `region.group-notice-fanout`'s drop counter, the shape
+/// `admin_fetch.rs`'s `BOUND_GUARD` and `object_in.rs`'s `CROSS_IN_METRICS` take:
+/// an async mutex, because the span it guards holds an await, and a std guard held
+/// across one is a lint this workspace turns into an error.
+///
+/// Two tests in this binary drive that id, and they must not interleave.
+/// `the_fan_out_bound_cuts_the_member_list_and_reports` builds a list of
+/// `MAX_NOTICE_FANOUT + 1` members and reports one drop; `a_list_within_the_cut_reports_nothing`
+/// walks five and reports none. Left to run side by side the second reads the
+/// first's hit inside its own span and asserts `0` against a `1`, reddening a tree
+/// that is correct and greening one that is not.
+///
+/// A guard and not a change of witness, because the second test has no other
+/// witness to take. A bound that always fired would cut five members to a bound of
+/// 1024 and leave every observable outcome — the three delivered, the stored row,
+/// the empty alert feed — exactly as it is, so the delta against this counter is
+/// the only thing that tells the bound above apart from a bound that fires every
+/// time. Any new test whose member list can pass 1024 takes this guard too, whether
+/// or not it reads the delta.
+static FANOUT_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn fanout_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    FANOUT_GUARD.lock().await
 }
 
 // ---------------------------------------------------------------- witnesses
@@ -2498,6 +2525,7 @@ async fn the_fan_out_bound_cuts_the_member_list_and_reports() {
         MAX_NOTICE_FANOUT + 1,
         "the list holds one more than the cut"
     );
+    let guard = fanout_guard().await;
     let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_FANOUT, "drop");
     let outcome = region.send(rig_sender(), packet(&body(), Vec::new())).await;
     let Outcome::Stored {
@@ -2512,6 +2540,10 @@ async fn the_fan_out_bound_cuts_the_member_list_and_reports() {
         1,
         "the over-long list reported the bound once"
     );
+    // Released here and not at the end of the test: what the guard serialises is the
+    // two counter spans, and the two assertions below read the feed and the stored
+    // row rather than the store.
+    drop(guard);
     assert!(alerts(&feed).is_empty(), "and alerted nobody");
     assert_eq!(region.stored().await.len(), 1, "the notice was stored");
     region.finish().await;
@@ -2525,6 +2557,7 @@ async fn a_list_within_the_cut_reports_nothing() {
     // `SendNotices | ReceiveNotices`, so 440's test passes and six members walk —
     // one more than the cut's bound is about and five fewer than it.
     let region = Region::open(FAN_OUT, None, Some(Answer::Null)).await;
+    let guard = fanout_guard().await;
     let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_FANOUT, "drop");
     region.send(rig_sender(), packet(&body(), Vec::new())).await;
     assert_eq!(
@@ -2532,6 +2565,7 @@ async fn a_list_within_the_cut_reports_nothing() {
         0,
         "case 5's five members are within the cut"
     );
+    drop(guard);
     region.finish().await;
 }
 
