@@ -81,24 +81,55 @@ const GROUND_SLACK: f32 = 0.1;
 /// bits and `{:.1}` prints the value as 26.0. The cross arrivals keep their
 /// requested positions, so only the spawn carries this value.
 const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
-/// The Ferroan run's own spawn arrival: the centre of the Jolt character's
-/// capsule, which is what a Ferroan region answers since Q924 and for a reason
-/// the run's own flag does not show. The leg runs without `--physics`, so the
-/// harness writes no `physics` key, but the region inherits `physics = ubODE`
-/// from the pin's shipped ini master (`RegionServerDefaults.ini` 313) and Q924
-/// put that name among the engines whose `AddAvatar` builds a character body.
-/// Ferroan has no ubODE and runs the Jolt characters in its place (D110), so the
-/// spawn is the centre [fixtures/arrival-centre/](../../fixtures/arrival-centre/README.md)
-/// commits and not the stand-in's seat.
+/// The Ferroan run's spawn arrival on the characters: the centre of the Jolt
+/// character's capsule, which is what a Ferroan region answers for the shipped
+/// default and for `--physics jolt`, and for a reason the run's own flag does
+/// not show on the shipped one. That selection writes no `physics` key, so the
+/// region inherits `physics = ubODE` from the pin's shipped ini master
+/// (`RegionServerDefaults.ini` 313) and Q924 put that name among the engines
+/// whose `AddAvatar` builds a character body. Ferroan has no ubODE and runs the
+/// Jolt characters in its place (D110), so the spawn is the centre
+/// [fixtures/arrival-centre/](../../fixtures/arrival-centre/README.md) commits
+/// and not the stand-in's seat.
 ///
-/// The Q82 gap this constant used to carry — `movement_z`
-/// (crates/ferroan-scene/src/height.rs) lifting with the no-appearance half
-/// height 25 + 0.01 + 0.8 where the pin's `MakeRootAgent` (`ScenePresence.cs`
-/// 1544-1546) uses `0.5 * Appearance.AvatarHeight`, so 25 + 0.01 + 0.95 — is the
-/// gap a *stand-in* Ferroan region answers, and `--physics basicphysics` still
-/// selects one. A shipped Ferroan region no longer does, and Q829's arrival
-/// centre follows the pose owner rather than the flag.
+/// [`FERROAN_SPAWN_STAND_IN`] is the other arm and [`expected_ferroan_spawn`]
+/// the choice between them, which is the same decision `expected_pose_owner`
+/// makes for the same three selections. The Q82 gap this constant used to carry
+/// — `movement_z` (crates/ferroan-scene/src/height.rs) lifting with the
+/// no-appearance half height 25 + 0.01 + 0.8 where the pin's `MakeRootAgent`
+/// (`ScenePresence.cs` 1544-1546) uses `0.5 * Appearance.AvatarHeight`, so
+/// 25 + 0.01 + 0.95 — is the gap a *stand-in* Ferroan region answers, and it is
+/// why a `--physics basicphysics` leg, which writes that key and so keeps the
+/// stand-in, is not answered by the value above. A shipped Ferroan region no
+/// longer answers it.
+// The seventeen digits are the text the arrival-centre fixture and the Q924
+// note carry for this centre, and `clippy::excessive_precision` asks for the
+// shortest round-trip spelling, `26.06`. Both name the same `f32`, and the
+// constant keeps the fixture's spelling because that is the text a reader
+// meets beside it and in the report line this module writes.
+#[allow(clippy::excessive_precision)]
 const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 26.059999465942383];
+/// The spawn arrival D38's walking stand-in answers: the seat `FERROAN_SPAWN`
+/// carried before Q924 moved the characters arm, 25 + 0.01 + 0.8, the
+/// no-appearance half height.
+const FERROAN_SPAWN_STAND_IN: [f32; 3] = [128.0, 128.0, 25.81];
+
+/// Which of the two spawn arrivals a Ferroan home answers, by the run's
+/// selection.
+///
+/// The pose owner follows the selection and so does the arrival height:
+/// `expected_pose_owner` maps the same three names to the same two owners, and
+/// `Physics::ferroan_startup_lines` is what decides which of them the region
+/// resolves to. A `match` and not a predicate, for the reason `expected_pose_owner`
+/// is one: a fourth arm reddens here rather than resolving by falling into an
+/// arm written for three.
+fn expected_ferroan_spawn(physics: crate::live_args::Physics) -> [f32; 3] {
+    match physics {
+        crate::live_args::Physics::Basic => FERROAN_SPAWN_STAND_IN,
+        crate::live_args::Physics::Jolt | crate::live_args::Physics::Shipped => FERROAN_SPAWN,
+    }
+}
+
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 
@@ -120,13 +151,19 @@ fn session_alias() -> Result<Uuid, String> {
 
 /// What the records must carry: the agent they name (the harness owner in a
 /// live run, the alias in the committed fixture), the session the arrivals
-/// carry (a real one live, the alias in the fixture), and whether the home
-/// region is the C# build. The neighbour is the C# build on both sides, so
-/// its legs and its arrivals' channel are the pinned C# ones everywhere.
+/// carry (a real one live, the alias in the fixture), whether the home region
+/// is the C# build, and which arrival height that home answers. The neighbour
+/// is the C# build on both sides, so its legs and its arrivals' channel are the
+/// pinned C# ones everywhere, and so is its spawn.
 struct Expect {
     agent: Uuid,
     session: Option<Uuid>,
     csharp_home: bool,
+    /// The home spawn arrival, used only when `csharp_home` is false. Both
+    /// constructors default it to the characters' centre, which is the arm a
+    /// Ferroan home answers unless the run wrote a key: [`compare`] overrides
+    /// it from [`expected_ferroan_spawn`] on the run's own selection.
+    ferroan_spawn: [f32; 3],
 }
 
 impl Expect {
@@ -135,6 +172,7 @@ impl Expect {
             agent,
             session: None,
             csharp_home,
+            ferroan_spawn: FERROAN_SPAWN,
         }
     }
 
@@ -143,6 +181,7 @@ impl Expect {
             agent,
             session: Some(session),
             csharp_home: true,
+            ferroan_spawn: FERROAN_SPAWN,
         }
     }
 }
@@ -305,7 +344,7 @@ fn assert_legs(
     let spawn_expected = if expect.csharp_home {
         SPAWN
     } else {
-        FERROAN_SPAWN
+        expect.ferroan_spawn
     };
     if spawn.position != spawn_expected {
         return Err(format!(
@@ -453,9 +492,27 @@ fn assert_legs(
     }
 
     let spawn_note = if expect.csharp_home {
-        "spawn arrival (128.0,128.0,25.960001)"
+        "spawn arrival (128.0,128.0,25.960001)".to_string()
     } else {
-        "spawn arrival (128.0,128.0,26.059999465942383), Ferroan's login lift, the Jolt character's centre"
+        // Written from the constant this leg asserted on and not by hand: a
+        // report line naming a number the leg did not answer is the same defect
+        // as a constant answering the wrong regime. Widened and printed as f64
+        // so the digits are the ones the constants, the fixtures and the docs
+        // carry; an f32's own Debug form is the shortest round-trip and would
+        // round 26.059999465942383 to 26.06, and `fmt_position` rounds to a
+        // tenth and is for a measured arrival.
+        let [x, y, z] = expect.ferroan_spawn;
+        let lift = if expect.ferroan_spawn == FERROAN_SPAWN_STAND_IN {
+            "D38's stand-in seat, the no-appearance half height"
+        } else {
+            "Ferroan's login lift, the Jolt character's centre"
+        };
+        format!(
+            "spawn arrival ({},{},{}), {lift}",
+            f64::from(x),
+            f64::from(y),
+            f64::from(z)
+        )
     };
     Ok(format!(
         "{spawn_note}; home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
@@ -621,13 +678,30 @@ pub(in crate::grid) fn extract(run: &Path) -> Result<String, String> {
 /// Ferroan side's run. The home leg comes from the region console over the
 /// frame's internal rule; the within and cross legs fire from the same C#
 /// neighbour probe the fixture was captured with.
-pub(in crate::grid) fn compare(run: &Path) -> Result<String, String> {
+///
+/// `physics` is the run's own selection and not the region's regime, because
+/// only the harness knows which `[Startup]` key it wrote: the shipped selection
+/// writes none, so the region inherits the pin's shipped ini master and answers
+/// the characters, while `--physics basicphysics` writes that key and keeps
+/// D38's stand-in. [`expected_ferroan_spawn`] makes the same split the pose
+/// owner makes, and a mismatch between the two is the failure this leg reports.
+pub(in crate::grid) fn compare(
+    run: &Path,
+    physics: crate::live_args::Physics,
+) -> Result<String, String> {
     let home = read(&run.join("capture-udp.cap"))?;
     let neighbour = read(&run.join("capture-udp-neighbour.cap"))?;
     let owner: Uuid = ESTATE_OWNER
         .parse()
         .map_err(|_| "the harness owner is not a uuid".to_string())?;
-    let summary = assert_legs(&home, &neighbour, &Expect::live(owner, false))?;
+    let summary = assert_legs(
+        &home,
+        &neighbour,
+        &Expect {
+            ferroan_spawn: expected_ferroan_spawn(physics),
+            ..Expect::live(owner, false)
+        },
+    )?;
     Ok(format!(
         "script teleport bytes: {summary}; the Ferroan home leg carries no DisableCancel pre-start until Q482b binds the LSL bodies, and the GridUser home reads are not captured (they bypass the region proxies)"
     ))
@@ -781,6 +855,54 @@ mod tests {
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
         let error = assert_legs(&csharp_lift, &neighbour, &Expect::live(owner, false)).unwrap_err();
+        assert!(error.contains("spawn arrival"), "{error}");
+    }
+
+    /// Q924: the Ferroan home's arrival height follows the run's selection the
+    /// way its pose owner does. `--physics basicphysics` writes the key, keeps
+    /// D38's stand-in and answers the seat; the shipped default writes none,
+    /// inherits the pin's shipped master `physics = ubODE`, and answers the
+    /// character's centre.
+    #[test]
+    fn the_ferroan_spawn_follows_the_selection() {
+        use crate::live_args::Physics;
+        assert_eq!(
+            expected_ferroan_spawn(Physics::Basic),
+            FERROAN_SPAWN_STAND_IN
+        );
+        assert_eq!(expected_ferroan_spawn(Physics::Jolt), FERROAN_SPAWN);
+        assert_eq!(expected_ferroan_spawn(Physics::Shipped), FERROAN_SPAWN);
+        assert_ne!(FERROAN_SPAWN, FERROAN_SPAWN_STAND_IN);
+
+        let owner = Uuid::from_u128(7);
+        let (_, neighbour) = csharp_run(owner, Uuid::from_u128(8));
+        let stand_in_home = vec![
+            handshake(),
+            arrival(
+                owner,
+                Uuid::from_u128(8),
+                FERROAN_SPAWN_STAND_IN,
+                ferroan_channel(),
+            ),
+            start(HOME_LEG_FLAGS),
+            handshake(),
+            arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
+        ];
+        let summary = assert_legs(
+            &stand_in_home,
+            &neighbour,
+            &Expect {
+                ferroan_spawn: expected_ferroan_spawn(Physics::Basic),
+                ..Expect::live(owner, false)
+            },
+        )
+        .unwrap();
+        assert!(summary.contains("25.809999465942383"), "{summary}");
+        // The same capture read as a characters run fails on the spawn: that is
+        // what this leg would have answered for a Basic selection before the
+        // selection reached the constant.
+        let error =
+            assert_legs(&stand_in_home, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("spawn arrival"), "{error}");
     }
 

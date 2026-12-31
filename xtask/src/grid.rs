@@ -2361,9 +2361,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ScriptTeleport {
         // Q482c: the C# run writes the fixture beside its captures; the
-        // Ferroan run compares its own legs against the same constants.
+        // Ferroan run compares its own legs against the same constants. The
+        // selection goes with it, because the Ferroan home's arrival height
+        // follows the `[Startup]` key the harness wrote for it and not one
+        // constant (Q924).
         let capture = if ferroan {
-            login_capture::script_teleport::compare(&root)?
+            login_capture::script_teleport::compare(&root, spec.physics)?
         } else {
             login_capture::script_teleport::extract(&root)?
         };
