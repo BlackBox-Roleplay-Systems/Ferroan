@@ -118,30 +118,31 @@ use ferroan_protocol::msgs::{
     GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
     GroupActiveProposalsRequest, GroupNoticeRequest, GroupNoticesListReply,
     GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
-    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
-    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
-    ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate,
-    ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
-    ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
-    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateGroupInfo,
-    UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, ViewerEffect, agent_group_data_update,
-    avatar_interests_reply, avatar_properties_reply, force_object_select, group_notices_list_reply,
-    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
-    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, InviteGroupRequest,
+    KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
+    MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
+    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, PickDelete, RegionHandshakeReply, RemoveInventoryFolder,
+    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
+    SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UpdateGroupInfo, UpdateInventoryItem, UpdateUserInfo,
+    UseCircuitCode, ViewerEffect, agent_group_data_update, avatar_interests_reply,
+    avatar_properties_reply, force_object_select, group_notices_list_reply, group_profile_reply,
+    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -493,6 +494,16 @@ const ASYNC_QUEUE: usize = MAX_GENERIC_REQUESTS + MAX_PROFILE_REQUESTS + MAX_AVA
 /// section 6; the pin has no counterpart, and the entry is
 /// `docs/limits/client.group-names.md`.
 const MAX_GROUP_NAMES: usize = 64;
+/// The `InviteDataBlock` entries one `InviteGroupRequest` (349) carries (Q760).
+/// The pin's handler walks the packet's block list with no bound
+/// (`LLClientView.cs` 12247-12260) and runs `InviteGroup` once per entry, and on
+/// a remote connector each entry is a group read, an invite store and an instant
+/// message, so an unbounded list is an unbounded fan-out from one datagram. The
+/// same 64 as the (237) above, because it is the same shape of unbounded block
+/// list on the same queue. Ferroan's own bound under AGENTS.md section 6; the pin
+/// has no counterpart, and the entry is
+/// `docs/limits/client.group-invites.md`.
+const MAX_GROUP_INVITES: usize = 64;
 /// The `GenericMessage` (261) jobs one circuit may have admitted and not yet
 /// finished (Q862). C# registers 261 async (`LLClientView.cs` 8536) and runs
 /// every method on the client's `m_asyncPacketProcess` job queue, bounded at
@@ -1508,6 +1519,28 @@ pub enum SceneCall {
     /// `OnGroupVoteHistoryRequest`, the same shape as the proposals request
     /// above.
     GroupVoteHistory { group: Uuid, transaction_id: Uuid },
+    /// `InviteGroupRequest` (349) (Q760, row P5.26): the group the packet asks
+    /// to invite into, and one `(invitee, role)` pair per `InviteDataBlock`, in
+    /// the packet's own block order. `HandleInviteGroupRequest`
+    /// (`LLClientView.cs` 12247-12260) tests the module for null and then runs
+    /// `GroupsModule.InviteGroupRequest` (1403-1406) once per block, which calls
+    /// `InviteGroup` (1408-1456). `InviteData` is a `Variable` block and the
+    /// pin's `foreach` bounds nothing, so the count is `MAX_GROUP_INVITES` in
+    /// `circuit_groups` and reports under `client.group-invites`.
+    InviteGroup {
+        group: Uuid,
+        invitees: Vec<SceneGroupInvitee>,
+    },
+    /// One of the two group invitation dialogs on a (254) (Q760):
+    /// `GroupInvitationAccept` 35 or `GroupInvitationDecline` 36, and the invite
+    /// id the message's session field carries.
+    /// `GroupsModule.OnInstantMessage` (342) reads `im.imSessionID` at 361
+    /// and compares `im.fromAgentID` with the stored invitee at 375; the former
+    /// is this variant's `invite`, and the latter is the circuit's own agent —
+    /// `im.fromAgentID` is the packet's `AgentData.AgentID` (`LLClientView.cs`
+    /// 9136), which `valid_packet_ids` already matched against this circuit — so
+    /// the post carries those two and nothing a sender could put in the block.
+    GroupInviteResponse { dialog: u8, invite: Uuid },
     /// The title `GroupsModule.SendScenePresenceUpdate` (1507-1527) stores on
     /// the presence and broadcasts: not a packet of its own, and posted by the
     /// circuit between the two packets an activate answers with, where the pin
@@ -2157,6 +2190,17 @@ pub struct SceneGroupMembership {
     pub list_in_profile: bool,
 }
 
+/// One `InviteDataBlock` of an `InviteGroupRequest` (349) (Q760, row P5.26): the
+/// agent the invite is for and the role it would join with.
+/// `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260) reads
+/// `b.InviteeID` and `b.RoleID` and no third field, and the two ride to
+/// [`SceneCall::InviteGroup`] in the packet's own block order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneGroupInvitee {
+    pub agent: Uuid,
+    pub role: Uuid,
+}
+
 /// One row of `GroupsModule.GroupTitlesRequest`'s answer (804-826): the title
 /// of one role the requesting avatar holds in the group, and whether that role
 /// is the group's selected one. A non-member holds no role and so answers an
@@ -2371,6 +2415,18 @@ pub enum SceneReply {
     /// `GroupsModule.ActivateGroup` (788-799) answered: the 387 for the viewer
     /// and the membership rows that follow it (Q758).
     GroupUpdate(SceneGroupUpdate),
+    /// `GroupsModule.OnInstantMessage`'s accept arm (378-412) answered (Q760):
+    /// the group data update `SendAgentGroupDataUpdate(inviteeClient, true)`
+    /// (404, 1537-1556) sends when `AddAgentToGroup` took, or the text
+    /// `SendAgentAlertMessage("Unable to add you to the group: " + reason,
+    /// false)` (385) raises when it did not. Never both — the pin's two are one
+    /// `if`/`else` — so the serve loop sends whichever is `Some`. A decline
+    /// answers [`SceneReply::Applied`] and sends nothing, as the pin's
+    /// 415-421 does.
+    InviteResult {
+        update: Option<SceneGroupUpdate>,
+        alert: Option<String>,
+    },
     /// `GroupsModule.CreateGroup` (968-1022) answered: the (340) for the
     /// viewer, and nothing else (Q759). The founder's group data is the two
     /// parts below, which one request answers with through
@@ -3070,6 +3126,14 @@ enum GroupRequest {
     CreateMemberships(Vec<SceneGroupMembership>),
     /// `UpdateGroupInfo` (341): the alert text a false return raises (Q759).
     Update(String),
+    /// One of the two group invitation dialogs on a (254) (Q760): the (135) a
+    /// refused accept raises at `GroupsModule.cs` 385, or the (404) and the
+    /// membership rows 404 reaches at 1537-1556 when it took. The pin's two are
+    /// one `if`/`else` (378-411), so exactly one of the two is `Some`.
+    Invite {
+        update: Option<SceneGroupUpdate>,
+        alert: Option<String>,
+    },
     /// `GroupNoticesListRequest` (58): the group the (59) echoes and the rows it
     /// carries. The id rides the answer because the serve loop holds no
     /// per-request state, as the profile's does — but not because the pin tests
@@ -7279,10 +7343,11 @@ impl State {
             // check, which is what `LLClientView.ValidIDs` does, so the sender
             // is `expect.agent_id` and the packet's own agent id is the same
             // value. The offer (Q625), the module's three other arms
-            // (Q665: accept 5, decline 6, task accept 10, task decline 11) and
-            // a group chat session's four (Q753) have a Ferroan path; the
-            // remaining dialogs post nothing, as the pin's `switch` falls
-            // through for them.
+            // (Q665: accept 5, decline 6, task accept 10, task decline 11), a
+            // group chat session's four (Q753) and a group invitation's two
+            // (Q760: accept 35, decline 36) have a Ferroan path; the remaining
+            // dialogs post nothing, as the pin's `switch` falls through for
+            // them.
             if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
                 let dialog = block.dialog;
@@ -7383,6 +7448,21 @@ impl State {
                             bucket: block.binary_bucket.clone(),
                         }),
                     );
+                } else if dialog == circuit_groups::DIALOG_GROUP_INVITATION_ACCEPT
+                    || dialog == circuit_groups::DIALOG_GROUP_INVITATION_DECLINE
+                {
+                    // Q760 (row P5.26): the two group invitation dialogs.
+                    // `GroupsModule.OnInstantMessage` (342) tests the dialog
+                    // at 358, reads `im.imSessionID` as the invite id at 361 and
+                    // compares `im.fromAgentID` with the invitee the stored row
+                    // names at 375. The session field is `MessageBlock.ID`
+                    // (9142), the same field the inventory acceptor above reads,
+                    // and `im.fromAgentID` is the packet's own
+                    // `AgentData.AgentID` (9136) — the id `valid_packet_ids`
+                    // already matched against this circuit — so the post carries
+                    // the dialog and the invite and nothing else: the invitee is
+                    // read off the stored row, never off a field the sender wrote.
+                    self.request_group_invite_response(expect, dialog, block.id)?;
                 }
             }
         } else if packet.id == UpdateInventoryItem::ID {
@@ -8409,6 +8489,22 @@ impl State {
             // silence and the serve loop queues nothing.
             if let Ok(request) = packet.decode::<SetGroupAcceptNotices>() {
                 self.request_group_accept_notices(expect, &request)?;
+            }
+        } else if packet.id == InviteGroupRequest::ID {
+            // `HandleInviteGroupRequest` (LLClientView.cs 12247-12260): the
+            // module-null test is the region's, and the handler reads
+            // `GroupData.GroupID` once and then `InviteeID` and `RoleID` from
+            // every `InviteData` block, running
+            // `GroupsModule.InviteGroupRequest` (1403-1406) once per block.
+            // Registered async at 8700, so the bridge runs off this loop like
+            // the (370) above it. `AgentData` carries both ids, so
+            // `valid_packet_ids` ran above and the inviter is this circuit's own
+            // agent; the answer is no packet, because the handler is a `void`
+            // delegate over the `bool` `InviteGroup` returns and discards, and
+            // the one message `InviteGroup` can build (1428-1451) leaves on the
+            // instant-message door Q847 installed.
+            if let Ok(request) = packet.decode::<InviteGroupRequest>() {
+                self.request_group_invite(expect, &request)?;
             }
         } else if packet.id == GroupAccountDetailsRequest::ID {
             // `HandleGroupAccountDetailsRequest` (LLClientView.cs
@@ -12871,6 +12967,19 @@ async fn serve_socket_reporting(
                         // queues nothing.
                         state.send_agent_alert(&expect, &alert, false)?;
                     }
+                    Some(GroupRequest::Invite { update, alert }) => {
+                        // Q760: `GroupsModule.OnInstantMessage`'s accept arm. The
+                        // two are one `if`/`else` (378-411), so the serve loop
+                        // runs at most one and the alert first, because 385 and
+                        // 404 are the two ends of it and the pin can reach only
+                        // one. A decline answers nothing and queues no request of
+                        // this shape at all.
+                        if let Some(alert) = alert {
+                            state.send_agent_alert(&expect, &alert, false)?;
+                        } else if let Some(update) = update {
+                            state.send_group_data_update(&expect, update)?;
+                        }
+                    }
                     Some(GroupRequest::Names(names)) => state.send_group_names(names)?,
                     Some(GroupRequest::Titles {
                         group,
@@ -13880,7 +13989,14 @@ mod tests {
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_)
                 | SceneCall::GroupNoticesList(_)
-                | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
+                | SceneCall::GroupNotice(_)
+                // Q760's two join the same answer: a pose holds no group record
+                // and no connector, so the pin's `m_GroupsModule is null` test
+                // (12249) and its `m_groupData` reads have no counterpart here
+                // and neither the (349) nor a (254) accept or decline answers
+                // with a packet.
+                | SceneCall::InviteGroup { .. }
+                | SceneCall::GroupInviteResponse { .. } => Ok(SceneReply::Missing),
                 // Q860's (261) generic messages are answered by the profiles
                 // module, not by a scene, so this pose stub answers them the way
                 // the region's bridge answers with the connector unregistered.

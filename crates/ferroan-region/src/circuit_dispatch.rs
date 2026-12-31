@@ -23,6 +23,7 @@ use super::group_bridge::{
     group_accept_notices, group_activate, group_create, group_names, group_profile, group_titles,
     group_update,
 };
+use super::group_invites::{group_invite, group_invite_response};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
@@ -363,6 +364,13 @@ pub(super) async fn dispatch_circuits(
                 );
             }
         }
+        // Q760: the region the (349)'s invite message names at
+        // `GroupsModule.cs` 1448, which the pin reads off
+        // `m_sceneList[0].RegionInfo` (1413). The frame holds the same value
+        // behind `set_im_region` and does not expose it, and `im_region_id_of`
+        // (main.rs 310-315) answers `config.id` whenever no loaded section names
+        // one, so the dispatch takes it here; `docs/found/Q760.md` records it.
+        let im_region_id = config.id;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(
@@ -449,6 +457,37 @@ pub(super) async fn dispatch_circuits(
                     group,
                     accept_notices,
                     list_in_profile,
+                );
+            }
+            // Q760: the (349) invite and the two (254) dialogs that answer one
+            // join the same bridge and the same module test as the nine above,
+            // and both leave their message on the instant-message door Q847
+            // installed, because `OutgoingInstantMessage` (1656-1665) hands it to
+            // the root client `GetActiveRootClient` finds. The (349) is
+            // registered `doAsync` at Pin10 (8700) and answers no packet:
+            // `HandleInviteGroupRequest` is a `void` delegate over
+            // `InviteGroup`'s `bool` and discards it (12255-12258). The region id
+            // the invite message names (1448) is the one read off the config
+            // above, because the frame's own copy is behind `set_im_region`.
+            if let SceneCall::InviteGroup { group, invitees } = call {
+                return group_invite(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    im_region_id,
+                    agent,
+                    group,
+                    invitees,
+                );
+            }
+            if let SceneCall::GroupInviteResponse { dialog, invite } = call {
+                return group_invite_response(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    agent,
+                    dialog,
+                    invite,
                 );
             }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,

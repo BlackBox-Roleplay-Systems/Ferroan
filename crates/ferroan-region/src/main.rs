@@ -105,6 +105,7 @@ use tokio::sync::watch;
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
 mod group_bridge;
+mod group_invites;
 mod group_notices;
 mod presence_bridge;
 mod scene_call;
@@ -7277,6 +7278,555 @@ mod tests {
         harness.finish().await.unwrap();
         drop(harness);
         scratch.assert_removed();
+    }
+
+    /// East, the group `fixtures/group-memberships/seed.sql` stores: `Name`
+    /// `East`, `OwnerRoleID` `…0020`, and the group this row's invites name.
+    const Q760_EAST: &str = "00000000-0000-0000-0000-00000000000a";
+
+    /// East's role [`Q760_INVITE_ROLE_ROWS`] gives the harness seat so that the
+    /// seat may invite. The committed seed stores the seat nothing but
+    /// [`HARNESS_SEAT_ROLE`]'s Chat row, whose mask is `JoinChat` and so refuses
+    /// at `GroupsService.cs` 1369, the permission test `AddAgentToGroupInvite`
+    /// makes before it stores; the role adds `Invite` (`rules.rs` 89) and
+    /// `AssignMember` (106), the second half of that test, since `can_assign`
+    /// (350-358) needs the power for a role that is neither nil nor the owner's.
+    const Q760_INVITE_ROLE: &str = "00000000-0000-0000-0000-000000000040";
+
+    /// The two rows the seat needs to invite: the role, and the membership in it
+    /// `rules::powers_of` (170-186) reads. 258 is `Invite` and `AssignMember` and
+    /// nothing else, so no other ability is witnessed as held.
+    fn q760_invite_role_rows() -> String {
+        format!(
+            "INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers)\n\
+             VALUES ('{Q760_EAST}','{Q760_INVITE_ROLE}','Inviter','Inviter',258);\n\
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)\n\
+             VALUES ('{Q760_EAST}','{Q760_INVITE_ROLE}',\
+                     '00000000-0000-4000-8000-000000000001');"
+        )
+    }
+
+    fn q760_east() -> Uuid {
+        Uuid::parse_str(Q760_EAST).expect("the group the seed stores")
+    }
+
+    fn q760_invite_role() -> Uuid {
+        Uuid::parse_str(Q760_INVITE_ROLE).expect("the role the rows store")
+    }
+
+    /// Writes `rows` over the groups store at `database`, over a pool closed
+    /// again before the region opens the file, for the reason the position test's
+    /// own note gives: a handle left open makes the folder's removal a sharing
+    /// violation.
+    async fn write_group_rows(database: &std::path::Path, rows: &str) {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+            .await
+            .expect("the row pool opens the store");
+        sqlx::raw_sql(rows)
+            .execute(&pool)
+            .await
+            .expect("the rows apply");
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    /// The invites the store holds, read over a second connection so the read
+    /// cannot consume the row it reads. Each is the stored row's four ids in
+    /// `os_groups_invites`' own column order: the invite, the group, the role and
+    /// the invitee.
+    async fn stored_invites(database: &std::path::Path) -> Vec<(String, String, String, String)> {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+            .await
+            .expect("the probe pool opens the store");
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT InviteID, GroupID, RoleID, PrincipalID FROM os_groups_invites ORDER BY InviteID",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("the invite probe runs");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        rows
+    }
+
+    /// Whether the store holds a membership row for `principal` in `group`, read
+    /// over a second connection for the reason [`stored_invites`] gives.
+    async fn stored_member(database: &std::path::Path, group: &str, principal: &str) -> bool {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+            .await
+            .expect("the probe pool opens the store");
+        let (count,) = sqlx::query_as::<_, (i64,)>(
+            "SELECT COUNT(*) FROM os_groups_membership WHERE GroupID = ? AND PrincipalID = ?",
+        )
+        .bind(group)
+        .bind(principal)
+        .fetch_one(&pool)
+        .await
+        .expect("the membership probe runs");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        count == 1
+    }
+
+    /// Every instant message and every alert that arrives on `socket` during
+    /// `window`, each as a pair of the kind and the text it carries.
+    ///
+    /// A silence witness on this harness has to name what it is silent about. The
+    /// test socket never acks, so the circuit resends the reliable packets it has
+    /// already sent and the region keeps broadcasting object, appearance and
+    /// animation updates to a seated root; requiring the wire to be empty would
+    /// fail on traffic no request caused. [`replies_heard`] does the same for the
+    /// (169), counting the two ids that could answer and passing the rest by. The
+    /// two kinds named here are the only two `OnInstantMessage`'s invitation arm
+    /// and `SendAgentAlertMessage` (3232-3244) put on the wire, and a resend
+    /// carries the text it was first sent with, so a decline's own silence is
+    /// witnessed by text and not by count.
+    async fn messages_heard(
+        socket: &tokio::net::UdpSocket,
+        window: Duration,
+    ) -> Vec<(String, String)> {
+        use ferroan_protocol::msgs::{AgentAlertMessage, ImprovedInstantMessage};
+        let mut bytes = [0; 65536];
+        let mut heard = Vec::new();
+        let deadline = tokio::time::Instant::now() + window;
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == ImprovedInstantMessage::ID => {
+                        let message = packet
+                            .decode::<ImprovedInstantMessage>()
+                            .expect("a (254) that parses as its id");
+                        heard.push((
+                            "instant message".to_string(),
+                            String::from_utf8_lossy(&message.message_block.message).to_string(),
+                        ));
+                    }
+                    Ok(packet) if packet.id == AgentAlertMessage::ID => {
+                        let alert = packet
+                            .decode::<AgentAlertMessage>()
+                            .expect("a (135) that parses as its id");
+                        heard.push((
+                            "alert".to_string(),
+                            String::from_utf8_lossy(&alert.alert_data.message).to_string(),
+                        ));
+                    }
+                    // The region's standing traffic to a seated root, and a
+                    // resend of something this socket never acked.
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        heard
+    }
+
+    /// A (349) from `by` inviting each `(agent, role)` pair to `group`, in the
+    /// packet's own block order.
+    async fn send_invite(
+        socket: &tokio::net::UdpSocket,
+        by: CircuitExpect,
+        group: Uuid,
+        invitees: &[(Uuid, Uuid)],
+        sequence: u32,
+    ) {
+        let mut packet = ferroan_protocol::msgs::InviteGroupRequest::default();
+        packet.agent_data.agent_id = by.agent_id;
+        packet.agent_data.session_id = by.session_id;
+        packet.group_data.group_id = group;
+        packet.invite_data = invitees
+            .iter()
+            .map(
+                |(agent, role)| ferroan_protocol::msgs::invite_group_request::InviteData {
+                    invitee_id: *agent,
+                    role_id: *role,
+                },
+            )
+            .collect();
+        send(socket, &packet, sequence).await;
+    }
+
+    /// A (254) from `by` carrying one of the two group invitation dialogs, with
+    /// the invite in `MessageBlock.ID`: the field `LLClientView.cs` 9142 reads as
+    /// `im.imSessionID` at 361 and the circuit's Q760 arm reads as the invite,
+    /// and the field `SendInstantMessage` wrote the invitation's own invite into.
+    /// The invitee is not carried, because 375 reads it off the stored row and not
+    /// off a field the sender wrote.
+    async fn send_invite_response(
+        socket: &tokio::net::UdpSocket,
+        by: CircuitExpect,
+        dialog: u8,
+        invite: Uuid,
+        sequence: u32,
+    ) {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = by.agent_id;
+        packet.agent_data.session_id = by.session_id;
+        packet.message_block.to_agent_id = Uuid::nil();
+        packet.message_block.id = invite;
+        packet.message_block.region_id = Uuid::nil();
+        packet.message_block.dialog = dialog;
+        packet.message_block.from_agent_name = Vec::new();
+        packet.message_block.message = Vec::new();
+        send(socket, &packet, sequence).await;
+    }
+
+    /// The rig the four Q760 tests share: a seated inviter holding
+    /// [`Q760_INVITE_ROLE`], and a seated invitee who holds no membership in East
+    /// and so is not the one `AddAgentToGroupInvite`'s second refusal answers.
+    struct InviteRig {
+        harness: Harness,
+        scratch: ferroan_testkit::TempDir,
+        groups_db: std::path::PathBuf,
+        inviter: CircuitExpect,
+        inviter_socket: tokio::net::UdpSocket,
+        invitee: CircuitExpect,
+        invitee_socket: tokio::net::UdpSocket,
+    }
+
+    impl InviteRig {
+        /// One (349) from the inviter, the invitation it earns on the invitee's
+        /// circuit, and the stored row's four ids.
+        async fn invite_one(
+            &mut self,
+        ) -> (ImprovedInstantMessage, (String, String, String, String)) {
+            send_invite(
+                &self.inviter_socket,
+                self.inviter,
+                q760_east(),
+                &[(self.invitee.agent_id, q760_invite_role())],
+                3,
+            )
+            .await;
+            let invitation = only_packet::<ImprovedInstantMessage>(
+                &self.invitee_socket,
+                ImprovedInstantMessage::ID,
+            )
+            .await;
+            let invites = stored_invites(&self.groups_db).await;
+            assert_eq!(
+                invites.len(),
+                1,
+                "one (349) holding one block stored one invite, and not a prefix of it: {invites:?}"
+            );
+            (
+                invitation,
+                invites.into_iter().next().expect("the row counted above"),
+            )
+        }
+
+        async fn finish(self) {
+            let InviteRig {
+                mut harness,
+                scratch,
+                ..
+            } = self;
+            harness.finish().await.unwrap();
+            drop(harness);
+            scratch.assert_removed();
+        }
+    }
+
+    async fn invite_rig() -> InviteRig {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q760-group-invite");
+        let (groups_db, user_db) = seeded_store(&scratch, true).await;
+        write_group_rows(&groups_db, &q760_invite_role_rows()).await;
+        let harness =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, false).await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so the bridge would answer Missing"
+        );
+        let (inviter, inviter_socket) = seated_viewer(&harness).await;
+        let invitee = harness.admit_other().await;
+        let invitee_socket = open(&harness, invitee).await;
+        movement(&invitee_socket, invitee, 2).await;
+        wait_arrival(&invitee_socket).await;
+        InviteRig {
+            harness,
+            scratch,
+            groups_db,
+            inviter,
+            inviter_socket,
+            invitee,
+            invitee_socket,
+        }
+    }
+
+    /// Q760 (row P5.26), the door the row is about: a seated viewer's (349) over
+    /// the region's own circuit, decoded by the circuit, dispatched to the
+    /// region's groups bridge, stored by the local connector, and the invitation
+    /// it earns left on the *invitee's* circuit — with no reply packet on the
+    /// asker's, which is the row's own closing condition.
+    ///
+    /// The invitation's fields are the pin's, cited by the line of
+    /// `GroupsModule.cs` that writes them; case 13a of the group-notices fixture
+    /// holds the same fourteen against the compiled C#, and the unit tests in
+    /// [`crate::group_invites`] read that file. Two are not numbers here: the
+    /// invite id, which `UUID.Random()` mints at 1423 and which neither side can
+    /// name until the stored row is read and compared with the message's own
+    /// session field, and the region id, which is this harness config's and not
+    /// the rig's.
+    #[tokio::test]
+    async fn a_349_invite_stores_the_row_and_leaves_the_invitation_on_the_invitees_circuit() {
+        let mut rig = invite_rig().await;
+        let (invitation, row) = rig.invite_one().await;
+        let (invite, group, role, principal) = row;
+
+        // 1437: the message comes from the group and not from the agent who
+        // invited, under 1436's commented-out agent id.
+        assert_eq!(invitation.agent_data.agent_id, q760_east(), "1437");
+        // 1183: the agent block's session is always zero on this packet.
+        assert_eq!(
+            invitation.agent_data.session_id,
+            Uuid::nil(),
+            "LLClientView.cs 1183"
+        );
+        assert_eq!(
+            invitation.message_block.to_agent_id, rig.invitee.agent_id,
+            "1433, the invitee the block named"
+        );
+        assert_eq!(
+            invitation.message_block.dialog,
+            group_invites::DIALOG_GROUP_INVITATION,
+            "1443 builds the message with `InstantMessageDialog.GroupInvitation`, \
+             which the fixture's env block measures off the pin's own assembly"
+        );
+        assert!(invitation.message_block.from_group, "1441");
+        assert_eq!(invitation.message_block.offline, 0, "invite_offline=0");
+        // 1412's name, with the pin's own fallback: this harness names no account
+        // service, so `GetUserName`'s counterpart answers none and 403's
+        // `"UnknownUMM2 " + id` is what the message carries.
+        let agent_name = format!("UnknownUMM2 {}", rig.inviter.agent_id);
+        assert_eq!(
+            invitation.message_block.from_agent_name,
+            format!("{agent_name}\0").into_bytes(),
+            "1435, and the name 1412 read"
+        );
+        assert_eq!(
+            invitation.message_block.message,
+            format!(
+                "{agent_name} has invited you to join a group called East. \
+                 There is no cost to join this group.\0"
+            )
+            .into_bytes(),
+            "1442, from the inviter's name and the stored group's name and not \
+             the one the packet named"
+        );
+        assert_eq!(invitation.message_block.parent_estate_id, 0, "1446");
+        assert_eq!(
+            invitation.message_block.position.to_array(),
+            [0.0, 0.0, 0.0],
+            "1444"
+        );
+        // 1440's zero under 1439's commented-out wall clock: the invitation
+        // carries no stamp at all, and not the second it was built.
+        assert_eq!(invitation.message_block.timestamp, 0, "1440");
+        // 1449: twenty zero bytes, with no group id and no name in them, which is
+        // the whole of the difference from a notice's bucket.
+        assert_eq!(
+            invitation.message_block.binary_bucket,
+            vec![0u8; 20],
+            "1449"
+        );
+        // 1448: the region the invite names, threaded from the dispatch because
+        // the frame's own copy is behind `set_im_region`.
+        assert_ne!(invitation.message_block.region_id, Uuid::nil(), "1448");
+        assert_ne!(invitation.message_block.region_id, q760_east(), "1448");
+        assert_ne!(
+            invitation.message_block.region_id, rig.inviter.agent_id,
+            "1448"
+        );
+
+        // 1425's row, read back over a second connection. The invite id is the
+        // one 1423 minted and 1434 put in the message's session field, and the
+        // relation between the two is case 13a's own: neither side can name the id
+        // before the row is read, because the (349) carries none.
+        assert_eq!(group, Q760_EAST, "1425's group argument");
+        assert_eq!(role, Q760_INVITE_ROLE, "1425's role argument");
+        assert_eq!(
+            principal,
+            rig.invitee.agent_id.to_string(),
+            "1425's invitee, stored as the text `UUID.ToString()` gives"
+        );
+        assert_eq!(
+            Uuid::parse_str(&invite).expect("a stored invite id"),
+            invitation.message_block.id,
+            "1434 puts the stored invite in the message's session field, and \
+             `SendInstantMessage` writes it into `MessageBlock.ID`"
+        );
+        assert_ne!(
+            Uuid::parse_str(&invite).expect("a stored invite id"),
+            q760_east(),
+            "1423 mints an invite of its own"
+        );
+
+        // The row's closing condition: `HandleInviteGroupRequest` is a `void`
+        // delegate over the `bool` `InviteGroup` returns and discards it
+        // (12255-12258, 1455), so the asker is sent nothing at all and the
+        // circuit's own closure queues nothing.
+        let heard = messages_heard(&rig.inviter_socket, Duration::from_secs(2)).await;
+        assert!(
+            heard.is_empty(),
+            "the (349) left a message or an alert on the asker's circuit, and the \
+             row closes on no reply packet: {heard:?}"
+        );
+
+        rig.finish().await;
+    }
+
+    /// The accept (35), end to end: 384's add takes, so 386-403's message is left
+    /// on the invitee's own circuit and 411 withdraws the invite. The three
+    /// identifiers 389-390 and 400 leave at zero are witnessed as the wire shows
+    /// them, and 392's stamp is the one field of the two messages this row builds
+    /// that is not zero.
+    #[tokio::test]
+    async fn a_35_accept_adds_the_member_clears_the_invite_and_leaves_the_added_message() {
+        let mut rig = invite_rig().await;
+        let (groups_db, invitee) = (rig.groups_db.clone(), rig.invitee);
+        let (_, row) = rig.invite_one().await;
+        let invite = Uuid::parse_str(&row.0).expect("the stored invite");
+
+        send_invite_response(
+            &rig.invitee_socket,
+            invitee,
+            group_invites::DIALOG_GROUP_INVITATION_ACCEPT,
+            invite,
+            4,
+        )
+        .await;
+        let added =
+            only_packet::<ImprovedInstantMessage>(&rig.invitee_socket, ImprovedInstantMessage::ID)
+                .await;
+
+        // 393-394: the literal sender and the literal text, and not the agent's
+        // name as the invitation carried.
+        assert_eq!(
+            added.message_block.from_agent_name,
+            b"Groups\0".to_vec(),
+            "393"
+        );
+        assert_eq!(
+            added.message_block.message,
+            b"You have been added to the group.\0".to_vec(),
+            "394"
+        );
+        assert_eq!(
+            added.message_block.dialog,
+            group_invites::DIALOG_MESSAGE_BOX,
+            "395"
+        );
+        assert_eq!(added.agent_data.agent_id, Uuid::nil(), "389-390");
+        // 390's zero session id, which `LLClientView.SendInstantMessage`
+        // (1196-1200) writes as `fromAgentID ^ toAgentID` — the zero id XORed
+        // with the invitee's own, so the field carries the invitee's id and not a
+        // zero.
+        assert_eq!(added.message_block.id, invitee.agent_id, "1196-1200");
+        assert_eq!(added.message_block.region_id, Uuid::nil(), "400");
+        assert_eq!(added.message_block.offline, 0, "accept_offline=0");
+        // 401: an empty bucket, and not the twenty zeros an invite carries.
+        assert!(added.message_block.binary_bucket.is_empty(), "401");
+        // 392: the one field that is not zero.
+        assert!(
+            added.message_block.timestamp > 0,
+            "392 stamps the message with the wall clock"
+        );
+
+        // 384's add took, so the membership row is stored; 375 had already shown
+        // the message is the invitee's own, so the service's invitation read at
+        // 511 makes `invited` true and skips the power test at 524.
+        assert!(
+            stored_member(&groups_db, Q760_EAST, &invitee.agent_id.to_string()).await,
+            "384's AddAgentToGroup stored no membership row"
+        );
+        // 411, inside the accept branch and after both of its legs.
+        assert!(
+            stored_invites(&groups_db).await.is_empty(),
+            "411 left the invite stored after the accept"
+        );
+
+        rig.finish().await;
+    }
+
+    /// The decline (36): 415-421 withdraws the invite and removes the member, and
+    /// writes no viewer text, which is the row's own condition.
+    #[tokio::test]
+    async fn a_36_decline_clears_the_invite_and_leaves_no_text_on_the_circuit() {
+        let mut rig = invite_rig().await;
+        let (groups_db, invitee) = (rig.groups_db.clone(), rig.invitee);
+        let (invitation, row) = rig.invite_one().await;
+        let invite = Uuid::parse_str(&row.0).expect("the stored invite");
+
+        send_invite_response(
+            &rig.invitee_socket,
+            invitee,
+            group_invites::DIALOG_GROUP_INVITATION_DECLINE,
+            invite,
+            4,
+        )
+        .await;
+
+        // 415-421 writes no viewer text, so the only (254) this circuit may still
+        // be sent is the resend of the invitation it was already handed, and no
+        // alert arrives at all.
+        let invited = String::from_utf8_lossy(&invitation.message_block.message).to_string();
+        let heard = messages_heard(&rig.invitee_socket, Duration::from_secs(2)).await;
+        assert!(
+            heard
+                .iter()
+                .all(|(kind, text)| kind == "instant message" && *text == invited),
+            "415-421 declines in silence and the row's condition is no viewer \
+             text: {heard:?}"
+        );
+        assert!(
+            stored_invites(&groups_db).await.is_empty(),
+            "415's withdrawal left the invite stored after the decline"
+        );
+
+        rig.finish().await;
+    }
+
+    /// Case 14e's shape over the wire: a dialog carrying an invite id whose stored
+    /// row names another agent. 375 compares `im.fromAgentID` with the invitee the
+    /// row names, and `im.fromAgentID` is the packet's own `AgentData.AgentID`
+    /// (9136), which `valid_packet_ids` already matched against this connection —
+    /// so the asker answers its own invite and cannot answer another's, and 375's
+    /// `if` has no `else`.
+    #[tokio::test]
+    async fn a_254_naming_another_agents_invite_id_writes_nothing() {
+        let mut rig = invite_rig().await;
+        let (groups_db, inviter, invitee) = (
+            rig.groups_db.clone(),
+            rig.inviter,
+            rig.invitee.agent_id.to_string(),
+        );
+        let (_, row) = rig.invite_one().await;
+        let invite = Uuid::parse_str(&row.0).expect("the stored invite");
+
+        send_invite_response(
+            &rig.inviter_socket,
+            inviter,
+            group_invites::DIALOG_GROUP_INVITATION_ACCEPT,
+            invite,
+            4,
+        )
+        .await;
+
+        let heard = messages_heard(&rig.inviter_socket, Duration::from_secs(2)).await;
+        assert!(
+            heard.is_empty(),
+            "366 returns and 375's `if` has no else, so a stranger's dialog \
+             writes nothing: {heard:?}"
+        );
+        assert_eq!(
+            stored_invites(&groups_db).await.len(),
+            1,
+            "the row a stranger named was withdrawn or replaced"
+        );
+        assert!(
+            !stored_member(&groups_db, Q760_EAST, &invitee).await,
+            "375 let a stranger accept an invite that was not theirs"
+        );
+
+        rig.finish().await;
     }
 
     /// A `SessionSend` for `group` from `by` to `to`, carrying `position` in the

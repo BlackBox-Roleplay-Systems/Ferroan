@@ -94,7 +94,7 @@ pub(super) fn group_activate(
 /// 1550 runs before 1552, and the pin has no `try`/`catch` around either, so a
 /// throw at 1550 prevents 1552 and not the reverse. The (368) still wants all
 /// three at once and still gets them from here.
-async fn agent_group_update(
+pub(super) async fn agent_group_update(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
     agent: Uuid,

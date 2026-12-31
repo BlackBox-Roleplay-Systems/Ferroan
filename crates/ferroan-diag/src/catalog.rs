@@ -263,6 +263,17 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `InviteDataBlock` entries one `InviteGroupRequest` (349) carries (Q760,
+/// row P5.26). `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) walks the packet's block
+/// list with no bound and runs `GroupsModule.InviteGroup` (1408-1456) once per
+/// entry, and each entry is a group read, an invite store and an instant message,
+/// so an unbounded list is an unbounded fan-out from a single datagram on a
+/// remote connector. The same 64 as `client.group-names`, being the same shape of
+/// unbounded block list on the same queue. Ferroan's own bound under AGENTS.md
+/// section 6; the pin has no counterpart, and a request past it is refused whole
+/// rather than honoured partway.
+pub const CLIENT_GROUP_INVITES: &str = "client.group-invites";
 /// The text one `CreateGroupReply` (340) message field carries (Q759, row
 /// P5.24c). `LLClientView.SendCreateGroupReply` (4469-4481 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the message through the
