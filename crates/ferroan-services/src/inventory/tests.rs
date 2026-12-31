@@ -14,16 +14,21 @@
 //! builds and runs; it skips with a printed reason when that tool is not built.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::BOUNDS_SERIAL;
+use super::InventoryService;
 use super::model::{Folder, Item};
 use super::store::{
-    GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS, StoreError,
+    ACTIVE_GESTURE_FLAGS, GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS,
+    StoreError,
 };
+use crate::login::adapter::item_base;
+use crate::login::response::{GestureHash, fill_out_active_gestures};
 
 const AGENT: &str = "11111111-1111-4111-8111-111111111111";
 /// An identifier with letters in it, so case is observable.
@@ -840,6 +845,267 @@ async fn inventory_store_matches_the_pin() {
         uuid(ZERO),
         "a tab-padded uuid cell reads as the zero uuid, as the pin's does"
     );
+}
+
+/// Q929's persistence leg: the bit the region's gesture toggle writes is the bit
+/// this selection reads, in both directions and over one row.
+///
+/// `GesturesModule.ActivateGesture` 89 (`item.Flags |= 1;`) and
+/// `DeactivateGesture` 104 (`item.Flags &= ~(uint)1;`) move the bit of the item
+/// the read-back brought and call `UpdateItem`, which the connector posts as
+/// `METHOD=UPDATEITEM` over every field (`XInventoryServicesConnector.cs`
+/// 448-485), the router answers with `InventoryService::update_item`, and that
+/// reaches `store_item` — a `REPLACE` of every column
+/// (`SQLiteGenericTableHandler.cs` 248-285). `GetActiveGestures` then binds
+/// `assetType = 21 AND flags = 1` on SQLite (`SQLiteXInventoryData.cs` 210) and
+/// `flags & 1` on MySQL (`MySQLXInventoryData.cs` 197), and
+/// `fill_out_active_gestures` (`crates/ferroan-services/src/login/response.rs`
+/// 668) puts what it returns into the login reply's gesture list, which the
+/// viewer reads at `login/adapter.rs` 764. That list is the whole of "a gesture
+/// is still on after the next login".
+///
+/// The gap this closes is the one between the two halves. The gesture assertions
+/// in [`inventory_store_matches_the_pin`] seed rows already carrying the flag, so
+/// nothing there reddens when the flag stops moving, and the region's whole-way
+/// test stops at the HTTP request. This writes the row the way the region writes
+/// it — the whole item re-stored with one bit moved — and reads the selection the
+/// way the next login reads it.
+///
+/// The last leg is the two backends' divergence, asserted on the SQLite side
+/// because that is the one this fixture runs: `flags = 3` is active on MySQL and
+/// not here (`store.rs` 690-699). The toggle never produces 3 from an off row,
+/// but a row already carrying another bit can reach it, and a reader that assumed
+/// the two backends agree would be wrong about that row.
+#[tokio::test]
+async fn a_gesture_row_the_toggle_writes_is_the_row_the_login_list_selects() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    assert!(
+        store
+            .store_folder(&folder(ROOT, "Root", 0, MISSING))
+            .await
+            .expect("the root")
+    );
+
+    // The viewer's gesture, off to begin with: asset type 21 and no bits.
+    let mut gesture = item(GESTURE, ROOT);
+    gesture.asset_type = GESTURE_ASSET_TYPE;
+    gesture.flags = 0;
+    assert!(store.store_item(&gesture).await.expect("the gesture, off"));
+    assert!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures"))
+        .is_empty(),
+        "an off gesture is in no list"
+    );
+
+    // `item.Flags |= 1;` at 89, over the whole row the read-back brought and
+    // stored the way `UpdateItem` stores it.
+    gesture.flags |= ACTIVE_GESTURE_FLAGS;
+    assert!(store.store_item(&gesture).await.expect("the gesture, on"));
+    assert_eq!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures")),
+        vec![GESTURE.to_string()],
+        "and the next login's list carries it"
+    );
+    assert_eq!(
+        one_item(&store, "inventoryID", GESTURE).await.flags,
+        ACTIVE_GESTURE_FLAGS,
+        "the row carries the bit and nothing else moved"
+    );
+
+    // `item.Flags &= ~(uint)1;` at 104.
+    gesture.flags &= !ACTIVE_GESTURE_FLAGS;
+    assert!(
+        store
+            .store_item(&gesture)
+            .await
+            .expect("the gesture, off again")
+    );
+    assert!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures"))
+        .is_empty(),
+        "and it is gone from the list after the next login"
+    );
+
+    // A row carrying another bit, which the toggle above cannot produce from an
+    // off row but a row that already had one can. SQLite compares `flags = 1`
+    // exactly and drops it; MySQL's `flags & 1` keeps it.
+    gesture.flags = 3;
+    assert!(
+        store
+            .store_item(&gesture)
+            .await
+            .expect("the gesture, two bits")
+    );
+    assert!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures"))
+        .is_empty(),
+        "SQLite leaves a row at 3 out of the list, which is the pin's own \
+         behaviour and the divergence `store.rs` 690-699 records"
+    );
+}
+
+/// Q929 FIX 2's recorded-toggle leg. The selector test above, the packet test
+/// in `circuit_tests.rs` and the running-circuit test in `main.rs` can all
+/// pass if a login omits a toggled gesture: each writes flags of its own
+/// choosing and compares ids of its own choosing. This test takes the rows the
+/// pin's packets actually updated, from `fixtures/viewer-bakes/cases.json`'s
+/// `gesture_toggles`, and asks what the next login's gesture list carries after
+/// each toggle.
+///
+/// The recording ran the pinned packet handlers over a seeded scene: two
+/// inactive gesture rows, an activate packet naming both, a deactivate packet
+/// naming the first, and each row read back through the pin's own `GetItem`
+/// after each step. The pin's own login list cannot be recorded there — the
+/// test storage plugin's `GetActiveGestures` (TestXInventoryDataPlugin.cs 189)
+/// throws `NotImplementedException` — and the pin-side selection SQL is
+/// witnessed separately by `tools/inventory-oracle`'s get-active-gestures
+/// recording. What this leg adds is the pairing: each step's recorded rows go
+/// into Ferroan's store as the pin's service held them, and the list comes back
+/// through the real chain — `InventoryService::get_active_gestures` behind the
+/// pin's `GetActiveGestures`, `item_base` as the connector's `BuildItem` builds
+/// it, and `fill_out_active_gestures`
+/// (`crates/ferroan-services/src/login/response.rs` 668) — compared as
+/// `(item_id, asset_id)` pairs, which is what the viewer reads. A chain that
+/// dropped the asset id, mis-ordered, or selected the wrong rows fails here.
+///
+/// What this leg cannot see is the write. It seeds a store of its own with the
+/// recording's rows below and never runs the toggle's worker, so a worker that
+/// posted the item's id in place of the asset would leave it green — the gap
+/// Q929's third review named. `the_next_login_reads_the_pairs_the_recorded_packets_wrote`
+/// (`crates/ferroan-region/src/gesture_save.rs`) closes it: the recorded packets
+/// walk over `InventoryClient` against this same service behind its own router,
+/// over a copy of the shipped schema, and the pairs come back out of the rows
+/// those packets wrote and not out of the rows this test seeds.
+///
+/// The expectation is the recording's own rows filtered by the pin's selection
+/// criteria, read off the pin's statement and the recording's own constants
+/// rather than off `store.rs`: `SQLiteXInventoryData.cs` 210 selects
+/// `assetType = :type and flags = 1`, the literal 1 sitting in the SQL text,
+/// and `:type` bound to `(int)AssetType.Gesture` at 213 — whose number the
+/// recording's constants block carries, the enum not being in the pin's tree.
+/// Neither side of the comparison then reads the constants the selection under
+/// test uses, so a drift there reddens the test instead of moving both sides
+/// together.
+#[tokio::test]
+async fn the_next_login_returns_the_pairs_the_recorded_toggles_left_active() {
+    let root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/viewer-bakes/cases.json");
+    let text = std::fs::read_to_string(&root).expect("cases.json is committed");
+    let recording: Value = serde_json::from_str(&text).expect("cases.json parses");
+    let toggles = &recording["gesture_toggles"];
+    let agent = toggles["agent"]
+        .as_str()
+        .expect("the recording names its agent");
+    let gesture_asset_type = recording["saved_item_asset"]["constants"]["asset_type_gesture"]
+        .as_i64()
+        .expect("the recording's constants name the gesture asset type");
+    assert_eq!(
+        gesture_asset_type, 21,
+        "the pin's run records AssetType.Gesture as 21, the number \
+         SQLiteXInventoryData.cs 213 binds"
+    );
+
+    for step in ["activate", "deactivate"] {
+        let rows = toggles[step]["rows_after"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{step} records the rows the packet updated"));
+        assert_eq!(rows.len(), 2, "{step} leaves both rows standing: {rows:?}");
+
+        let fixture = Fixture::new();
+        let store = fixture.store().await;
+        for row in rows {
+            // No folder row for the recorded folder, as neither side needs one:
+            // the pin's plugin stores without validating, and the selection reads
+            // avatarID, assetType and flags alone.
+            assert!(
+                store
+                    .store_item(&recorded_item(row))
+                    .await
+                    .expect("the recorded row stores"),
+                "the store took the row the pin's packets left"
+            );
+        }
+
+        let service = InventoryService::new(Arc::new(store), false);
+        let views = service
+            .get_active_gestures(uuid(agent))
+            .await
+            .expect("the selection");
+        let hashes =
+            fill_out_active_gestures(Some(&views.into_iter().map(item_base).collect::<Vec<_>>()));
+
+        let expected: Vec<GestureHash> = rows
+            .iter()
+            .filter(|row| {
+                row["asset_type"].as_i64() == Some(gesture_asset_type)
+                    && row["flags"].as_i64() == Some(1)
+            })
+            .map(|row| GestureHash {
+                item_id: row["item_id"]
+                    .as_str()
+                    .expect("the row names its item id")
+                    .to_string(),
+                asset_id: row["asset_id"]
+                    .as_str()
+                    .expect("the row names its asset id")
+                    .to_string(),
+            })
+            .collect();
+        assert_eq!(
+            hashes, expected,
+            "the next login's gesture list after {step} carries the pairs the \
+             recorded rows leave active"
+        );
+    }
+}
+
+/// One recorded row as the store's `Item`, field for field what the recording
+/// names. The fields it does not name — creator, sale, dates, the permissions
+/// besides the current one — are the `item` helper's filler and take no part in
+/// the selection or in the pair.
+fn recorded_item(row: &Value) -> Item {
+    let mut item = item(
+        row["item_id"].as_str().expect("the row names its item id"),
+        row["folder"].as_str().expect("the row names its folder"),
+    );
+    item.asset_id = uuid(
+        row["asset_id"]
+            .as_str()
+            .expect("the row names its asset id"),
+    );
+    item.asset_type = row["asset_type"]
+        .as_i64()
+        .expect("the row names its asset type") as i32;
+    item.inventory_name = row["name"]
+        .as_str()
+        .expect("the row names its name")
+        .to_string();
+    item.inventory_description = row["description"]
+        .as_str()
+        .expect("the row names its description")
+        .to_string();
+    item.inv_type = row["inv_type"]
+        .as_i64()
+        .expect("the row names its inv type") as i32;
+    item.avatar_id = uuid(row["owner"].as_str().expect("the row names its owner"));
+    item.inventory_current_permissions = row["permissions"]
+        .as_i64()
+        .expect("the row names its permissions") as i32;
+    item.flags = row["flags"].as_i64().expect("the row names its flags") as i32;
+    item
 }
 
 fn ids(rows: &[Item]) -> Vec<String> {

@@ -1,0 +1,3749 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "pin_source": "\u0060git rev-parse HEAD\u0060 of the checkout the assembly\u0027s FerroanRef metadata names, required to equal the revision docs/REFERENCES.md records for the \u0060OpenSim-Tranquillity\u0060 row and to be a clean checkout",
+  "runtime": ".NET 10.0.15",
+  "openmetaverse": "1.2.0.0",
+  "template": {
+    "packet": "AvatarPickerReply",
+    "id": 28,
+    "priority": "Low",
+    "trust": "Trusted",
+    "encoding": "Unencoded",
+    "reliability": "reliable",
+    "comment": "List of names to select a person",
+    "source": "crates/ferroan-protocol/message_template.msg 559-575",
+    "declaration": "message_template.msg 563: \u0060AvatarPickerReply Low 28 Trusted Unencoded\u0060",
+    "agent_data": "message_template.msg 565-568: Single, AgentID LLUUID, QueryID LLUUID",
+    "data": "message_template.msg 569-574: Variable, AvatarID LLUUID, FirstName Variable 1, LastName Variable 1",
+    "why_plain_bytes_only": "\u0060Unencoded\u0060 is why this fixture carries no zero-coded form. The picker calls the three-argument \u0060LLUDPServer.SendUDPPacket\u0060 (912-922), which has no \u0060zerocode\u0060 parameter and so never reaches \u0060ZeroEncode\u0060; only the five-argument overload at 896-910 does, at 900. The plain datagram is therefore the whole of what goes out, and \u0060zerocoded\u0060 is false on every row below."
+  },
+  "sender": "LLClientView.SendAvatarPickerReply (LLClientView.cs 3096-3160)",
+  "header_literal": "LLClientView.cs 3089-3094 (AvatarPickerReplyHeader)",
+  "header_literal_hex": "400000000000ffff001c",
+  "inbound": "LLClientView.HandleAvatarPickerRequest (LLClientView.cs 9527-9536)",
+  "inbound_call": "LLClientView.cs 9535: \u0060Utils.BytesToString(querydata.Name)\u0060, handed to \u0060OnAvatarPickerRequest\u0060 at 9534",
+  "seam": "LLClientView.cs 3110, 3141 and 3158 call the three-argument \u0060LLUDPServer.SendUDPPacket\u0060 (LLUDPServer.cs 912-922), which is not virtual, so it cannot be overridden the way \u0060botprofile\u0060 overrides \u0060SendPacket\u0060 (687-709) and \u0060LLUDPClient\u0060 is sealed (60). The capture fills \u0060LLUDPClient.m_packetOutboxes\u0060 (156) the way the constructor does at 226-236, so \u0060EnqueueOutgoing\u0060 (513-528) answers true for \u0060ThrottleOutPacketType.Task\u0060 and \u0060SendPacketFinal\u0060 (1077) never runs: no socket, no sequence number over bytes 1-4, no ACK block, no buffer freed and no \u0060TickCount\u0060 taken. Every datagram below is what \u0060SendUDPPacket\u0060 was handed, read back off the queues in the order they were filled.",
+  "constants": {
+    "maxpayload": 1200,
+    "mtu": 1400,
+    "split_margin": 120,
+    "split_threshold": 1080,
+    "split_threshold_source": "LLClientView.cs 3137: \u0060pos \u003E= LLUDPServer.MAXPAYLOAD - 120\u0060",
+    "pooled_buffer_size": 4096,
+    "throttle_categories": 8,
+    "category": "Task",
+    "category_value": 4,
+    "header_bytes": 10,
+    "agent_id_offset": 10,
+    "query_id_offset": 26,
+    "count_offset": 42,
+    "record_start": 43
+  },
+  "viewer": "00000000-0000-0000-0000-0000000000aa",
+  "remote_end_point": "192.0.2.7:54616",
+  "synthetic_values": "Every id, name and address in this fixture is invented by PickerCases.cs and names nobody: the viewer is the nil-ish id \u0060botprofile\u0060 uses, the query ids and the user ids are counter-filled placeholders, and the endpoint is an RFC 5737 documentation address. No captured traffic and no grid account is involved.",
+  "cases": [
+    {
+      "name": "zero-users",
+      "why": "LLClientView.cs 3106-3112, the zero-user arm: \u0060data[42] = 0\u0060 is written by hand at 3108, \u0060buf.DataLength\u0060 is fixed at 43 at 3109 and the single send at 3110 is the arm\u0027s own, so the record loop at 3116-3153 and the trailing send at 3154-3159 never run.",
+      "query_id": "33333333-3333-3333-3333-000000000001",
+      "user_count": 0,
+      "users": [],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000100",
+          "len": 43,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000001",
+          "query_id_hex": "33333333333333333333000000000001",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 0,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000001",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "one-user-ascii",
+      "why": "LLClientView.cs 3114-3135 and 3154-3159, the ordinary path: one record of 16 id bytes plus a length byte and the array for each name, the split test at 3137 false at pos 59, and the trailing send the \u0060count \u003E 0\u0060 test at 3154 reaches. The count byte at 42 is 1.",
+      "query_id": "33333333-3333-3333-3333-000000000002",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000001",
+          "first": "Resident",
+          "last": "Example",
+          "first_hex": "5265736964656e74",
+          "last_hex": "4578616d706c65"
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa333333333333333333330000000000020122222222222222222222000000000001095265736964656e7400084578616d706c6500",
+          "len": 78,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000002",
+          "query_id_hex": "33333333333333333333000000000002",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000002",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "empty-first-name",
+      "why": "LLClientView.cs 3121-3127 with \u0060tmp.Length == 0\u0060: the length byte at 3122 is 0, the \u0060if\u0060 at 3123 is false so the \u0060BlockCopy\u0060 at 3125 does not run and \u0060pos\u0060 still advances by one for the byte, and the second name\u0027s record at 3128-3134 is untouched.",
+      "query_id": "33333333-3333-3333-3333-000000000003",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000002",
+          "first": "",
+          "last": "Example",
+          "first_hex": "",
+          "last_hex": "4578616d706c65"
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000003012222222222222222222200000000000200084578616d706c6500",
+          "len": 69,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000003",
+          "query_id_hex": "33333333333333333333000000000003",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000003",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "empty-last-name",
+      "why": "LLClientView.cs 3128-3134 with \u0060tmp.Length == 0\u0060, the same zero-length arm for the second name, with a first name that is not empty so the two halves of the record cannot be read for one another.",
+      "query_id": "33333333-3333-3333-3333-000000000004",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000003",
+          "first": "Resident",
+          "last": "",
+          "first_hex": "5265736964656e74",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa333333333333333333330000000000040122222222222222222222000000000003095265736964656e740000",
+          "len": 70,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000004",
+          "query_id_hex": "33333333333333333333000000000004",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000004",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "both-names-empty",
+      "why": "LLClientView.cs 3122 and 3129 both writing 0, and 3123 and 3130 both false: the smallest record this method can write, 18 bytes, which is what decides how many users fit in one datagram before the split at 3137 fires.",
+      "query_id": "33333333-3333-3333-3333-000000000005",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000004",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000501222222222222222222220000000000040000",
+          "len": 61,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000005",
+          "query_id_hex": "33333333333333333333000000000005",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000005",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "multi-byte-utf8-name",
+      "why": "LLClientView.cs 3121 and 3128 through the package\u0027s UTF-8 encoder: \u0060\u00C9clair\u0060 is seven bytes and \u0060\u65E5\u672C\u8A9E\u0060 is nine, so the length bytes at 3122 and 3129 are 8 and 10 and the arrays copied at 3125 and 3132 are wider than the names are long in code units.",
+      "query_id": "33333333-3333-3333-3333-000000000006",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000005",
+          "first": "\u00C9clair",
+          "last": "\u65E5\u672C\u8A9E",
+          "first_hex": "c389636c616972",
+          "last_hex": "e697a5e69cace8aa9e"
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000006012222222222222222222200000000000508c389636c616972000ae697a5e69cace8aa9e00",
+          "len": 79,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000006",
+          "query_id_hex": "33333333333333333333000000000006",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000006",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "astral-name",
+      "why": "LLClientView.cs 3121 with a code point outside the BMP: U\u002B1F600 is two UTF-16 code units and four UTF-8 bytes, so the array at 3125 is five bytes including its terminator and the length byte at 3122 is 5, not the name\u0027s one code unit pair.",
+      "query_id": "33333333-3333-3333-3333-000000000007",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000006",
+          "first": "\uD83D\uDE00",
+          "last": "x",
+          "first_hex": "f09f9880",
+          "last_hex": "78"
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000007012222222222222222222200000000000605f09f988000027800",
+          "len": 68,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000007",
+          "query_id_hex": "33333333333333333333000000000007",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000007",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "name-array-255",
+      "why": "LLClientView.cs 3122 with \u0060tmp.Length == 255\u0060: \u0060(byte)255\u0060 is 255, so the length byte is still the array\u0027s own length, the \u0060BlockCopy\u0060 at 3125 copies all of it and the record is 273 bytes. This is the width the count byte can still represent.",
+      "query_id": "33333333-3333-3333-3333-000000000008",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000007",
+          "first": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "last": "",
+          "first_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa333333333333333333330000000000080122222222222222222222000000000007ff61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610000",
+          "len": 316,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000008",
+          "query_id_hex": "33333333333333333333000000000008",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000008",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "name-array-256-count-wraps",
+      "why": "LLClientView.cs 3122 with \u0060tmp.Length == 256\u0060: \u0060(byte)256\u0060 is 0, so the length byte says zero while \u0060if (tmp.Length \u003E 0)\u0060 at 3123 is true and the \u0060BlockCopy\u0060 at 3125 still copies all 256 bytes and advances \u0060pos\u0060 by 256. The datagram therefore carries a 256-byte name behind a length byte of 0 and is 317 bytes long \u2014 43 of header and ids, 16 of user id, 1 for this length byte, 256 of name, and 1 for the empty last name\u0027s. Recorded as the pin writes it; nothing here repairs it.",
+      "query_id": "33333333-3333-3333-3333-000000000009",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000008",
+          "first": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "last": "",
+          "first_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa333333333333333333330000000000090122222222222222222222000000000008006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610000",
+          "len": 317,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-000000000009",
+          "query_id_hex": "33333333333333333333000000000009",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000009",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "embedded-nul-name",
+      "why": "LLClientView.cs 3121 with a name whose second code unit is U\u002B0000: the encoder copies up to the NUL and drops the terminator into the last slot, so the array is \u006061 00 00 00\u0060, the length byte at 3122 is 4 \u2014 four bytes for a one-letter name \u2014 and the \u0060BlockCopy\u0060 at 3125 moves all four.",
+      "query_id": "33333333-3333-3333-3333-00000000000a",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000009",
+          "first": "a\u0000b",
+          "last": "",
+          "first_hex": "610062",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000a0122222222222222222222000000000009046100000000",
+          "len": 65,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000a",
+          "query_id_hex": "3333333333333333333300000000000a",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000a",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "trailing-nul-name",
+      "why": "LLClientView.cs 3121 with a name ending in U\u002B0000: the count takes the trailing NUL out of both the byte count and the source length, so the array is \u006061 00\u0060, the length byte at 3122 is 2 and the \u0060BlockCopy\u0060 at 3125 moves two bytes. The embedded-NUL case above is the other half of the same rule.",
+      "query_id": "33333333-3333-3333-3333-00000000000b",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-00000000000a",
+          "first": "a\u0000",
+          "last": "",
+          "first_hex": "6100",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000b012222222222222222222200000000000a02610000",
+          "len": 63,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000b",
+          "query_id_hex": "3333333333333333333300000000000b",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000b",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "nul-only-name",
+      "why": "LLClientView.cs 3121 with a name that is one NUL: the count comes back 0 and the encoder returns the shared empty array, so \u0060if (tmp.Length \u003E 0)\u0060 at 3123 is false and the record is 16 id bytes plus two zero length bytes, 18 in all \u2014 the size of \u0060both-names-empty\u0060 from a name that is not empty at all.",
+      "query_id": "33333333-3333-3333-3333-00000000000c",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-00000000000b",
+          "first": "\u0000",
+          "last": "",
+          "first_hex": "00",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000c012222222222222222222200000000000b0000",
+          "len": 61,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000c",
+          "query_id_hex": "3333333333333333333300000000000c",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000c",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "split-after-the-twenty-sixth-user",
+      "why": "LLClientView.cs 3137-3152 with users left. Every record is 40 bytes, so \u0060pos\u0060 reaches 1083 at the 26th user (index 25), past the \u0060MAXPAYLOAD - 120\u0060 = 1080 threshold at 3137: the count byte at 42 is set to 26 at 3139, the datagram is 1083 bytes at 3140-3141, \u0060u \u003C users.Count - 1\u0060 at 3142 is true so a fresh buffer is taken at 3144 and given nothing but the first 42 bytes at 3146, and the 27th user goes out alone at 3156-3158 as 83 bytes with a count of 1.",
+      "query_id": "33333333-3333-3333-3333-00000000000d",
+      "user_count": 27,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000000",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000001",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000002",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000003",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000004",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000005",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000006",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000007",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000008",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000009",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000a",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000b",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000c",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000d",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000e",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000f",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000010",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000011",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000012",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000013",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000014",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000015",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000016",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000017",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000018",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000019",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001a",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        }
+      ],
+      "datagram_count": 2,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000d1a222222222222222222220000000000000b61616161616161616161000b6262626262626262626200222222222222222222220000000000010b61616161616161616161000b6262626262626262626200222222222222222222220000000000020b61616161616161616161000b6262626262626262626200222222222222222222220000000000030b61616161616161616161000b6262626262626262626200222222222222222222220000000000040b61616161616161616161000b6262626262626262626200222222222222222222220000000000050b61616161616161616161000b6262626262626262626200222222222222222222220000000000060b61616161616161616161000b6262626262626262626200222222222222222222220000000000070b61616161616161616161000b6262626262626262626200222222222222222222220000000000080b61616161616161616161000b6262626262626262626200222222222222222222220000000000090b61616161616161616161000b62626262626262626262002222222222222222222200000000000a0b61616161616161616161000b62626262626262626262002222222222222222222200000000000b0b61616161616161616161000b62626262626262626262002222222222222222222200000000000c0b61616161616161616161000b62626262626262626262002222222222222222222200000000000d0b61616161616161616161000b62626262626262626262002222222222222222222200000000000e0b61616161616161616161000b62626262626262626262002222222222222222222200000000000f0b61616161616161616161000b6262626262626262626200222222222222222222220000000000100b61616161616161616161000b6262626262626262626200222222222222222222220000000000110b61616161616161616161000b6262626262626262626200222222222222222222220000000000120b61616161616161616161000b6262626262626262626200222222222222222222220000000000130b61616161616161616161000b6262626262626262626200222222222222222222220000000000140b61616161616161616161000b6262626262626262626200222222222222222222220000000000150b61616161616161616161000b6262626262626262626200222222222222222222220000000000160b61616161616161616161000b6262626262626262626200222222222222222222220000000000170b61616161616161616161000b6262626262626262626200222222222222222222220000000000180b61616161616161616161000b6262626262626262626200222222222222222222220000000000190b61616161616161616161000b6262626262626262626200",
+          "len": 1083,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000d",
+          "query_id_hex": "3333333333333333333300000000000d",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 26,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000d",
+          "header_literal_matches": true
+        },
+        {
+          "index": 1,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000d012222222222222222222200000000001a0b61616161616161616161000b6262626262626262626200",
+          "len": 83,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000d",
+          "query_id_hex": "3333333333333333333300000000000d",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 1,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000d",
+          "header_literal_matches": true,
+          "prefix_matches_first": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "split-on-the-last-user",
+      "why": "LLClientView.cs 3137-3152 with no users left. The same 26 records fill \u0060pos\u0060 to 1083 and the split fires at the last index, so \u0060u \u003C users.Count - 1\u0060 at 3142 is false, no fresh buffer is taken, \u0060count\u0060 is reset to 0 at 3151 and the \u0060count \u003E 0\u0060 test at 3154 is false: one datagram of 1083 bytes and no second one, which is the shape the case above differs from.",
+      "query_id": "33333333-3333-3333-3333-00000000000e",
+      "user_count": 26,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000000",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000001",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000002",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000003",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000004",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000005",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000006",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000007",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000008",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000009",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000a",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000b",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000c",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000d",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000e",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000f",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000010",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000011",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000012",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000013",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000014",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000015",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000016",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000017",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000018",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000019",
+          "first": "aaaaaaaaaa",
+          "last": "bbbbbbbbbb",
+          "first_hex": "61616161616161616161",
+          "last_hex": "62626262626262626262"
+        }
+      ],
+      "datagram_count": 1,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000e1a222222222222222222220000000000000b61616161616161616161000b6262626262626262626200222222222222222222220000000000010b61616161616161616161000b6262626262626262626200222222222222222222220000000000020b61616161616161616161000b6262626262626262626200222222222222222222220000000000030b61616161616161616161000b6262626262626262626200222222222222222222220000000000040b61616161616161616161000b6262626262626262626200222222222222222222220000000000050b61616161616161616161000b6262626262626262626200222222222222222222220000000000060b61616161616161616161000b6262626262626262626200222222222222222222220000000000070b61616161616161616161000b6262626262626262626200222222222222222222220000000000080b61616161616161616161000b6262626262626262626200222222222222222222220000000000090b61616161616161616161000b62626262626262626262002222222222222222222200000000000a0b61616161616161616161000b62626262626262626262002222222222222222222200000000000b0b61616161616161616161000b62626262626262626262002222222222222222222200000000000c0b61616161616161616161000b62626262626262626262002222222222222222222200000000000d0b61616161616161616161000b62626262626262626262002222222222222222222200000000000e0b61616161616161616161000b62626262626262626262002222222222222222222200000000000f0b61616161616161616161000b6262626262626262626200222222222222222222220000000000100b61616161616161616161000b6262626262626262626200222222222222222222220000000000110b61616161616161616161000b6262626262626262626200222222222222222222220000000000120b61616161616161616161000b6262626262626262626200222222222222222222220000000000130b61616161616161616161000b6262626262626262626200222222222222222222220000000000140b61616161616161616161000b6262626262626262626200222222222222222222220000000000150b61616161616161616161000b6262626262626262626200222222222222222222220000000000160b61616161616161616161000b6262626262626262626200222222222222222222220000000000170b61616161616161616161000b6262626262626262626200222222222222222222220000000000180b61616161616161616161000b6262626262626262626200222222222222222222220000000000190b61616161616161616161000b6262626262626262626200",
+          "len": 1083,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000e",
+          "query_id_hex": "3333333333333333333300000000000e",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 26,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000e",
+          "header_literal_matches": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "three-hundred-users",
+      "why": "LLClientView.cs 3137-3141 five times and 3154-3159 once, over 300 users whose two names are both empty and whose records are therefore the 18-byte minimum: the split fires at indices 57, 115, 173, 231 and 289, each datagram 1087 bytes with a count of 58, and the last ten users go out alone at 223 bytes with a count of 10. The largest count byte any datagram carries is 58, so \u0060data[42] = (byte)count\u0060 at 3139 and 3156 cannot reach 256 through this route: 58 records already put \u0060pos\u0060 past 1080, and the split always fires first.",
+      "query_id": "33333333-3333-3333-3333-00000000000f",
+      "user_count": 300,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-000000000000",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000001",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000002",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000003",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000004",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000005",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000006",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000007",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000008",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000009",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000000f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000010",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000011",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000012",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000013",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000014",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000015",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000016",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000017",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000018",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000019",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000001f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000020",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000021",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000022",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000023",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000024",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000025",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000026",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000027",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000028",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000029",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000002a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000002b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000002c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000002d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000002e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000002f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000030",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000031",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000032",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000033",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000034",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000035",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000036",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000037",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000038",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000039",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000003a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000003b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000003c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000003d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000003e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000003f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000040",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000041",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000042",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000043",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000044",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000045",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000046",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000047",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000048",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000049",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000004a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000004b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000004c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000004d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000004e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000004f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000050",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000051",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000052",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000053",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000054",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000055",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000056",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000057",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000058",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000059",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000005a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000005b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000005c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000005d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000005e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000005f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000060",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000061",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000062",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000063",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000064",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000065",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000066",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000067",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000068",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000069",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000006a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000006b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000006c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000006d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000006e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000006f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000070",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000071",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000072",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000073",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000074",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000075",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000076",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000077",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000078",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000079",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000007a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000007b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000007c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000007d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000007e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000007f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000080",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000081",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000082",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000083",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000084",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000085",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000086",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000087",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000088",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000089",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000008a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000008b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000008c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000008d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000008e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000008f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000090",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000091",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000092",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000093",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000094",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000095",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000096",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000097",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000098",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000099",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000009a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000009b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000009c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000009d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000009e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000009f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a0",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a1",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a2",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a3",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a4",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a5",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a6",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a7",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a8",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000a9",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000aa",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ab",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ac",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ad",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ae",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000af",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b0",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b1",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b2",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b3",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b4",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b5",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b6",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b7",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b8",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000b9",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ba",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000bb",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000bc",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000bd",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000be",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000bf",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c0",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c1",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c2",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c3",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c4",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c5",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c6",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c7",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c8",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000c9",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ca",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000cb",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000cc",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000cd",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ce",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000cf",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d0",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d1",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d2",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d3",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d4",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d5",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d6",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d7",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d8",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000d9",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000da",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000db",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000dc",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000dd",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000de",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000df",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e0",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e1",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e2",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e3",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e4",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e5",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e6",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e7",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e8",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000e9",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ea",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000eb",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ec",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ed",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ee",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ef",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f0",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f1",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f2",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f3",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f4",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f5",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f6",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f7",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f8",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000f9",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000fa",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000fb",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000fc",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000fd",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000fe",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-0000000000ff",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000100",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000101",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000102",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000103",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000104",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000105",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000106",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000107",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000108",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000109",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000010a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000010b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000010c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000010d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000010e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000010f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000110",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000111",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000112",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000113",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000114",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000115",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000116",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000117",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000118",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000119",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000011a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000011b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000011c",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000011d",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000011e",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000011f",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000120",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000121",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000122",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000123",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000124",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000125",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000126",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000127",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000128",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-000000000129",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000012a",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        },
+        {
+          "id": "22222222-2222-2222-2222-00000000012b",
+          "first": "",
+          "last": "",
+          "first_hex": "",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 6,
+      "datagrams": [
+        {
+          "index": 0,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f3a2222222222222222222200000000000000002222222222222222222200000000000100002222222222222222222200000000000200002222222222222222222200000000000300002222222222222222222200000000000400002222222222222222222200000000000500002222222222222222222200000000000600002222222222222222222200000000000700002222222222222222222200000000000800002222222222222222222200000000000900002222222222222222222200000000000a00002222222222222222222200000000000b00002222222222222222222200000000000c00002222222222222222222200000000000d00002222222222222222222200000000000e00002222222222222222222200000000000f00002222222222222222222200000000001000002222222222222222222200000000001100002222222222222222222200000000001200002222222222222222222200000000001300002222222222222222222200000000001400002222222222222222222200000000001500002222222222222222222200000000001600002222222222222222222200000000001700002222222222222222222200000000001800002222222222222222222200000000001900002222222222222222222200000000001a00002222222222222222222200000000001b00002222222222222222222200000000001c00002222222222222222222200000000001d00002222222222222222222200000000001e00002222222222222222222200000000001f00002222222222222222222200000000002000002222222222222222222200000000002100002222222222222222222200000000002200002222222222222222222200000000002300002222222222222222222200000000002400002222222222222222222200000000002500002222222222222222222200000000002600002222222222222222222200000000002700002222222222222222222200000000002800002222222222222222222200000000002900002222222222222222222200000000002a00002222222222222222222200000000002b00002222222222222222222200000000002c00002222222222222222222200000000002d00002222222222222222222200000000002e00002222222222222222222200000000002f0000222222222222222222220000000000300000222222222222222222220000000000310000222222222222222222220000000000320000222222222222222222220000000000330000222222222222222222220000000000340000222222222222222222220000000000350000222222222222222222220000000000360000222222222222222222220000000000370000222222222222222222220000000000380000222222222222222222220000000000390000",
+          "len": 1087,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000f",
+          "query_id_hex": "3333333333333333333300000000000f",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 58,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f",
+          "header_literal_matches": true
+        },
+        {
+          "index": 1,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f3a2222222222222222222200000000003a00002222222222222222222200000000003b00002222222222222222222200000000003c00002222222222222222222200000000003d00002222222222222222222200000000003e00002222222222222222222200000000003f00002222222222222222222200000000004000002222222222222222222200000000004100002222222222222222222200000000004200002222222222222222222200000000004300002222222222222222222200000000004400002222222222222222222200000000004500002222222222222222222200000000004600002222222222222222222200000000004700002222222222222222222200000000004800002222222222222222222200000000004900002222222222222222222200000000004a00002222222222222222222200000000004b00002222222222222222222200000000004c00002222222222222222222200000000004d00002222222222222222222200000000004e00002222222222222222222200000000004f00002222222222222222222200000000005000002222222222222222222200000000005100002222222222222222222200000000005200002222222222222222222200000000005300002222222222222222222200000000005400002222222222222222222200000000005500002222222222222222222200000000005600002222222222222222222200000000005700002222222222222222222200000000005800002222222222222222222200000000005900002222222222222222222200000000005a00002222222222222222222200000000005b00002222222222222222222200000000005c00002222222222222222222200000000005d00002222222222222222222200000000005e00002222222222222222222200000000005f00002222222222222222222200000000006000002222222222222222222200000000006100002222222222222222222200000000006200002222222222222222222200000000006300002222222222222222222200000000006400002222222222222222222200000000006500002222222222222222222200000000006600002222222222222222222200000000006700002222222222222222222200000000006800002222222222222222222200000000006900002222222222222222222200000000006a00002222222222222222222200000000006b00002222222222222222222200000000006c00002222222222222222222200000000006d00002222222222222222222200000000006e00002222222222222222222200000000006f0000222222222222222222220000000000700000222222222222222222220000000000710000222222222222222222220000000000720000222222222222222222220000000000730000",
+          "len": 1087,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000f",
+          "query_id_hex": "3333333333333333333300000000000f",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 58,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f",
+          "header_literal_matches": true,
+          "prefix_matches_first": true
+        },
+        {
+          "index": 2,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f3a2222222222222222222200000000007400002222222222222222222200000000007500002222222222222222222200000000007600002222222222222222222200000000007700002222222222222222222200000000007800002222222222222222222200000000007900002222222222222222222200000000007a00002222222222222222222200000000007b00002222222222222222222200000000007c00002222222222222222222200000000007d00002222222222222222222200000000007e00002222222222222222222200000000007f00002222222222222222222200000000008000002222222222222222222200000000008100002222222222222222222200000000008200002222222222222222222200000000008300002222222222222222222200000000008400002222222222222222222200000000008500002222222222222222222200000000008600002222222222222222222200000000008700002222222222222222222200000000008800002222222222222222222200000000008900002222222222222222222200000000008a00002222222222222222222200000000008b00002222222222222222222200000000008c00002222222222222222222200000000008d00002222222222222222222200000000008e00002222222222222222222200000000008f00002222222222222222222200000000009000002222222222222222222200000000009100002222222222222222222200000000009200002222222222222222222200000000009300002222222222222222222200000000009400002222222222222222222200000000009500002222222222222222222200000000009600002222222222222222222200000000009700002222222222222222222200000000009800002222222222222222222200000000009900002222222222222222222200000000009a00002222222222222222222200000000009b00002222222222222222222200000000009c00002222222222222222222200000000009d00002222222222222222222200000000009e00002222222222222222222200000000009f0000222222222222222222220000000000a00000222222222222222222220000000000a10000222222222222222222220000000000a20000222222222222222222220000000000a30000222222222222222222220000000000a40000222222222222222222220000000000a50000222222222222222222220000000000a60000222222222222222222220000000000a70000222222222222222222220000000000a80000222222222222222222220000000000a90000222222222222222222220000000000aa0000222222222222222222220000000000ab0000222222222222222222220000000000ac0000222222222222222222220000000000ad0000",
+          "len": 1087,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000f",
+          "query_id_hex": "3333333333333333333300000000000f",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 58,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f",
+          "header_literal_matches": true,
+          "prefix_matches_first": true
+        },
+        {
+          "index": 3,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f3a222222222222222222220000000000ae0000222222222222222222220000000000af0000222222222222222222220000000000b00000222222222222222222220000000000b10000222222222222222222220000000000b20000222222222222222222220000000000b30000222222222222222222220000000000b40000222222222222222222220000000000b50000222222222222222222220000000000b60000222222222222222222220000000000b70000222222222222222222220000000000b80000222222222222222222220000000000b90000222222222222222222220000000000ba0000222222222222222222220000000000bb0000222222222222222222220000000000bc0000222222222222222222220000000000bd0000222222222222222222220000000000be0000222222222222222222220000000000bf0000222222222222222222220000000000c00000222222222222222222220000000000c10000222222222222222222220000000000c20000222222222222222222220000000000c30000222222222222222222220000000000c40000222222222222222222220000000000c50000222222222222222222220000000000c60000222222222222222222220000000000c70000222222222222222222220000000000c80000222222222222222222220000000000c90000222222222222222222220000000000ca0000222222222222222222220000000000cb0000222222222222222222220000000000cc0000222222222222222222220000000000cd0000222222222222222222220000000000ce0000222222222222222222220000000000cf0000222222222222222222220000000000d00000222222222222222222220000000000d10000222222222222222222220000000000d20000222222222222222222220000000000d30000222222222222222222220000000000d40000222222222222222222220000000000d50000222222222222222222220000000000d60000222222222222222222220000000000d70000222222222222222222220000000000d80000222222222222222222220000000000d90000222222222222222222220000000000da0000222222222222222222220000000000db0000222222222222222222220000000000dc0000222222222222222222220000000000dd0000222222222222222222220000000000de0000222222222222222222220000000000df0000222222222222222222220000000000e00000222222222222222222220000000000e10000222222222222222222220000000000e20000222222222222222222220000000000e30000222222222222222222220000000000e40000222222222222222222220000000000e50000222222222222222222220000000000e60000222222222222222222220000000000e70000",
+          "len": 1087,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000f",
+          "query_id_hex": "3333333333333333333300000000000f",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 58,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f",
+          "header_literal_matches": true,
+          "prefix_matches_first": true
+        },
+        {
+          "index": 4,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f3a222222222222222222220000000000e80000222222222222222222220000000000e90000222222222222222222220000000000ea0000222222222222222222220000000000eb0000222222222222222222220000000000ec0000222222222222222222220000000000ed0000222222222222222222220000000000ee0000222222222222222222220000000000ef0000222222222222222222220000000000f00000222222222222222222220000000000f10000222222222222222222220000000000f20000222222222222222222220000000000f30000222222222222222222220000000000f40000222222222222222222220000000000f50000222222222222222222220000000000f60000222222222222222222220000000000f70000222222222222222222220000000000f80000222222222222222222220000000000f90000222222222222222222220000000000fa0000222222222222222222220000000000fb0000222222222222222222220000000000fc0000222222222222222222220000000000fd0000222222222222222222220000000000fe0000222222222222222222220000000000ff00002222222222222222222200000000010000002222222222222222222200000000010100002222222222222222222200000000010200002222222222222222222200000000010300002222222222222222222200000000010400002222222222222222222200000000010500002222222222222222222200000000010600002222222222222222222200000000010700002222222222222222222200000000010800002222222222222222222200000000010900002222222222222222222200000000010a00002222222222222222222200000000010b00002222222222222222222200000000010c00002222222222222222222200000000010d00002222222222222222222200000000010e00002222222222222222222200000000010f00002222222222222222222200000000011000002222222222222222222200000000011100002222222222222222222200000000011200002222222222222222222200000000011300002222222222222222222200000000011400002222222222222222222200000000011500002222222222222222222200000000011600002222222222222222222200000000011700002222222222222222222200000000011800002222222222222222222200000000011900002222222222222222222200000000011a00002222222222222222222200000000011b00002222222222222222222200000000011c00002222222222222222222200000000011d00002222222222222222222200000000011e00002222222222222222222200000000011f0000222222222222222222220000000001200000222222222222222222220000000001210000",
+          "len": 1087,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000f",
+          "query_id_hex": "3333333333333333333300000000000f",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 58,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f",
+          "header_literal_matches": true,
+          "prefix_matches_first": true
+        },
+        {
+          "index": 5,
+          "type": "AvatarPickerReply",
+          "type_id": 4294901788,
+          "type_id_hex": "ffff001c",
+          "zerocoded": false,
+          "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f0a2222222222222222222200000000012200002222222222222222222200000000012300002222222222222222222200000000012400002222222222222222222200000000012500002222222222222222222200000000012600002222222222222222222200000000012700002222222222222222222200000000012800002222222222222222222200000000012900002222222222222222222200000000012a00002222222222222222222200000000012b0000",
+          "len": 223,
+          "data_capacity": 4096,
+          "flags": 64,
+          "flags_reliable": true,
+          "flags_zerocoded": false,
+          "sequence_hex": "00000000",
+          "sequence_number": 0,
+          "extra": 0,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "agent_id_hex": "000000000000000000000000000000aa",
+          "agent_id_matches": true,
+          "query_id": "33333333-3333-3333-3333-00000000000f",
+          "query_id_hex": "3333333333333333333300000000000f",
+          "query_id_matches": true,
+          "count_offset": 42,
+          "count": 10,
+          "category": "Task",
+          "category_value": 4,
+          "resend_count": 0,
+          "unacked_method_assigned": true,
+          "remote_end_point": "192.0.2.7:54616",
+          "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000000f",
+          "header_literal_matches": true,
+          "prefix_matches_first": true
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "name-wider-than-the-buffer",
+      "why": "LLClientView.cs 3121 and 3125 with a name of 4100 code units. The one-argument \u0060StringToBytes\u0060 is uncapped, so the array is 4101 bytes, the length byte at 3122 is \u0060(byte)4101\u0060 = 5, and the \u0060BlockCopy\u0060 at 3125 asks for 4101 bytes at offset 60 of a buffer whose \u0060Data\u0060 is \u0060OpenSimUDPBase.PooledBufferSize\u0060 long, the width \u0060constants.pooled_buffer_size\u0060 records. 60 \u002B 4101 is past it, and nothing between the viewer\u0027s request and this copy bounds the name: the flush test at 3137 runs only after a whole record, so it cannot catch a record that is itself too wide. This case records either the bytes the pin writes or the exception it raises; the mode catches it and carries on.",
+      "query_id": "33333333-3333-3333-3333-000000000010",
+      "user_count": 1,
+      "users": [
+        {
+          "id": "22222222-2222-2222-2222-00000000000c",
+          "first": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "last": "",
+          "first_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+          "last_hex": ""
+        }
+      ],
+      "datagram_count": 0,
+      "datagrams": [],
+      "threw": "ArgumentException: Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."
+    }
+  ],
+  "name_arrays": [
+    {
+      "name": "empty",
+      "why": "The name \u0060empty-first-name\u0060 and \u0060empty-last-name\u0060 use: the encoder answers its shared empty array, so the length byte at 3122 is 0 and the \u0060if\u0060 at 3123 is false.",
+      "input_units": 0,
+      "input_bytes": 0,
+      "input_utf8_hex": "",
+      "out_hex": "",
+      "out_len": 0,
+      "count_byte": 0,
+      "threw": null
+    },
+    {
+      "name": "plain-ascii",
+      "why": "The name \u0060one-user-ascii\u0060 uses for its first name: eight bytes, seven letters and a terminator.",
+      "input_units": 7,
+      "input_bytes": 7,
+      "input_utf8_hex": "4578616d706c65",
+      "out_hex": "4578616d706c6500",
+      "out_len": 8,
+      "count_byte": 8,
+      "threw": null
+    },
+    {
+      "name": "multi-byte-utf8",
+      "why": "Two bytes to a code unit for the accented E: seven bytes and a terminator, against six code units.",
+      "input_units": 6,
+      "input_bytes": 7,
+      "input_utf8_hex": "c389636c616972",
+      "out_hex": "c389636c61697200",
+      "out_len": 8,
+      "count_byte": 8,
+      "threw": null
+    },
+    {
+      "name": "multi-byte-utf8-cjk",
+      "why": "Three bytes to a code unit: nine bytes and a terminator against three code units.",
+      "input_units": 3,
+      "input_bytes": 9,
+      "input_utf8_hex": "e697a5e69cace8aa9e",
+      "out_hex": "e697a5e69cace8aa9e00",
+      "out_len": 10,
+      "count_byte": 10,
+      "threw": null
+    },
+    {
+      "name": "astral",
+      "why": "Two code units and four UTF-8 bytes for U\u002B1F600, so five bytes and a terminator.",
+      "input_units": 2,
+      "input_bytes": 4,
+      "input_utf8_hex": "f09f9880",
+      "out_hex": "f09f988000",
+      "out_len": 5,
+      "count_byte": 5,
+      "threw": null
+    },
+    {
+      "name": "array-255",
+      "why": "The width at which \u0060(byte)tmp.Length\u0060 at 3122 still reports the array\u0027s own length: 254 letters, 255 bytes.",
+      "input_units": 254,
+      "input_bytes": 254,
+      "input_utf8_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "out_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100",
+      "out_len": 255,
+      "count_byte": 255,
+      "threw": null
+    },
+    {
+      "name": "array-256-count-wraps",
+      "why": "One byte past it: 255 letters, 256 bytes, and \u0060(byte)256\u0060 is 0 \u2014 the length byte the picker writes for a name this wide says zero while the \u0060BlockCopy\u0060 at 3125 still copies all 256.",
+      "input_units": 255,
+      "input_bytes": 255,
+      "input_utf8_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "out_hex": "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100",
+      "out_len": 256,
+      "count_byte": 0,
+      "threw": null
+    },
+    {
+      "name": "array-2001-count-wraps",
+      "why": "A width between the two above: 2001 bytes, and \u0060(byte)2001\u0060 is 209. The array is built without complaint at any width; what it is copied into is the question \u0060name-wider-than-the-buffer\u0060 asks.",
+      "input_units": 2000,
+      "input_bytes": 2000,
+      "input_utf8_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "out_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100",
+      "out_len": 2001,
+      "count_byte": 209,
+      "threw": null
+    },
+    {
+      "name": "embedded-nul",
+      "why": "A NUL in the middle: the encoder stops at it and the terminator lands in the last slot, so four bytes for one letter.",
+      "input_units": 3,
+      "input_bytes": 3,
+      "input_utf8_hex": "610062",
+      "out_hex": "61000000",
+      "out_len": 4,
+      "count_byte": 4,
+      "threw": null
+    },
+    {
+      "name": "trailing-nul",
+      "why": "A NUL at the end: the count takes it out of both the byte count and the source length, so two bytes for one letter.",
+      "input_units": 2,
+      "input_bytes": 2,
+      "input_utf8_hex": "6100",
+      "out_hex": "6100",
+      "out_len": 2,
+      "count_byte": 2,
+      "threw": null
+    },
+    {
+      "name": "nul-only",
+      "why": "A name that is one NUL: the count comes back 0 and the encoder returns the empty array, so a name that is not empty produces no bytes at all.",
+      "input_units": 1,
+      "input_bytes": 1,
+      "input_utf8_hex": "00",
+      "out_hex": "",
+      "out_len": 0,
+      "count_byte": 0,
+      "threw": null
+    },
+    {
+      "name": "two-nuls",
+      "why": "Two NULs: only the trailing one is taken out of the count, so the array is one zero byte and its terminator.",
+      "input_units": 2,
+      "input_bytes": 2,
+      "input_utf8_hex": "0000",
+      "out_hex": "0000",
+      "out_len": 2,
+      "count_byte": 2,
+      "threw": null
+    },
+    {
+      "name": "lone-high-surrogate",
+      "why": "One unpaired high surrogate as the whole name. The count walks out of the loop with \u0060nbytes\u0060 still 0 and \u0060lastc\u0060 still 0, so the trailing-NUL rule at the end of \u0060osUTF8GetBytesCount\u0060 (\u0060UtilsConversions.cs\u0060 2439-2443, the file \u0060bytes_to_string\u0060\u0027s line numbers name) takes it to -1, \u0060nbytes == 0\u0060 at 1982 is false and \u0060new byte[nbytes \u002B 1]\u0060 at 1984 is a zero-length array that \u0060dstarray[nbytes]\u0060 at 1986 then indexes at -1.",
+      "input_units": 1,
+      "input_bytes": 3,
+      "input_utf8_hex": "efbfbd",
+      "out_hex": null,
+      "out_len": null,
+      "count_byte": null,
+      "threw": "IndexOutOfRangeException: Index was outside the bounds of the array."
+    },
+    {
+      "name": "text-then-lone-high-surrogate",
+      "why": "The same surrogate with a letter in front of it: \u0060lastc\u0060 is no longer 0, so the count is not decremented, the copy loop stops at the surrogate and the array is the letter plus its terminator. The surrogate is dropped without a trace.",
+      "input_units": 2,
+      "input_bytes": 4,
+      "input_utf8_hex": "61efbfbd",
+      "out_hex": "6100",
+      "out_len": 2,
+      "count_byte": 2,
+      "threw": null
+    }
+  ],
+  "bytes_to_string": [
+    {
+      "name": "empty-array",
+      "why": "A zero-length field: the guard at \u0060UtilsConversions.cs\u0060 1896 answers \u0060string.Empty\u0060 without looking at a byte. Every line number in this table is \u0060OpenMetaverse.Types/UtilsConversions.cs\u0060 at the \u0060libopenmetaverse\u0060 revision \u0060docs/REFERENCES.md\u0060 records for the OpenMetaverse build Tranquillity ships, not \u0060LLClientView.cs\u0060.",
+      "field_hex": "",
+      "field_len": 0,
+      "text": "",
+      "text_units": 0,
+      "text_hex": "",
+      "threw": null
+    },
+    {
+      "name": "single-nul",
+      "why": "A field that is one NUL: the last byte is 0, so the test at 1898 is true and the decode at 1899 takes one byte, and the answer is empty.",
+      "field_hex": "00",
+      "field_len": 1,
+      "text": "",
+      "text_units": 0,
+      "text_hex": "",
+      "threw": null
+    },
+    {
+      "name": "two-nuls",
+      "why": "Two NULs: one is stripped and one survives, so the answer is a single U\u002B0000 \u2014 the strip is exactly one byte, not a terminator scan.",
+      "field_hex": "0000",
+      "field_len": 2,
+      "text": "\u0000",
+      "text_units": 1,
+      "text_hex": "00",
+      "threw": null
+    },
+    {
+      "name": "nul-terminated",
+      "why": "The ordinary form: \u006061 00\u0060 reads back as one letter.",
+      "field_hex": "6100",
+      "field_len": 2,
+      "text": "a",
+      "text_units": 1,
+      "text_hex": "61",
+      "threw": null
+    },
+    {
+      "name": "unterminated",
+      "why": "No terminator at all: the test at 1898 is false, so the decode at 1901 takes the whole field, and a field the viewer did not terminate still reads.",
+      "field_hex": "6162",
+      "field_len": 2,
+      "text": "ab",
+      "text_units": 2,
+      "text_hex": "6162",
+      "threw": null
+    },
+    {
+      "name": "embedded-nul",
+      "why": "A NUL in the middle: only the last byte is stripped, so the embedded one survives into the answer as U\u002B0000 and the query the picker hands on carries it.",
+      "field_hex": "61006200",
+      "field_len": 4,
+      "text": "a\u0000b",
+      "text_units": 3,
+      "text_hex": "610062",
+      "threw": null
+    },
+    {
+      "name": "multi-byte-utf8",
+      "why": "The outbound table\u0027s \u0060\u00C9clair\u0060 read back: seven bytes and a terminator.",
+      "field_hex": "c3a9636c61697200",
+      "field_len": 8,
+      "text": "\u00E9clair",
+      "text_units": 6,
+      "text_hex": "c3a9636c616972",
+      "threw": null
+    },
+    {
+      "name": "astral",
+      "why": "The outbound table\u0027s U\u002B1F600 read back: four bytes and a terminator.",
+      "field_hex": "f09f988000",
+      "field_len": 5,
+      "text": "\uD83D\uDE00",
+      "text_units": 2,
+      "text_hex": "f09f9880",
+      "threw": null
+    },
+    {
+      "name": "invalid-utf8",
+      "why": "Two bytes no UTF-8 decoder accepts: the \u0060Encoding.UTF8.GetString\u0060 at 1899 replaces each with U\u002BFFFD rather than throwing, so the query the picker hands on carries two replacement characters and no record of what was sent.",
+      "field_hex": "fffe00",
+      "field_len": 3,
+      "text": "\uFFFD\uFFFD",
+      "text_units": 2,
+      "text_hex": "efbfbdefbfbd",
+      "threw": null
+    },
+    {
+      "name": "truncated-sequence",
+      "why": "A lead byte followed by something that is not a continuation: one replacement character for the lead and the rest decoded on its own.",
+      "field_hex": "c32800",
+      "field_len": 3,
+      "text": "\uFFFD(",
+      "text_units": 2,
+      "text_hex": "efbfbd28",
+      "threw": null
+    },
+    {
+      "name": "truncated-sequence-unterminated",
+      "why": "The same lead byte with no terminator: the test at 1898 is false and the decode at 1901 is the one taken, and the answer is still one replacement character.",
+      "field_hex": "c3",
+      "field_len": 1,
+      "text": "\uFFFD",
+      "text_units": 1,
+      "text_hex": "efbfbd",
+      "threw": null
+    },
+    {
+      "name": "the-255-byte-array",
+      "why": "The outbound \u0060array-255\u0060 row read back: 254 letters behind a terminator, which is the widest field whose length byte the picker\u0027s cast at 3122 can still report.",
+      "field_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100",
+      "field_len": 255,
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "text_units": 254,
+      "text_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "threw": null
+    },
+    {
+      "name": "the-256-byte-array",
+      "why": "The outbound \u0060array-256-count-wraps\u0060 row read back: 255 letters behind a terminator. The field is intact and decodes intact \u2014 it is the length byte the picker writes for it, not the bytes, that is wrong.",
+      "field_hex": "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100",
+      "field_len": 256,
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "text_units": 255,
+      "text_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "threw": null
+    }
+  ],
+  "overloads": {
+    "string_to_bytes": [
+      "System.Byte[] StringToBytes(System.ReadOnlySpan\u00601[System.Char])",
+      "System.Byte[] StringToBytes(System.ReadOnlySpan\u00601[System.Char], System.Int32)"
+    ],
+    "bytes_to_string": [
+      "System.String BytesToString(System.Byte[])",
+      "System.String BytesToString(System.Byte[], System.Int32, System.Int32)"
+    ],
+    "bound_at_3121_and_3128": "Utils.StringToBytes(user.FirstName) and (user.LastName), LLClientView.cs 3121 and 3128",
+    "bound_at_9535": "Utils.BytesToString(querydata.Name), LLClientView.cs 9535"
+  }
+}
