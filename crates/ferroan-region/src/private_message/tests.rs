@@ -1255,6 +1255,63 @@ async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
     drop(taken);
 }
 
+/// The stamp the recipient reads is this region's own clock at the moment the
+/// message was built, and not zero and not anything older.
+///
+/// `LLClientView.cs` 9135-9146's `HandlerImprovedInstantMessage` builds the
+/// `GridInstantMessage` with `addTimestamp: true`, so `GridInstantMessage.cs`
+/// 101-102 stamps `(uint)Util.UnixTimeSinceEpoch()` there and
+/// `LLClientView.cs` 1204 writes it four bytes into the datagram. The wire block
+/// carries no timestamp of its own — 9135-9146 reads eleven fields and none of
+/// them is one — so `OnInstantMessage`'s `im.timestamp == 0` at 162 never holds
+/// for a viewer's packet and the stamp is always the server's.
+///
+/// The witness is an interval measured on this process's clock around the
+/// delivery and not a constant in the test: a stamp of zero falls below it and a
+/// stamp copied from anywhere older than the delivery falls below it too, while
+/// one stamped after the delivery would fall above it. The recording's own cases
+/// cannot carry this, because the rig injects the timestamp so the pin's stamp is
+/// reproducible and `match_fields` deliberately does not compare it.
+#[tokio::test]
+async fn the_recipient_gets_the_server_s_stamp_and_not_a_zero_or_an_older_one() {
+    let frame = frame();
+    let recipient = attached(&frame, RECIPIENT).await;
+    let module = module(&frame);
+
+    // The interval is measured around the delivery and not around the feed
+    // read: the stamp is taken inside `deliver` at 162's own site, before the
+    // seat lookup and before the frame posts the packet, so anything the frame
+    // does afterwards is outside the interval by construction.
+    let before = super::unix_seconds();
+    let accepted = module
+        .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
+        .expect("a free place is taken");
+    assert_eq!(
+        accepted.deliver().await,
+        Outcome::Delivered { child: false }
+    );
+    let after = super::unix_seconds();
+
+    let heard = heard(&recipient, 1).await;
+    assert_eq!(
+        heard.len(),
+        1,
+        "the message did not reach the recipient's feed"
+    );
+    let stamp = heard[0].message_block.timestamp;
+    assert_ne!(
+        stamp, 0,
+        "101-102 stamps the current time and 1204 writes it, so a zero here is \
+         a stamp no handler wrote"
+    );
+    assert!(
+        (before..=after).contains(&stamp),
+        "the recipient was given {stamp}, outside the {before}..{after} interval \
+         the delivery ran in, so the stamp is not this region's clock at the \
+         moment the message was built"
+    );
+}
+
 /// A message whose dialog the switch does not admit is refused before any
 /// presence is looked for, so a flood of group chat session packets costs the
 /// module nothing and spends none of a viewer's budget.
