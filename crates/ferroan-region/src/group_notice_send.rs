@@ -506,10 +506,12 @@ impl GroupNoticeSend {
             );
             return Bucket::Returned(Outcome::Undecodable);
         };
-        // 478: `if (!itemID.IsZero() && !ownerID.IsZero())`. Either id zero leaves
+        // 477: `if (!itemID.IsZero() && !ownerID.IsZero())`. Either id zero leaves
         // 495's `hasAttachment` false and the notice is stored without one, with no
-        // alert and no read. `AsUUID` answers the nil id for a value that is not a
-        // uuid, so a document that names neither takes this branch rather than 474.
+        // alert and no read. 460-461 declare both ids the zero id before the `try`,
+        // and two things land them here rather than at 474: an absent key, which
+        // `OSDMap`'s indexer answers undef for, and a value none of the three
+        // `AsUUID` overrides reads — a uri, a binary value, an integer.
         if item_id.is_nil() || owner_id.is_nil() {
             return Bucket::None;
         }
@@ -682,8 +684,13 @@ impl GroupNoticeSend {
 }
 
 /// 464-469: the bucket's text, its 15-unit pre-header, the LLSD document and the
-/// two identifiers. `None` is any of the five throwing, which 471-475 catches as
-/// one case.
+/// two identifiers. `None` is 471-475's catch, and after the two reads at 468-469
+/// were made to match the pin only two of the five statements inside the `try` can
+/// end it: 465's `Substring` past the end of the text, and 467, whose decoder answers
+/// undef on a parse failure and whose `(OSDMap)` cast then throws on anything that is
+/// not a map. `Utils.BytesToString` does not throw, and neither do the two reads —
+/// the indexer answers undef for an absent key and [`osd_uuid`] answers the nil id
+/// for any type but a uuid or a string.
 ///
 /// `Utils.BytesToString` is UTF-8 dropping one trailing NUL and keeping an embedded
 /// one, as the five other ports of it in the tree read it
@@ -707,14 +714,42 @@ fn decode_bucket(bucket: &[u8]) -> Option<(Uuid, Uuid)> {
     let ferroan_llsd::Llsd::Map(map) = value else {
         return None;
     };
-    // 468-469: `binBucketMAP["item_id"]` and `["owner_id"]`, whose indexer throws
-    // `KeyNotFoundException` on an absent key and is caught. `AsUUID` itself does not
-    // throw — it coerces the value's text and answers the nil id for anything that is
-    // not one, as `crates/ferroan-llsd/src/lib.rs` records and a missing key
-    // would have made the zero id anyway.
-    let item_id = map.get("item_id")?.as_uuid();
-    let owner_id = map.get("owner_id")?.as_uuid();
+    // 468-469: `binBucketMAP["item_id"]` and `["owner_id"]`. The indexer does not
+    // throw on a key the map does not hold — `OSDMap`'s answers a fresh `OSD`, whose
+    // `Type` field initialiser at `StructuredData.cs` 92 is `OSDType.Unknown`, and the
+    // base `AsUUID`'s default arm answers `UUID.Zero` for it — so an absent key reaches
+    // 477's zero test and the notice is stored without an attachment. 474's return is
+    // reserved for the four statements above it throwing, and a missing key is not one
+    // of them: 460-461 declare both ids as the zero id before the `try`.
+    let item_id = map.get("item_id").map(osd_uuid).unwrap_or_default();
+    let owner_id = map.get("owner_id").map(osd_uuid).unwrap_or_default();
     Some((item_id, owner_id))
+}
+
+/// `OSD.AsUUID()` (`StructuredData.cs` 478), the conversion 468-469's two reads go
+/// through.
+///
+/// Its own switch answers a uuid its own value, a string or a utf8 a `UUID.TryParse`
+/// of its text, and **every other type the zero id**. `OSDUUID` (1571), `OSDString`
+/// (1524) and `OSDUTF8` (1430) each override it with those same three answers, and
+/// `OSDUri` (1635) and `OSDBinary` (1666) do not override it at all, so a uri and a
+/// 16-byte binary value take the base's zero id rather than being read as bytes. That
+/// last pair is the difference from [`ferroan_llsd::Llsd::as_uuid`], whose own doc at
+/// `crates/ferroan-llsd/src/lib.rs` 603-606 names it and keeps the binary rule for the
+/// crate's other callers; this is the pinned conversion and not that one, so the bucket
+/// decode carries its own rather than changing a helper other ports read.
+///
+/// `UUID.TryParse` (`OpenMetaverse.Types/UUID.cs` 851) skips leading spaces, then takes
+/// 36 hyphenated characters or 32 plain ones and is case insensitive; [`Uuid::parse_str`]
+/// on a trimmed text answers the same two forms.
+fn osd_uuid(value: &ferroan_llsd::Llsd) -> Uuid {
+    match value {
+        ferroan_llsd::Llsd::Uuid(id) => *id,
+        ferroan_llsd::Llsd::String(text) => Uuid::parse_str(text.trim()).unwrap_or_default(),
+        // A uri, a binary value, an integer, a real, a date, an array, a map and undef:
+        // none of them one of the three overriding subclasses, so the base's default.
+        _ => Uuid::nil(),
+    }
 }
 
 /// `Utils.BytesToString`: UTF-8, dropping one trailing NUL and keeping an embedded

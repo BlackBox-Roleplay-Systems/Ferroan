@@ -2710,3 +2710,292 @@ async fn a_bucket_that_does_not_decode_stores_nothing_and_reaches_no_member() {
     }
     region.finish().await;
 }
+
+// ------------------------------------------------ the bucket's map, 468-469
+
+/// A bucket carrying `document` past the fixture's own prefix, its first byte being
+/// 458's non-zero claim. [`attachment_bucket`] is the fixture's shape and this is
+/// the six shapes no case holds.
+fn bucket_with(document: &str) -> Vec<u8> {
+    let mut bucket = vec![b'A'; env_value("bucket_prefix_length") as usize];
+    bucket.extend_from_slice(document.as_bytes());
+    bucket
+}
+
+/// 468-469's two indexer reads on the six shapes of value no recorded case holds,
+/// and 477's zero test on the pair each of them leaves.
+///
+/// **Not recorded.** Cases 1c, 1d and 6 each hold a map whose two keys are present
+/// and whose two values are `<uuid>` elements, the one shape the fixture reaches, and
+/// case 4 claims nothing at 458 and never enters the `try`. No case puts an absent
+/// key, a non-uuid value or a 16-byte binary value in front of the arm.
+///
+/// Every expectation below is read off the pinned C# and off the OpenMetaverse source
+/// the pin calls, and not off a recording: `GroupsModule.cs` 460-461, which declare
+/// both ids the zero id *before* the `try` and so answer 477's false with no
+/// statement having thrown; 468-469, the two reads; and `StructuredData.cs` 92
+/// (`OSDType.Unknown`, which `new OSD()`'s field initialiser gives the indexer's
+/// answer), 478 (the base `AsUUID` and its `default: return UUID.Zero`), 1430, 1524
+/// and 1571 (the three overrides, `OSDUTF8`, `OSDString` and `OSDUUID`) and 1635 and
+/// 1666 (`OSDUri` and `OSDBinary`, which override nothing). The reviewer's own run of
+/// Pin10 saw the first two documents below stored and delivered as ordinary notices.
+///
+/// The seed is case 5's five rows with all five seated, as
+/// [`a_bucket_that_does_not_decode_stores_nothing_and_reaches_no_member`] uses it:
+/// three of the five hold `ReceiveNotices` and accept, so a document that *did*
+/// decode to two real ids would store an attachment and deliver three messages, and
+/// this test would fail rather than pass on a group nobody was reached.
+#[tokio::test]
+async fn a_bucket_whose_map_holds_no_uuid_stores_an_ordinary_notice() {
+    use base64::Engine as _;
+    let binary = |id: Uuid| base64::engine::general_purpose::STANDARD.encode(id.as_bytes());
+    let (item, owner) = (rig_item(), rig_sender());
+    // Each document and the pair 468-469 must answer for it. Four leave one id the
+    // zero id and one leaves both, and 477 tests the pair, so every one of the six
+    // takes its false branch.
+    let documents = [
+        (
+            "468's map holds neither key",
+            "<llsd><map></map></llsd>".to_owned(),
+            (Uuid::nil(), Uuid::nil()),
+        ),
+        (
+            "468's item_id is 16 bytes of binary",
+            format!(
+                "<llsd><map><key>item_id</key><binary>{}</binary>\
+                 <key>owner_id</key><uuid>{owner}</uuid></map></llsd>",
+                binary(item)
+            ),
+            (Uuid::nil(), owner),
+        ),
+        (
+            "468's owner_id is 16 bytes of binary",
+            format!(
+                "<llsd><map><key>item_id</key><uuid>{item}</uuid>\
+                 <key>owner_id</key><binary>{}</binary></map></llsd>",
+                binary(owner)
+            ),
+            (item, Uuid::nil()),
+        ),
+        (
+            "468's item_id is a string that names no uuid",
+            format!(
+                "<llsd><map><key>item_id</key><string>not a uuid</string>\
+                 <key>owner_id</key><uuid>{owner}</uuid></map></llsd>"
+            ),
+            (Uuid::nil(), owner),
+        ),
+        (
+            "468's item_id is a uri",
+            format!(
+                "<llsd><map><key>item_id</key><uri>/grid/0/{item}</uri>\
+                 <key>owner_id</key><uuid>{owner}</uuid></map></llsd>"
+            ),
+            (Uuid::nil(), owner),
+        ),
+        (
+            "468's item_id is an integer",
+            format!(
+                "<llsd><map><key>item_id</key><integer>7</integer>\
+                 <key>owner_id</key><uuid>{owner}</uuid></map></llsd>"
+            ),
+            (Uuid::nil(), owner),
+        ),
+    ];
+
+    let sender = rig_sender();
+    let region = Region::open(FAN_OUT, None, Some(Answer::Null)).await;
+    let mut feeds = Vec::new();
+    for index in 0..5 {
+        let agent = member_agent(index);
+        let feed = region.seat(agent).await;
+        feeds.push((agent, feed));
+    }
+    let (to_agent, to_feed) = feeds
+        .iter()
+        .find(|(agent, _)| *agent == member_a())
+        .expect("case 5's first member row is seated")
+        .clone();
+
+    for (index, (name, document, expected)) in documents.iter().enumerate() {
+        // The document itself is decoded first, so a failure names the shape and not
+        // only the row.
+        assert_eq!(
+            super::decode_bucket(&bucket_with(document)).as_ref(),
+            Some(expected),
+            "{name}: 468-469 answer what the pinned `AsUUID` answers for this type"
+        );
+
+        let outcome = region
+            .send(sender, packet(&body(), bucket_with(document)))
+            .await;
+        let Outcome::Stored { delivered } = outcome else {
+            panic!("{name}: 477's false branch stores the notice, got {outcome:?}");
+        };
+        assert_eq!(delivered as u32, 3, "{name}: 515 walked the same five rows");
+
+        let rows = region.stored().await;
+        assert_eq!(rows.len(), index + 1, "{name}: one row per document");
+        // Every row is read and not the last: `read_notices` orders by `NoticeID`,
+        // which 453 mints at random, so the order says nothing about which document
+        // wrote which row. All six carry the same four columns, so the assertion is
+        // the same for each.
+        //
+        // The four attachment columns are written only inside
+        // `GroupsService.cs` 1148-1156's `if (hasAttachment)`, so with 495's claim
+        // false the arguments 505-508 passed never reach the row and all four read
+        // back as the schema's defaults. Case 4's own test records this, and the
+        // fixture's `stored_attachment_item_id=00000000-…` is the *argument*, which
+        // 507's null branch answers with the zero id.
+        for stored in &rows {
+            assert_eq!(
+                stored.has_attachment, 0,
+                "{name}: 495's claim stays false, so the row records no attachment"
+            );
+            assert_eq!(stored.attachment_type, 0, "{name}: the column's default");
+            assert!(
+                stored.attachment_name.is_empty(),
+                "{name}: the column's default"
+            );
+            assert_eq!(
+                stored.attachment_item_id, "",
+                "{name}: the column takes the schema's default, not 507's zero id"
+            );
+            assert_eq!(stored.attachment_owner_id, "", "{name}: and not 508's");
+        }
+
+        assert!(
+            region.calls().is_empty(),
+            "{name}: 477's false branch returns past 485, so the inventory service \
+             was never asked, got {:?}",
+            region.calls()
+        );
+
+        let delivered = messages(&to_feed);
+        assert_eq!(delivered.len(), 1, "{name}: one message to {to_agent}");
+        // 1193's `info.GroupID.ToBytes(bucket, 2)` runs on both of 1177-1191's
+        // branches, so the bucket a no-attachment row builds is the nineteen fixed
+        // bytes and not an empty array; only the not-found branch at 1203 sends
+        // nothing. Case 4 is the same row — stored with 495's claim false, in the
+        // same group — and its recorded datagram is this bucket byte for byte.
+        assert_eq!(
+            delivered[0].message_block.binary_bucket.len() as u64,
+            env_value("bucket_plain_length"),
+            "{name}: 1193 runs on both branches"
+        );
+        assert_eq!(
+            delivered[0].message_block.binary_bucket,
+            recorded("4").bytes("wire_0_im_binary_bucket"),
+            "{name}: the bucket case 4 recorded for the same shape of row"
+        );
+        assert_eq!(
+            delivered[0].message_block.dialog,
+            ferroan_client::DIALOG_GROUP_NOTICE,
+            "{name}: the dialog the fan-out stamps"
+        );
+    }
+    region.finish().await;
+}
+
+/// 468-469's two reads on the one non-`<uuid>` shape `OSDString`'s override does
+/// read: a string holding a uuid in text form.
+///
+/// **Not recorded**, for the reason the test above gives. The expectation is
+/// `StructuredData.cs` 1524-1531 — `OSDString.AsUUID` is `UUID.TryParse` of its text
+/// or `UUID.Zero` — reached through `OpenMetaverse.Types/UUID.cs` 851, which takes 36
+/// hyphenated or 32 plain characters and is case insensitive, and
+/// [`Uuid::parse_str`] on the same text answers the same two forms.
+///
+/// This is the control the test above needs: `osd_uuid` answering the nil id for
+/// every type would pass it, and so would one answering the nil id for a string. Only
+/// a document that stores an attachment and reaches 485 separates the two.
+#[tokio::test]
+async fn a_bucket_whose_ids_are_uuid_text_is_still_an_attachment() {
+    let sender = rig_sender();
+    let case = recorded("6");
+    let region = Region::open(
+        FAN_OUT,
+        None,
+        Some(Answer::Item {
+            permissions: case.number("item_current_permissions"),
+        }),
+    )
+    .await;
+    let mut feeds = Vec::new();
+    for index in 0..5 {
+        let agent = member_agent(index);
+        feeds.push((agent, region.seat(agent).await));
+    }
+
+    // 468-469 read the two ids as text and 480 then compares the owner against the
+    // sender, so the document names the rig's own item and the rig's own sender.
+    let document = format!(
+        "<llsd><map><key>item_id</key><string>{}</string>\
+         <key>owner_id</key><string>{}</string></map></llsd>",
+        rig_item(),
+        rig_sender()
+    );
+    assert_eq!(
+        super::decode_bucket(&bucket_with(&document)),
+        Some((rig_item(), rig_sender())),
+        "1524's `UUID.TryParse` of the text"
+    );
+
+    let outcome = region
+        .send(sender, packet(&body(), bucket_with(&document)))
+        .await;
+    let Outcome::Stored { delivered } = outcome else {
+        panic!("477's true branch stored a notice, got {outcome:?}");
+    };
+    assert_eq!(delivered as u32, 3, "515 walked the same five rows");
+
+    assert_eq!(
+        region.calls(),
+        vec!["getitem".to_owned()],
+        "485 was asked once, for the item 477 admitted"
+    );
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1);
+    let stored = &rows[0];
+    assert_eq!(stored.has_attachment, 1, "495's claim");
+    assert_eq!(
+        stored.attachment_type,
+        rig_value("asset_type_value")
+            .parse::<i64>()
+            .expect("the rig's type parses"),
+        "505's `attached.AssetType`, the rig's Notecard"
+    );
+    assert_eq!(
+        stored.attachment_name,
+        rig_value("item_name"),
+        "506's `attached.Name`"
+    );
+    assert_eq!(
+        stored.attachment_item_id,
+        rig_item().to_string(),
+        "507's `attached.ID`"
+    );
+    assert_eq!(
+        stored.attachment_owner_id,
+        rig_sender().to_string(),
+        "508's `attached.Owner`"
+    );
+
+    let (to_agent, to_feed) = feeds
+        .iter()
+        .find(|(agent, _)| *agent == member_a())
+        .expect("case 5's first member row is seated")
+        .clone();
+    let delivered = messages(&to_feed);
+    assert_eq!(delivered.len(), 1, "{to_agent}: one message");
+    // The bucket case 6 recorded, which a uuid-typed pair of ids stored: 1177's
+    // flag, 1178's type, 1193's group id and 1181-1190's name. The row here was
+    // stored from a *string*-typed pair and it builds the same bytes, which is what
+    // says `osd_uuid` read the two ids and did not answer the nil id for them.
+    assert_eq!(
+        delivered[0].message_block.binary_bucket,
+        recorded("6").bytes("wire_0_im_binary_bucket"),
+        "{to_agent}: the attachment 477 admitted reached the message"
+    );
+    region.finish().await;
+}
