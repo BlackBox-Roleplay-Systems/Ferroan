@@ -90,6 +90,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
+// The lookup count (Q943's review FIX 1), gated with the field that holds it, the
+// reader and the one statement that raises it, so a non-test build carries none
+// of the three and the workspace's `-D warnings` has nothing to call dead.
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -198,6 +203,20 @@ pub struct PrivateMessage {
     /// exists.
     region_id: Uuid,
     viewers: Arc<Mutex<Viewers>>,
+    /// Tests only (Q943's review FIX 1): how many sender-feed lookups this module
+    /// has posted onto the frame's request channel since it was built.
+    ///
+    /// It is the only observation the full-queue check has. The frame's request
+    /// channel is unbounded — `scene_open.rs` opens it with `mpsc::channel()` and
+    /// no capacity, and [`TerrainFrame::seated_feed`] posts through a
+    /// `Sender::send` that refuses nothing while the loop lives — it carries no
+    /// readout and no depth, and nothing outside this module can see what went
+    /// onto it, so a check that a refused post put nothing there has to count
+    /// what the module put there. The count is an `Arc` so a clone is the same
+    /// count, which is what lets the lane's own module and any [`Accepted`] a
+    /// test holds read one number; `lookups_posted` is the reader.
+    #[cfg(test)]
+    lookups: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -225,7 +244,31 @@ impl PrivateMessage {
             frame,
             region_id,
             viewers: Arc::new(Mutex::new(Viewers::default())),
+            #[cfg(test)]
+            lookups: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Tests only (Q943's review FIX 1): how many sender-feed lookups this module
+    /// has posted onto the frame's request channel, and the reader
+    /// [`PrivateMessage`] gives the full-queue check for the reason its own field
+    /// gives.
+    #[cfg(test)]
+    fn lookups_posted(&self) -> u64 {
+        self.lookups.load(Ordering::Relaxed)
+    }
+
+    /// The sender's feed, asked for at the post site (Q943).
+    ///
+    /// [`TerrainFrame::seated_feed`] and the count beside it. The count is raised
+    /// here and nowhere else, so it is exactly the number of lookups this module
+    /// put on the frame's channel: the channel is unbounded, carries no readout
+    /// and no depth, and a check that a refused post added nothing to it has to
+    /// be able to see what a post that was not refused added.
+    fn sender_feed(&self, agent: Uuid) -> Option<Pending<Option<Arc<ViewerFeed>>>> {
+        #[cfg(test)]
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.frame.seated_feed(agent).ok()
     }
 
     /// The gate in front of [`Self::deliver`]: one of the recipient viewer's
@@ -268,7 +311,12 @@ impl PrivateMessage {
         // relogs after this post is a relog the frame applies after the feed has
         // been handed back. A refused request is the region stopping, and the
         // reply is then owed to nobody.
-        let origin = self.frame.seated_feed(packet.from_agent).ok();
+        //
+        // [`Self::sender_feed`] rather than the frame directly, so the post is
+        // counted for [`Lane::post`]'s full-queue check. It is posted only once
+        // that check has reserved room, which is the review FIX 1 this order
+        // exists for.
+        let origin = self.sender_feed(packet.from_agent);
         Some(Accepted {
             module: self.clone(),
             packet,
@@ -669,7 +717,7 @@ impl Lane {
         lane
     }
 
-    /// One viewer's packet: the gate, then the queue.
+    /// One viewer's packet: the room, the gate, then the queue.
     ///
     /// [`PrivateMessage::accept`] runs here and not in the worker, so a packet
     /// whose recipient has no place left is refused at the post site under
@@ -679,13 +727,45 @@ impl Lane {
     /// queue. A packet that is accepted and then cannot be queued is refused
     /// under `im.delivery-queue`'s and dropped. Neither is answered: the pin's
     /// handler is void and a viewer is owed no answer to its own packet.
+    ///
+    /// The room is reserved **before** the gate runs, and the sender's feed is
+    /// looked up only once room exists (Q943's review FIX 1). `accept` posts that
+    /// lookup onto the frame's request channel, which is unbounded —
+    /// `crates/ferroan-scene/src/frame/scene_open.rs` 297 opens it with
+    /// `mpsc::channel()` and no capacity, and the send refuses nothing while the
+    /// frame's loop lives — so with the gate in front, a full queue and a
+    /// recipient with a place free put one request on that channel for every
+    /// packet the queue then refused, and the release of the recipient's place did
+    /// not take the request back. Repeated messages to such a recipient grew the
+    /// frame's backlog without limit while the delivery queue was full, which is
+    /// the one thing [`MAX_UNDER_WAY_PER_RECIPIENT`] exists to prevent: the
+    /// channel is the only path from a viewer's packet to a request the frame
+    /// answers, and it refuses nothing. Reserving first makes a refusal cost the
+    /// frame nothing at all — the permit is dropped when the gate refuses and the
+    /// room comes back with it.
+    ///
+    /// The two bounds are therefore reached in the other order from the one this
+    /// lane's doc gives, and where both would fire `im.delivery-queue` now reports
+    /// and `im.viewer-under-way` does not. That is the review's order and it is
+    /// the order a flood meets: the queue is the bound that stops the frame
+    /// backlog, and the under-way count still bounds what one recipient can have
+    /// queued at once, which is what its own file says it does. The gate's two
+    /// refusals run ahead of the lookup as they always did and post nothing.
     pub fn post(&self, packet: PrivateMessagePacket) {
-        let Some(accepted) = self.module.accept(packet) else {
+        // The module's own switch first (146-156), so a packet outside the five
+        // reserves no room and reports nothing, as it did before the reserve was
+        // added. `accept` runs the same switch again for a caller that reaches the
+        // module another way.
+        if !is_private_dialog(packet.dialog) {
             return;
-        };
-        match self.jobs.try_send(accepted) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
+        }
+        // `try_reserve` answers `Closed` for a channel whose worker is gone and
+        // `Full` for one at its bound, which are the two errors `try_send` used to
+        // answer here; the difference is that the permit is now held across the
+        // gate, so nothing is posted for a packet that has no room.
+        let room = match self.jobs.try_reserve() {
+            Ok(room) => room,
+            Err(mpsc::error::TrySendError::Full(())) => {
                 refuse(
                     ferroan_diag::IM_DELIVERY_QUEUE,
                     Kind::Hard,
@@ -693,13 +773,24 @@ impl Lane {
                     (DELIVERY_QUEUE + 1) as u64,
                     ROUTE_DELIVERY_QUEUE,
                 );
+                return;
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
+            Err(mpsc::error::TrySendError::Closed(())) => {
                 tracing::warn!(
                     "ferroan-region: the private-message delivery worker is gone; the packet was dropped"
                 );
+                return;
             }
-        }
+        };
+        // A refusal here gives the room back through the permit's drop, and no
+        // frame request was posted for this packet: `accept` posts it only after
+        // the place is taken, and the place is what failed.
+        let Some(accepted) = self.module.accept(packet) else {
+            return;
+        };
+        // The permit is infallible once held, so the queue and the gate are both
+        // past and there is nothing left to refuse.
+        room.send(accepted);
     }
 }
 

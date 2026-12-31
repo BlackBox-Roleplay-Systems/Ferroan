@@ -894,6 +894,100 @@ async fn a_full_delivery_queue_is_refused_and_reports() {
     );
 }
 
+/// A post the delivery queue refuses puts nothing on the frame's request channel
+/// (Q943's review FIX 1), which is the check that test's readout cannot make.
+///
+/// The frame's request channel is unbounded — `crates/ferroan-scene/src/frame/scene_open.rs`
+/// 297 opens it with `mpsc::channel()` and no capacity, and
+/// [`TerrainFrame::seated_feed`] posts through a send that refuses nothing while
+/// the frame's loop lives — so it has no depth and no readout, and nothing outside
+/// this module can see what went onto it. The count on the module is the whole
+/// witness, which is why [`PrivateMessage::lookups_posted`] exists and why it is
+/// test-only: the channel it counts into cannot be asked how full it is.
+///
+/// The three steps are the three a flood runs, and the first is what makes the
+/// number a witness rather than a zero that would stay zero whatever `post` did:
+///
+/// 1. the queue is filled with four recipients' whole budgets and the count reads
+///    [`DELIVERY_QUEUE`], so a post that reached the frame is visible;
+/// 2. three posts to a fifth recipient, who has a place free, are refused by the
+///    queue and leave both numbers where they were. Under the order the review
+///    found, each of the three took its place, posted its sender's feed and was
+///    then dropped, and the count would read thirty-five with a request still
+///    queued for each — the release of the place did not take the request back;
+/// 3. one delivery is taken out of the queue, so there is room, and the next post
+///    reaches the frame and moves the count to thirty-three.
+///
+/// The refusal is witnessed through the queue's own depth and not through
+/// `im.delivery-queue`'s counter: that counter is process-global, this test and
+/// `a_full_delivery_queue_is_refused_and_reports` both move it, and two tests
+/// reading deltas on one counter in parallel read each other's refusals. The
+/// readout itself is that test's, and `Receiver::len` moves nothing shared.
+///
+/// The fifth recipient is never attached and no delivery in this test is read off
+/// a feed; the gate is not exercised here either, since a packet the queue refuses
+/// never reaches it. The two refusals that do run ahead of the lookup — a ninth
+/// message for one recipient and a sixty-fifth viewer — posted nothing on the
+/// frame before the review's fix and still post nothing now, which is what
+/// `the_ninth_message_for_one_viewer_is_refused_and_reports` and
+/// `the_sixty_fifth_viewer_is_refused_and_reports` hold by reading the table.
+#[tokio::test]
+async fn a_refused_post_puts_nothing_on_the_frame() {
+    let frame = frame();
+    let module = module(&frame);
+    let (lane, mut inbox) = Lane::queued(module.clone());
+
+    let fillers = [RECIPIENT, BYSTANDER, 0x20_0000u128, 0x20_0001u128];
+    assert_eq!(
+        fillers.len() * MAX_UNDER_WAY_PER_RECIPIENT,
+        DELIVERY_QUEUE,
+        "the fill no longer spans the queue's whole depth, so what it tests moved"
+    );
+    for _ in 0..MAX_UNDER_WAY_PER_RECIPIENT {
+        for to in fillers {
+            lane.post(packet(to, DIALOG_MESSAGE_FROM_AGENT));
+        }
+    }
+    assert_eq!(
+        module.lookups_posted(),
+        DELIVERY_QUEUE as u64,
+        "the accepted posts did not each put one sender-feed lookup on the frame, \
+         so the count below is not witnessing anything"
+    );
+    assert_eq!(inbox.len(), DELIVERY_QUEUE, "the fill did not fill the queue");
+
+    // The queue is at its bound, so these three are refused and must cost the
+    // frame nothing at all.
+    for to in [0x20_0002u128, 0x20_0003, 0x20_0004] {
+        lane.post(packet(to, DIALOG_MESSAGE_FROM_AGENT));
+    }
+    assert_eq!(
+        module.lookups_posted(),
+        DELIVERY_QUEUE as u64,
+        "a post the delivery queue refused put a sender-feed lookup on the frame"
+    );
+    assert_eq!(
+        inbox.len(),
+        DELIVERY_QUEUE,
+        "a post the delivery queue refused was queued anyway"
+    );
+
+    // One delivery out, so there is room, and the next post is accepted: it takes
+    // its place, posts its lookup and is queued.
+    let _first = inbox.recv().await.expect("the fill left a delivery to take");
+    lane.post(packet(0x20_0005, DIALOG_MESSAGE_FROM_AGENT));
+    assert_eq!(
+        module.lookups_posted(),
+        (DELIVERY_QUEUE + 1) as u64,
+        "a post with room reserved did not reach the frame"
+    );
+    assert_eq!(
+        inbox.len(),
+        DELIVERY_QUEUE,
+        "the post that was accepted did not fill the room the drained delivery left"
+    );
+}
+
 /// How many slots in the table hold a place, and how many hold none.
 ///
 /// [`places`] answers zero both for "the table has no slot for this recipient"

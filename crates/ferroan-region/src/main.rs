@@ -1606,13 +1606,18 @@ fn group_chat_post(
 /// fire-and-forget, so the work rides the region's lane and not a task of its
 /// own: one queue and one worker per region, taking the accepted packets in the
 /// order they were posted, which is what keeps a viewer's stop-typing ahead of
-/// the text that follows it. The recipient's place is taken **before** the
-/// packet is queued, so the two bounds are reached in order. A packet with no
-/// place for its recipient costs one map lookup and one readout and never
-/// reaches the queue, which is what keeps `im.viewer-under-way` the count between
-/// a flood and the requests it names; a region queueing past `DELIVERY_QUEUE`
-/// refuses with `im.delivery-queue`'s readout and drops the packet, as the pin
-/// drops one past its own 5000 (`JobEngine.cs` 187, 205-215).
+/// the text that follows it. The delivery queue's room is reserved **before** the
+/// recipient's place is taken, so a packet the queue refuses costs the frame
+/// nothing: the sender's feed is looked up only once room exists, and the frame's
+/// request channel is unbounded and refuses nothing while its loop lives
+/// (`crates/ferroan-scene/src/frame/scene_open.rs` 297). A packet with no place
+/// for its recipient costs one map lookup and one readout and never reaches the
+/// queue, which is what keeps `im.viewer-under-way` the count between a flood and
+/// the requests it names; a region queueing past `DELIVERY_QUEUE` refuses with
+/// `im.delivery-queue`'s readout and drops the packet, as the pin drops one past
+/// its own 5000 (`JobEngine.cs` 187, 205-215). Where both bounds would fire the
+/// queue's reports and the recipient's does not, because the queue is reached
+/// first.
 ///
 /// The answer is `Applied` whether the message was delivered, refused a place,
 /// queued past the bound, answered as not logged in or dropped by a stopping
