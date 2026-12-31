@@ -18,6 +18,7 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
+use super::avatar_picker::avatar_picker;
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
@@ -112,6 +113,23 @@ pub(super) async fn dispatch_circuits(
     );
     let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
+    // Q920: the (26) people search scans this same cache for its second pass —
+    // `GetUserData`'s walk over `m_userCacheByID.Values`
+    // (`UserManagementModule.cs` 311 at Pin10
+    // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) — so the bridge takes a clone
+    // of it here, before `RegionOwners::new` below consumes the original, and
+    // with the account service's URI and the scope its first pass posts to (287),
+    // read off the config the same way `GridNames::new` above reads them.
+    let picker_names = names.clone();
+    let picker_account_uri = config.user_account_server_uri.clone();
+    let picker_scope = config.scope_id;
+    // …and the module that decides whether this door exists at all:
+    // `[Modules] UserManagementModule` (Q920's finding 1). The pin subscribes
+    // `OnNewClient` only from an enabled module (`UserManagementModule.cs`
+    // 121-136, the test at 123) and `OnAvatarPickerRequest` only from there
+    // (190-195, the `+=` at 194), so a region whose configuration names neither
+    // module has no subscriber and a (26) goes nowhere.
+    let picker_module = config.user_management;
     // WorldMapModule and MapSearchModule: a map click's rectangle and a map
     // name search go to the grid service, and the blocks come back on the Land
     // category with the search's alert on Task. One worker serves every
@@ -410,6 +428,39 @@ pub(super) async fn dispatch_circuits(
             // its own.
             if let SceneCall::RequestOnlineNotification(args) = call {
                 return presence_notifications(presence.clone(), args);
+            }
+            // Q920: the (26) `AvatarPickerRequest`, a viewer's people search.
+            // `UserManagementModule` subscribes `OnAvatarPickerRequest` at
+            // `OnNewClient` (`UserManagementModule.cs` 194 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and answers at 240-247
+            // with `GetUserData(query, 500, 1)`; the answer is the account
+            // service's rows and this region's own name cache, because the frame
+            // holds no people record of its own. The cache is the one
+            // `UUIDNameRequest` already fills and the one `grid_names` above
+            // feeds, so the clone taken before `RegionOwners::new` is the same
+            // `m_userCacheByID` the pin's second pass walks (311).
+            if let SceneCall::AvatarPicker { query } = call {
+                // Q920's finding 1: the subscription is conditional on the module
+                // being enabled, so with `[Modules] UserManagementModule` naming
+                // neither module there is no subscriber and a (26) has no answer
+                // at all — no account-service call, no cache scan and no (28).
+                // `SceneReply::Missing` is that silence, because
+                // `circuit_avatar_picker.rs` 289-294 answers `None` for anything
+                // but an `Ok(SceneReply::AvatarPicker(..))` and the circuit then
+                // sends nothing. The empty list the frame's own fall-through arm
+                // answers (`scene_call.rs` 726-755) is **not** the same thing: it
+                // is what an enabled module with no account service answers, and
+                // it puts a count-zero (28) on the wire.
+                if !picker_module.enabled() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_picker(
+                    picker_account_uri.clone(),
+                    picker_scope,
+                    picker_names.clone(),
+                    query,
+                    picker_module,
+                );
             }
             // Q860: the (261) generic messages join the same routing. The
             // circuit has already lower-cased and trimmed the packet's method

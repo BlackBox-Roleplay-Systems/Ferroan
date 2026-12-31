@@ -743,6 +743,36 @@ pub(super) fn scene_call_with_address(
             // packet, no error, and the viewer's message simply goes unanswered.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         }
+        SceneCall::AvatarPicker { .. } => {
+            // Q920: the login-scene closure routes this call to the people-search
+            // bridge before it reaches the frame, as
+            // `UserManagementModule.HandleAvatarPickerRequest`
+            // (`UserManagementModule.cs` 240-247 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers it from the
+            // account service and the name cache and not from the scene. The frame
+            // holds no people record of its own to read, so the arm keeps the
+            // match exhaustive.
+            //
+            // Its answer is the empty list and not
+            // [`SceneReply::Missing`], and the difference is the pin's own guard
+            // rather than a preference: `GetUserData` returns
+            // `new List<UserData>()` at 278-279 when the module has no account
+            // service, and `SendAvatarPickerReply` then sends a (28) whose count
+            // byte is zero and whose length is 43 (`LLClientView.cs`
+            // 3106-3112) — a packet the viewer reads as "nobody matched", and not
+            // the absence of a packet.
+            //
+            // This arm's answer is **not** the disabled module's, and the two are
+            // easy to run together now that the gate exists. A region whose
+            // `[Modules] UserManagementModule` names no module, or carries no
+            // `[Modules]` section at all, has no subscriber for a (26) and
+            // `circuit_dispatch.rs` answers `SceneReply::Missing` ahead of this
+            // match — that is the pin's silence, TB427's shape and a value naming
+            // neither module's, and it puts no (28) on the wire. Reaching *this*
+            // arm instead means the closure was never installed, and the honest
+            // answer is the one a region with no account service gives.
+            SceneAnswer::Ready(Ok(SceneReply::AvatarPicker(Vec::new())))
+        }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
             // queue before it reaches the frame; the arm keeps the match
@@ -923,6 +953,35 @@ pub(super) fn scene_call_with_address(
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
         }
+        // Q915's task-inventory move (P5.117): the (288)
+        // `MoveTaskInventory` for one item out of one prim's contents into the
+        // folder the viewer named. `HandleMoveTaskInventory`
+        // (`LLClientView.cs` 10643-10650) reads `AgentData.FolderID`,
+        // `InventoryData.LocalID` and `InventoryData.ItemID` and raises
+        // `OnMoveTaskItem`; `Scene.cs` 3689 wires it to
+        // `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs`
+        // 2082-2114), which resolves the prim, finds the row, puts
+        // `CanCopyObjectInventory` (`PermissionsModule.cs` 2273-2309) over it
+        // and builds the copy with `CreateAgentInventoryItemFromTask`
+        // (1950-2023). All four read the store, so this arm carries the agent
+        // the packet arrived on and the three ids and posts them, and the frame
+        // thread runs them. It carries the circuit's own admission generation
+        // beside them (Q915's design, point 1): the pin queues this handler on
+        // the receiving client's `JobEngine` (`LLClientView.cs` 786, one engine
+        // per view at 555), and the frame — which cannot see the circuit — needs
+        // that identity to tell a drag of the seated circuit from one the
+        // departing circuit still handles. The answer is not this arm's either:
+        // `MoveTaskInventoryItem`'s 2067 gives the copy to the inventory
+        // worker, whose add owes the mover an `UpdateCreateInventoryItem`
+        // (711-715) and whose completion the frame applies to run 2069's
+        // prim-side removal. Both come back on the viewer's feed, and this arm
+        // carries no reply, as Q856's request above does.
+        SceneCall::MoveTaskInventory {
+            local_id,
+            item_id,
+            folder_id,
+            generation,
+        } => queued(frame.move_task_inventory(agent, local_id, item_id, folder_id, generation)),
         // Q885's viewer profile row (P5.47d): the (169)
         // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
         // **not answer** this call, unlike Q758's four group requests and Q860's
