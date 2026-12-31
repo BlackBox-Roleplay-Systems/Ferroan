@@ -617,7 +617,7 @@ pub(super) fn run(
     };
     let mut next = Instant::now() + frame_wait();
     loop {
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut(), &physics);
         hand_to_physics(&physics, &mut scene);
         // Q841: the scripts of whatever left the scene on this pass end here,
         // on the frame that carried it, before the tick and behind no wait.
@@ -686,7 +686,7 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         // A call sees every post its caller made before it.
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut(), &physics);
         hand_to_physics(&physics, &mut scene);
         // Q841, as above: a delete, a take, a return, a crossing or an
         // attachment detach answered on this request ends its scripts on this

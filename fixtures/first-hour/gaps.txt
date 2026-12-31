@@ -1,0 +1,46 @@
+# Q922 the expected gaps: one line per step the walk knocked on and a server did
+# not answer, and the item that closes that server's door. Tab separated: step,
+# closes, why.
+#
+# A step the walk does not do at all is not a gap and is not named here: it is a
+# line of `untried.txt`, with the item that teaches it to the walk. The two lists
+# are disjoint and a step named in both fails the compare.
+#
+# A step named here that is MISSING on the Ferroan side does not fail the run.
+# A step named here that begins to PASS on the Ferroan side does, so this list
+# can only shrink. A step not named here that is MISSING on either side fails
+# the run, so a new gap cannot arrive unnoticed -- with one exception, and it is
+# the row's one open question: a MISSING step on the *reference* side is never
+# excused by any line, because the reference region is the ground truth and a step
+# it does not answer is a step to look at again rather than a door to wait for.
+#
+# `look-at-profile` is that exception, and it is named here for the Ferroan half
+# only. The reference region does not answer a (169) at all with the configuration
+# the pin ships: `RegionServerDefaults.ini` 660 carries `[UserProfiles]` with
+# every key commented and no `ProfileServiceURL`, so `UserProfileModule.Initialise`
+# (275-315) leaves the module off at 290-295 and `BasicProfileModule.Initialise`
+# (54-61) declines while the section is present, `RegionLoaded` (363-380) returns
+# at 365-366 before it subscribes at 378, and
+# `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) invokes an empty
+# delegate. Q860 is the viewer's profile reads and is the item that closes the
+# door on both sides; the whole determination, with the run's own log witnesses,
+# is in `docs/found/Q922.md`.
+#
+# `instant-message` is the other row and the opposite case: the reference region
+# answers it and Ferroan does not, so it is a Ferroan-only result and not an
+# exception to anything above. The walker sends `MessageFromAgent`, dialog 0, to
+# the second viewer, which is the pin's first accepted case at
+# `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`, wired at
+# 110-113), and the module hands it to `m_TransferModule.SendInstantMessage`
+# (165-189) -- which is what the reference leg recorded, on the *recipient's*
+# circuit, since the walk waits on both. Ferroan relays nothing: the circuit posts
+# only the inventory offer, Q665's four dialogs and Q753's group-chat four
+# (`crates/ferroan-client/src/circuit.rs`, `ImprovedInstantMessage::ID`) and every
+# other dialog falls through as the pin's own `switch` falls through for dialogs no
+# module claims. The item that closes it is P6.52, the viewer IM module, a row of
+# `docs/plans/PHASE6-VOICE-SEARCH-IM.md` 372; phase 6 has no TASKS.md row and no
+# Qid yet, so the column names the plan row rather than inventing an issue. It is
+# not Q847, which is the region's door for a script's `llInstantMessage` and a
+# different packet path, and not Q369, which is that call's binding.
+instant-message	P6.52	Ferroan has no viewer instant-message relay: dialog 0 reaches no module, so nothing is sent to the recipient and neither circuit is answered, while the reference region relays it through InstantMessageModule.OnInstantMessage 141-190 and the reference leg answered on the recipient's circuit
+look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
