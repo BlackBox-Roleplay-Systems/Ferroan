@@ -44420,16 +44420,23 @@ mod tests {
             }
         }
 
-        // The walk's own measure: the header's intent line is the velocity the
-        // first walking state asks for, so the recording and the state agree on
-        // what the avatar was told to do and the climb is not a change of
-        // command part-way up.
-        let intent = rec.field("intent_desired");
-        assert_eq!(
-            intent.split(' ').next().expect("the intent's x"),
-            format!("{:08X}", rec.states[1].asked[0]),
-            "the intent is not the walk the record asked"
-        );
+        // The command held for the whole run, the climb included: every state
+        // after the create frame asks for the same x, so the seat's rise is not
+        // the avatar being re-aimed or pushed part-way up. What those bits are
+        // is not this test's to say, and comparing two lines of one recording
+        // would prove nothing: the driver closes the recording's
+        // `intent_desired` against the desired velocity it built from
+        // `WALK_REQUEST` through `crate::desired_velocity` and fed the port
+        // (`compare_avatar_desc`), and closes every state's asked velocity
+        // against the port's own. A request that was not the walk request fails
+        // there; what is new here is only that the request never changed.
+        let asked_x = rec.states[1].asked[0];
+        for (index, state) in rec.states.iter().enumerate().skip(1) {
+            assert_eq!(
+                state.asked[0], asked_x,
+                "state {index} changed the command mid-run"
+            );
+        }
     }
 
     /// `AvatarSpeedTests.Within` (36-40): the 2 percent band the row's steady
