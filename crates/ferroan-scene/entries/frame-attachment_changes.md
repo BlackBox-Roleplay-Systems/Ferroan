@@ -4,8 +4,9 @@
 `AttachmentChange` one wear and one take-off each write, the bounded
 `AttachmentChanges` list a presence carries while its stored rows are unknown,
 the bound's own refusal, and `Scene::note_attachment_change`, the one door the
-frame reaches it through. `src/frame.rs` carries the declaration and the one call
-site beside it — `queue_save` snapshots the list onto the job — and
+frame reaches it through. `src/frame.rs` carries the declaration and the two call
+sites beside it — `queue_save` snapshots the list onto the job, and the arrival's
+read leg ends the stretch with `AttachmentChanges::clear` — and
 `crates/ferroan-region/src/appearance_save.rs` carries the merge that reads it,
 because the merge is the worker's and not the frame's.
 
@@ -33,6 +34,20 @@ answer the pin's own save queue sits beside — `AttachmentsModule.cs`
 — so a change that lifted nothing records nothing and the two lists cannot
 disagree about what the wearer did.
 
+The same leg ends the record. An arrival that **reads** the rows clears
+`attachments_unread` and empties the list with it, because from there the
+presence's model carries every change and its save writes the model, so what the
+list holds is the history of a stretch that is over. Leaving it would replay that
+history onto the rows a *later* failed read brings back: a take-off made while
+the rows were read records nothing, so a wear the resident took off during that
+stretch would otherwise come back at the next save. The drain does not undo the
+bound's refusal — `lost` is a fact about the presence and not about one stretch,
+so a presence that reached it keeps answering `false` and keeps the Q571g answer.
+Nothing drains the list after a save succeeds, the worker being another task and
+the job carrying no reply, which is what makes one long unread stretch able to
+reach the bound ([../../../docs/found/Q887.md](../../../docs/found/Q887.md)
+records it as open).
+
 The bound is `region.attachment-changes`
 ([../../../docs/limits/region.attachment-changes.md](../../../docs/limits/region.attachment-changes.md)),
 128 changes, and it is a count decided outside the pin: the pin's appearance
@@ -49,7 +64,8 @@ The record carries the point as the write was given, `0x80 | point` on an append
 and the stripped point on a replace, which is the form
 `AvatarAppearance.SetAttachment` (634–688) takes; on a take-off it is the point
 the lifted record sat at, which `DetachAttachment` (724–745) finds by item and
-not by point. `AppearanceAttachments::detach_attachment`
+not by point, so the merge does not read it there and no readout reports it back.
+`AppearanceAttachments::detach_attachment`
 (`src/frame/scene_detach.rs`) therefore answers `Option<i32>` and not `bool`:
 `is_some()` is the pin's `changed`, and the point is the map key the search
 already found. No record ever sits at point 0, since `set_attachment` refuses it

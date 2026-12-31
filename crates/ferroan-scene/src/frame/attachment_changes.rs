@@ -38,10 +38,12 @@ pub struct AttachmentChange {
     /// The attachment point as the write was given: the stripped point on a
     /// replace and `0x80 | point` on an append, which is the form
     /// `AvatarAppearance.SetAttachment` (634–688) takes and the form the merge
-    /// strips. On a take-off it is the point the lifted record sat at, which
-    /// `AvatarAppearance.DetachAttachment` (724–745) finds by item and not by
-    /// point; the merge carries it for the readout and lifts by item, as the
-    /// pin's own lift does.
+    /// strips. On a take-off it is the point the lifted record sat at, and the
+    /// merge does not read it there: `AvatarAppearance.DetachAttachment`
+    /// (724–745) finds the record by item and not by point, one record shape
+    /// carries both directions, and the lift answers nothing, so no readout
+    /// reports the point back either. It rides so the record says what the
+    /// wearer did.
     pub point: i32,
     /// The inventory item id the change names.
     pub item: Uuid,
@@ -86,8 +88,14 @@ impl AttachmentChange {
 /// answer, which never deletes a row the frame did not read.
 pub(crate) const ATTACHMENT_CHANGES: usize = 128;
 
-/// The changes one presence has made since its rows were last read, or since
-/// login when they were never read (Q887).
+/// The changes one presence has made **while its rows were unknown** (Q887):
+/// from the arrival whose `getavatar` failed until the arrival that reads them,
+/// which ends the stretch with [`Self::clear`]. Nothing drains it after a save
+/// succeeds — the worker is another task and the job carries no reply — so one
+/// unread stretch can reach [`ATTACHMENT_CHANGES`] and fall back to preservation,
+/// which [`docs/found/Q887.md`](../../../../docs/found/Q887.md) records as open.
+/// A merge is idempotent, so the repeats a stretched list holds write the same
+/// rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AttachmentChanges {
     changes: Vec<AttachmentChange>,
@@ -134,6 +142,25 @@ impl AttachmentChanges {
     /// outside this module — a save cannot tell the two apart and needs not to.
     pub(crate) fn snapshot(&self) -> Vec<AttachmentChange> {
         self.changes.clone()
+    }
+
+    /// End the stretch the record exists for, on the arrival that reads the rows
+    /// (Q887).
+    ///
+    /// From there the presence's own model carries every change and its save
+    /// writes the model, so [`Self::record`] records nothing more and what the
+    /// list holds is a history of a stretch that is over. Leaving it would replay
+    /// that history onto the rows a *later* failed read brings back: a wear the
+    /// resident took off during a stretch this record never saw — take-offs made
+    /// while the rows were read record nothing — would come back at the next
+    /// save.
+    ///
+    /// [`Self::record`]'s refusal is not undone here. `lost` is a fact about the
+    /// presence and not about one stretch, so a presence that reached the bound
+    /// keeps answering `false` and keeps the Q571g answer, which never writes a
+    /// delta missing the changes before it.
+    pub(crate) fn clear(&mut self) {
+        self.changes.clear();
     }
 }
 
@@ -223,6 +250,50 @@ mod tests {
                     worn: false
                 },
             ]
+        );
+    }
+
+    /// The drain the arrival that reads the rows makes, and the half of the
+    /// refusal it does not undo: the stretch's changes leave with the stretch and
+    /// a fresh one records again, but `lost` is a fact about the presence and not
+    /// about one stretch, so a presence that reached the bound keeps answering
+    /// `false` and keeps the Q571g answer.
+    #[test]
+    fn a_clear_ends_the_stretch_and_keeps_the_refusal() {
+        let mut changes = AttachmentChanges::default();
+        let agent = Uuid::nil();
+        assert!(changes.record(agent, AttachmentChange::worn(0x80 | 5, Uuid::from_u128(7))));
+        changes.clear();
+        assert!(
+            changes.snapshot().is_empty(),
+            "the stretch's changes leave with the stretch"
+        );
+        assert!(
+            changes.record(agent, AttachmentChange::worn(6, Uuid::from_u128(8))),
+            "and a fresh stretch records again"
+        );
+
+        for index in 1..ATTACHMENT_CHANGES {
+            assert!(
+                changes.record(
+                    agent,
+                    AttachmentChange::taken_off(index as i32, Uuid::nil())
+                ),
+                "change {index} rode"
+            );
+        }
+        assert!(
+            !changes.record(agent, AttachmentChange::worn(9, Uuid::nil())),
+            "the fresh stretch reaches the bound and is refused"
+        );
+        changes.clear();
+        assert!(
+            changes.snapshot().is_empty(),
+            "the drain empties the refused list too"
+        );
+        assert!(
+            !changes.record(agent, AttachmentChange::worn(10, Uuid::nil())),
+            "and it does not re-arm a delta the bound refused"
         );
     }
 }

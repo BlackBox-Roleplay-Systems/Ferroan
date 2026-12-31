@@ -236,6 +236,14 @@ const POINT_MASK: i32 = 0x7F;
 ///   (736–738). The change's own point is not consulted, because the pin's lift
 ///   consults none; it rides for the readout and for the frame's own record.
 ///
+/// 645–646's zero-item removal is not one of the merge's branches, because no
+/// recorded change carries a nil item: the wear path refuses one at 1397–1401
+/// before it reaches 1414, and `scene_attachments.rs` 1374–1379 ports that
+/// refusal, while a take-off lifts by an item the frame's model never holds as
+/// nil because its own reader skips one (`IAvatarService.cs` 409–411, 411 sitting
+/// inside the `TryParse`). The reader's clear at 406 is the one nil-item call the
+/// pin makes, and it is the login replay's, not a change the wearer made.
+///
 /// The merge is idempotent, so a second save for the same presence writes the
 /// same rows: a wear whose item already sits at its point is skipped by
 /// `AppendAttachment` or dropped by `ReplaceAttachment`, and a take-off whose
@@ -278,15 +286,20 @@ fn apply_changes(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, changes: &[Attac
 /// because the search and the lift are two borrows of the same map, as
 /// `AppearanceAttachments::detach_attachment` makes them in `ferroan-scene`.
 ///
-/// 736–738's removal has no readout and is witnessed off the map instead: the
-/// write emits an `_ap_<point>` key only for a list that holds something
-/// (`AvatarData::from_appearance`, `crates/ferroan-services/src/avatar/appearance.rs`
-/// 325–340, the `if !ids.is_empty()` at 337), so a point left behind holding an
-/// empty list posts the same form as one taken away, and a later wear at that
-/// point reaches the same list through `entry(..).or_default()` either way. No
-/// posted form can tell the two apart, so `a_lift_takes_the_emptied_point_with_it_and_a_later_wear_lands_in_one_list`
+/// 736–738's removal has no readout, and the pin says why: `AvatarData`'s own
+/// constructor builds the `_ap_` keys from `GetAttachments()` keeping only a
+/// non-zero item and creating a point's list inside that test
+/// (`IAvatarService.cs` 259–271, the guard at 263 and the list at 265–266), so a
+/// point left behind holding an empty list posts no `_ap_<point>` key at all —
+/// the same form as one taken away, and a later wear at the point reaches the
+/// same list through `entry(..).or_default()` either way.
+/// `AvatarData::from_appearance`
+/// (`crates/ferroan-services/src/avatar/appearance.rs` 325–340, the nil filter
+/// at 327 and the `if !ids.is_empty()` at 337) keeps both halves of it. No
+/// posted form can tell the two apart, so
+/// `a_lift_takes_the_emptied_point_with_it_and_a_later_wear_lands_in_one_list`
 /// below runs `apply_changes` over the map itself and reads it back; that is the
-/// only witness the branch has, and it is the pin's own reason for the line.
+/// only witness the branch has.
 fn lift_item(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, item: uuid::Uuid) {
     let Some((&point, _)) = rows
         .iter()

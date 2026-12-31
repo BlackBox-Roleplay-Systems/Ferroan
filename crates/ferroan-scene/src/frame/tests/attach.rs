@@ -2308,7 +2308,7 @@ fn pre_arrival_scene_with_save() -> (Scene, tokio::sync::mpsc::Receiver<Appearan
 /// queued.
 fn armed_save(
     scene: &mut Scene,
-    mut save_rx: tokio::sync::mpsc::Receiver<AppearanceSave>,
+    save_rx: &mut tokio::sync::mpsc::Receiver<AppearanceSave>,
 ) -> AppearanceSave {
     scene.queue_appearance_save(wearer(), Instant::now());
     scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
@@ -2324,7 +2324,7 @@ fn armed_save(
 /// after one transient service failure at the login.
 #[test]
 fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
-    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+    let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
 
     assert!(answer(
         Request::StoredAttachments {
@@ -2347,7 +2347,7 @@ fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
         "the presence remembers that its rows were never read"
     );
     assert_eq!(
-        armed_save(&mut scene, save_rx).attachments,
+        armed_save(&mut scene, &mut save_rx).attachments,
         None,
         "the job carries no list, which is not the same as an empty one"
     );
@@ -2358,7 +2358,7 @@ fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
 /// empty set over the stored ones exactly as the pin's does.
 #[test]
 fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
-    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+    let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
 
     post_rows(&mut scene, Vec::new());
 
@@ -2370,7 +2370,7 @@ fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
         "a read that answered nothing was still a read"
     );
     assert_eq!(
-        armed_save(&mut scene, save_rx).attachments,
+        armed_save(&mut scene, &mut save_rx).attachments,
         Some(Vec::new()),
         "the stored rows go with the list this presence read"
     );
@@ -2381,7 +2381,7 @@ fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
 /// since changed.
 #[test]
 fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
-    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+    let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
 
     assert!(answer(
         Request::StoredAttachments {
@@ -2410,7 +2410,7 @@ fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
         vec![(4, stored_row_item(0x00a1), Uuid::nil())]
     );
     assert_eq!(
-        armed_save(&mut scene, save_rx).attachments,
+        armed_save(&mut scene, &mut save_rx).attachments,
         Some(vec![WornAttachment {
             point: 4,
             item: stored_row_item(0x00a1)
@@ -2463,12 +2463,12 @@ fn unread_wearer_scene() -> (Scene, tokio::sync::mpsc::Receiver<AppearanceSave>)
 /// own wear for the worker's merge to have anything to read.
 #[test]
 fn a_wear_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
-    let (mut scene, save_rx) = unread_wearer_scene();
+    let (mut scene, mut save_rx) = unread_wearer_scene();
     let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
 
     attach_post(&mut scene, wearer(), local, 1);
 
-    let job = armed_save(&mut scene, save_rx);
+    let job = armed_save(&mut scene, &mut save_rx);
     assert_eq!(
         job.attachments, None,
         "the presence still knows nothing, so the job carries no list"
@@ -2491,7 +2491,7 @@ fn a_wear_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
 /// answer reads it.
 #[test]
 fn a_take_off_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
-    let (mut scene, save_rx) = unread_wearer_scene();
+    let (mut scene, mut save_rx) = unread_wearer_scene();
     let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
 
     attach_post(&mut scene, wearer(), local, 1);
@@ -2503,7 +2503,7 @@ fn a_take_off_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() 
         &mut scene,
     );
 
-    let job = armed_save(&mut scene, save_rx);
+    let job = armed_save(&mut scene, &mut save_rx);
     assert_eq!(job.attachments, None, "the job still carries no list");
     assert_eq!(
         job.changes,
@@ -2522,7 +2522,7 @@ fn a_take_off_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() 
 /// two answers to one question.
 #[test]
 fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
-    let (mut scene, _feed, save_rx) =
+    let (mut scene, _feed, mut save_rx) =
         attach_scene(vec![attach_group(ATTACH_TEST_TAIL, worn_item())]);
     post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
     arrive(&mut scene);
@@ -2534,7 +2534,7 @@ fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
     let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
     attach_post(&mut scene, wearer(), local, 1);
 
-    let job = armed_save(&mut scene, save_rx);
+    let job = armed_save(&mut scene, &mut save_rx);
     assert!(
         job.changes.is_empty(),
         "a presence that read its rows records nothing"
@@ -2552,6 +2552,72 @@ fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
             },
         ]),
         "and the wear reaches the write as a row of the model, in key order"
+    );
+}
+
+/// The record ends where the stretch ends, and the third arrival is what makes
+/// that observable. A re-arrival that reads the rows empties it, because from
+/// there the presence's own model carries every change and its save writes the
+/// model; a *later* failed read then merges nothing, so the wear of the first
+/// stretch is not replayed onto the rows the second failure brings back. Without
+/// the drain at `Request::Arrive`'s read leg the stale wear rides, and the
+/// worker would put back an item the resident took off during a stretch this
+/// record never saw — a take-off made while the rows were read records nothing,
+/// so the drain is the only thing that can forget it.
+#[test]
+fn a_rearrival_that_reads_the_rows_ends_the_record_with_them() {
+    let (mut scene, mut save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1);
+    assert_eq!(
+        armed_save(&mut scene, &mut save_rx).changes,
+        vec![crate::AttachmentChange::worn(1, worn_item())],
+        "the wear rode while the rows were unknown"
+    );
+
+    // The second arrival reads the rows, so the stretch ends here.
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+    assert!(
+        armed_save(&mut scene, &mut save_rx).changes.is_empty(),
+        "and the save beside the rows it read carries no change"
+    );
+
+    // The third arrival's read fails again, which is the leg a stale record
+    // would ride back in on.
+    assert!(
+        answer(
+            Request::StoredAttachments {
+                agent: wearer(),
+                rows: None,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the failed read reaches the frame's own door"
+    );
+    arrive(&mut scene);
+    assert!(
+        scene.presences[&wearer()].attachments_unread,
+        "and marked the presence again"
+    );
+    let job = armed_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.attachments, None,
+        "the third arrival knows nothing again"
+    );
+    assert!(
+        job.changes.is_empty(),
+        "so nothing of the first stretch rides beside it"
     );
 }
 

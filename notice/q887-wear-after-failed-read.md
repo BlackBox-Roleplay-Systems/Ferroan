@@ -23,7 +23,12 @@ merges into are read the way `Source/OpenSim.Services.Interfaces/IAvatarService.
 reads them back — `ToAvatarAppearance` 274 over the `_ap_` block 398–412, whose
 `SetAttachment(point | 0x80, uuid, UUID.Zero)` at 411 answers every stored row's
 asset as nil — and the write deletes what it does not carry in
-`Source/OpenSim.Services.AvatarService/AvatarService.cs` 109–112. The two reads
+`Source/OpenSim.Services.AvatarService/AvatarService.cs` 109–112. The write's own
+`_ap_` keys are built by the same file's `AvatarData` constructor 259–271, which
+keeps only a non-zero item and creates a point's list inside that test, so a
+point left holding an empty list posts no key at all; its reader skips a
+malformed id because 411 sits inside the `TryParse` at 410, and its clear of the
+raw point at 406 is the only nil-item call the pin makes. The two reads
 this row's divergence rests on are `Source/OpenSim.Services.LLLoginService/LLLoginService.cs`
 632–635 and `MakeAgent` 1061, whose 1070–1073 gives a presence an empty
 appearance where no avatar service answered, over
