@@ -1037,7 +1037,10 @@ pub enum FillStop {
 /// What one start's fill of the store found and did with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MaterialsFill {
-    /// Distinct non-nil material ids the walk named, in the order it met them.
+    /// Distinct non-nil material ids the walk named and the store did not already
+    /// hold, in the order it met them. An id a part's own attribute adopted at 348
+    /// and a face of the same or a later part then names is 386-389's already-held
+    /// case, and it is not counted here because it is not fetched.
     pub named: usize,
     /// How many of those the asset service answered with an asset
     /// (`GetStoredMaterialInFace` 392-397).
@@ -1126,16 +1129,23 @@ pub struct MaterialsFill {
 /// already-held branch — `if (m_Materials.ContainsKey(id)) { m_MaterialsRefCount[id]++; return false; }` — so a second face naming a material the collection
 /// already holds raises its count and fetches nothing, and 421-431 inserts at a
 /// count of 1 or raises it. `m_MaterialsRefCount[id]` is therefore the number of
-/// referencing faces. This walk dedups on `seen` and so names each distinct id
-/// once: the *fetch* behaviour is the pin's, because 386-389 does not fetch a
-/// second time either, but every material the fill stores keeps a count of 1.
-/// Nothing reads that count today, the removal path being unported, and it is
-/// recorded here because it is a trap for whoever ports it: `RemoveMaterial`
-/// (853-871) deletes only at exactly zero, so a part removal would delete a
-/// material other faces still reference. The fix is not in this function. It
-/// needs the store to raise a count for an id it already holds, and
-/// [`MaterialsStore::decode_asset`] refuses an already-held id rather than
-/// raising one.
+/// referencing faces. This walk dedups on `seen`, and drops an id the collection
+/// already holds before it collects one, so the *fetch* behaviour is the pin's on
+/// both of its counts: 386-389 fetches nothing a second time, and nothing an
+/// attribute carried at 348. Two shares of the count are the walk's own. A
+/// material the fill stores through 392 keeps a count of 1 however many faces name
+/// it. And an id an attribute adopted and a face then names is dropped here
+/// without a fetch, so it keeps the 0 323 gave it where 388 would have raised it —
+/// the same share [`MaterialsCaps::resolve_pending`] takes when it drops an
+/// already-held id. Neither is read by a ported path: the count is read only by
+/// [`MaterialsStore::remove`], whose callers `RemoveMaterial` (853-871) and
+/// `RemoveMaterialsInFace` (456-471) belong to Q960, and `RemoveMaterial` deletes
+/// only at exactly zero, so a part removal would delete a material other faces
+/// still reference. Raising it for the dropped id needs the walk to remember which
+/// ids 348 adopted, which is a `ferroan-scene` decision for whoever ports the
+/// removal. [`MaterialsStore::decode_asset`] does raise for an id it already holds
+/// (417-421) — that is 388's increment and not a refusal, and the walk no longer
+/// reaches it for an id the collection holds.
 ///
 /// Every size on this path is bounded from outside: the groups and the parts by
 /// the object loader's own `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`, the
@@ -1229,6 +1239,25 @@ pub async fn fill_stored_objects_with_clock(
                 .unwrap_or_default();
             for id in named {
                 if !seen.insert(id) {
+                    continue;
+                }
+                // 386-389, and the reason `ids` is a list of the ids this pass means
+                // to fetch and not of every id it meets. 348 ran for this part
+                // above, so a material the part's own `OpenSim`/`Materials` attribute
+                // carried is in the collection already, and the pin's face asks 386
+                // before 392 and returns without a request. Collecting it anyway
+                // would ask the asset service for an asset the pin never asks for and
+                // spend one of [`MAX_STARTUP_MATERIAL_ASSETS`]' 256 on it, which is
+                // the fetch bound's whole budget; dropping it here instead keeps that
+                // figure a count of fetches, because nothing between the bound below
+                // and the fetch is skipped. [`MaterialsCaps::resolve_pending`] drops
+                // an already-held id the same way and for the same reason, so the
+                // start's leg and the read's leg agree.
+                let held = match store.lock() {
+                    Ok(store) => store.get(id).is_some(),
+                    Err(poison) => poison.into_inner().get(id).is_some(),
+                };
+                if held {
                     continue;
                 }
                 if ids.len() >= MAX_TRACKED_MATERIAL_IDS {
@@ -2331,6 +2360,73 @@ mod tests {
         assert!(
             held.get(texture).is_none(),
             "the asset leg stored a material no service held"
+        );
+    }
+
+    /// Q923's self-review finding: the walk does not fetch a material the part's own
+    /// attribute already put in the collection.
+    ///
+    /// The two legs are one part and one id here, which is the case 348's position
+    /// creates. `GetLegacyStoredMaterialsInPart` runs at 348 and before the first
+    /// face, so the attribute's material is in `m_Materials` by the time 352 and 361
+    /// read the faces, and a face naming it meets 386's `ContainsKey` and returns at
+    /// 389 — twenty lines before 392's get. A walk that collected the id anyway asks
+    /// the asset service for an asset the pin never asks for, and charges it against
+    /// [`MAX_STARTUP_MATERIAL_ASSETS`]' 256, which is the whole of one pass's fetch
+    /// budget: a region whose parts each carry the material their faces name would
+    /// spend the pass on requests the pin makes none of, and push the ids that do
+    /// need fetching onto the next read.
+    ///
+    /// The service holds nothing, so the witness is the request count and not the
+    /// store: a 404 leaves `decode_asset` un-called either way, and what the two
+    /// shapes differ in is only whether a request went out. `named` is the second
+    /// witness, and the one that says the id was dropped at 386 rather than cut by
+    /// [`MAX_TRACKED_MATERIAL_IDS`] or missed by the fetch bound.
+    #[tokio::test]
+    async fn the_startup_fill_does_not_fetch_what_a_part_attribute_carried() {
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
+        };
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            // One id for both legs: the attribute carries it and the texture names it.
+            parts: vec![part_with_legacy_attribute(legacy, legacy, face)],
+        }];
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let (assets, _release, _arrived, requests) = gated_asset_client(Vec::new(), false).await;
+        let fill = fill_stored_objects(&store, &groups, Some(&assets)).await;
+        let asked = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            asked, 0,
+            "the walk fetched {asked} asset(s) for an id 348 had already put in the \
+             collection, where 386-389 returns before 392",
+        );
+        assert_eq!(
+            fill,
+            MaterialsFill {
+                named: 0,
+                answered: 0,
+                stored: 0,
+                cleared: 0,
+                adopted: 1,
+                outstanding: Vec::new(),
+                stopped: None,
+                cut_at: None,
+            },
+            "348 adopted nothing, or the walk collected an id it should have dropped: \
+             {fill:?}"
+        );
+        let held = store.lock().unwrap();
+        assert!(
+            held.get(legacy).is_some(),
+            "dropping the id at 386 dropped the material with it"
+        );
+        assert_eq!(
+            held.refcount(legacy),
+            0,
+            "323 starts a migrated material's count at zero, and 388's increment is the \
+             share this walk does not make"
         );
     }
 

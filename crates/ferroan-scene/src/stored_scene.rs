@@ -11695,12 +11695,16 @@ impl StoredScene {
     ///
     /// A region naming `limit` or more distinct ids is the case the mark cannot
     /// clear, and the cost is disclosed rather than bounded away: every read that
-    /// finds nothing else to resolve walks again, each walk taking at most `limit`
-    /// ids and at most `limit` fetches, the fetch leg's own
-    /// `MAX_CONTINUATION_FILL` and `MAX_TRACKED_MATERIAL_IDS` in the region
-    /// bounding what one walk costs. Nothing here adds a bound of its own; the
-    /// circle is as long as the scene is, and the scene is as long as
-    /// `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS` allow.
+    /// finds nothing else to resolve walks again. What that walk costs divides in
+    /// two, and only the second half is bounded. `limit` bounds the references it
+    /// hands back and therefore the fetches they cost, and `MAX_CONTINUATION_FILL`
+    /// bounds the time those fetches may take; the scan that produces them is
+    /// bounded by neither, because [`Self::scene_material_ids`] decodes one texture
+    /// entry and one attribute per part of the whole scene, clones every runtime
+    /// part's blob to gather it, and runs before the fetch loop's clock starts.
+    /// Nothing here adds a bound of its own; the circle is as long as the scene is,
+    /// and the scene is as long as `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`
+    /// allow.
     pub(crate) fn next_material_ids(&self, limit: usize) -> Option<Vec<MaterialRef>> {
         let start = self.materials_cut()?;
         let refs = self.scene_material_ids();
