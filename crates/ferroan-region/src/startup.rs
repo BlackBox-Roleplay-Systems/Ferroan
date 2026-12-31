@@ -122,6 +122,11 @@ pub(super) async fn serve(
     // the script walk starts an item; the shutdown stage takes it from here and
     // ends both. Held by this local for the run.
     let mut script_outbound: Option<ferroan_region::script_outbound::ScriptOutboundDoors> = None;
+    // Q944: the region's outbound grid send's seat, for the same reason and in
+    // the same shape. `stage_environment` fills it when the route builds, before
+    // the script walk starts an item; the shutdown stage takes it from here and
+    // closes the queue, which ends the worker. Held by this local for the run.
+    let mut grid_send: Option<Arc<ferroan_region::grid_send::GridSendRoute>> = None;
     let (mut start_chat, mut object_backup, environment_module, _services, _email_egress) =
         stage_environment(
             &mut config,
@@ -130,6 +135,7 @@ pub(super) async fn serve(
             store,
             &mut instant_message,
             &mut script_outbound,
+            &mut grid_send,
         )
         .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
@@ -404,6 +410,7 @@ pub(super) async fn serve(
         &mut start_chat,
         &mut instant_message,
         &mut script_outbound,
+        &mut grid_send,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -557,7 +564,10 @@ fn warn_url_module_off(config: &ferroan_region::lsl_http::UrlConfig) {
 /// of the tuple below because the driver's wiring test pins that tuple's shape
 /// — the fourth element is the services holder the driver holds for the run —
 /// and this row may not edit the driver. `script_outbound` is Q843's seat for
-/// the same reason and in the same shape.
+/// the same reason and in the same shape, and `grid_send` is Q944's: the
+/// region's outbound grid send, filled when the route builds and left `None`
+/// when the region has no terrain to mount it on. The shutdown stage takes it
+/// from there and closes the queue, which is what ends the worker.
 #[allow(clippy::needless_borrow)]
 async fn stage_environment(
     config: &mut RegionConfig,
@@ -566,6 +576,7 @@ async fn stage_environment(
     store: Arc<ferroan_scene::script_store::ScriptStore>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
     script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
+    grid_send: &mut Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
 ) -> Result<
     (
         Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
@@ -792,14 +803,68 @@ async fn stage_environment(
                 "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
             );
         }
+        // Q944: the region's outbound grid send, built beside the two doors that
+        // feed it and before either installs, because the walk's first started
+        // item can call `llInstantMessage` on its first drive and the give's
+        // off-region arm can fire on the same frame pass. `MessageTransferModule`
+        // is a region-wide module at the pin (`Scene.AddRegion` 183 hands
+        // `SendInstantMessage` to `m_messageTransferModule`), so this is the one
+        // route both senders reach and the one depth of outbound messages the
+        // region holds. The seat is filled before either install so a refusal of
+        // either door leaves the route held and closed at shutdown rather than
+        // running its worker past the region.
+        //
+        // The undeliverable hook is `None` here: Q944's brief names
+        // `HandleUndeliverableMessage` 186 as one hook and Q869's offline store
+        // as the subscriber, and that row is not merged, so the route raises an
+        // event nobody hears and counts the message. Nothing in this build
+        // subscribes, and the settings field is the seam.
+        let route = ferroan_region::grid_send::GridSendRoute::build(
+            ferroan_region::grid_send::GridSendSettings {
+                grid_server_uri: config.grid_server_uri.clone(),
+                presence_server_uri: config.presence_server_uri.clone(),
+                user_account_server_uri: config.user_account_server_uri.clone(),
+                scope_id: config.scope_id,
+                message_key: config.messaging.message_key.clone(),
+                hypergrid: config.hypergrid_transfer,
+                undeliverable: None,
+            },
+        );
+        *grid_send = Some(Arc::clone(&route));
+        // Q666 left the frame's off-region slot `None` for want of a row that
+        // mounts a region-wide transfer module; this is that row, so the give's
+        // hand-off (`InventoryTransferModule.cs` 260-271) reaches the wire
+        // instead of the pin's null-module case. A refusal warns and leaves the
+        // slot as Q666 shipped it.
+        match frame.set_off_region_send_door(Some(Arc::new(
+            ferroan_region::grid_send::GridSendOffRegionDoor::new(Arc::clone(&route)),
+        ))) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: region start: the off-region send door was not installed; an off-region give sends nothing: {error}"
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(
+                "ferroan-region: region start: the off-region send door was not installed; an off-region give sends nothing: {error}"
+            ),
+        }
         // Q847: the instant-message door, installed over the same window as the
         // chat sink's and for the same reason — the walk's first started item
         // can call `llInstantMessage` on its first drive. A refusal leaves the
         // region without a door and warns as the others do: the scene then
         // answers the pin's null-module return (`LSLSystemAPI.cs` 1684-1685),
         // which is the state Q369 shipped, so no recipient can tell a dropped
-        // message from one the grid took.
-        match ferroan_region::instant_message_door::ScriptInstantMessage::install(frame).await {
+        // message from one the grid took. Q944 hands it the route above, so
+        // arm 2 — a recipient with no seat in this region — reaches the wire
+        // instead of being dropped, and `None` here would be the Q847 state.
+        match ferroan_region::instant_message_door::ScriptInstantMessage::install(
+            frame,
+            Some(Arc::clone(&route)),
+        )
+        .await
+        {
             Ok(route) => *instant_message = Some(route),
             Err(error) => tracing::warn!(
                 "ferroan-region: region start: instant-message door not installed; llInstantMessage is computed and dropped: {error}"
@@ -3703,6 +3768,7 @@ async fn stage_shutdown(
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
     script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
+    grid_send: &mut Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -3936,6 +4002,17 @@ async fn stage_shutdown(
     // queue disconnected and drops its message instead of blocking the frame
     // over a shutdown already under way.
     if let Some(mut route) = instant_message.take() {
+        route.close();
+    }
+    // Q944: the outbound grid send's queue closes at the same point and is not
+    // joined. The frame never waits for the network, and a post already on the
+    // wire runs to its own ten-second deadline or not at all; what closing
+    // guarantees is that no message queued after here is sent, and that the
+    // worker ends once the queue drains. The frame's off-region door stays, so a
+    // give still in flight finds the queue closed, hears `WorkerGone`, and the
+    // frame runs the pin's null-module case on it (`InventoryTransferModule.cs`
+    // 263) rather than blocking over a shutdown already under way.
+    if let Some(route) = grid_send.take() {
         route.close();
     }
     // Q843: the two outbound script doors end at the same point. Both come off
@@ -4350,7 +4427,7 @@ mod tests {
         let stage = &below[..close + 3];
 
         let install_at = stage
-            .find("ScriptInstantMessage::install(frame).await")
+            .find("ScriptInstantMessage::install(")
             .expect("the stage does not install the instant-message door");
         let walk_at = stage
             .find("region_scripts::start_loaded_scripts(")
@@ -4362,10 +4439,10 @@ mod tests {
              and the region ships the state Q369 left: the pin's null-module \
              return on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10)"
         );
+        let squashed = squash(stage);
         assert!(
-            squash(stage).contains(
-                "ScriptInstantMessage::install(frame).await{Ok(route)=>*instant_message=Some(route),"
-            ),
+            squashed.contains("ScriptInstantMessage::install(frame,Some(Arc::clone(&route))")
+                && squashed.contains(".await{Ok(route)=>*instant_message=Some(route),"),
             "the stage installs the door and does not put the route in its out \
              parameter, so the driver holds `None` for the whole run and the \
              shutdown stage has nothing to close"
@@ -4412,6 +4489,102 @@ mod tests {
             "the shutdown stage does not close the route, so a scene call still \
              in flight finds its queue connected and the frame waits on a thread \
              the region has stopped serving"
+        );
+    }
+
+    /// Q944: `stage_environment` builds the region's outbound grid send before
+    /// either sender installs, mounts it on the frame's off-region slot, hands
+    /// the same route to the instant-message door, carries it through the driver
+    /// and closes the queue at the shutdown.
+    ///
+    /// The same source-structure witness as the one above and for the same
+    /// reason: Q666 left `set_off_region_send_door` with no production caller and
+    /// Q838 recorded that shape, so a route built here and installed on nothing
+    /// would leave the whole suite green while an off-region give and an
+    /// arm-2 `llInstantMessage` both went nowhere. The mutations this reddens are
+    /// the route's deletion, its installation below the script walk, a frame door
+    /// built over a second route rather than this one, a door that never reaches
+    /// the frame, and a shutdown that leaves the worker running past the region.
+    #[test]
+    fn stage_environment_installs_the_grid_send_before_the_walk() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_environment(")
+            .expect("stage_environment");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let squashed = squash(stage);
+
+        let build_at = stage
+            .find("grid_send::GridSendRoute::build(")
+            .expect("the stage does not build the grid send route");
+        let door_at = stage
+            .find("set_off_region_send_door(")
+            .expect("the stage does not mount the route on the frame's off-region slot");
+        let walk_at = stage
+            .find("region_scripts::start_loaded_scripts(")
+            .expect("the stage does not start the script walk");
+        assert!(
+            build_at < door_at && door_at < walk_at,
+            "the route is not built and mounted before the script walk starts, so \
+             the first started item's first drive and the first off-region give \
+             both run against no sender and the region ships the state Q666 left: \
+             the pin's null-module case on the give's off-region branch \
+             (`InventoryTransferModule.cs` 263 at Pin10)"
+        );
+        assert!(
+            squashed.contains("*grid_send=Some(Arc::clone(&route));"),
+            "the stage builds the route and does not put it in its out parameter, \
+             so the driver holds `None` for the whole run and the shutdown stage \
+             has nothing to close"
+        );
+        // One route, two senders: the frame's door and the instant-message door
+        // are each handed a clone of the same `Arc`, so a region holds one depth
+        // of outbound messages and not one per sender.
+        assert!(
+            squashed.contains("GridSendOffRegionDoor::new(Arc::clone(&route))")
+                && squashed
+                    .contains("ScriptInstantMessage::install(frame,Some(Arc::clone(&route))"),
+            "the two senders are not handed the same route, so a region holds one \
+             queue per sender and the pin's one region-wide `m_messageTransferModule` \
+             (`Scene.cs` 183 at Pin10) has no Ferroan counterpart"
+        );
+
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        for call in ["stage_environment(", "stage_shutdown("] {
+            let at = driver
+                .find(call)
+                .unwrap_or_else(|| panic!("{call}: the driver does not call the stage"));
+            let after = &driver[at..];
+            let end = after
+                .find(".await")
+                .unwrap_or_else(|| panic!("{call}: the driver's call has no await"));
+            assert!(
+                squash(&after[..end]).contains("&mutgrid_send,"),
+                "{call} is not handed the route's seat, so the driver holds `None` \
+                 for the whole run and the shutdown stage has nothing to close"
+            );
+        }
+
+        let (_, below_shutdown) = source
+            .split_once("async fn stage_shutdown(")
+            .expect("stage_shutdown");
+        let close = below_shutdown.find("\n}\n").expect("the stage's close");
+        assert!(
+            squash(&below_shutdown[..close + 3])
+                .contains("ifletSome(route)=grid_send.take(){route.close();}"),
+            "the shutdown stage does not close the queue, so the worker outlives \
+             the region: it holds a strong `Arc` of the route, which holds the \
+             sender, so the channel never closes and the task never ends"
         );
     }
 
@@ -5032,6 +5205,7 @@ mod tests {
         );
         let mut instant_message = None;
         let mut script_outbound = None;
+        let mut grid_send = None;
         let (_start_chat, _backup, _environment, _services, _email_egress) = stage_environment(
             &mut config,
             &Some(Arc::clone(&frame)),
@@ -5039,6 +5213,7 @@ mod tests {
             Arc::new(ferroan_scene::script_store::ScriptStore::new()),
             &mut instant_message,
             &mut script_outbound,
+            &mut grid_send,
         )
         .await
         .expect("the stage runs to its end over a shipped region's configuration");

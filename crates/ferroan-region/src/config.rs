@@ -186,6 +186,23 @@ fn messaging_settings(config: &Config) -> Messaging {
     }
 }
 
+/// The `[Messaging]` key value that selects the hypergrid transfer module.
+/// `HGMessageTransferModule.Name` at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+/// returns this literal, `MessageTransferModule.Initialise` 74-80 stops the plain
+/// module when it differs, and Q869's `undeliverable` reads it: under it a
+/// recipient of the local grid is sent for and raises the undeliverable event on
+/// a failed send, while a foreign one stores nothing.
+const HYPERGRID_TRANSFER_MODULE: &str = "HGMessageTransferModule";
+
+/// Whether `[Messaging] MessageTransferModule` names
+/// [`HYPERGRID_TRANSFER_MODULE`]. [`Messaging::enabled`] answers a different
+/// question -- false for any value that is not the plain module's name -- so a
+/// section naming, say, `MyOwnModule` disables both and this is false while that
+/// one is false. The two are read from the same key and answer independently.
+fn hypergrid_transfer(config: &Config) -> bool {
+    config.get("Messaging", "MessageTransferModule") == Some(HYPERGRID_TRANSFER_MODULE)
+}
+
 /// The `[Messaging]` keys Q868 reads, from two modules that read them
 /// independently.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -376,6 +393,16 @@ pub struct RegionConfig {
     /// under: `PostInitialise` (103-109) registers the method only while the
     /// module is enabled.
     pub messaging: Messaging,
+    /// `[Messaging] MessageTransferModule` names `HGMessageTransferModule`,
+    /// which is `HGMessageTransferModule.Name` (`HGMessageTransferModule.cs`
+    /// 115-118 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and the one
+    /// value that enables that module (its `Initialise` 66-72) while leaving
+    /// the plain one disabled (`MessageTransferModule.Initialise` 74-80).
+    /// [`Messaging::enabled`] is false for any other value the section carries
+    /// as well, and this is the value that selects the hypergrid module rather
+    /// than disabling both: Q944's grid send reads the locality and raises the
+    /// undeliverable event only under it.
+    pub hypergrid_transfer: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -1321,6 +1348,7 @@ impl RegionConfig {
             dwell_module,
             lure_module,
             messaging: messaging_settings(server),
+            hypergrid_transfer: hypergrid_transfer(server),
             prim_limits_module,
             staff_permissions,
             propagate_permissions,

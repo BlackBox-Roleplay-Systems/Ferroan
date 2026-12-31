@@ -2591,6 +2591,35 @@ pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
 /// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
 /// is the sending region's only signal that the text arrived.
 pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
+/// Grid instant messages one region's outbound send route holds at once
+/// (`im.grid-send-queue`, Q944). Ferroan's bound; the pin bounds nothing here.
+/// `MessageTransferModule.SendGridInstantMessageViaXMLRPC` 455-463 hands every
+/// message to `IMXMLRPCSendWorkers`, the `ObjectJobEngine` built at 87 with a
+/// 1000 ms hold time and a concurrency of 3, and that engine's
+/// `BlockingCollection<object>` has no capacity, so a region that cannot reach
+/// the grid grows the collection for as long as it runs. The three workers are
+/// the pin's own figure and are kept — three long-lived tasks drain this queue,
+/// so three sends are in flight at a time and no more. The depth is Ferroan's
+/// and sits with the two other bounded routes in this crate, the
+/// instant-message door's 64 (`script.instant-message-queue`) and the estate
+/// connector's 16 (`estate.post-queue`). A full queue refuses the send with this
+/// readout and a warning: the message is not sent, the offline store is not
+/// reached either, and the region goes on.
+pub const IM_GRID_SEND_QUEUE: &str = "im.grid-send-queue";
+/// Agents one region remembers a successful send region for
+/// (`im.grid-send-remembers`, Q944). Ferroan's bound; the pin's map is
+/// unbounded. `MessageTransferModule` keeps `m_UserRegionMap`, declared at 53,
+/// read under its lock at 495-500 and written at 567-575 on every success, with
+/// no eviction and no cap, so a region that serves messages to a million
+/// avatars holds a million entries for as long as it runs. One entry is one
+/// recipient and two uuids. 1024 is above a region's own resident count and
+/// below what a busy cross-grid region reaches in a day; past it the send still
+/// happens and only the *remembering* stops, with this readout, so the next
+/// message to that recipient pays a fresh presence lookup. The pin's own loop is
+/// why a miss costs little: 489-602 looks the agent up, sends, and retries once
+/// with the fresh region on failure, so an unremembered agent takes the path it
+/// takes anyway.
+pub const IM_GRID_SEND_REMEMBERS: &str = "im.grid-send-remembers";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";

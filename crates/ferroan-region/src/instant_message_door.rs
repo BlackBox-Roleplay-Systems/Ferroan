@@ -32,16 +32,16 @@
 //!    `LLClientView.SendInstantMessage`'s own field choices
 //!    (`LLClientView.cs` 1167-1256), and the bytes it builds are compared against the
 //!    C# server's own datagram at `fixtures/trailing/improved-instant-message.bin`.
-//! 2. **The hypergrid send** (183, `SendGridInstantMessageViaXMLRPC` 455):
-//!    **not installed.** It needs the pin's `PresenceService.GetAgents` and
-//!    `GridService.GetRegionByUUID` (489-602), and a Ferroan region has
-//!    neither. The region's own decision core, [`crate::instant_message`],
-//!    takes the presence pages and the region lookup as caller-supplied state
-//!    and answers its [`SendReport`](crate::instant_message::SendReport) from
-//!    them; that core's one production caller is the hypergrid arrival's
-//!    forward, held off by its `FORWARD_DELIVERS`. A message whose recipient is
-//!    not here is therefore counted on [`ScriptInstantMessage::undelivered`]
-//!    and dropped, and the arm is the rest of this row.
+//! 2. **The grid send** (183, `SendGridInstantMessageViaXMLRPC` 455):
+//!    installed by Q944 as [`crate::grid_send`], and reached from here. A
+//!    recipient with no presence is the pin's second arm's input, so the
+//!    delivery thread hands the message to the region's [`GridSendRoute`]
+//!    instead of counting it and dropping it, and the route does the presence
+//!    lookup, the region lookup, the `grid_instant_message` post and the
+//!    remembered region that 489-602 does. The route is optional: `None` is the
+//!    state Q847 shipped in, the message is counted on
+//!    [`ScriptInstantMessage::undelivered`] and dropped, and a region whose
+//!    grid services are not configured takes that path.
 //! 3. **The offline store** — `OfflineMessageModule.UndeliveredMessage`, which
 //!    the transfer module raises through `HandleUndeliverableMessage`
 //!    (186-205) — **is not installed**, and is not reachable until arm 2 has
@@ -105,6 +105,8 @@ use ferroan_scene::instant_message::{
     DoorError, InstantMessageDoor, OutboundMessage, viewer_message,
 };
 use ferroan_scene::{TerrainError, TerrainFrame};
+
+use crate::grid_send::GridSendRoute;
 
 /// The messages the door may hold for its delivery thread: the region's chat
 /// route's own depth (`crate::region_scripts::START_CHAT_QUEUE`), and
@@ -176,14 +178,22 @@ pub struct ScriptInstantMessage {
     stop: Arc<AtomicBool>,
     /// `None` once [`ScriptInstantMessage::close`] has joined it.
     worker: Option<JoinHandle<()>>,
-    /// Messages the delivery thread found no presence for. The pin sends those
-    /// to the grid and, failing that, to the offline store; neither arm is
-    /// installed, so this count is the readout of what the row leaves open.
+    /// Messages the delivery thread found no presence for: the input to the
+    /// pin's second arm (183). With a route installed the message went there
+    /// and this count is the arm-1 miss rate; without one it is also the count
+    /// of the messages the region dropped, which is the state Q847 shipped in.
     undelivered: Arc<AtomicU64>,
 }
 
 impl ScriptInstantMessage {
     /// Spawn the delivery thread and install the door on the frame.
+    ///
+    /// `grid` is Q944's outbound route for a recipient this region holds no
+    /// presence for, or `None` when the region has no route to give. It is taken
+    /// here and not set later so that there is no window in which the frame
+    /// holds a door whose second arm does not exist yet, and the delivery thread
+    /// holds it for as long as the thread runs: `close` joins the thread, so the
+    /// route's last holder here goes with it.
     ///
     /// Call this once at startup, beside the chat sink's install and before
     /// logins are enabled: a script started later can call `llInstantMessage`
@@ -192,18 +202,24 @@ impl ScriptInstantMessage {
     /// scene's answer is then the pin's null-module return
     /// (`LSLSystemAPI.cs` 1684-1685), and no recipient can tell that apart
     /// from a message the grid took.
-    pub async fn install(frame: &Arc<TerrainFrame>) -> Result<Self, InstallError> {
+    pub async fn install(
+        frame: &Arc<TerrainFrame>,
+        grid: Option<Arc<GridSendRoute>>,
+    ) -> Result<Self, InstallError> {
         let (tx, rx) = sync_channel::<Queued>(INSTANT_MESSAGE_QUEUE);
         let stop = Arc::new(AtomicBool::new(false));
         let undelivered = Arc::new(AtomicU64::new(0));
         let weak = Arc::downgrade(frame);
         let flag = Arc::clone(&stop);
         let count = Arc::clone(&undelivered);
+        let route = grid;
         let worker = std::thread::Builder::new()
             .name("ferroan-instant-message".to_owned())
-            .spawn(move || deliver(rx, &weak, &flag, &count))?;
+            .spawn(move || deliver(rx, &weak, &flag, &count, &route))?;
         // A refusal on the install drops `tx` on the way out and ends the
-        // thread, which is blocked on a queue nobody else can feed.
+        // thread, which is blocked on a queue nobody else can feed. The route
+        // goes with it: the thread holds the only strong reference this door
+        // takes, and `close` joins the thread.
         frame
             .set_instant_message_door(Some(Arc::new(DoorSink { tx: tx.clone() })))?
             .wait()
@@ -265,6 +281,7 @@ fn deliver(
     frame: &Weak<TerrainFrame>,
     stop: &AtomicBool,
     undelivered: &AtomicU64,
+    grid: &Option<Arc<GridSendRoute>>,
 ) {
     while let Ok(queued) = rx.recv() {
         if stop.load(Ordering::Acquire) {
@@ -276,19 +293,25 @@ fn deliver(
         let Some(frame) = frame.upgrade() else {
             return;
         };
-        deliver_one(&frame, &message, undelivered);
+        deliver_one(&frame, &message, undelivered, grid);
     }
 }
 
 /// The pin's first arm: the presence gate at `MessageTransferModule.cs`
 /// 152-160, then `SendInstantMessage` at 168.
 ///
-/// A recipient with no presence here is the module's second and third arms'
-/// input and neither is installed, so the message is counted and dropped rather
-/// than answered as delivered. The log is at debug because in a grid with
-/// regions this one does not serve that is the common case and not a fault; the
-/// count is what a readout reads.
-fn deliver_one(frame: &TerrainFrame, message: &OutboundMessage, undelivered: &AtomicU64) {
+/// A recipient with no presence here is the module's second arm's input (183),
+/// so the message is handed to Q944's grid route and counted. The count is
+/// raised either way and the log is at debug, because in a grid with regions
+/// this one does not serve that is the common case and not a fault; what the
+/// route then makes of the message is its own, and a region with no route
+/// installed leaves it counted and dropped, as Q847 shipped.
+fn deliver_one(
+    frame: &TerrainFrame,
+    message: &OutboundMessage,
+    undelivered: &AtomicU64,
+    grid: &Option<Arc<GridSendRoute>>,
+) {
     let seat = frame
         .seated(message.to_agent_id)
         .and_then(|pending| pending.blocking_wait());
@@ -302,12 +325,28 @@ fn deliver_one(frame: &TerrainFrame, message: &OutboundMessage, undelivered: &At
         }
     };
     if seat.is_none() {
+        // 183: the message is not this region's to deliver. Q847's door counted
+        // it and dropped it; Q944 hands it to the grid route, which does the
+        // presence lookup, the region lookup and the post on its own worker, so
+        // neither the frame nor the calling script waits on the network. A
+        // region with no route keeps Q847's answer.
         undelivered.fetch_add(1, Ordering::AcqRel);
-        tracing::debug!(
-            "ferroan-region: instant message: {} holds no presence here; the grid and offline \
-             arms are not installed",
-            message.to_agent_id
-        );
+        match grid {
+            Some(route) => {
+                if let Err(error) = route.send(message) {
+                    tracing::warn!(
+                        "ferroan-region: instant message: the message for {} did not reach the \
+                         grid send: {error}",
+                        message.to_agent_id
+                    );
+                }
+            }
+            None => tracing::debug!(
+                "ferroan-region: instant message: {} holds no presence here and the region has \
+                 no grid send route; the message is dropped",
+                message.to_agent_id
+            ),
+        }
         return;
     }
     let packet = viewer_message(message);
