@@ -58,9 +58,9 @@ pub use circuit::{
     ObjectSurface, PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData,
     SceneAnswer, SceneAvatarNotes, SceneCall, SceneDeparture, SceneGroupMembership,
     SceneGroupNotice, SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle,
-    SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePresenceNotifications, SceneRefused,
-    SceneReply, SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters,
-    ViewerAddresses, WriteHold, WriteHoldRelease,
+    SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePickerUser, ScenePresenceNotifications,
+    SceneRefused, SceneReply, SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest,
+    UdpCounters, ViewerAddresses, WriteHold, WriteHoldRelease,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{

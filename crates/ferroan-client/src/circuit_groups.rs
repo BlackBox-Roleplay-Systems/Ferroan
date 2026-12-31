@@ -2124,12 +2124,7 @@ mod tests {
         assert_eq!(
             writes.as_slice(),
             [
-                "group",
-                "everyone",
-                "officers",
-                "owners",
-                "founder",
-                "lookup",
+                "group", "everyone", "officers", "owners", "founder", "lookup",
             ],
             "the durable write is complete and the lookup was entered but never \
              returned, so the driver was dropped inside it"

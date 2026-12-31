@@ -29,7 +29,8 @@
 use super::*;
 use ferroan_client::{
     GROUP_ANSWER_PARTS, SceneGroupMembership, SceneGroupProfile, SceneGroupReply,
-    SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold, WriteHoldRelease,
+    SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold,
+    WriteHoldRelease,
 };
 
 /// `GroupsModule.ActivateGroup` (788-799) for one (368): the choice stored

@@ -338,19 +338,22 @@ pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
 /// concurrency of one (`JobEngine.cs` 71 and 75-81) and `HandleGenericMessage`
 /// invokes whichever handler the one dictionary named inline (9006) inside the one
 /// job `ProcessPacketMethod` queued (786); the answers those jobs finish come back
-/// on one channel for the same reason, and its depth is the two admission caps
-/// added, `client.generic-requests` and `client.profile-requests`, 8 and 8.
+/// on one channel for the same reason, and its depth is the three admission caps
+/// added, `client.generic-requests`, `client.profile-requests` and
+/// `client.avatar-pickers`, 8, 8 and 4 — Q920 registered `PacketType.AvatarPickerRequest`
+/// async on the pin's same engine (`LLClientView.cs` 8567) and put its jobs on
+/// this queue as the (261) methods' are.
 ///
-/// This is a bound of its own and not a restatement of those two, because the
+/// This is a bound of its own and not a restatement of those three, because the
 /// worker lowers a row's count when it **sends** an answer and not when the serve
 /// loop **drains** it. A loop that is slow or stopped lets finished answers pile
 /// up while the counts fall back, and a later job's answer then finds the channel
 /// full and is dropped: the viewer never gets a reply the region already sent,
 /// which is the shape the pin's 5000-job drop has from the viewer at a far tighter
-/// figure. The two bridges' own full arms are unreachable by contrast, an admitted
-/// job occupying a slot of the same depth until the worker finishes it, and both
-/// stay reported rather than swallowed so a cap that moves without its queue
-/// leaves a readout behind.
+/// figure. The rows' own full arms are unreachable by contrast, an admitted
+/// job occupying a slot of the same depth until the worker finishes it, and all
+/// three stay reported rather than swallowed so a cap that moves without its
+/// queue leaves a readout behind.
 /// The configured count is the bound and the observed count is the bound plus the
 /// one answer dropped.
 pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
@@ -406,6 +409,67 @@ pub const CLIENT_AVATAR_PROPERTIES: &str = "client.avatar-properties";
 /// is the pair's width and the observed count is the window's free slots when
 /// the pair was refused.
 pub const CLIENT_AVATAR_PROPERTIES_OUTBOUND: &str = "client.avatar-properties-outbound";
+/// The viewer's (26) picker jobs one circuit may have admitted and not yet
+/// finished (`client.avatar-pickers`, Q920, row P6.46). C# registers
+/// `PacketType.AvatarPickerRequest` async (`LLClientView.cs` 8567,
+/// `new(HandleAvatarPickerRequest, true)`) and runs it on the client's one
+/// `m_asyncPacketProcess` engine (555), bounded at 5000 jobs per client and
+/// dropped past that with a warning (`JobEngine.cs` 66, 182-215) at a
+/// concurrency of one (71, 75-81). Unlike the (169), whose NPC arm reads three
+/// fields off a presence this region holds and calls no service
+/// (`UserProfileModule.cs` 1647-1655), `UserManagementModule.GetUserData`
+/// (`UserManagementModule.cs` 276-323 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) holds an HTTP post to the
+/// account service, so the job rides this circuit's existing `AsyncEngine`
+/// queue rather than a spawned task, and this counts a queue of its own and not
+/// `client.group-requests`, `client.profile-requests` or
+/// `client.avatar-properties`: the pin's one engine carries all four, but each
+/// answers from a different place, and a cap shared between them would let a
+/// flood of one starve the other three of slots they had not used. Four is
+/// Ferroan's own figure and not the pin's, whose queue is 5000. The pin has **no
+/// refusal path at all** — it queues the job and answers eventually — so a
+/// request past this cap is dropped with a readout and that (26) gets no (28),
+/// which is the shape the pin's 5000-job drop has from the viewer at a far
+/// tighter figure; the divergence is recorded in [docs/found/Q920.md]. The
+/// configured count is the bound and the observed count is the jobs in flight
+/// plus the one refused.
+pub const CLIENT_AVATAR_PICKERS: &str = "client.avatar-pickers";
+/// The datagrams one (26) reply may leave as (`client.avatar-picker-datagrams`,
+/// Q920). `LLClientView.SendAvatarPickerReply`
+/// (`LLClientView.cs` 3096-3160 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the whole reply into one
+/// `UDPPacketBuffer` by hand and flushes it every time `pos` reaches
+/// `LLUDPServer.MAXPAYLOAD - 120`, 1080 (3137 over `LLUDPServer.cs` 239), each
+/// flush leaving on the Task category (3110, 3141, 3158). Nothing in the pin
+/// bounds how many flushes one search makes: `UDPPacketBuffer.BUFFER_SIZE`
+/// bounds a segment and not their number, and the list comes from the account
+/// service and the name cache, cut only by `region.avatar-picker-rows`. 256 is
+/// the arithmetic's own ceiling and no more — the widest row the (28) can carry
+/// is 528 bytes (16 of id, a one-byte length and 255 of each name), so the
+/// threshold fires after **two** rows and a 500-row reply leaves 250 of them;
+/// the narrowest row, two empty names, is 18 bytes and 58 fit one flush, which
+/// leaves 9. The figure is above the widest legal case and at the reliable
+/// window's own reach (`udp.unacked`, `MAX_UNACKED` 256 at
+/// `crates/ferroan-protocol/src/reliability.rs` 49), so it is a backstop and not
+/// a cut, and the outer bound stays `udp.task-outbox`'s 1024. Ferroan's own
+/// queue, not the pin's: the pin hands each buffer straight to `SendUDPPacket`.
+/// The configured count is the bound and the observed count is the datagrams
+/// the reply wanted.
+pub const CLIENT_AVATAR_PICKER_DATAGRAMS: &str = "client.avatar-picker-datagrams";
+/// One name field of one (28) row (`client.avatar-picker-name-bytes`, Q920).
+/// `Utils.StringToBytes(name)` answers the text's whole UTF-8 length plus one
+/// for the terminator (`UtilsConversions.cs` 1976-1988 at the libopenmetaverse
+/// pin `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`), and the pin writes that
+/// length through `(byte)tmp.Length` (`LLClientView.cs` 3122 and 3129), so a
+/// name of 255 UTF-8 bytes makes a 256-byte array, a length byte of **0** and
+/// 256 bytes copied after it — the datagram then misaligns by 257 and
+/// [TB471](../../../docs/tranquillity-bugs/tb471-the-picker-writes-a-name-with-an-uncapped-length-byte.md)
+/// records the same write throwing past a 4096-byte buffer. Ferroan cuts the
+/// array to the one-byte field's width before it is allocated and reports every
+/// cut, which is stricter than the pin and identical to it for every name the
+/// request side's own `Variable 1` prefix can carry. The configured count is the
+/// bound and the observed count is the array the pin would have written.
+pub const CLIENT_AVATAR_PICKER_NAME_BYTES: &str = "client.avatar-picker-name-bytes";
 /// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
 /// `LLClientView.SendAvatarClassifiedReply` builds
 /// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at
@@ -1858,7 +1922,51 @@ pub const REGION_ANIMATION_OVERRIDES: &str = "region.animation-overrides";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
+/// The period between two purges of the name cache
+/// (`region.name-cache-purge`, Q920, row P6.46). `ExpiringCacheOS` removes an
+/// entry only on its `Purge` timer, which runs every `m_expire` milliseconds
+/// (`ExpiringCacheOS.cs` 101-144 and 138 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the name cache is
+/// constructed with `120000` (`UserManagementModule.cs` 65). The readout's
+/// configured value is the interval in milliseconds and the observed value is
+/// the number of entries one sweep dropped, which is the end of an entry's life
+/// and not a refusal.
+pub const REGION_NAME_CACHE_PURGE: &str = "region.name-cache-purge";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// The rows the region's answer to one (26) carries
+/// (`region.avatar-picker-rows`, Q920, row P6.46).
+/// [`CLIENT_AVATAR_PICKERS`] bounds how many searches a circuit may have in
+/// flight; this bounds what one search answers with. `UserManagementModule`
+/// calls `GetUserData(query, 500, 1)`
+/// (`UserManagementModule.cs` 245 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), so 500 is the pin's own stated
+/// page size, but `GetUserData`'s body (276-323) never reads `page_size` or
+/// `page_number` and the pin has no paging in this door: it answers every match
+/// it found. The unbounded pass is the cache one, and it is the one a viewer
+/// trips. With an empty query — what a user gets after clearing the picker's
+/// search box — the account server trims the query it is posted and searches
+/// nothing, so that pass adds nothing, while `q` is `""` and the prefix test at
+/// 317 is true for every name, so the scan over `m_userCacheByID.Values` (311)
+/// answers every entry this region's name cache holds. Nothing in the handler,
+/// the module or the reply bounds that list. The account service's own reply
+/// bound, `MAX_SERVICE_REPLY` at 1 MiB, is looser than 500 rows of account
+/// fields, so this is the bound that fires first and the one that is
+/// load-bearing; on the reply side `client.avatar-picker-datagrams` and
+/// `udp.task-outbox` are both out of a legal 500 rows' reach. The configured
+/// count is the bound, and one id reports it from two places on this door and
+/// the two are told apart by the action. `grid.rs`'s `account_search` stops
+/// collecting at the caller's bound as the reply is read and reports `drop`,
+/// its observed count the maps the whole reply held: the byte bound does not
+/// stop that, because a 1 MiB reply of minimal account fields holds far more
+/// than 500 rows and the collection would allocate all of them per in-flight
+/// search, up to `client.avatar-picker`'s four per circuit, before the
+/// assembled list is cut. `avatar_picker.rs` then cuts the assembled list and
+/// reports `truncate`, its observed count the rows the two passes wanted.
+/// Bounding at intake moves no row the (26) answers with: the account pass
+/// runs first and the assembled list is cut from its front, so a reply past
+/// the bound already answers the account pass's first 500 and the intake cut
+/// takes away only the allocation behind rows the answer never showed.
+pub const REGION_AVATAR_PICKER_ROWS: &str = "region.avatar-picker-rows";
 /// Finished world-map reply batches one circuit may hold.
 pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";
@@ -2437,6 +2545,47 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// Bytes in one inbound `grid_instant_message` XML-RPC body
+/// (`im.grid-inbound-body`, Q868). One mebibyte. The pin bounds nothing here:
+/// `BaseHttpServer.HandleXmlRpcRequests` deserialises whatever the caller sent
+/// and `MessageTransferModule.processXMLRPCGridInstantMessage` 213-434 reads it
+/// with no size test of its own, so the only bounds the fields ever meet are
+/// `im.message-bytes`, `im.name-bytes`, `im.bucket-bytes` and `im.field-bytes`,
+/// and those run after the whole body is already in memory. The cap sits above
+/// the largest body those four can let through, counted as the wire carries it:
+/// the message and the sender name are plain text and so cost up to six bytes
+/// per escaped character, the bucket is base64 at four thirds, and the thirteen
+/// remaining scalars answer `im.field-bytes`. A body past the cap is refused
+/// before it is parsed, and answered 413 with no body.
+pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
+/// Grid instant messages one inbound `grid_instant_message` handler holds at the
+/// frame at once, one slot each (`im.grid-inflight`, Q868). The pin has no
+/// equivalent: `MessageTransferModule.processXMLRPCGridInstantMessage` 402-411
+/// raises `EventManager.OnIncomingInstantMessage` on the scene's own thread and
+/// the event manager holds one subscription list with no queue, so the work is
+/// done where the caller stands. Ferroan's HTTP task raises the event instead and
+/// posts the delivery to the frame's request channel, which is unbounded
+/// (`TerrainFrame::request`), so a per-body byte limit leaves the number of
+/// outstanding frame round trips unrestricted and a caller faster
+/// than the frame grows that channel without bound. 256 is the depth
+/// `SCENE_INBOUND` gives the frame's own bounded inbound channel and for the same
+/// reason: a frame that runs at its own tick clears this in well under a second.
+/// A slot is held by a `FramePermit`, and one request holds one rather than one
+/// per round trip: the presence read takes it and `Request::PresenceRows` carries
+/// it into the frame, which answers with the rows and the slot together, and the
+/// post that follows carries the same slot to the frame, which drops it where it
+/// applies the packet. So no slot outlives its work — a stopped channel, a request
+/// `TerrainFrame::stop` dropped without an answer and a caller that stopped
+/// waiting after the frame had queued the question all drop it with the request or
+/// with the answer that holds it. A request the bound turns away before its read is
+/// answered `FALSE`, and so is a message a subscription took and did not get into
+/// the frame, the frame having stopped or the post having been refused. That second
+/// answer is Ferroan's and not the pin's: `EventManager.cs` 2136-2140 catches what
+/// a subscription does and continues and `MessageTransferModule.cs` 409's
+/// `successful` comes from the presence search, so the pin answers `"TRUE"` for a
+/// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
+/// is the sending region's only signal that the text arrived.
+pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
@@ -3298,6 +3447,26 @@ pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// How long the rest of an already-refused request body is read and discarded
+/// for (`remote-admin.refused-body-drain`, Q868). Five seconds, over both mounts
+/// of the region's XML-RPC listener. The pin has no refusal a body can cross
+/// mid-read: `HttpRequestParser.AddToBody` completes a request only once every
+/// byte it declared has arrived (54-70) and the bytes are buffered in a
+/// `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request and the caller has finished writing before an answer goes out.
+/// Ferroan refuses at the cap a body crosses, and a caller still writing then
+/// reads the close as an abort and loses the answer. The pin's own figure for a
+/// request not yet received in full is `TimeoutRequestReceived`, 30 000 ms of
+/// silence (`HttpClientContext.cs` 43, checked at `ContextTimeoutManager.cs`
+/// 279-283), and this is shorter because the refusal the drain follows is
+/// Ferroan's and not the pin's. Charged on the deadline, with the elapsed
+/// milliseconds as the observed value, the convention
+/// `remote-admin.url-fetch-timeout` uses. The cap and a broken transport are
+/// logged and not counted here: the cap is the body bound's own and is already
+/// charged for the refusal that ended the read.
+pub const REMOTE_ADMIN_REFUSED_BODY_DRAIN: &str = "remote-admin.refused-body-drain";
 
 /// The name-keyed account entries the configured connector's cache holds
 /// (`remote-admin.account-cache-entries`, Q694d). Four thousand and ninety-six,

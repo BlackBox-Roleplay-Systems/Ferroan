@@ -649,6 +649,24 @@ pub fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
     bytes
 }
 
+/// The byte count `Utils.StringToBytes`'s own `osUTF8GetBytesCount` gives for
+/// `text` (`UtilsConversions.cs` 1981 and 2398-2446 at the libopenmetaverse
+/// pin `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`): the text's whole UTF-8
+/// length, **less one more when its last character is a NUL** (the rule at
+/// 2439-2443, which takes the terminator out of both the byte count and the
+/// source length). Zero means the overload answers the empty array at 1982-1983,
+/// which is what a name of one NUL does and what an empty text does at 1978-1979.
+///
+/// Exposed because a caller that bounds the field has to measure the array the
+/// reference would have allocated before it can report a cut, and that number is
+/// not the text's own UTF-8 length for a name ending in a NUL: `a\0` counts 1
+/// and not 2, so the array is 2 bytes and not 3.
+/// `fixtures/avatar-picker/picker.json`'s `trailing-nul`, `two-nuls` and
+/// `trailing-nul-name` rows are the witness, recorded from the pinned assembly.
+pub fn string_to_bytes_uncapped_len(text: &str) -> usize {
+    text.len().saturating_sub(usize::from(text.ends_with('\0')))
+}
+
 /// `OpenMetaverse.Utils.StringToBytes(text)` — the one-argument overload,
 /// which caps nothing. `LLClientView.SendScriptTeleportRequest` puts the
 /// object and sim names through it (`LLClientView.cs` 3875-3876 at Pin10
@@ -656,13 +674,37 @@ pub fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
 /// `fixtures/dialog-bytes/dialog-bytes.txt` (`str1`) answers what only the
 /// assembly knows about it:
 ///
-/// * an empty input answers the empty array, and so does an input whose first
-///   character is a NUL — the two cases `empty` and `nul-only` record;
+/// * the empty array is answered when the count is zero, which is an empty
+///   input or one that is a single NUL — the two cases `empty` and `nul-only`
+///   record — and nothing wider. An input whose *first* character is a NUL and
+///   which has characters after it is not among them: `\0a` answers three zero
+///   bytes, sized from the whole text with nothing copied into it, because the
+///   copy stops at a NUL it has not passed. The recording holds a row for that
+///   shape with a NUL for its tail and none with any other character: `two-nuls`
+///   answers two bytes and not the empty array, which is the measurement, and
+///   the tail's own kind is what the source reading carries and not the
+///   measurement -- `UtilsConversions.cs` 1982-1984 at
+///   `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` answers `Array.Empty<byte>()`
+///   when `nbytes == 0` and otherwise allocates `new byte[nbytes + 1]`, the
+///   count being the whole text's and not what the copy will carry;
 /// * otherwise the array is the **whole input's** UTF-8 length plus one,
 ///   zero-filled, with the input's UTF-8 bytes copied in up to — not
 ///   including — the first NUL (`a600` is 601 bytes, `nul-mb` 603 where a
 ///   character count would answer 303, and `embedded-nul-short` is four
 ///   bytes holding one);
+/// * **one less than that when the input's last character is a NUL**, because
+///   `osUTF8GetBytesCount` takes the terminator out of the count and out of the
+///   source length before the array is sized (`UtilsConversions.cs`
+///   2439-2443). `a\0` is two bytes and not three, `ab\0` is three and not
+///   four, and `\0\0` is two bytes holding nothing but terminators, because
+///   only the trailing one is taken out. The rule fires once however many NULs
+///   the text ends with, and [`string_to_bytes_uncapped_len`] is that count.
+///   `fixtures/avatar-picker/picker.json`'s `trailing-nul`, `two-nuls` and
+///   `trailing-nul-name` rows record it from the pinned assembly; the
+///   `fixtures/dialog-bytes` sweep's only trailing-NUL row is `nul-only`,
+///   whose input is one NUL and answers the empty array under both the old
+///   `content == 0` test and the new `whole == 0` one, so nothing in it
+///   moves;
 /// * no bound applies at any length the sweep reaches.
 ///
 /// A NUL is the only byte that can stop the copy: every UTF-8 continuation
@@ -672,13 +714,21 @@ pub fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
 /// wants [`string_to_bytes_uncapped_within`] instead: the array it answers is
 /// as long as the caller's whole text, and a field that keeps 255 bytes of it
 /// on the wire does not need the rest allocated to carry it.
+///
+/// A caller that narrows the array reads this count and not the input's own
+/// length, because the two differ for a name ending in a NUL:
+/// `dialog_wire::teleport_name` for the two teleport names and
+/// `circuit_avatar_picker::picker_name` for the (28)'s name field both size the
+/// cut against [`string_to_bytes_uncapped_len`] plus one, so a readout says what
+/// the rule would have allocated and not what the text measured.
 pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    if content == 0 {
+    let whole = string_to_bytes_uncapped_len(text);
+    if whole == 0 {
         return Vec::new();
     }
-    let mut out = vec![0u8; bytes.len() + 1];
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let mut out = vec![0u8; whole + 1];
     out[..content].copy_from_slice(&bytes[..content]);
     out
 }
@@ -701,12 +751,13 @@ pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
 /// already decided to enforce. A caller that enforces it reports the cut under
 /// its own limit id; this function reports nothing.
 pub fn string_to_bytes_uncapped_within(text: &str, max: usize) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    if content == 0 {
+    let whole = string_to_bytes_uncapped_len(text);
+    if whole == 0 {
         return Vec::new();
     }
-    let length = (bytes.len() + 1).min(max);
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let length = (whole + 1).min(max);
     let mut out = vec![0u8; length];
     let copy = content.min(length);
     out[..copy].copy_from_slice(&bytes[..copy]);
