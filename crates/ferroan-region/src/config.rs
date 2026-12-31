@@ -11276,8 +11276,8 @@ mod tests {
     ///
     /// Each is folded with [`Messaging::enabled`] by its own `RegionLoaded`
     /// (81-96 and 74-95), which asks the scene for an `IMessageTransferModule`
-    /// and unsubscribes when the answer is null, so the last two cases below are
-    /// off through the fold and not through their own keys.
+    /// and unsubscribes when the answer is null, so the last case below is off
+    /// through the fold and not through either arm's own key.
     #[test]
     fn the_inventory_and_lure_gates_are_read_on_their_own_keys() {
         // No section: the inventory arm is on by its field initial and the lure
@@ -11301,15 +11301,16 @@ mod tests {
                 lure_subscriber: true,
             }
         );
-        // The inventory key at its default beside the text module's: independent
-        // in the direction that matters, a region that turned offers off and left
-        // text on.
-        assert!(
-            messaging_from(
-                "InventoryTransferModule=InventoryTransferModule\nInstantMessageModule=Other\n"
-            )
-            .inventory_subscriber
+        // The inventory key written at its own default beside the text module's
+        // key naming another handler: `InventoryTransferModule.Initialise`
+        // 58-60 passes at the default name and the arm stays on, while the text
+        // arm is the one that goes off. This is the direction offers on with text
+        // off; the other, offers off with text on, is the whole-`Messaging` case
+        // above.
+        let offers_on_text_off = messaging_from(
+            "InventoryTransferModule=InventoryTransferModule\nInstantMessageModule=Other\n",
         );
+        assert!(offers_on_text_off.inventory_subscriber && !offers_on_text_off.text_subscriber);
         // The lure module's own key naming another handler: 52's comparison fails
         // and the flag stays false, so no invitation arrives while offers and text
         // both do.
