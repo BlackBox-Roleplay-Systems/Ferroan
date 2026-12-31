@@ -16163,6 +16163,16 @@ fn answer(
                             // as a second queued request behind this one, and a
                             // land change landing in that gap would otherwise be
                             // spent on a decision the frame had already made.
+                            // This read is the frame's answer at the start and
+                            // stays there, as the three `Given` doors keep theirs:
+                            // what it closes is the caller's gap and not the one
+                            // after it. A parcel change landing while the load
+                            // waits in the script thread's queue, between this
+                            // read and the first drive, is still spent on this
+                            // answer, and Q955 carries that half — the script
+                            // thread asking the frame for the parcel's present
+                            // answer when a load completes, for every start door
+                            // alike, as the pin does at the same line.
                             let parcel_allows = match parcel {
                                 ParcelDecision::Given(answer) => answer,
                                 ParcelDecision::ReadHere => scene.script_may_run_here(item.part_id),
