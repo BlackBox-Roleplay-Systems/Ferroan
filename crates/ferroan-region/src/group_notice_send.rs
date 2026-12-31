@@ -141,12 +141,13 @@
 
 use super::group_notices::notice_im;
 use super::*;
-use ferroan_client::DIALOG_GROUP_NOTICE;
+use ferroan_client::{DIALOG_GROUP_NOTICE, SceneResult, WriteHold, WriteHoldRelease};
 use ferroan_region::group_chat::{Delivery, member_avatar};
 use ferroan_region::group_notice_delivery::{FrameRoots, GroupNoticeDelivery};
 use ferroan_region::inventory::{InvItem, InventoryClient};
 use ferroan_scene::ViewerAlert;
 use ferroan_services::groups::{RECEIVE_NOTICES, SEND_NOTICES};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// The route name [`ferroan_diag::REGION_GROUP_NOTICE_FANOUT`] reports under,
 /// beside `group_chat`'s own `ROUTE_FANOUT`.
@@ -215,9 +216,10 @@ const ALERT_ITEM_NO_RIGHTS: &str =
 
 /// What the arm reached, so that a test can say which of the arm's nine exits ran
 /// and the region can log the one it does not answer. The pin returns `void` from
-/// every one of them and the viewer reads none: the circuit posts the packet
-/// fire-and-forget and drops the answer it is handed, exactly as it does for a
-/// group chat session packet, and the evidence is the datagrams and the stored row.
+/// every one of them and the viewer reads none: the one part the post's driver
+/// leaves says `Applied` and the circuit's void answer closure drops it, exactly
+/// as the pin's arm answers nothing, and the evidence is the datagrams and the
+/// stored row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     /// 429-430, or no connector registered: nothing is read and nothing is sent.
@@ -879,21 +881,48 @@ fn bytes_to_string(bytes: &[u8]) -> String {
 }
 
 /// `GroupsModule.OnInstantMessage`'s `GroupNotice` arm for one viewer packet: the
-/// gate, the place, and the spawned task the work rides.
+/// gate, the place, and the marked parts answer the work rides.
 ///
 /// The pin raises the arm from `HandlerImprovedInstantMessage`
-/// (`LLClientView.cs` 9126-9149) on the client's own task and its connector calls
-/// are synchronous there; Ferroan's are async and the circuit posts this
-/// fire-and-forget — `post_scene` drops the answer it is handed, so a `Waiting`
-/// answer here would be cancelled unpolled and the arm would never run — and the
-/// work therefore rides a spawned task exactly as a group chat session packet does
-/// (`main.rs`'s `group_chat_post`).
+/// (`LLClientView.cs` 9126-9149) on the client's one async job queue — its
+/// concurrency is 1 (`JobEngine.cs` 71, 75) and one action runs to completion
+/// before the next is taken (225, 246) — so a (58) list request the viewer sends
+/// just after a notice always reads the group with that notice stored. Q942's FIX 1
+/// gives the same order here: the circuit queues this post on the one group worker
+/// the (58) and (60) already ride (`circuit_groups.rs`'s
+/// `request_group_notice_send`), and the region answers only when the work is done
+/// — a [`SceneAnswer::Parts`] whose driver [`notice_arm`] runs the arm to its end
+/// and leaves one part behind it. The worker finishes one job before it takes the
+/// next (`spawn_group_requests`), so the list cannot be asked before the notice is
+/// stored, and the part the driver leaves passes through the post's void answer
+/// closure and reaches no packet, as the pin's `void` arm reaches none.
 ///
-/// A region with no connector or with notices off spends no place and starts no task,
-/// which is 429-430's return and the module's unregistered-connector case: the pin
-/// builds the message and raises `OnInstantMessage` on a module that is not there,
-/// and 430 returns before 433 asks anything, which case 2 records as
-/// `connector_calls=-`.
+/// The hold is marked here and not in the driver, and the mark spans the whole
+/// arm. The worker's Parts branch polls the circuit-gone arm first (biased), so a
+/// circuit that went between the job being taken and the driver's first poll would
+/// find an unmarked hold and cancel the notice before it started; the pin has no
+/// such window, because a dequeued action runs on with no cancellation point inside
+/// it. The caution the fix carries is the viewer who sends a notice and logs out:
+/// the mark is what the worker waits on when the circuit goes, so the store write
+/// and the member walk finish even then, exactly as the pin's engine lets a running
+/// action finish when `Stop()` cancels its token and disposes the collection
+/// (`JobEngine.cs` 110-124, 225, 246). A post queued behind one that has not
+/// started is still released when the circuit goes — the pin's `Stop()` disposes
+/// the queued jobs and they never run — and that half the fix does not widen.
+///
+/// What the mark retains across departed circuits is bounded by the places, not by
+/// the drivers: the permit below is held for the whole arm, exactly as the spawned
+/// task held it before this fix, so at most [`MAX_NOTICE_POSTS`] drivers are
+/// retained for the whole region and not one per departed circuit — the same
+/// aggregate the create driver's write slots give
+/// (`group_bridge.rs`'s `group_create`).
+///
+/// A region with no connector or with notices off spends no place and answers
+/// `Ready` at once, which is 429-430's return and the module's unregistered-connector
+/// case: the pin builds the message and raises `OnInstantMessage` on a module that is
+/// not there, and 430 returns before 433 asks anything, which case 2 records as
+/// `connector_calls=-`. A post that cannot get a place answers the same and reports
+/// the bound, as before.
 pub(super) fn group_notice_post(
     notices: &GroupNoticeSend,
     posts: &Arc<Semaphore>,
@@ -913,14 +942,43 @@ pub(super) fn group_notice_post(
         );
         return SceneAnswer::Ready(Ok(SceneReply::Applied));
     };
+    // One part: the pin's arm is `void` and the viewer reads no packet for it, so
+    // the part carries the arm's end and nothing else. The channel is bounded at
+    // the one part the driver can leave, so it never waits for room and no readout
+    // is due — as `group_create`'s bound is, for the same reason.
+    let (parts, answers) = mpsc::channel(1);
+    let (hold_release, hold) = WriteHold::channel();
+    // The mark is taken here and not inside the driver: the worker's Parts branch
+    // polls the gone arm first, and a circuit that goes between the job being taken
+    // and the driver's first poll must find the arm marked, as the pin's dequeued
+    // action is marked by its own running.
+    hold_release.begin();
     let notices = notices.clone();
-    tokio::spawn(async move {
-        // A named binding, not `let _`: that drops the permit at the end of the
-        // statement and spends the place on every packet.
-        let _place = place;
-        let _outcome = notices.on_instant_message(agent, &packet).await;
-    });
-    SceneAnswer::Ready(Ok(SceneReply::Applied))
+    let driver = notice_arm(parts, notices, place, agent, packet, hold_release);
+    SceneAnswer::parts_holding_writes(driver, answers, hold)
+}
+
+/// The driver behind [`group_notice_post`]: the arm's work, then the place back,
+/// then the one part, then the hold given up. The pin's action runs the store write
+/// and the member walk to their end with no cancellation point inside it
+/// (`JobEngine.cs` 225, 246), and this driver is what the circuit's worker waits on
+/// when the viewer's circuit goes: the hold is released after the work and not
+/// before, so a notice is never lost halfway through the store or the walk. The
+/// place goes back before the part, as `create_parts` gives its write slot back
+/// before the hold: the figure the retention is bounded by sees the arm over at the
+/// same moment the wait does.
+async fn notice_arm(
+    parts: mpsc::Sender<SceneResult>,
+    notices: GroupNoticeSend,
+    place: OwnedSemaphorePermit,
+    agent: Uuid,
+    packet: ferroan_client::GroupNoticeSendPacket,
+    hold: WriteHoldRelease,
+) {
+    let _outcome = notices.on_instant_message(agent, &packet).await;
+    drop(place);
+    let _ = parts.send(Ok(SceneReply::Applied)).await;
+    hold.release();
 }
 
 #[cfg(test)]

@@ -3186,8 +3186,11 @@ pub struct WriteHoldRelease {
 
 impl WriteHoldRelease {
     /// The driver has taken one of the region's shared [`CreateWriteSlots`]
-    /// places and is inside `GroupsService.CreateGroup`. From here a circuit that
-    /// goes away is waited out across the write.
+    /// places and is inside `GroupsService.CreateGroup`, or the region has
+    /// marked a post whose arm it will run whole: the group notice's create path
+    /// (Q942's FIX 1) marks the hold synchronously with the post and spans the
+    /// store write and the member walk together. From here a circuit that goes
+    /// away is waited out across the work.
     ///
     /// Takes the half by reference and not by value: the same half gives the hold
     /// up when the write returns, and a driver that is refused before it writes
@@ -3331,14 +3334,20 @@ pub enum SceneAnswer {
     /// it becomes available, ending after the last, and the receiver gives
     /// `None` once every part has been read.
     ///
-    /// One create reaches this shape and no other. `GroupsModule.CreateGroup`
+    /// Two posts reach this shape and no other. `GroupsModule.CreateGroup`
     /// sends the (340) at 1013, then `SendAgentGroupDataUpdate` reaches
     /// 1640-1649 for the 387 and the title and only then 1552 for the
     /// membership rows, and each of the three is available at a different
     /// moment behind a different read. Carrying all three in one
     /// [`SceneResult`] made the viewer wait for an account lookup that has
     /// nothing to do with its create, and made a failure of the last read throw
-    /// away the other two.
+    /// away the other two. The group notice's create path (Q942's FIX 1)
+    /// reaches it for the other reason — ordering, not multiplicity: the pin
+    /// runs the notice on the client's one job queue, so the region answers it
+    /// only when the arm's work is done and a (58) list request the viewer
+    /// sends just after cannot overtake. Its one part carries the arm's end,
+    /// and the post's void answer closure drops it as the pin's `void` arm
+    /// reaches no packet.
     ///
     /// The caller drives the driver and reads the parts together, sending each
     /// part the moment it arrives; [`SceneAnswer::reply`] has no single answer
@@ -3422,11 +3431,22 @@ impl SceneAnswer {
     /// read them. The worker drops the driver there, cancelling the account read
     /// behind them with it.
     ///
+    /// The group notice's arm (Q942's FIX 1) takes the mark the other way and
+    /// wider: `group_notice_post` marks the hold synchronously with the post and
+    /// gives it up when the whole arm returns, because the worker polls the gone
+    /// arm first and a mark taken inside the driver would leave the window
+    /// between the two open — a circuit going away inside it would cancel the
+    /// notice before it started, and the pin's dequeued action has no such
+    /// window. What that retention costs across departed circuits is bounded the
+    /// same way and not by this worker: the region holds the notice's place
+    /// (`region.group-notice-posts`) for the whole arm.
+    ///
     /// What the wait costs across circuits is the places, and not the drivers:
     /// the worker releases the queue behind the request the moment the circuit
     /// goes, marked or not, and a driver is retained only while it holds one of
-    /// them, so at most [`CreateWriteSlots::total`] workers are retained for the
-    /// whole region and not one per departed circuit.
+    /// the region's places — a create's write slot or the notice's post — so the
+    /// workers retained for the whole region are bounded by those figures and
+    /// not by the count of circuits that left.
     pub fn parts_holding_writes(
         driver: impl std::future::Future<Output = ()> + Send + 'static,
         parts: mpsc::Receiver<SceneResult>,
@@ -4078,6 +4098,20 @@ enum Row {
 /// figure (`groups.create-write-slots`) and not by the count of circuits that
 /// left. The preliminary reads and the wait for a place are cancellable with the
 /// driver.
+///
+/// The group notice's post (Q942's FIX 1) is the queue's second producer of
+/// marked parts answers, and it orders against the queue rather than through it:
+/// the pin runs the notice on the client's one job queue, so the region answers
+/// it only when the arm's work is done and a (58) list request the viewer sends
+/// just after cannot overtake it. Its mark is taken synchronously with the post
+/// and spans the whole arm — the store write and the member walk together —
+/// because this worker polls the gone arm first and a mark taken inside the
+/// driver would leave the window between the two open, in which a circuit going
+/// away would cancel the notice before it started; the pin's dequeued action has
+/// no such window. The retention it costs is bounded the same way and not by
+/// this worker: the region holds the notice's place (`region.group-notice-posts`)
+/// for the whole arm, so at most that figure of notice drivers are retained
+/// across every departing circuit.
 fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<GroupRequest>) {
     let (answers, answers_rx) = mpsc::channel(MAX_GROUP_REQUESTS);
     let (jobs, mut queue) = mpsc::channel::<GroupJob>(MAX_GROUP_REQUESTS);
@@ -8562,9 +8596,24 @@ impl State {
                     // (`ferroan_llsd`'s input budget and the region's bucket
                     // caps); capping it in the switch would put a second,
                     // different cut in front of the one the pin makes.
-                    self.post_scene(
-                        expect.agent_id,
-                        SceneCall::GroupNoticeSend(crate::group_notice_send::Packet {
+                    //
+                    // Q942's FIX 1: the post rides this circuit's one group
+                    // worker, the queue the (58) and (60) arms already ride,
+                    // and not `post_scene`. The pin registers
+                    // `ImprovedInstantMessage` async at 8546 on the client's
+                    // one `m_asyncPacketProcess` (555, 786) — its concurrency
+                    // is 1 (`JobEngine.cs` 71, 75) and one action runs to
+                    // completion before the next is taken (246) — so a list
+                    // request the viewer sends just after a notice always reads
+                    // the group with that notice stored, and the worker is
+                    // where that order lives here. The region answers the post
+                    // only when the arm's work is done
+                    // (`group_notice_post`'s marked parts answer). The answer
+                    // is void: the pin's arm returns nothing and the viewer
+                    // reads no packet for dialog 32.
+                    self.request_group_notice_send(
+                        expect,
+                        crate::group_notice_send::Packet {
                             from_agent: expect.agent_id,
                             to_group: block.to_agent_id,
                             from_agent_name: ferroan_protocol::field_to_string(
@@ -8572,8 +8621,8 @@ impl State {
                             ),
                             message: message_str(&block.message),
                             bucket: block.binary_bucket.clone(),
-                        }),
-                    );
+                        },
+                    )?;
                 }
             }
         } else if packet.id == AcceptFriendship::ID {

@@ -121,15 +121,6 @@ use uuid::Uuid;
 
 use super::*;
 
-/// How long a test waits for a spawned post to reach the store. Long enough for a
-/// debug build's first SQLite write under twelve parallel jobs and short enough
-/// that a test which never gets there fails rather than hanging: the wait is on the
-/// store and not on a line of a log, so it can end.
-const SETTLE_BOUND: Duration = Duration::from_secs(30);
-
-/// One step of that wait.
-const SETTLE_STEP: Duration = Duration::from_millis(5);
-
 // ---------------------------------------------------------------- the rig
 
 /// The fixture's `rig` block, as identifiers. Every one is an id the oracle chose
@@ -817,25 +808,6 @@ impl Region {
             .wait()
             .await
             .expect("the seat read answers");
-    }
-
-    /// Wait until the store holds a notice, which is how a test waits on a post's
-    /// spawned task without waiting on a line of a log. The wait is on the store and
-    /// so can end.
-    async fn settle_stored(&self, agent: Uuid) -> Vec<StoredNotice> {
-        let deadline = std::time::Instant::now() + SETTLE_BOUND;
-        loop {
-            let rows = self.stored().await;
-            if !rows.is_empty() {
-                return rows;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no notice reached the store within {SETTLE_BOUND:?}"
-            );
-            self.barrier(agent).await;
-            tokio::time::sleep(SETTLE_STEP).await;
-        }
     }
 
     /// Every `METHOD` the inventory listener was handed, lowercased so that it can
@@ -2494,13 +2466,25 @@ async fn the_post_bound_spends_eight_places_and_reports_the_ninth() {
     drop(held);
     let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop");
     let answer = group_notice_post(&region.notices, &posts, sender, packet(&body(), Vec::new()));
-    assert!(matches!(
-        answer,
-        SceneAnswer::Ready(Ok(SceneReply::Applied))
-    ));
-    // The task is spawned and no one awaits it, so the wait is on the store and can
-    // end.
-    let rows = region.settle_stored(sender).await;
+    // Q942's FIX 1: an accepted post answers the marked parts shape — the hold is
+    // marked with the post and the driver is what the circuit's worker drives.
+    // Driving it to its end is running the arm: the store write and the member walk
+    // are over when it returns, and the test waits on the driver and not on the
+    // store the way the spawned task it replaced could not be waited on.
+    let SceneAnswer::Parts(mut driver, mut parts, hold) = answer else {
+        panic!("an accepted post answers the shape the worker drives");
+    };
+    assert!(
+        hold.as_ref().is_some_and(WriteHold::holding),
+        "the hold is marked with the post, so a circuit that goes away before the \
+         driver's first poll still has the arm waited out"
+    );
+    driver.as_mut().await;
+    assert!(
+        matches!(parts.recv().await, Some(Ok(SceneReply::Applied))),
+        "the driver leaves the arm's end as the one part"
+    );
+    let rows = region.stored().await;
     assert_eq!(rows.len(), 1, "the ninth ran after all");
     assert_eq!(
         limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop") - before,
@@ -2642,23 +2626,40 @@ async fn the_accept_notices_column_is_the_member_s_own_choice() {
     }
 }
 
-/// The post the switch makes answers what `circuit.rs`'s `handle` expects, in both
-/// of the states it can be in. `SceneAnswer::Ready(Ok(SceneReply::Applied))` is the
-/// arm's answer and not a `Waiting`, because the circuit posts this
-/// fire-and-forget and a `Waiting` answer would be cancelled unpolled.
+/// The post the switch makes answers what `circuit.rs`'s group worker drives, in
+/// both of the states it can be in. Q942's FIX 1: an accepted post answers the
+/// marked parts shape — the hold is marked with the post, the driver runs the arm
+/// to its end and leaves the one part, and the worker takes the next request only
+/// after it has, which is the order the pin's one job queue gives
+/// (`JobEngine.cs` 246). A post the region is off for answers
+/// `Ready(Ok(SceneReply::Applied))` at once and spends no place, because there is
+/// no work to hold — as 429-430's return answers nothing.
 #[tokio::test]
-async fn the_post_is_the_answer_the_switch_expects() {
+async fn the_post_answer_leaves_when_the_work_is_done() {
     let sender = rig_sender();
     let sql = member(&sender.to_string(), &role_send().to_string(), true);
     let on = Region::open(&sql, None, Some(Answer::Null)).await;
     let posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
     let answer = group_notice_post(&on.notices, &posts, sender, packet(&body(), Vec::new()));
-    assert!(matches!(
-        answer,
-        SceneAnswer::Ready(Ok(SceneReply::Applied))
-    ));
-    let rows = on.settle_stored(sender).await;
-    assert_eq!(rows.len(), 1, "the post ran the arm");
+    let SceneAnswer::Parts(mut driver, mut parts, hold) = answer else {
+        panic!("an accepted post answers the shape the worker drives");
+    };
+    assert!(
+        hold.as_ref().is_some_and(WriteHold::holding),
+        "the hold is marked with the post, so a circuit that goes away before the \
+         driver's first poll still has the arm waited out"
+    );
+    driver.as_mut().await;
+    assert!(
+        matches!(parts.recv().await, Some(Ok(SceneReply::Applied))),
+        "the driver leaves the arm's end as the one part"
+    );
+    let rows = on.stored().await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "the post ran the arm, and the answer left when the work was done"
+    );
     on.finish().await;
 
     let off = Region::open(&sql, Some("false"), Some(Answer::Null)).await;
@@ -2668,7 +2669,7 @@ async fn the_post_is_the_answer_the_switch_expects() {
         "a region with notices off answers the same and spends no place"
     );
     assert_eq!(posts.available_permits(), MAX_NOTICE_POSTS);
-    assert!(off.stored().await.is_empty(), "and started no task");
+    assert!(off.stored().await.is_empty(), "and ran no work");
     off.finish().await;
 }
 

@@ -622,11 +622,15 @@ pub(super) async fn dispatch_circuits(
             // four ride and which `GroupsModule.OnInstantMessage`'s `GroupNotice` arm
             // (427-533) answers. The pin raises it from
             // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) on the
-            // client's own task; the circuit posts this fire-and-forget and drops the
-            // answer it is handed, so the arm's async connector calls ride a spawned
-            // task under the region's own count of places, exactly as the four above
-            // do. The viewer reads no answer either: what it sees is the alerts 436,
-            // 442, 482 and 491 raise and the notice messages 526 sends.
+            // client's one async job queue, whose concurrency is 1 (`JobEngine.cs`
+            // 71, 75) and which runs one action to completion before it takes the
+            // next (246). Q942's FIX 1: the circuit queues this post on the one
+            // group worker the requests above ride, and the region answers it with a
+            // marked parts answer whose driver runs the arm to its end under the
+            // region's own count of places, so a (58) list request sent just after a
+            // notice cannot overtake it. The viewer reads no answer either: what it
+            // sees is the alerts 436, 442, 482 and 491 raise and the notice messages
+            // 526 sends.
             if let SceneCall::GroupNoticeSend(packet) = call {
                 return group_notice_post(&group_notices, &group_notice_posts, agent, packet);
             }

@@ -28989,6 +28989,19 @@ async fn notice_post(name: &str, dialog: u8) -> Option<crate::group_notice_send:
             Ok(SceneReply::Applied).into()
         })
     });
+    // Q942's FIX 1 put the notice on the circuit's one group worker, the
+    // queue `request_group` feeds and `spawn_group_requests` runs, so the
+    // stub below is asked from that worker's task and not from this one.
+    // The worker is armed here the way the serve loop arms it
+    // (`circuit.rs` 14640-14645); without this the post would be admitted
+    // and dropped silently, because `request_group` returns `Ok` with no
+    // worker installed and nothing would ever reach the stub.
+    let scene = state
+        .login_scene
+        .clone()
+        .expect("the stub installed above is the scene the worker asks");
+    let (engine, _answers) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
 
     let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
     packet.agent_data.agent_id = expect.agent_id;
@@ -29013,6 +29026,23 @@ async fn notice_post(name: &str, dialog: u8) -> Option<crate::group_notice_send:
     packet.message_block.binary_bucket = notice_bytes(value("bucket"));
 
     handle_packet(&mut state, &io, &expect, &wire(&packet, 7, &[])).await;
+
+    // The worker asks the stub on its own task, so the record is waited
+    // for here and not read the instant the packet was handled. The wait
+    // ends on the record: a dialog the switch routes here posts within a
+    // few yields, and one it leaves alone — 33, 34 and 37 above — runs the
+    // loop to its bound and still posts nothing, which is the negative
+    // assertion the test below makes of them.
+    for _ in 0..1024 {
+        if !posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
 
     let mut posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert!(
@@ -29112,6 +29142,194 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
              case 4 as the empty array the fixture records for it"
         );
     }
+}
+
+/// Q942's FIX 1: a (58) notice-list request sent after a group notice must
+/// not reach the region before that notice's work is done. The pin's
+/// `m_asyncPacketProcess` is one queue per client with its concurrency left
+/// at 1 (`LLClientView.cs` 555, `JobEngine.cs` 71, 75) and runs one action
+/// to completion before it takes the next (246), and `ImprovedInstantMessage`
+/// (8546), the group requests (8680-8688) and the notice list and read
+/// (8691-8692) are all registered async on it, so a list request sent after
+/// a notice always reads the group with that notice stored. The review that
+/// asked for this fix measured the divergence: a probe over the real local
+/// groups connector calling `group_notice_post` and then `group_notices_list`
+/// for the same sender came back with 0 notices in 10 of 10 runs.
+///
+/// The fix has two halves and this test holds the client's side with the
+/// region's new answer shape at the stub. The notice post rides the
+/// circuit's one group worker — the queue the list rides — and the region
+/// answers it only when the arm's work is done: a marked parts answer whose
+/// driver runs the store write and the member walk and leaves one part at
+/// their end. What is held here is the stub's answer standing in for that
+/// driver — the `Notify` gate is the review's slow connector, and the marks
+/// are the region's own: the stub marks the hold synchronously with the post
+/// exactly as `group_notice_post` does, so what the worker waits on is the
+/// same shape. The witnesses are the recorded order of the two asks and the
+/// one answer the channel carries: the notice's part queues nothing, because
+/// the pin's arm is void and the viewer reads no packet for dialog 32.
+#[tokio::test(start_paused = true)]
+async fn a_notice_list_request_does_not_overtake_a_held_group_notice() {
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000942").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000943").unwrap(),
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    // The group both packets name, and the one the held notice is sent to.
+    let group = Uuid::parse_str("00000000-0000-4000-8000-000000000944").unwrap();
+
+    let started: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    // The notice's work is done. Set at the driver's end, after the part
+    // has left, so no answer arriving can be the reason this reads true.
+    let done = Arc::new(AtomicBool::new(false));
+    // The held store write and member walk: the review's slow connector.
+    let gate = Arc::new(Notify::new());
+
+    let hold = Arc::clone(&gate);
+    let finished = Arc::clone(&done);
+    let seen = Arc::clone(&started);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        match &call {
+            SceneCall::GroupNoticeSend(_) => {
+                seen.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push("notice");
+                // The region's shape since FIX 1, built as `group_notice_post`
+                // builds it: one part, a hold marked synchronously with the
+                // post — the driver's first poll happens on the worker's next
+                // select, and a mark taken inside the driver would leave the
+                // window between the two open — and the driver that runs the
+                // held work and leaves the one part at its end.
+                let (parts, answers) = tokio::sync::mpsc::channel(1);
+                let (mark, marked) = WriteHold::channel();
+                mark.begin();
+                let gate = Arc::clone(&hold);
+                let finished = Arc::clone(&finished);
+                SceneAnswer::parts_holding_writes(
+                    async move {
+                        gate.notified().await;
+                        let _ = parts.send(Ok(SceneReply::Applied)).await;
+                        finished.store(true, Ordering::Release);
+                        mark.release();
+                    },
+                    answers,
+                    marked,
+                )
+            }
+            SceneCall::GroupNoticesList(_) => {
+                seen.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push("list");
+                let result = Ok(SceneReply::GroupNotices(Vec::new()));
+                SceneAnswer::Ready(result)
+            }
+            _ => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        }
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut answers) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
+    let io = FakeIo::default();
+
+    // The notice, as dialog 32 arrives: the same `ImprovedInstantMessage`
+    // the decode test above drives, with its two id cells the circuit's own
+    // so `valid_packet_ids` admits it as it does for every message
+    // `Packet.ValidIDs` covers.
+    let mut notice = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+    notice.agent_data.agent_id = expect.agent_id;
+    notice.agent_data.session_id = expect.session_id;
+    notice.message_block.to_agent_id = group;
+    notice.message_block.dialog = crate::group_notice_send::DIALOG_GROUP_NOTICE;
+    notice.message_block.from_agent_name = b"Sender\0Second\0".to_vec();
+    notice.message_block.message = b"Subject|Body\0".to_vec();
+    notice.message_block.binary_bucket = Vec::new();
+    handle_packet(&mut state, &io, &expect, &wire(&notice, 7, &[])).await;
+
+    // Yield until the worker has taken the job and the held answer is
+    // running. The bound is Q860's ordering test's own.
+    for _ in 0..256 {
+        if started
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+            == 1
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap_or_else(|poison| poison.into_inner()),
+        ["notice"],
+        "the notice's job is running and its answer held"
+    );
+
+    // The (58) list the review sent just after the notice.
+    let mut list = ferroan_protocol::msgs::GroupNoticesListRequest::default();
+    list.agent_data.agent_id = expect.agent_id;
+    list.agent_data.session_id = expect.session_id;
+    list.data.group_id = group;
+    handle_packet(&mut state, &io, &expect, &wire(&list, 8, &[])).await;
+
+    // Yield past the point where a post that rides no queue would have let
+    // the list through. One worker cannot: it is inside the notice's action,
+    // which is the whole of what the pin guarantees (JobEngine.cs 246) and
+    // what the region's marked answer now holds it in.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap_or_else(|poison| poison.into_inner()),
+        ["notice"],
+        "the list has not been asked: the pin's one worker is still inside \
+         the notice's action, holding the store write and the member walk"
+    );
+    assert!(
+        !done.load(Ordering::Acquire),
+        "and the notice's work is not done"
+    );
+
+    // Open the held answer and let the queue drain.
+    gate.notify_one();
+    let mut answered = None;
+    for _ in 0..256 {
+        while let Ok(answer) = answers.try_recv() {
+            match answer {
+                GroupRequest::Notices {
+                    group: listed,
+                    notices,
+                } => {
+                    assert!(notices.is_empty(), "the stub's own empty list");
+                    answered = Some(listed);
+                }
+                other => panic!("the worker answered {other:?}"),
+            }
+        }
+        if answered.is_some() && done.load(Ordering::Acquire) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        answered,
+        Some(group),
+        "the list's answer left on the channel the serve loop reads, and the \
+         notice's own part queued nothing as the pin's void arm queues nothing"
+    );
+    assert!(
+        done.load(Ordering::Acquire),
+        "the notice's work finished before the wait ended"
+    );
+    assert_eq!(
+        *started.lock().unwrap_or_else(|poison| poison.into_inner()),
+        ["notice", "list"],
+        "the notice was asked first and run to its end, then the list"
+    );
 }
 
 /// Q856's wire leg, read off the pin's own datagram: the 46 bytes
