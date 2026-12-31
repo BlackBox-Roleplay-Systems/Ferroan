@@ -936,15 +936,19 @@ struct HeldPrim {
     /// non-physical writes it from the body it removes.
     motion: RetainedMotion,
     /// Q465b: the actor's `_acceleration`, and the `_velocity` the last drain
-    /// compared against to work it out. [`Self::drain_accelerations`] is the
-    /// per-step half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10) that this
-    /// scene does not otherwise keep: `prim_state` reads a body's pose and
-    /// motion live, so nothing here writes them between two reads, and an
-    /// acceleration is a difference between two steps and has to be stored to
-    /// be answered. A static or kinematic part is never drained and answers the
-    /// zero this starts at, as `ApplyStepState`'s own guards leave
-    /// `_acceleration` there (682-683 and 706-707, Pin10) and the `IsPhysical`
-    /// setter zeroes it on the way out (1387, Pin10).
+    /// compared against to work it out. [`RegionScene::drain_accelerations`] is
+    /// the once-per-heartbeat half of `ApplyStepState` (`JoltPrim.cs` 727,
+    /// Pin10) that this scene does not otherwise keep: `prim_state` reads a
+    /// body's pose and motion live, so nothing here writes them between two
+    /// reads, and an acceleration is a difference across the whole heartbeat
+    /// over the heartbeat's own seconds and has to be stored to be answered.
+    /// Q934's third finding moved the call out of `update`, which ran it once
+    /// per fixed step and divided by that step, to `advance`, which runs it once
+    /// after the last step and only when a step ran. A static or kinematic part
+    /// is never drained and answers the zero this starts at, as
+    /// `ApplyStepState`'s own guards leave `_acceleration` there (682-683 and
+    /// 706-707, Pin10) and the `IsPhysical` setter zeroes it on the way out
+    /// (1387, Pin10).
     drain: DrainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
