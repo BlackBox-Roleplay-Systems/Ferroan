@@ -1645,10 +1645,10 @@ fn instant_message(agent: Agent, from: &str, to: Uuid) -> InstantMessagePacket {
 mod tests {
     use super::{
         APART, Built, CHAT_TEXT, HERE, Harness, Heard, IM_FROM_AVATAR, IM_TEXT, KNOWN_PRIMS_FULL,
-        Knock, MOVED, NO_REASON, Read, SLICE, Seek, Session, Verdict, Where, advanced, answers,
-        built_in, circuit_of, copy_place, drive_both, duplicate_of, knock, link_of, no_builder,
-        note_known, object_step_unready, read_gaps, read_of, read_on, read_untried, resolve,
-        row_of, slice, wait_for_answer,
+        Knock, MOVED, NO_REASON, Read, SLICE, Seek, Session, Verdict, Where, account_circuits,
+        advanced, answers, built_in, circuit_of, copy_place, drive_both, duplicate_of, knock,
+        link_of, no_builder, note_known, object_step_unready, read_gaps, read_of, read_on,
+        read_untried, resolve, row_of, slice, wait_for_answer,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -3534,6 +3534,55 @@ mod tests {
             heard.answer.is_some(),
             "the copy the region did make was not its answer: {}",
             resolve(&heard).1
+        );
+    }
+
+    /// A prim queued on the **other** circuit is accounted for too, which is the
+    /// half of [`account_circuits`] the copy's own replay cannot reach.
+    ///
+    /// The review replayed a queued prim on the circuit the copy step then reads,
+    /// and the test above holds that door through [`knock`]. The account runs on
+    /// both circuits because the inbox holding the stale packet is not always the
+    /// one the step's own wait reads first -- all three object steps poll both under
+    /// [`Where::Either`] -- so this puts the standing prim on the chat circuit,
+    /// where no drain of the owner circuit reaches it.
+    ///
+    /// The link step depends on the same fact from the other side: [`built_local`]
+    /// drives only the owner circuit, so a prim the observer's circuit was already
+    /// serving is recorded here and refused there rather than read as the child the
+    /// second box rezzes. What this test does **not** do is drive that arm through
+    /// [`knock`]: with the region answering nothing else, [`built_local`] would run
+    /// out its own `STEP_WAIT` of fifteen seconds to prove a point this one proves
+    /// at once, and a region-side responder would be machinery no other test here
+    /// has.
+    #[tokio::test]
+    async fn a_queued_prim_on_the_other_circuit_is_accounted_for_too() {
+        let (mut owner, _silent) = loopback().await;
+        let (mut chat, region) = loopback().await;
+        let peer = chat.local_addr().unwrap();
+        let mut built = Built::default();
+
+        send_prim(&region, peer, 7, HERE + Vec3::Y * 4.0, 1).await;
+        arrived(&mut chat, 1).await;
+        assert_eq!(
+            owner.received(),
+            0,
+            "the owner circuit is not the one holding it"
+        );
+        assert!(
+            built.known.is_empty(),
+            "the standing prim was recorded before the account ran, so nothing below witnesses the account"
+        );
+
+        account_circuits(&mut owner, &mut chat, &mut built);
+        assert_eq!(
+            built.known.len(),
+            1,
+            "the account recorded the one prim the chat circuit was holding"
+        );
+        assert!(
+            built.known.contains(&Uuid::from_u128(7)),
+            "a prim queued on the chat circuit was not accounted for, so an object step would read it as one the region reported after the request"
         );
     }
 
