@@ -4646,10 +4646,21 @@ mod tests {
         // `server_uri` and no other line of this stage reads it, so the bound port
         // goes there and the ini keeps its shipped shape.
         config.server_uri = format!("http://127.0.0.1:{port}");
-        let (_fetch, caps, _jobs, _inbox, _gate, _estate_context, _estate, _media, _xp, _env) =
-            stage_caps(&config, &None)
-                .await
-                .expect("the cap stage builds over a stock region");
+        let (
+            _fetch,
+            caps,
+            _jobs,
+            _inbox,
+            _gate,
+            _estate_context,
+            _estate,
+            _media,
+            _xp,
+            _env,
+            _features,
+        ) = stage_caps(&config, &None)
+            .await
+            .expect("the cap stage builds over a stock region");
         let registry = caps.clone();
         caps.register_agent("/CAPS/q923stage0000/", Uuid::nil())
             .expect("the agent registers");
@@ -4790,10 +4801,21 @@ mod tests {
             "the ini did not carry the asset service, so the stage fills nothing"
         );
 
-        let (_fetch, caps, _jobs, _inbox, _gate, _estate_context, _estate, _media, _xp, _env) =
-            stage_caps(&config, &Some(Arc::new(frame)))
-                .await
-                .expect("the cap stage builds over a region with stored objects");
+        let (
+            _fetch,
+            caps,
+            _jobs,
+            _inbox,
+            _gate,
+            _estate_context,
+            _estate,
+            _media,
+            _xp,
+            _env,
+            _features,
+        ) = stage_caps(&config, &Some(Arc::new(frame)))
+            .await
+            .expect("the cap stage builds over a region with stored objects");
 
         caps.register_agent("/CAPS/q923fill0000/", Uuid::nil())
             .expect("the agent registers");
@@ -4987,10 +5009,21 @@ mod tests {
              test seeds is not the one a viewer is given"
         );
 
-        let (_fetch, caps, _jobs, _inbox, _gate, _estate_context, _estate, _media, _xp, _env) =
-            stage_caps(&config, &Some(Arc::new(frame)))
-                .await
-                .expect("the cap stage builds over a region with no asset service");
+        let (
+            _fetch,
+            caps,
+            _jobs,
+            _inbox,
+            _gate,
+            _estate_context,
+            _estate,
+            _media,
+            _xp,
+            _env,
+            _features,
+        ) = stage_caps(&config, &Some(Arc::new(frame)))
+            .await
+            .expect("the cap stage builds over a region with no asset service");
         caps.register_agent("/CAPS/q923gate0000/", Uuid::nil())
             .expect("the agent registers");
         let served = tokio::spawn(async move {

@@ -2438,7 +2438,10 @@ mod tests {
         element.insert("ID".to_owned(), Llsd::Uuid(legacy));
         element.insert("Material".to_owned(), Llsd::Map(face));
         let mut inner = Map::new();
-        inner.insert("Materials".to_owned(), Llsd::Array(vec![Llsd::Map(element)]));
+        inner.insert(
+            "Materials".to_owned(),
+            Llsd::Array(vec![Llsd::Map(element)]),
+        );
         let mut stores = Map::new();
         stores.insert("Materials".to_owned(), Llsd::Map(inner));
         let mut namespaces = Map::new();
