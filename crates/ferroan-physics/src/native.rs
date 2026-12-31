@@ -38005,37 +38005,81 @@ mod tests {
         }
     }
 
+    /// One fixed box on the course, at `x` and resting on the surface under it:
+    /// `half_z` is the box's own half-height, so its centre sits `half_z` above
+    /// the ground and its bottom on it. Non-physical, as a rezzed course piece
+    /// is — `ObjectAdd` carries no physics flag, `SceneObjectPart.ApplyPhysics`
+    /// 2350 reads `PrimFlags.Physics` clear and `JoltPrim.BodyLayer` 241-245
+    /// gives the result the Static layer with `BodyMotionType.Static` (581-615).
+    /// `local` continues the harness's ids (actor 1000, other 1001, child 1002)
+    /// and fixes the registration order, which is the order the state lines'
+    /// ground bodies name: one fewer part between the character and its query
+    /// marker moves `marker_handle` down by one body.
+    fn course_box(x: f32, half: [f32; 2], half_z: f32, ground: f32, local: u32) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [half[0], half[1], half_z],
+            }),
+            position: [x, 60.0, ground + half_z],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        }
+    }
+
     /// Q148's staircase (`AvatarOracle.NewStairsScenario`): three fixed boxes
     /// east of the avatar on the course, each resting on the course under it
     /// (`ground + half` at its centre). Tread A's top is 0.3 m above the
     /// ground, tread B's 0.6 m — a 0.3 m riser from A — and the wall's 1.2 m,
     /// a 0.6 m riser from B: the first two risers inside the descriptor's
-    /// StepHeight (0.45), the wall's over it. The local ids continue the
-    /// harness's (actor 1000, other 1001, child 1002); the registration order
-    /// is the order the state lines' ground bodies name.
+    /// StepHeight (0.45), the wall's over it.
     fn stairs_prims(ground: f32) -> Vec<ScenePrim> {
-        [(172.0, 0.15, 1003), (174.0, 0.3, 1004), (176.0, 0.6, 1005)]
-            .into_iter()
-            .map(|(x, half_z, local)| ScenePrim {
-                local,
-                shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                    half: [1.0, 2.0, half_z],
-                }),
-                position: [x, 60.0, ground + half_z],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                sensor: false,
-                phantom: false,
-                physical: false,
-                convex: false,
-                shape_none: false,
-                dynamics: None,
-                link_root: local,
-                friction: 0.6,
-                restitution: 0.5,
-                rotation_axis_locks: 0,
-                wants_contact_events: false,
-            })
-            .collect()
+        [
+            (172.0, [1.0, 2.0], 0.15, 1003),
+            (174.0, [1.0, 2.0], 0.3, 1004),
+            (176.0, [1.0, 2.0], 0.6, 1005),
+        ]
+        .into_iter()
+        .map(|(x, half, half_z, local)| course_box(x, half, half_z, ground, local))
+        .collect()
+    }
+
+    /// Q946's rise, as the three numbers the live course's `step` piece carries:
+    /// 1.0 x 3.0 x 0.25 m whose centre stands at x 172.5, so its bottom rests on
+    /// the course under it, its near face is [`LOW_STEP_NEAR_FACE`] — 2.0 m east
+    /// of the avatar's arrival at 170 — and its riser is [`LOW_STEP_RISE`].
+    const LOW_STEP_X: f32 = 172.5;
+    const LOW_STEP_HALF_X: f32 = 0.5;
+    const LOW_STEP_HALF_Z: f32 = 0.125;
+    const LOW_STEP_RISE: f32 = 2.0 * LOW_STEP_HALF_Z;
+    const LOW_STEP_NEAR_FACE: f32 = LOW_STEP_X - LOW_STEP_HALF_X;
+    const LOW_STEP_FAR_FACE: f32 = LOW_STEP_X + LOW_STEP_HALF_X;
+
+    /// Q946: the live physics course's own rise, at the live course's own size.
+    /// `physics_course.rs` COURSE stands one `step` piece — 1.0 x 3.0 x 0.25 m,
+    /// its bottom on the surface the avatar walks on, its near face 2.0 m east
+    /// of where the avatar arrives — and this is that one box and nothing else
+    /// (`AvatarOracle.NewLowStepScenario`), so the numbers a live run's geometry
+    /// rests on are rebuilt here from the recording's own scenario name and the
+    /// course under it, and the replay has to land on the same bits.
+    fn low_step_prims(ground: f32) -> Vec<ScenePrim> {
+        vec![course_box(
+            LOW_STEP_X,
+            [LOW_STEP_HALF_X, 1.5],
+            LOW_STEP_HALF_Z,
+            ground,
+            1003,
+        )]
     }
 
     /// What one replayed avatar channel asks of the driver beyond the recording.
@@ -38266,6 +38310,19 @@ mod tests {
         (vertical, horizontal)
     }
 
+    /// The fixed boxes a scenario's `Setup` places before its avatar arrives,
+    /// and so before the character and the query marker — the registration order
+    /// the state lines' ground bodies name.
+    enum FixedScene {
+        /// A scenario whose Setup adds no part.
+        None,
+        /// Q148's staircase (`AvatarOracle.NewStairsScenario`): three boxes.
+        Stairs,
+        /// Q946: the live physics course's own rise
+        /// (`AvatarOracle.NewLowStepScenario`): one box.
+        LowStep,
+    }
+
     /// Drives one recorded avatar channel through the real thread API and
     /// closes every line of the recording: the terrain, the descriptor and
     /// the settings the port rebuilds, every state line and every sample. The
@@ -38273,7 +38330,7 @@ mod tests {
     /// then its buoyancy, then the intent the record already holds — and an
     /// intent a scenario asks for mid-run is set before that heartbeat's step.
     fn run_avatar_channel(spec: AvatarSpec) -> AvatarReplay {
-        run_avatar_channel_with(spec, None, false)
+        run_avatar_channel_with(spec, None, FixedScene::None)
     }
 
     /// The driver with Q148's two additions: `platform_spawn`, the harness's
@@ -38281,12 +38338,12 @@ mod tests {
     /// the platform's middle and the height above its top, both added to the
     /// standing half-height (`AddPlatform(r) + PlatformDrop + r.AvatarStandHalf`,
     /// Harness.cs 1154-1169) — on the same platform box the ledge builds; and
-    /// `stairs`, the three fixed boxes `AvatarOracle.NewStairsScenario` places
-    /// east of the avatar before it arrives.
+    /// `fixed`, the boxes a scenario's own Setup places east of the avatar before
+    /// it arrives: Q148's three staircase treads or Q946's one course rise.
     fn run_avatar_channel_with(
         spec: AvatarSpec,
         platform_spawn: Option<(f32, f32)>,
-        stairs: bool,
+        fixed: FixedScene,
     ) -> AvatarReplay {
         let name = spec.name;
         let rec = AvatarRecording::parse(spec.fixture);
@@ -38373,17 +38430,20 @@ mod tests {
                 "{name} platform"
             );
         }
-        if stairs {
-            // The staircase's Setup places its three boxes before the avatar
-            // (`AvatarOracle.NewStairsScenario`), resting on the course under
-            // them, in registration order.
-            let prims = stairs_prims(course_height(60.0, rec.slope));
+        let prims = match fixed {
+            FixedScene::None => Vec::new(),
+            FixedScene::Stairs => stairs_prims(course_height(60.0, rec.slope)),
+            FixedScene::LowStep => low_step_prims(course_height(60.0, rec.slope)),
+        };
+        if !prims.is_empty() {
+            // The scenario's Setup places its boxes before the avatar, resting
+            // on the course under them, in registration order.
             assert_eq!(
                 physics
                     .sync_scene_prims(Vec::new(), prims.clone())
                     .expect("sync"),
                 prims.len(),
-                "{name} stairs"
+                "{name} fixed boxes"
             );
         }
         let desc = crate::marker_descriptor(crate::MarkerRequest {
@@ -43490,7 +43550,7 @@ mod tests {
     fn avatar_platform_matches_the_recording() {
         let spec = platform_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), false);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), FixedScene::None);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The stand sits at the platform top plus the stand half — the spawn's
         // own height — and never leaves it: from the first settled state to the
@@ -43546,7 +43606,7 @@ mod tests {
     fn avatar_platform_drop_matches_the_recording() {
         let spec = platform_drop_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), false);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), FixedScene::None);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The arrival: 3 m above the seat, in the air with no ground.
         let top = course_height(60.0, rec.slope) + LEDGE_HEIGHT;
@@ -43740,7 +43800,7 @@ mod tests {
     fn avatar_stairs_matches_the_recording() {
         let spec = stairs_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, None, true);
+        let replay = run_avatar_channel_with(spec, None, FixedScene::Stairs);
         assert_eq!(replay.positions.len(), rec.states.len());
         let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
         let ground_z = course_height(60.0, rec.slope);
@@ -43825,6 +43885,184 @@ mod tests {
         // The walk's own measure: the record's intent is the velocity the
         // first walking state asks for, and the avatar covered the run's
         // first metres at it.
+        let intent = rec.field("intent_desired");
+        assert_eq!(
+            intent.split(' ').next().expect("the intent's x"),
+            format!("{:08X}", rec.states[1].asked[0]),
+            "the intent is not the walk the record asked"
+        );
+    }
+
+    /// Q946: the live physics course's own rise — `AvatarOracle.NewLowStepScenario`,
+    /// one 1.0 x 3.0 x 0.25 m non-physical box 2.0 m east of an avatar walking
+    /// east at the walk request.
+    fn low_step_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-low-step",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-low-step.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            // The scenario sets neither Steady nor SteadyFromPath, so the pin's
+            // steady numbers are NaN and the driver leaves them.
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: None,
+        }
+    }
+
+    /// The climb Q909's FIX 6 left open, on the pin's side and at the live
+    /// course's own geometry: the avatar meets the rise's near face already
+    /// walking, the seat goes up by the riser inside one heartbeat, the ground
+    /// body changes from the terrain's to the rise's, and the avatar walks off
+    /// the far face again. What FIX 6 could not carry — the rise's collision body
+    /// where the scenario says it is, and the capsule's own size — the recording
+    /// holds in its header and in the ground body the state lines name, and the
+    /// replay below rebuilds the box from the same numbers or fails.
+    #[test]
+    fn avatar_low_step_matches_the_recording() {
+        let spec = low_step_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel_with(spec, None, FixedScene::LowStep);
+        assert_eq!(replay.positions.len(), rec.states.len());
+
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let ground_z = course_height(60.0, rec.slope);
+        let terrain_seat = ground_z + stand_half;
+        let rise_seat = ground_z + LOW_STEP_RISE + stand_half;
+
+        // The rise is inside the descriptor's StepHeight, so the climb is what
+        // the descriptor asks for and not a coincidence of this geometry. The
+        // field is the one the pin's character was built with, and Q909's FIX 6
+        // read the capsule's radius out of `CharacterDesc.Default` instead, where
+        // `JoltCharacter.CreateCharacterInternal` overwrites it: the radius this
+        // recording holds is 0.225 and not the 0.30 that field carries.
+        let step_height =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_step_height"), 16).expect("bits"));
+        assert!(
+            LOW_STEP_RISE < step_height,
+            "the riser {LOW_STEP_RISE} is over the step height {step_height}"
+        );
+        let radius =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_radius"), 16).expect("bits"));
+        assert!(
+            (radius - 0.225).abs() < 1.0e-6,
+            "the capsule's radius is not the derived one: {radius}"
+        );
+
+        // The states that stand on the rise: a body that is not the terrain's, at
+        // the rise's own seat.
+        let on_rise: Vec<usize> = rec
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| {
+                state.ground.is_some()
+                    && !state.terrain
+                    && (f32::from_bits(state.position[2]) - rise_seat).abs() < 1.0e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!on_rise.is_empty(), "the avatar never stood on the rise");
+        assert!(
+            on_rise.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "the states on the rise are not one run: {on_rise:?}"
+        );
+
+        // The climb: the state before is on the terrain at its own seat, the first
+        // state on the rise is the riser higher on a different body, and the whole
+        // lift happened inside one heartbeat's stride.
+        let first = on_rise[0];
+        assert!(first >= 1, "the rise is met on the create frame");
+        let before = first - 1;
+        let before_z = f32::from_bits(rec.states[before].position[2]);
+        let after_z = f32::from_bits(rec.states[first].position[2]);
+        assert!(
+            (before_z - terrain_seat).abs() < 1.0e-3,
+            "the seat before the rise: {before_z}"
+        );
+        assert!(
+            (after_z - rise_seat).abs() < 1.0e-3,
+            "the seat on the rise: {after_z}"
+        );
+        assert!(
+            (after_z - before_z - LOW_STEP_RISE).abs() < 1.0e-3,
+            "the seat rose by not the riser"
+        );
+        assert!(
+            rec.states[before].terrain,
+            "the ground before the rise is not the terrain"
+        );
+        assert_ne!(
+            rec.states[before].ground, rec.states[first].ground,
+            "the rise is not a body of its own"
+        );
+
+        // The crossing: the centre is west of the near face on the state before
+        // and east of it on the state that is already up, so the one heartbeat
+        // that lifted the seat also carried the centre over the face — the avatar
+        // did not stop at it and wait for a second command.
+        let before_x = f32::from_bits(rec.states[before].position[0]);
+        let after_x = f32::from_bits(rec.states[first].position[0]);
+        assert!(
+            before_x < LOW_STEP_NEAR_FACE,
+            "the avatar was already past the face before the rise: {before_x}"
+        );
+        assert!(
+            after_x > LOW_STEP_NEAR_FACE,
+            "the centre never crossed the face: {after_x}"
+        );
+
+        // The footprint: every state on the rise has its centre within a capsule
+        // radius of the box it stands on — past a face the capsule would have
+        // left it — and the run ends past the far face, back on the terrain and
+        // at the terrain's own seat.
+        for index in &on_rise {
+            let x = f32::from_bits(rec.states[*index].position[0]);
+            assert!(
+                x > LOW_STEP_NEAR_FACE - radius && x < LOW_STEP_FAR_FACE + radius,
+                "state {index} on the rise is clear of its footprint: {x}"
+            );
+        }
+        let last = rec.states.len() - 1;
+        let final_x = f32::from_bits(rec.states[last].position[0]);
+        assert!(
+            final_x > LOW_STEP_FAR_FACE,
+            "the avatar never walked off the rise: {final_x}"
+        );
+        assert!(
+            rec.states[last].terrain,
+            "the tail is not back on the terrain"
+        );
+        assert!(
+            (f32::from_bits(rec.states[last].position[2]) - terrain_seat).abs() < 1.0e-3,
+            "the tail is not at the terrain's seat"
+        );
+
+        // Every grounded state is on the ground hold: the step-up never lifted
+        // the avatar into the air and it never slid on the rise.
+        for (index, state) in rec.states.iter().enumerate().skip(1) {
+            if state.ground.is_some() {
+                assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+                assert!(!state.sliding, "state {index} slides");
+                assert!(state.supported, "state {index} unsupported");
+            }
+        }
+
+        // The walk's own measure: the header's intent line is the velocity the
+        // first walking state asks for, so the recording and the state agree on
+        // what the avatar was told to do and the climb is not a change of
+        // command part-way up.
         let intent = rec.field("intent_desired");
         assert_eq!(
             intent.split(' ').next().expect("the intent's x"),
