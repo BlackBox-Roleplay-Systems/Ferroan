@@ -1053,10 +1053,12 @@ use inbound::Avatar;
 use inbound::Inbound;
 #[cfg(test)]
 use inbound::apply;
+#[cfg(test)]
+use inbound::apply_inbound;
 // Q809's open-question record: `scene_state.rs`'s `Scene` field names it and
 // the child module below reads and writes it, so the declaration lives here
 // and the body in `scene_permissions`.
-use inbound::apply_inbound;
+use inbound::apply_inbound_with_physics;
 #[cfg(test)]
 use run::hand_to_physics;
 use run::may_wait_for;
@@ -13466,18 +13468,25 @@ fn frame_wait() -> Duration {
     Duration::from_secs_f32(FRAME_TIME)
 }
 
+/// One drain of the inbound queue. `physics` is the region's worker, which
+/// this drain hands to [`apply_inbound_with_physics`] because the collision
+/// event post reads the colliders' actor values from it (Q928's first
+/// finding); every other post ignores it. The worker is idle here by
+/// construction — the loop drives it and waits for each heartbeat — so the
+/// read is one round trip and not a wait behind a step.
 fn drain_inbound(
     rx: &Receiver<Inbound>,
     wake: &AtomicBool,
     scene: &mut Scene,
     mut map: Option<&mut Heightmap>,
+    physics: &Physics,
 ) {
     scene.note_occupancy();
     // Clear before draining. A post that still finds the flag set relies on
     // a wake already sent, and every request drains again on receipt.
     wake.swap(false, Ordering::AcqRel);
     while let Ok(post) = rx.try_recv() {
-        apply_inbound(post, scene, map.as_deref_mut());
+        apply_inbound_with_physics(post, scene, map.as_deref_mut(), Some(physics));
         // C# sends the pack from the packet handler that changed the set.
         scene.send_animation_packs();
     }

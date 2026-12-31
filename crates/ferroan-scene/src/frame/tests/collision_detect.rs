@@ -67,8 +67,8 @@
 
 use super::*;
 use ferroan_scripting::{
-    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_PASSIVE, DETECT_TYPE_SCRIPTED, ObjectEvent,
-    RanEvent, RegionNote,
+    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_PASSIVE, DETECT_TYPE_SCRIPTED, DetectVars,
+    ObjectEvent, RanEvent, RegionNote,
 };
 use std::sync::mpsc;
 use std::time::Duration;
@@ -836,6 +836,32 @@ fn cd_avatar_scene(velocity: [f32; 3], npc: bool, seated: bool) -> (Scene, u32, 
 /// 2908-2909 skips, the avatar's seat, and a local id nothing carries.
 const CD_COLLIDERS: [u32; 3] = [0, CD_AVATAR_SEAT, CD_STRANGER_ID];
 
+/// No actor readouts, for the cases below that build an array over a bare
+/// scene and no worker. That is the `None` leg of `Scene::actor_states` and
+/// the stored-pose fallback every one of them asserts against; the case that
+/// witnesses Q928's first finding drives the door over a real worker instead,
+/// where the readout is the body's and not the store's.
+fn cd_no_actors() -> HashMap<u32, ferroan_physics::ScenePrimState> {
+    HashMap::new()
+}
+
+/// The one avatar record [`CD_COLLIDERS`] builds, over the bare scene and no
+/// worker. Pulled out so the active-group case below can read the same record
+/// three times over one scene - before the group record goes in, after it, and
+/// after it comes out again - without each read re-deriving the part, the
+/// filter and the array.
+fn cd_avatar_record(scene: &Scene, dest_local: u32) -> DetectRecord {
+    let (dest, _root) = scene
+        .objects
+        .parts_of(dest_local)
+        .expect("the destination part admits");
+    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS, &cd_no_actors());
+    let vars = scene.filtered_colliders(&dest, &args);
+    vars.get(0)
+        .expect("the avatar took the branch and the array holds its record")
+        .clone()
+}
+
 /// `CreateDetObject(ScenePresence)` (2865-2884) and `Populate`'s avatar branch
 /// (Helpers.cs 264-283), the one builder no part case reaches. Three things are
 /// proved and each reddens a different line.
@@ -846,8 +872,10 @@ const CD_COLLIDERS: [u32; 3] = [0, CD_AVATAR_SEAT, CD_STRANGER_ID];
 ///
 /// The nine fields: the key and the owner are the agent's, the position and the
 /// velocity are the presence's and not the struck part's, and the group is the
-/// nil uuid, which is the one field the frame cannot read and
-/// [docs/found/Q928.md](../../../docs/found/Q928.md) records.
+/// nil uuid because this rig's presence is a viewer and the frame holds no
+/// viewer's active group -
+/// [docs/found/Q562.md](../../../docs/found/Q562.md) records that divergence,
+/// and the NPC leg of the same field has a case of its own below.
 ///
 /// And the type bit, which is where this branch differs from every other: an
 /// NPC is stamped `0x20` at 2875 and **not** `DETECT_TYPE_OS_NPC`'s
@@ -861,7 +889,7 @@ fn a_struck_avatar_is_a_detected_object_and_a_terrain_id_or_a_stranger_is_not() 
     let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, false, false);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
-    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
+    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS, &cd_no_actors());
     assert_eq!(
         args.len(),
         1,
@@ -883,8 +911,8 @@ fn a_struck_avatar_is_a_detected_object_and_a_terrain_id_or_a_stranger_is_not() 
     assert_eq!(
         record.group,
         Uuid::nil().to_string(),
-        "2876's groupUUID, the one field the frame thread has no synchronous \
-         reader for"
+        "2876's groupUUID for a viewer: the frame holds no viewer active group, \
+         and [`Scene::active_group_of`] answers the nil UUID rather than a guess"
     );
     assert_eq!(
         record.kind,
@@ -902,7 +930,7 @@ fn a_struck_avatar_that_is_still_carries_the_bare_agent_bit() {
     let (scene, dest_local, _agent) = cd_avatar_scene([0.0; 3], false, false);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
-    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
+    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS, &cd_no_actors());
     let vars = scene.filtered_colliders(&dest, &args);
     assert_eq!(
         vars.kind(0),
@@ -931,7 +959,7 @@ fn a_seated_avatar_is_typed_passive_and_stays_that_way_while_it_moves() {
     let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, false, true);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
-    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
+    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS, &cd_no_actors());
     assert_eq!(
         args.len(),
         1,
@@ -975,7 +1003,7 @@ fn a_struck_npc_is_typed_by_the_collision_bit_and_not_by_the_sensor_flag() {
     let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, true, false);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
-    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
+    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS, &cd_no_actors());
     assert_eq!(args.len(), 1, "the NPC is a collider like any other");
     let vars = scene.filtered_colliders(&dest, &args);
     let record = vars.get(0).expect("the NPC took the avatar branch").clone();
@@ -1071,7 +1099,12 @@ fn a_scripted_collider_carries_the_scripted_bit_and_a_physical_root_an_active_on
         .expect("the physical collider admits");
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
-    let args = scene.create_collider_args(&dest, CD_STAMP, &[scripted_local, physical_local]);
+    let args = scene.create_collider_args(
+        &dest,
+        CD_STAMP,
+        &[scripted_local, physical_local],
+        &cd_no_actors(),
+    );
     assert_eq!(args.len(), 2, "neither collider is filtered");
     let vars = scene.filtered_colliders(&dest, &args);
     assert_eq!(vars.len(), 2);
@@ -1161,5 +1194,378 @@ fn a_collider_list_at_the_cap_is_accepted_and_reports_nothing() {
         crate::parcels::limit_hits(ferroan_diag::PHYSICS_COLLIDER_LIST, "refuse"),
         before,
         "a list at the cap reported nothing"
+    );
+}
+
+// ── The actor's own values ───────────────────────────────────────────────────
+
+/// Where the falling box is placed: the region's middle, 15 m over the terrain
+/// the rig below lays, which is the place the review's probe read height 40
+/// from.
+const CD_FALL_AT: [f32; 3] = [128.0, 128.0, 40.0];
+
+/// The terrain under it, in metres, as [`move_hover_buoyancy`]'s rig lays it.
+const CD_FALL_GROUND: f32 = 25.0;
+
+/// Twelve heartbeats of 1/11 s, the count the review's probe stepped before it
+/// read the actor at 34.127598 and −10.580681 against the store's 40 and 0.
+const CD_FALL_BEATS: u32 = 12;
+
+/// The falling box's group id, which `named_group` also writes as its part's
+/// uuid: a one-part group, so its root is the collider the array is built for.
+/// Its owner is separate from the rig's box and crate, so a failure names the
+/// part it came from.
+const CD_FALL_BOX: u128 = 0x928_A002;
+const CD_FALL_OWNER: u128 = 0x928_0093;
+
+/// The second box, 6 m west of the first: the same one-metre shape at the same
+/// height, **non-physical**, and carrying a stored velocity of its own.
+///
+/// It is the state every other case in this file is in, and the one
+/// `SceneObjectPart.Velocity`'s `IsPhysical` gate (1055) exists for. The worker
+/// holds a static body for it, whose retained motion is the zero the placement
+/// left, so a record that took the velocity off the actor without the gate would
+/// report a moving box as passive and drop the figure the pin returns. The
+/// velocity is not the rig's `CD_BOX_VEL` so that a failure names which of the
+/// two boxes answered.
+const CD_STILL_BOX: u128 = 0x928_A003;
+const CD_STILL_AT: [f32; 3] = [134.0, 128.0, 40.0];
+const CD_STILL_VEL: [f32; 3] = [2.25, -1.5, 0.75];
+
+/// The rig's worker, the scene that owns the placed parts, and the three local
+/// ids the cases below read: the falling box, the still box and the struck part.
+struct CdFallRig {
+    physics: Physics,
+    scene: Scene,
+    falling: u32,
+    still: u32,
+    struck: u32,
+}
+
+impl CdFallRig {
+    /// One part's whole state out of the worker, as `AccelRig::state` in
+    /// [`acceleration_worker`] reads it.
+    fn state(&self, local: u32) -> ferroan_physics::ScenePrimState {
+        self.physics
+            .scene_prim_state(local)
+            .expect("the prim readout")
+            .unwrap_or_else(|| panic!("the worker holds no state for the placed prim {local}"))
+    }
+
+    /// The detect array `colliders` answers for the struck part over a readout
+    /// the seam was handed.
+    fn records_over(
+        &self,
+        colliders: &[u32],
+        actors: &HashMap<u32, ferroan_physics::ScenePrimState>,
+    ) -> DetectVars {
+        let (dest, _root) = self
+            .scene
+            .objects
+            .parts_of(self.struck)
+            .expect("the struck part admits");
+        let args = self
+            .scene
+            .create_collider_args(&dest, CD_STAMP, colliders, actors);
+        self.scene.filtered_colliders(&dest, &args)
+    }
+
+    /// The same array over the one batched read [`Scene::actor_states`] makes of
+    /// the worker - the door's own path and not a hand-built list, so the batch
+    /// is what is under test.
+    fn records(&self, colliders: &[u32]) -> DetectVars {
+        let actors = self.scene.actor_states(colliders, Some(&self.physics));
+        self.records_over(colliders, &actors)
+    }
+}
+
+/// One physical box over a real worker, a non-physical one beside it and a
+/// struck part beside those, the scene synced onto the worker and the worker
+/// stepped [`CD_FALL_BEATS`] times.
+///
+/// This is the rig Q928's first finding needs and no other case here can be:
+/// the store's pose and the actor's part company the moment a body moves, and
+/// only a worker lets the two be read side by side. Stepping is off
+/// (`PhysicsStepRate = 0`) so every heartbeat is exactly one backend step and
+/// the fall is deterministic, as [`acceleration_worker`]'s rig makes the same
+/// bargain, and both boxes stand where that one's does - the identity rotation,
+/// link number 1 - for the same reason.
+///
+/// **The `Physics` bit is the whole rig.** Without it the worker places a static
+/// body, `prim_state` answers the retained motion the placement left at zero and
+/// the box never falls; every other case in this file is in that state, and it
+/// is why their stored velocities are the answer 1055 gives them.
+fn cd_falling_box() -> CdFallRig {
+    let config = Config::parse(
+        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+    )
+    .expect("the region ini parses");
+    let physics = Physics::start(&config, 1.0 / 11.0).expect("the worker starts");
+    let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+    physics
+        .set_scene_terrain(&vec![CD_FALL_GROUND; cells])
+        .expect("the terrain is laid");
+    let mut falling_group = box_group(CD_FALL_BOX, Uuid::from_u128(CD_FALL_OWNER), CD_FALL_AT);
+    // The three lines `accel_group` in `acceleration_worker.rs` writes for the
+    // box it drops: the `Physics` bit, which is what makes the body dynamic and
+    // the fall happen, the identity rotation a null quaternion would not give a
+    // body, and the root's own link number.
+    falling_group.parts[0].flags |= crate::prim_flags::PHYSICS;
+    falling_group.parts[0].rotation = [0.0, 0.0, 0.0, 1.0];
+    falling_group.parts[0].link_num = 1;
+    // The same box without the bit, and with the velocity 1055 hands back for it.
+    let mut still_group = box_group(CD_STILL_BOX, Uuid::from_u128(CD_FALL_OWNER), CD_STILL_AT);
+    still_group.parts[0].rotation = [0.0, 0.0, 0.0, 1.0];
+    still_group.parts[0].link_num = 1;
+    still_group.parts[0].velocity = CD_STILL_VEL;
+    let struck = ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![cd_part(
+            Uuid::from_u128(CD_ROOT_UUID),
+            "Prim",
+            [120.0, 128.0, CD_FALL_AT[2]],
+            [0.0; 3],
+            1,
+            [0.0; 3],
+            None,
+        )],
+    };
+    let mut scene = object_scene(
+        vec![falling_group, still_group, struck],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    sync_prim_bodies(&physics, &mut scene, true);
+    // `root_of_uuid` finds the physics root whose part carries the id, so each of
+    // these both names its box and proves the worker placed a body for it.
+    let falling = root_of_uuid(&scene, CD_FALL_BOX);
+    let still = root_of_uuid(&scene, CD_STILL_BOX);
+    let struck_id = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(CD_ROOT_UUID))
+        .expect("the struck part admits");
+    for _ in 0..CD_FALL_BEATS {
+        let stepped = physics
+            .heartbeat(1.0 / 11.0)
+            .expect("the worker takes the heartbeat");
+        assert_eq!(stepped.count, 1, "rate 0 is one step per heartbeat");
+    }
+    CdFallRig {
+        physics,
+        scene,
+        falling,
+        still,
+        struck: struck_id,
+    }
+}
+
+/// `CreateDetObject`'s three motion getters read the actor live —
+/// `SceneObjectPart.cs` 882 (`AbsolutePosition`), 1007 (`GetWorldRotation`) and
+/// 1055 (`Velocity`, gated on `actor.IsPhysical`) at Pin10 `7dbaf74dd6`. The
+/// first two fall back to the stored field only when the actor is null; the
+/// third falls back when the actor is null **or** the part is not physical.
+/// Q928's first finding read the store unconditionally, so after twelve steps a
+/// falling box's record still gave height 40 and vertical velocity 0 where its
+/// actor gave 34.127598 and −10.580681, and `Populate`'s velocity test at
+/// Helpers.cs 295-298 typed the moving collider `PASSIVE` on the strength of it.
+///
+/// Four things are proved and each reddens a different line. The record's
+/// position and velocity are the actor's and not the store's, read here through
+/// the rig's own batched read so the batch is under test and not bypassed. The
+/// box really fell, so the two are not equal to the placed values and the
+/// equality below is not a coincidence of a body that never moved. The type bit
+/// follows the actor's velocity: `ACTIVE`, which is the review's "this also
+/// makes an unscripted moving collider read as passive", reddened by a record
+/// built over the stored zero. And 1055's gate is applied: the non-physical box
+/// beside it, whose actor answers a static body's zero, still reports the stored
+/// velocity the pin returns for it - reddened by a record that took the readout's
+/// velocity without asking which of the two rules 1055 writes.
+#[test]
+fn a_falling_collider_reports_its_actors_position_and_velocity() {
+    let rig = cd_falling_box();
+
+    let stored = rig
+        .scene
+        .objects
+        .part_pose(rig.falling)
+        .expect("the store holds the placed box")
+        .world_position;
+    assert_eq!(
+        stored, CD_FALL_AT,
+        "the store kept the placement: it is the stale answer the finding read"
+    );
+
+    let actors = rig.scene.actor_states(&[rig.falling], Some(&rig.physics));
+    assert_eq!(
+        actors.len(),
+        1,
+        "the worker answers one state for the one body it holds"
+    );
+    let state = actors
+        .get(&rig.falling)
+        .copied()
+        .expect("the box's own local id keys it");
+    let dropped = CD_FALL_AT[2] - state.position[2];
+    assert!(
+        (1.0..9.0).contains(&dropped) && state.velocity[2] < 0.0,
+        "the box dropped {dropped} m in {} heartbeats of 1/11 s, is still in the \
+         air over the terrain at {} and is falling at {} in z, so the actor and \
+         the store have parted company and the case below is not vacuous. Free \
+         fall under the region's -9.80665 (`jolt_config.rs` 185) covers 5.8 m of \
+         that window in 1.09 s; the review's probe read 34.127598 and \
+         -10.580681 here, which is inside it and is cited and not copied",
+        CD_FALL_BEATS,
+        state.position[2],
+        state.velocity[2]
+    );
+
+    let vars = rig.records(&[rig.falling]);
+    assert_eq!(vars.len(), 1, "the box is a collider like any other");
+    let record = vars.get(0).expect("the box took the part branch");
+    assert_eq!(
+        record.pos, state.position,
+        "2855's AbsolutePosition, off the actor and not off the store"
+    );
+    assert_eq!(
+        record.vel, state.velocity,
+        "2857's Velocity, off the actor, whose IsPhysical gate 1055 opens for a \
+         body the region placed"
+    );
+    assert_ne!(
+        record.pos[2], stored[2],
+        "the record did not answer the stored pose"
+    );
+    assert_eq!(
+        record.kind, DETECT_TYPE_ACTIVE,
+        "Helpers.cs 295-298 types the record off the collider's own velocity, \
+         which is now the actor's and not the store's zero"
+    );
+
+    // 1055's gate, and the reason the rig carries a second box. One round trip
+    // answers the pair, so the batch is the door's own and not two reads.
+    let pair = rig
+        .scene
+        .actor_states(&[rig.falling, rig.still], Some(&rig.physics));
+    assert_eq!(pair.len(), 2, "one post answers the whole list");
+    let still_state = rig.state(rig.still);
+    assert!(
+        !still_state.physical,
+        "the still box carries no Physics bit, so its actor's IsPhysical is clear \
+         and 1055 hands back the part's own m_velocity"
+    );
+    assert_eq!(
+        still_state.velocity, [0.0; 3],
+        "and the static body's retained motion is the zero the placement left, \
+         which is the figure an ungated read would have reported for it"
+    );
+    let vars = rig.records(&[rig.still]);
+    assert_eq!(vars.len(), 1, "the still box is a collider like any other");
+    let record = vars.get(0).expect("the still box took the part branch");
+    assert_eq!(
+        record.vel, CD_STILL_VEL,
+        "1055's non-physical arm: the stored velocity, and not the static body's \
+         zero - the gate is what stands between the two"
+    );
+    assert_eq!(
+        record.pos, still_state.position,
+        "882 carries no physicality gate, so the pose is the actor's either way"
+    );
+    assert_eq!(
+        record.kind, DETECT_TYPE_ACTIVE,
+        "and Populate types the record off the velocity the gate handed back"
+    );
+
+    // The actorless leg, retained as the finding asked: a collider the worker
+    // holds no body for answers the pin's null `PhysActor`, whose three getters
+    // fall back to the stored field. `None` is the same answer from the other
+    // side - a post a test applied with no worker - and both leave the stored
+    // pose and velocity standing.
+    let none = rig.scene.actor_states(&[rig.falling], None);
+    assert!(none.is_empty(), "no worker answers no readout");
+    let vars = rig.records_over(&[rig.falling], &none);
+    assert_eq!(
+        vars.len(),
+        1,
+        "and the collider is still added, as 2861 does, with no actor to read"
+    );
+    let record = vars.get(0).expect("the box took the part branch");
+    assert_eq!(
+        record.pos, stored,
+        "1055's null-actor fallback: the stored pose, and not a guess"
+    );
+    assert_eq!(
+        record.kind, DETECT_TYPE_PASSIVE,
+        "and the stored zero velocity"
+    );
+}
+
+// ── The active group ─────────────────────────────────────────────────────────
+
+/// 2876's `groupUUID`, captured at event time (Q928's fourth finding). The pin
+/// takes the presence's controlling client's active group —
+/// `LSLSystemAPI.cs` 5233 — and `llDetectedGroup` (5225-5245) compares it with
+/// the host's own group at 5228, so a same-group host is told 0 where Pin10
+/// tells 1 unless the record carries it. Storing the nil UUID for every avatar
+/// made that comparison answer 0 for every collider.
+///
+/// The frame holds one of the two the pin reads. `NpcRecord.active_group_id` is
+/// here, written from the create input at `frame.rs` 20127, and
+/// [`Scene::active_group_of`] answers it; a viewer's active group is not in the
+/// frame at all - the region layer holds it
+/// (`crates/ferroan-region/src/simulation_client.rs` 320) and no inbound post
+/// carries it down, which is the divergence
+/// [docs/found/Q562.md](../../../docs/found/Q562.md) records. So this case
+/// witnesses the NPC leg and the viewer leg's honest nil, and the pair is what
+/// tells the two apart: the same presence, the same scene, the record put in and
+/// taken out again.
+#[test]
+fn a_collider_record_carries_the_presence_s_active_group_at_event_time() {
+    let (mut scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, true, false);
+    let group = Uuid::from_u128(0x928_0031);
+
+    let before = cd_avatar_record(&scene, dest_local);
+    assert_eq!(
+        before.group,
+        Uuid::nil().to_string(),
+        "no record in the frame: the nil UUID is this frame's honest answer for \
+         a presence it holds no group for, and not a placeholder for one"
+    );
+
+    scene.npcs.insert(
+        agent,
+        crate::npc::NpcRecord {
+            first_name: "Probe".to_owned(),
+            last_name: "Npc".to_owned(),
+            owner: agent,
+            sense_as_agent: true,
+            born_ms: 0,
+            circuit_code: 0,
+            active_group_id: group,
+            profile_about: String::new(),
+            profile_image: Uuid::nil(),
+        },
+    );
+
+    let after = cd_avatar_record(&scene, dest_local);
+    assert_eq!(
+        after.group,
+        group.to_string(),
+        "2876's groupUUID, read at event time off the frame's own answer for \
+         this presence, which 5233 captures and 5228 compares with the host's"
+    );
+    assert_eq!(
+        after.kind,
+        0x20 | DETECT_TYPE_ACTIVE,
+        "the record's other fields are untouched by the read"
+    );
+    assert_eq!(after.pos, CD_AVATAR_AT, "2872's posVector still");
+    assert_eq!(after.vel, CD_AVATAR_VEL, "2874's velVector still");
+
+    scene.npcs.remove(&agent);
+    assert_eq!(
+        cd_avatar_record(&scene, dest_local).group,
+        Uuid::nil().to_string(),
+        "and taken out again, the same presence answers nil: the read is of the \
+         frame's state at event time and not of anything stored in the record"
     );
 }

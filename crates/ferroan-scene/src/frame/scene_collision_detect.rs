@@ -116,6 +116,7 @@
 
 use super::*;
 
+use ferroan_physics::ScenePrimState;
 use ferroan_scripting::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_PASSIVE, DETECT_TYPE_SCRIPTED,
     DETECT_ZERO_ROTATION, DetectRecord, DetectVars, ObjectCollisionRoot, ObjectCollisionRoute,
@@ -248,22 +249,72 @@ impl Scene {
     /// `colliderType = 0` (2858) is the pin's and it is overwritten: the part
     /// branch of `Populate` types the record from the collider's own velocity
     /// and its root's scripts (Helpers.cs 291-315), so the zero here reaches no
-    /// script. The two poses come from one read, [`StoredScene::part_pose`],
-    /// which is the store's `AbsolutePosition` (1367) and `GetWorldRotation`
-    /// (2760) reader and resolves a runtime linkset member against its live
-    /// root as `parts_of` does. A part that resolved a moment ago and then
-    /// answers no pose is the frame's own silence for a state its store does
-    /// not produce, and the record carries the zeros rather than the pin's
-    /// never-failing read; the collider is still added, as 2861 does.
-    fn det_object_part(&self, obj: &ObjectPart, stamp: i32) -> DetectedObject {
+    /// script.
+    ///
+    /// The three motion fields are the **actor's** and not the store's, each
+    /// under its own gate. 2855-2857 read `AbsolutePosition`,
+    /// `GetWorldRotation()` and `Velocity`, and each of those getters consults
+    /// `PhysActor` while it lasts: `GroupPosition` takes `actor.Position` for a
+    /// root (882) and `RotationOffset` takes `actor.Orientation` for a root
+    /// whose `Shape.PCode != 9 || Shape.State == 0` (1007), both on the actor's
+    /// presence alone, while `Velocity` (1055) takes `actor.Velocity` **only**
+    /// while `actor.IsPhysical` and answers the part's own `m_velocity`
+    /// otherwise. All three answer their own stored field when the actor is
+    /// null.
+    ///
+    /// [`ferroan_physics::ScenePrimState`] is that actor's cache, and it carries
+    /// the bit 1055 gates on as well as the three values, so the gate is applied
+    /// here and not left to the readout: a non-physical part's cached velocity is
+    /// the zero its own `IsPhysical` setter writes on the way out
+    /// (`JoltPrim.cs` 1387, Pin10 `7dbaf74dd6`), **not** the `m_velocity` the
+    /// part keeps, and reading the cache for one is how a still box with a
+    /// stored velocity came to report `DETECT_TYPE_PASSIVE` at zero.
+    /// `actor` is the readout [`Self::actor_states`] took for this collider, and
+    /// `None` is this seam's null actor - a part the worker holds no state for -
+    /// which answers the stored pose and velocity exactly as the pin's null
+    /// `PhysActor` does.
+    ///
+    /// The stored pose is one read, [`StoredScene::part_pose`], which is the
+    /// store's `AbsolutePosition` (1367) and `GetWorldRotation` (2760) reader
+    /// and resolves a runtime linkset member against its live root as
+    /// `parts_of` does. A part that resolved a moment ago and then answers no
+    /// pose is the frame's own silence for a state its store does not produce,
+    /// and the record carries the zeros rather than the pin's never-failing
+    /// read; the collider is still added, as 2861 does.
+    fn det_object_part(
+        &self,
+        obj: &ObjectPart,
+        stamp: i32,
+        actor: Option<&ScenePrimState>,
+    ) -> DetectedObject {
         let pose = self.objects.part_pose(obj.local_id);
+        let (pos, rot, vel) = match actor {
+            Some(state) => {
+                // 882 and 1007: the pose is the actor's whenever there is one.
+                // 1055: the velocity is the actor's only while the part is
+                // physical, and the part's own stored field for every other -
+                // which is most of a region, and the case three cases in
+                // `frame/tests/collision_detect.rs` hold a stored velocity for.
+                let velocity = if state.physical {
+                    state.velocity
+                } else {
+                    obj.velocity
+                };
+                (state.position, state.rotation, velocity)
+            }
+            None => (
+                pose.map_or([0.0; 3], |pose| pose.world_position),
+                pose.map_or(DETECT_ZERO_ROTATION, |pose| pose.world_rotation),
+                obj.velocity,
+            ),
+        };
         DetectedObject {
             key: obj.uuid,
             name: obj.name.clone(),
             owner: obj.owner_id,
-            pos: pose.map_or([0.0; 3], |pose| pose.world_position),
-            rot: pose.map_or(DETECT_ZERO_ROTATION, |pose| pose.world_rotation),
-            vel: obj.velocity,
+            pos,
+            rot,
+            vel,
             kind: 0,
             group: obj.group_id,
             link_number: stamp,
@@ -280,12 +331,22 @@ impl Scene {
     /// parts [`Scene::presence_name_parts`] answers. The caller folds them
     /// once and passes the text, so the two reads cannot disagree.
     ///
-    /// `groupUUID = av.ControllingClient.ActiveGroupId` (2876) is the one
-    /// field the frame cannot read: the frame thread has no synchronous
-    /// reader for a presence's active group — the buy path takes it from the
-    /// circuit — so the record answers the nil group, as the touch record's
-    /// own does and for the same reason (`scene_grab.rs`, `touch_detect_record`),
-    /// and `docs/found/Q928.md` records the divergence.
+    /// `groupUUID = av.ControllingClient.ActiveGroupId` (2876) is the active
+    /// group the region holds for this presence when the event is raised, read
+    /// through [`Scene::active_group_of`] — the reader `iwActiveGroup` answers
+    /// from, so the two cannot disagree about one presence. For an NPC that is
+    /// `NpcRecord.active_group_id`, written from the create input by `create_npc`
+    /// (`frame.rs` 19930) at 20127, and it is the field `llDetectedGroup`
+    /// compares with the host's own (`LSLSystemAPI.cs` 5228-5245 at Pin10
+    /// `7dbaf74dd6`): a same-group host answers 1 there and answered 0 here
+    /// while the record wrote the nil UUID for every avatar. For a viewer the
+    /// frame tracks no active group — the field crosses the wire as
+    /// `AgentData.active_group_id`
+    /// (`crates/ferroan-region/src/simulation_client.rs` 320) and no inbound
+    /// post carries it to the frame — so a viewer's record answers the nil group
+    /// the pin's own field initial is, which is the divergence
+    /// `docs/found/Q562.md` records and the answer [`Scene::active_group_of`]
+    /// already gives for the same presence through `iwActiveGroup`.
     ///
     /// `IsSatOnObject` (2879) is [`Body::sits_on_object`], and the two OR-ed
     /// bits are the pin's: a seated avatar carries `AGENT | PASSIVE` and a
@@ -316,7 +377,10 @@ impl Scene {
             rot: avatar.pose.rotation,
             vel: avatar.pose.velocity,
             kind,
-            group: Uuid::nil(),
+            // 2876, read at event time: the frame's own answer for this
+            // presence's active group, which is the NPC record's group and the
+            // nil UUID for a viewer the frame holds none for.
+            group: self.active_group_of(agent),
             link_number: stamp,
         }
     }
@@ -357,11 +421,19 @@ impl Scene {
     /// dropped colliders, so a list past 64 ids can still answer a valid post
     /// and must. [`ferroan_scripting::ScriptThread::post_object_collision`]
     /// refuses a longer array under that id.
+    ///
+    /// `actors` is the one round trip [`Self::actor_states`] made over the same
+    /// list, and a collider it holds no entry for is the part branch's null
+    /// actor: [`Self::det_object_part`] then answers the stored pose and
+    /// velocity. It is keyed by local id and not walked in step with
+    /// `colliders` because an id may appear twice and an avatar's id has no
+    /// entry at all.
     pub(super) fn create_collider_args(
         &self,
         dest: &ObjectPart,
         stamp: i32,
         colliders: &[u32],
+        actors: &HashMap<u32, ScenePrimState>,
     ) -> Vec<DetectedObject> {
         let mut colliding: Vec<DetectedObject> = Vec::with_capacity(colliders.len());
         for &local_id in colliders {
@@ -379,7 +451,7 @@ impl Scene {
                     &obj.uuid.to_string(),
                     &obj.name,
                 ) {
-                    colliding.push(self.det_object_part(&obj, stamp));
+                    colliding.push(self.det_object_part(&obj, stamp, actors.get(&local_id)));
                 }
                 continue;
             }
@@ -640,7 +712,18 @@ impl Scene {
     ///
     /// A refused post is logged and dropped, as the touch route's refusal is,
     /// and never blocks the frame: the post is the queue's own `try_send`.
-    pub(super) fn send_collision_event(&self, event: ObjectEvent, dest: u32, colliders: &[u32]) {
+    ///
+    /// `physics` is the region's worker, read once per event by
+    /// [`Self::actor_states`] for the colliders' actor values (Q928's first
+    /// finding) and `None` for a post a test applied on its own, where every
+    /// record answers the stored pose and velocity.
+    pub(super) fn send_collision_event(
+        &self,
+        event: ObjectEvent,
+        dest: u32,
+        colliders: &[u32],
+        physics: Option<&Physics>,
+    ) {
         // 2939: an empty collider list posts nothing, and the frame does not
         // build an array for it.
         if colliders.is_empty() {
@@ -670,15 +753,24 @@ impl Scene {
             .unwrap_or_default();
         // `this` of 2937: the struck part, whose link number both arrays carry.
         let stamp = part.link_num;
-        let dest_detect =
-            self.filtered_colliders(&part, &self.create_collider_args(&part, stamp, colliders));
+        // 2855-2857's three getters consult the actor, so the read is taken
+        // once for the whole list and both arrays are built over it: the pin
+        // reads the same actor twice, once per `CreateColliderArgs` call, and
+        // a body does not move between the two.
+        let actors = self.actor_states(colliders, physics);
+        let dest_detect = self.filtered_colliders(
+            &part,
+            &self.create_collider_args(&part, stamp, colliders, &actors),
+        );
         // 2952-2954: the root, and the destination comparison the pin gates on.
         // A solo part is its own root and carries no second event.
         let root_route = (root.local_id != part.local_id)
             .then(|| {
                 let root_items = self.objects.script_item_ids(root.local_id)?;
-                let root_detect = self
-                    .filtered_colliders(&root, &self.create_collider_args(&root, stamp, colliders));
+                let root_detect = self.filtered_colliders(
+                    &root,
+                    &self.create_collider_args(&root, stamp, colliders, &actors),
+                );
                 Some(ObjectCollisionRoot {
                     local_id: root.local_id,
                     items: root_items,
@@ -696,6 +788,60 @@ impl Scene {
         if let Err(error) = thread.post_object_collision(event, route) {
             log::warn!("ferroan-scene: a collision event did not reach the script thread: {error}");
         }
+    }
+
+    /// The colliders' actor readouts, taken in **one** worker round trip for
+    /// the whole list and not one per collider (Q928's first finding).
+    ///
+    /// `CreateDetObject`'s three motion getters read the actor live
+    /// (`SceneObjectPart.cs` 882, 1007 and 1055 at Pin10
+    /// `7dbaf74dd6`), and the actor's state lives on the physics worker, so
+    /// the frame asks for it. [`ferroan_physics::Physics::scene_prim_states`]
+    /// is the batched read [`Scene::inertia_answer`] already uses for the same
+    /// purpose, and it is one post and one answer however long the list: the
+    /// walk is bounded by [`COLLIDER_LIST_CAP`], charged at the door, and the
+    /// worker is idle when the frame drains, because the frame is the only
+    /// thread that drives it and waits for each heartbeat. A read is therefore
+    /// one round trip per collision event and not per collider, and no work
+    /// starts that the event did not ask for.
+    ///
+    /// A list with no worker - a post a test applied on its own - answers an
+    /// empty map, and so does a read the worker refuses. The two refusals are
+    /// not alike in what they report. A full queue is
+    /// [`ferroan_diag`]'s `physics.request-queue`, raised by `try_post`
+    /// (`crates/ferroan-physics/src/thread.rs` 3371-3390 at Pin10
+    /// `7dbaf74dd6`) before it answers `Refusal::Full`; a worker that has gone
+    /// answers `Refusal::Stopped` at 3387 with **no** readout, and so does the
+    /// `recv` arm of the round trip itself at 2845. The `log::warn!` below is
+    /// therefore the only readout a stopped worker leaves, and it is this
+    /// seam's own and not a limit id's: nothing was bounded here, the reader
+    /// simply was not there.
+    ///
+    /// Either way the records answer the stored pose and velocity, which is what
+    /// the pin's three getters answer when `PhysActor` is null, and the post
+    /// still goes: a refused read is this seam's null actor and not a reason to
+    /// stand an event down.
+    pub(super) fn actor_states(
+        &self,
+        colliders: &[u32],
+        physics: Option<&Physics>,
+    ) -> HashMap<u32, ScenePrimState> {
+        let Some(physics) = physics else {
+            return HashMap::new();
+        };
+        let Ok(read) = physics.scene_prim_states(colliders) else {
+            log::warn!(
+                "ferroan-scene: a collision event read no actor state for its colliders; \
+                 the records answer the stored pose and velocity"
+            );
+            return HashMap::new();
+        };
+        colliders
+            .iter()
+            .copied()
+            .zip(read)
+            .filter_map(|(local, state)| state.map(|state| (local, state)))
+            .collect()
     }
 
     /// The agent whose character seat carries one local id, the resolution the

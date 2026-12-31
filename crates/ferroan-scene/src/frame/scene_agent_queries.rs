@@ -109,12 +109,18 @@ impl Scene {
     /// `docs/found/Q562.md` records is that a viewer with a group active on the
     /// region answers 0 here where the pin answers 1.
     ///
-    /// An NPC's does not diverge, and the map is why: `create_npc` writes
-    /// `NpcRecord.active_group_id` from the input's group (`frame.rs` 15216)
+    /// An NPC's does not diverge, and the map is why: `create_npc` (`frame.rs`
+    /// 19930) writes `NpcRecord.active_group_id` from the input's group at 20127
     /// and `Scene.npcs` holds the record beside the presence, keyed by the same
     /// agent id. The row's recording carries a bot, so this leg is exercised
     /// for the one kind of presence Ferroan can answer faithfully.
-    fn active_group_of(&self, agent: Uuid) -> Uuid {
+    ///
+    /// Q928's fourth finding made this the detect record's own reader too:
+    /// `CreateDetObject(ScenePresence av)`'s `groupUUID` (2876 at Pin10
+    /// `7dbaf74dd6`) is the same field, and [`super::scene_collision_detect`]
+    /// now asks it of every avatar a collider list names rather than writing the
+    /// nil UUID for all of them.
+    pub(super) fn active_group_of(&self, agent: Uuid) -> Uuid {
         self.npcs
             .get(&agent)
             .map_or(Uuid::nil(), |record| record.active_group_id)
