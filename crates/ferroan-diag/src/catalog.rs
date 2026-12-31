@@ -899,6 +899,49 @@ pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-by
 pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
+/// The ids one build-window request names (`Q919`). The three capabilities
+/// `BunchOfCaps.RegisterRegionServiceHandlers` (192-199) registers —
+/// `GetObjectPhysicsData`, `GetObjectCost` and `ResourceCostSelected` — each
+/// walk a list the request carries, and the pin caps nothing: it converts every
+/// element with `OSD.AsUUID` and looks every one up, so the byte cap does not
+/// bound the work: a list of some 170 000 entries — 49 bytes an id in the
+/// recorded form, inside `region.cap-body-bytes`' 8 MiB — would buy a reply near
+/// 49 MB and a group walk per distinct linkset it names. Ferroan refuses the
+/// count past 16 384 with this readout and the bad request the handler uses for
+/// a refusal, a status the pin would not have sent for such a request, which it
+/// caps nothing and answers in full. The bound admits one whole linkset —
+/// `MAX_LINKSET_PRIMS` is 10 000, and `GetObjectCost` is asked per selected
+/// part, so selecting a single large linkset is the case it exists for — with
+/// room for a second. The reply is proportional to the count and the recording
+/// measures both ends of it: `GetObjectCost`'s entries are 286 bytes each and
+/// `GetObjectPhysicsData`'s 252, so 16 384 ids hold a reply to 4.5 MiB and
+/// 3.9 MiB while the request itself is 784 KiB. Charged under each cap's own
+/// name as the route.
+pub const BUILD_COST_IDS: &str = "region.build-cost-ids";
+/// The two bounds the build window's three cost caps put on the JSON arm of
+/// their body sniff (`Q919`). `SimpleOSDMapHandler.cs` 99 reads a body through
+/// `OSDParser.Deserialize`, whose fourth arm is LitJson, and
+/// `crates/ferroan-region/src/object_costs.rs` carries that arm through
+/// `ferroan_services::profiles::wire::deserialize_json` — the port of
+/// `OSDParser.DeserializeJson` at libopenmetaverse `a3596616`, which is the
+/// reader the pin's arm runs. That port refuses two things the pin does not: it
+/// reads no body past `MAX_RPC_BODY_BYTES`, 1 MiB, and nests no value past
+/// `MAX_RPC_DEPTH`, 128, because LitJson's reader recurses one level per nested
+/// bracket and would run until the stack overflows. The outer bound is
+/// `region.cap-body-bytes`, 8 MiB, so a JSON body between the two is refused
+/// here and not there, and both refusals answer the 400 the pin's own `catch`
+/// at 101-105 answers for a body `Deserialize` will not read. A legal request
+/// stays well inside both: an id is 39 bytes in JSON, the dashed uuid in quotes
+/// and its comma, so 16 384 of them under `region.build-cost-ids` are 624 KiB
+/// against the XML form's 784 KiB, and each of the three handlers reads one
+/// flat list of ids and no nesting of its own. Charged under each cap's own
+/// name as the route.
+pub const CAP_JSON_BYTES: &str = "region.cap-json-bytes";
+/// The nesting half of [`CAP_JSON_BYTES`]: the same call site, the same reader
+/// and the same reason. `JsonError::Depth` carries no depth, so as at
+/// `profiles.rpc-depth` the observed count is the ceiling plus one for every
+/// over-deep body rather than the depth that body reached.
+pub const CAP_JSON_DEPTH: &str = "region.cap-json-depth";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
 /// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
 /// filled at connect by `OnNewClient` (113-116) and read by the permission
@@ -2432,6 +2475,47 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// Bytes in one inbound `grid_instant_message` XML-RPC body
+/// (`im.grid-inbound-body`, Q868). One mebibyte. The pin bounds nothing here:
+/// `BaseHttpServer.HandleXmlRpcRequests` deserialises whatever the caller sent
+/// and `MessageTransferModule.processXMLRPCGridInstantMessage` 213-434 reads it
+/// with no size test of its own, so the only bounds the fields ever meet are
+/// `im.message-bytes`, `im.name-bytes`, `im.bucket-bytes` and `im.field-bytes`,
+/// and those run after the whole body is already in memory. The cap sits above
+/// the largest body those four can let through, counted as the wire carries it:
+/// the message and the sender name are plain text and so cost up to six bytes
+/// per escaped character, the bucket is base64 at four thirds, and the thirteen
+/// remaining scalars answer `im.field-bytes`. A body past the cap is refused
+/// before it is parsed, and answered 413 with no body.
+pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
+/// Grid instant messages one inbound `grid_instant_message` handler holds at the
+/// frame at once, one slot each (`im.grid-inflight`, Q868). The pin has no
+/// equivalent: `MessageTransferModule.processXMLRPCGridInstantMessage` 402-411
+/// raises `EventManager.OnIncomingInstantMessage` on the scene's own thread and
+/// the event manager holds one subscription list with no queue, so the work is
+/// done where the caller stands. Ferroan's HTTP task raises the event instead and
+/// posts the delivery to the frame's request channel, which is unbounded
+/// (`TerrainFrame::request`), so a per-body byte limit leaves the number of
+/// outstanding frame round trips unrestricted and a caller faster
+/// than the frame grows that channel without bound. 256 is the depth
+/// `SCENE_INBOUND` gives the frame's own bounded inbound channel and for the same
+/// reason: a frame that runs at its own tick clears this in well under a second.
+/// A slot is held by a `FramePermit`, and one request holds one rather than one
+/// per round trip: the presence read takes it and `Request::PresenceRows` carries
+/// it into the frame, which answers with the rows and the slot together, and the
+/// post that follows carries the same slot to the frame, which drops it where it
+/// applies the packet. So no slot outlives its work — a stopped channel, a request
+/// `TerrainFrame::stop` dropped without an answer and a caller that stopped
+/// waiting after the frame had queued the question all drop it with the request or
+/// with the answer that holds it. A request the bound turns away before its read is
+/// answered `FALSE`, and so is a message a subscription took and did not get into
+/// the frame, the frame having stopped or the post having been refused. That second
+/// answer is Ferroan's and not the pin's: `EventManager.cs` 2136-2140 catches what
+/// a subscription does and continues and `MessageTransferModule.cs` 409's
+/// `successful` comes from the presence search, so the pin answers `"TRUE"` for a
+/// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
+/// is the sending region's only signal that the text arrived.
+pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
@@ -3293,6 +3377,26 @@ pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// How long the rest of an already-refused request body is read and discarded
+/// for (`remote-admin.refused-body-drain`, Q868). Five seconds, over both mounts
+/// of the region's XML-RPC listener. The pin has no refusal a body can cross
+/// mid-read: `HttpRequestParser.AddToBody` completes a request only once every
+/// byte it declared has arrived (54-70) and the bytes are buffered in a
+/// `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request and the caller has finished writing before an answer goes out.
+/// Ferroan refuses at the cap a body crosses, and a caller still writing then
+/// reads the close as an abort and loses the answer. The pin's own figure for a
+/// request not yet received in full is `TimeoutRequestReceived`, 30 000 ms of
+/// silence (`HttpClientContext.cs` 43, checked at `ContextTimeoutManager.cs`
+/// 279-283), and this is shorter because the refusal the drain follows is
+/// Ferroan's and not the pin's. Charged on the deadline, with the elapsed
+/// milliseconds as the observed value, the convention
+/// `remote-admin.url-fetch-timeout` uses. The cap and a broken transport are
+/// logged and not counted here: the cap is the body bound's own and is already
+/// charged for the refusal that ended the read.
+pub const REMOTE_ADMIN_REFUSED_BODY_DRAIN: &str = "remote-admin.refused-body-drain";
 
 /// The name-keyed account entries the configured connector's cache holds
 /// (`remote-admin.account-cache-entries`, Q694d). Four thousand and ninety-six,
