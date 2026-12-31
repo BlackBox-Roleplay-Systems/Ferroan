@@ -48,8 +48,8 @@
 //   wire      LLClientView.SendInstantMessage (LLClientView.cs 1167-1256),
 //             which hand-builds ImprovedInstantMessageHeader (1160-1165) and
 //             the UDPPacketBuffer and hands them to LLUDPServer.SendUDPPacket
-//             (LLUDPServer.cs 912-923) → LLUDPClient.EnqueueOutgoing
-//             (513-528) → LLUDPServer.SendPacketFinal (1077-1157), which
+//             (LLUDPServer.cs 912-922) → LLUDPClient.EnqueueOutgoing
+//             (513-528) → LLUDPServer.SendPacketFinal (1077-1152), which
 //             assigns the sequence number and writes the datagram to the
 //             socket. The datagram is read back off a loopback socket and
 //             decoded with the pin's own Packet.BuildPacket — the call
@@ -225,7 +225,7 @@ public static class Program
 
     // LLClientView's hand-built ImprovedInstantMessageHeader (1160-1165), read
     // out of the pin rather than transcribed. SendPacketFinal (LLUDPServer.cs
-    // 1077-1157) rewrites only the four sequence bytes at offset 1, so every
+    // 1077-1152) rewrites only the four sequence bytes at offset 1, so every
     // other byte of the first ten of a recorded datagram is this array's, and
     // the two flags the decoded header reports are the pin's and not this
     // file's. The class defaults above and this array disagree on the zerocoded
@@ -1084,9 +1084,9 @@ public static class Program
         Require(packet.Header.Sequence == 1,
             $"the datagram is sequence {packet.Header.Sequence}, not the first on its circuit");
         // The header the pin hand-builds, read out of LLClientView rather than
-        // transcribed here. SendPacketFinal (LLUDPServer.cs 1077-1157) rewrites
+        // transcribed here. SendPacketFinal (LLUDPServer.cs 1077-1152) rewrites
         // only the four sequence bytes at offset 1 — and appends no ACKs,
-        // because SendUDPPacket (912-923) always gives a reliable packet an
+        // because SendUDPPacket (912-922) always gives a reliable packet an
         // UnackedMethod and 1097's append is gated on it being null — so every
         // other byte of the first ten is the pin's own. The two flags the
         // decoded header reports are then the pin's, and packet_shape carries
