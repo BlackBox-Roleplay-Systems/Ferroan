@@ -6585,7 +6585,7 @@ mod tests {
     /// nothing either, until 171's 300 seconds, which never ran, leave the entry.
     ///
     /// Ferroan's 122 `ok` is a URI length and not a dereference, so the throw has
-    /// to be written down rather than thrown: `avatar_properties.rs` 502-510
+    /// to be written down rather than thrown: `avatar_properties.rs` 516-524
     /// answers `None` and warns. The divergence is reproduced rather than repaired
     /// and [the crate README](../README.md) records it; this test is its witness.
     /// The configuration is the one
@@ -23264,7 +23264,7 @@ mod tests {
     /// Q865's carry over a live circuit and not a hand-built link. The
     /// harness's `admit` opens the region's real HTTP door and `serve_agent`
     /// builds the `ViewerLink` around the session's cell
-    /// (`crates/ferroan-region/src/circuit_dispatch.rs` 954-974), the wiring
+    /// (`crates/ferroan-region/src/circuit_dispatch.rs` 955-975), the wiring
     /// the request handler's own test builds by hand (`simulation.rs` 6679);
     /// the two same-session re-admissions below then write the cell where
     /// `Scene.cs` 4547-4549 records the flags on the presence the region
@@ -27111,7 +27111,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// `RemoteConnectorCacheWrapper.cs` 385-397 keys the fetch it answers by
     /// agent and writes the answer into `m_Cache`, so a Ferroan (386) read that
     /// refreshes the viewer's group powers has to hand that answer to the frame
-    /// the way the arrival walk does (`circuit_dispatch.rs` 766-778) — and a test
+    /// the way the arrival walk does (`circuit_dispatch.rs` 767-779) — and a test
     /// of the handler needs the frame to hand it to.
     ///
     /// The frame holds no viewer, so `Scene::note_group_powers`' viewer guard

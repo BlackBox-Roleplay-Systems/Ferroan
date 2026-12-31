@@ -9515,7 +9515,7 @@ impl State {
         self.enqueue_task(&local)?;
         // The seat's own copy of where the avatar is, and the region's shared
         // one, both following the pose the frame already wrote. `arrival.teleport`
-        // is `Some` for every seated agent (`circuit_dispatch.rs` 791, and the
+        // is `Some` for every seated agent (`circuit_dispatch.rs` 792, and the
         // source hop's own seat at 1395); a seat without one has no shared
         // position to keep and still gets its packet, which is the pin's answer.
         self.arrival.position = position;

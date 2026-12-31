@@ -239,7 +239,7 @@ pub(super) async fn dispatch_circuits(
         let capacity = config.agent_capacity;
         // Q921: the caps registry the (173) for a *waiting* viewer goes through.
         // The asker's (173) rides its own circuit and is written by
-        // `circuit_avatar_properties.rs` 336-359, but 201-212's loop raises the
+        // `circuit_avatar_properties.rs` 338-361, but 201-212's loop raises the
         // same event for every other client in `ClientsWaitingProps`, and those
         // circuits are not the one the (169) arrived on — so the region needs the
         // registry the terrain block is about to take. Copied out before `caps`
@@ -510,7 +510,7 @@ pub(super) async fn dispatch_circuits(
             // gate on above and that Q885 gated this call on — is not, and
             // `ProfilesClient::subscribed()`'s own doc records the widening as
             // deliberate and as confined to the three arms that need it: this
-            // (169) at 528, the (174) at 548 and the (43) at 575.
+            // (169) at 529, the (174) at 549 and the (43) at 576.
             //
             // The pin does answer something when the section is *absent*, and
             // it is not this: `BasicProfileModule.Initialise` returns while the

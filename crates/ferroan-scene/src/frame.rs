@@ -14141,7 +14141,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1071, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1072, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -14258,7 +14258,7 @@ fn answer(
             link.feed.set_viewer(agent);
             // Q876: the arrival carries the region's fetch of the group service
             // — `config.groups.memberships(agent)` at `ferroan-region`'s
-            // `circuit_dispatch.rs` 766–778, into `DeleteRights { groups }` at
+            // `circuit_dispatch.rs` 767–779, into `DeleteRights { groups }` at
             // 894–897 — and that fetch is the copy the object-permission
             // facts' service slot reads until a role change pushes another.
             // Read before `link` moves into the viewer, and stamped after the
@@ -89041,7 +89041,7 @@ mod tests {
     /// not report. `attach_to_agent`'s seat is `add_attachment`, which opens
     /// with the presence read and answers `None` for an agent the scene holds a
     /// viewer for and no presence — the shape the region leaves between
-    /// registering the viewer at `circuit_dispatch.rs` 523 and the arrival the
+    /// registering the viewer at `circuit_dispatch.rs` 524 and the arrival the
     /// circuit raises inside `serve_login`. Of the seat's `return false` sites
     /// three report a limit id and four do not: the three that do would put a
     /// second driver on `region.attachment-point` or `region.attachments`, and

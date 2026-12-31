@@ -801,7 +801,7 @@ async fn is_friend_online(services: &Services, asker: Uuid, target: Uuid) -> boo
 /// 201-212's loop for one waiting viewer: the (171) and (172) through the frame's
 /// own door and the (173) through the caps registry, the same three senders the
 /// asker's reply goes through and built by the same two free functions
-/// (`circuit_avatar_properties.rs` 373 and 402), because this viewer's circuit is
+/// (`circuit_avatar_properties.rs` 375 and 404), because this viewer's circuit is
 /// not the one the (169) arrived on.
 fn notify_waiting(services: &Services, viewer: Uuid, target: Uuid, profile: &SceneAvatarProfile) {
     let properties = Box::new(ferroan_client::avatar_properties_packet(viewer, profile));

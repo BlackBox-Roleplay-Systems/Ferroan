@@ -2699,7 +2699,7 @@ mod tests {
     ///
     /// A `Services`-level probe and not a wire one, for the reason [`Server`]'s
     /// comment gives: these stubs are private to this module's `#[cfg(test)]`
-    /// block. The wire door is `circuit_dispatch.rs` 532-541, and what 1785
+    /// block. The wire door is `circuit_dispatch.rs` 533-542, and what 1785
     /// re-enters is the (169), which `main.rs`'s
     /// `a_169_for_a_resident_answers_the_page_the_service_answered` drives from a
     /// real packet over a real circuit.
