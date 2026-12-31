@@ -2780,6 +2780,21 @@ async fn a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only() {
     region.finish().await;
 }
 
+/// The group keys the online cache holds, read off the table itself.
+///
+/// A bound is witnessed by the state that holds it and not only by the refusal it
+/// produces: a refusal is also what a table nothing was ever put into looks like,
+/// and the count is what tells the two apart.
+fn cached_keys(chat: &GroupChat) -> Vec<Uuid> {
+    chat.online
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .entries
+        .keys()
+        .copied()
+        .collect()
+}
+
 /// `region.group-chat-presence-cache`, the second of Q754's two bounds and the
 /// other one the pin does not have: `m_usersOnlineCache` (74-76) is an
 /// `ExpiringCache<UUID, PresenceInfo[]>` unbounded in its keys, so a viewer
@@ -2790,29 +2805,46 @@ async fn a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only() {
 /// (309-314). The stop is `Action::Refuse` and soft for that reason, and not
 /// `drop_bound` as the fan-out's is — nothing is dropped here.
 ///
-/// 257 groups have to exist in the store, because 705-710 refuses a session that
-/// is no group and 713-718 refuses a sender who may not chat in it. They are
-/// built here and not committed: `fixtures/group-memberships/seed.sql` is the
-/// pin's own seed and other rows read it, and a thousand extra rows of a fact
-/// only this test reads would not belong in it.
+/// The fill is of the cache and not of the store, and the lines that run the
+/// whole path are the five that decide what the test is about. The first version
+/// sent a line into each of 257 groups, and that made its verdict a question
+/// about the host and not about the bound: 257 lines take about eighty seconds on
+/// a CI runner that is running this branch's private-message tests at the same
+/// time, the first entries are past [`PRESENCE_CACHE_SECONDS`] by the time the
+/// last one arrives, the prune takes them out, and the 257th group is admitted
+/// into the room they left instead of being refused — which is what three
+/// `checks (windows-latest)` runs came back with, "the group past the bound did
+/// not report itself once", left 0, right 1. Twenty seconds and 256 keys are the
+/// module's and not the machine's, so neither is left to the machine here.
+///
+/// Two groups have to exist in the store, because 705-710 refuses a session that
+/// is no group and 713-718 refuses a sender who may not chat in it. The 255 that
+/// fill the cache need no row: the cache is keyed on the group id and 313's `Add`
+/// reads nothing but the table. They are built here and not committed:
+/// `fixtures/group-memberships/seed.sql` is the pin's own seed and other rows
+/// read it, and two hundred extra rows of a fact only this test reads would not
+/// belong in it.
 #[tokio::test]
 async fn the_online_cache_holds_its_bound_and_asks_again_past_it() {
-    let zero = "00000000-0000-0000-0000-000000000000";
-    let mut extra = String::new();
     // The figure `docs/limits/region.group-chat-presence-cache.md` registers,
-    // written out as a literal and not read off `MAX_PRESENCE_CACHE`: the store is
-    // seeded with it, the loop below runs over it and `filled` is derived from it,
-    // so a bound read off the constant moves with all three and this test stays
-    // green while the registered figure goes unwitnessed. The assertion ties the
-    // two together.
+    // written out as a literal and not read off `MAX_PRESENCE_CACHE`: the fill
+    // below runs over it, the table is read against it and the two groups' lines
+    // are refused past it, so a bound read off the constant moves with all three
+    // and this test stays green while the registered figure goes unwitnessed. The
+    // assertion ties the two together.
     const BOUND: usize = 256;
     assert_eq!(
         MAX_PRESENCE_CACHE, BOUND,
         "the online cache's bound is the figure the limit file registers"
     );
-    for index in 0..=(BOUND as u32) {
-        let group = Uuid::from_u128(0x1_0000 + u128::from(index));
-        let role = Uuid::from_u128(0x2_0000 + u128::from(index));
+    let zero = "00000000-0000-0000-0000-000000000000";
+    // The two groups whose lines run the whole path: the one the cache holds and
+    // then ages, and the one that arrives past the bound.
+    let held = Uuid::from_u128(0x1_0000);
+    let past = Uuid::from_u128(0x1_0001);
+    let mut extra = String::new();
+    for (index, group) in [held, past].into_iter().enumerate() {
+        let role = Uuid::from_u128(0x2_0000 + u128::try_from(index).expect("an index fits"));
         let name = format!("Chat{index:05}");
         // The three UUID columns are written because `_GroupDataToRecord`
         // (`GroupsService.cs` 1164-1186) parses each of them as a UUID and a
@@ -2838,55 +2870,129 @@ VALUES ('{group}','00000000-0000-0000-0000-000000000001','{role}');\n"
     let (chat, book) = seamed(gate(""), &region, &caps);
     let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse");
 
-    // The first `BOUND` groups fill the cache and the last is refused. Each line
-    // reaches the fan-out, and each group is asked of presence once: the cache is
-    // the only thing between a group and its ask.
-    for index in 0..=(BOUND as u32) {
-        let group = Uuid::from_u128(0x1_0000 + u128::from(index));
-        assert_eq!(
-            chat.on_instant_message(member(), &sent(member(), member(), group, Vec::new()))
-                .await,
-            Outcome::Line,
-            "group {index} did not reach the fan-out"
-        );
+    // 255 keys through 313's own `Add`. No line runs and no row is read, so the
+    // fill costs the test no host time and cannot expire while it runs, and each
+    // key is admitted by the same first-write-wins and bound test the lines below
+    // meet. The answer they carry is the empty one nobody is seated online in
+    // this test gives, which is the state the 257 lines of the first version left
+    // the table in. `0x3_0000` is a range no other test in this file stores.
+    for index in 0..(BOUND - 1) {
+        let group = Uuid::from_u128(0x3_0000 + u128::try_from(index).expect("an index fits"));
+        chat.online_store(group, &[]);
     }
-    let filled = BOUND + 1;
+    assert_eq!(
+        cached_keys(&chat).len(),
+        BOUND - 1,
+        "the fill was refused before it reached the bound"
+    );
+
+    // The first line: a group with room is asked of presence once and 313's `Add`
+    // caches the answer, which leaves the table at its bound.
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), held, Vec::new()))
+            .await,
+        Outcome::Line,
+        "a group with room in the cache did not reach the fan-out"
+    );
+    assert_eq!(book.asks(), 1, "the first line did not ask presence");
+    assert_eq!(
+        cached_keys(&chat).len(),
+        BOUND,
+        "the line into a group with room did not bring the cache to its bound"
+    );
+    assert!(
+        cached_keys(&chat).contains(&held),
+        "the line's own group is not among the keys the table holds"
+    );
+
+    // Age that entry past the twenty seconds, back-dated and not waited out, the
+    // way `an_entry_past_its_twenty_seconds_asks_presence_again` ages its own.
+    let aged = Instant::now()
+        .checked_sub(Duration::from_secs(PRESENCE_CACHE_SECONDS + 1))
+        .expect("a monotonic clock older than twenty-one seconds");
+    let rows = {
+        let online = chat
+            .online
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        online
+            .entries
+            .get(&held)
+            .map(|(_, rows)| rows.clone())
+            .expect("the first line cached an answer")
+    };
+    {
+        let mut online = chat
+            .online
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        online.entries.insert(held, (aged, rows));
+    }
+
+    // The second line: the aged entry is a miss like any other, so 309-310 asks
+    // again — and the key the prune took out is the room 313's `Add` needs, the
+    // table having been at its bound. The absence of a refusal is the two
+    // together: a group whose entry expired but whose key stayed would be refused
+    // here, and one that was never cached would have asked on the first line too.
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), held, Vec::new()))
+            .await,
+        Outcome::Line,
+        "the line into the aged group did not reach the fan-out"
+    );
     assert_eq!(
         book.asks(),
-        filled,
-        "a group was answered without asking presence, or asked twice"
+        2,
+        "an entry past PRESENCE_CACHE_SECONDS was served instead of asked again"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse") - before,
+        0,
+        "a group whose expired key made room was refused anyway"
+    );
+    assert_eq!(
+        cached_keys(&chat).len(),
+        BOUND,
+        "the group asked again after its entry expired was not cached a second time"
+    );
+
+    // 309-314: a live entry is answered from the cache.
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), held, Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.asks(),
+        2,
+        "309-314 asked presence again for a group the cache holds"
+    );
+
+    // The fourth and fifth lines: a group that arrives past the bound is refused,
+    // and the refusal costs it nothing a viewer can see — it is not cached, so its
+    // next line asks again, which is what the pin does on a miss.
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), past, Vec::new()))
+            .await,
+        Outcome::Line,
+        "the group past the bound did not reach the fan-out"
+    );
+    assert_eq!(
+        book.asks(),
+        3,
+        "the group past the bound was answered without asking presence"
     );
     assert_eq!(
         limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse") - before,
         1,
         "the group past the bound did not report itself once"
     );
-
-    // 309-314: a cached group's second line is answered from the cache.
-    let cached = Uuid::from_u128(0x1_0000);
-    assert_eq!(
-        chat.on_instant_message(member(), &sent(member(), member(), cached, Vec::new()))
-            .await,
-        Outcome::Line
-    );
-    assert_eq!(
-        book.asks(),
-        filled,
-        "309-314 asked presence again for a group the cache holds"
-    );
-    // The refused group is not cached, so its second line asks again — which is
-    // what the pin does on a miss, and the whole of what the refusal costs.
-    let past = Uuid::from_u128(0x1_0000 + u128::from(BOUND as u32));
     assert_eq!(
         chat.on_instant_message(member(), &sent(member(), member(), past, Vec::new()))
             .await,
         Outcome::Line
     );
-    assert_eq!(
-        book.asks(),
-        filled + 1,
-        "the group past the bound was cached anyway"
-    );
+    assert_eq!(book.asks(), 4, "the group past the bound was cached anyway");
     assert_eq!(
         limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse") - before,
         2,
@@ -2912,7 +3018,8 @@ VALUES ('{group}','00000000-0000-0000-0000-000000000001','{role}');\n"
 /// One role per member, so a row's powers reach the store exactly as the row
 /// records them and not as a role its three members happen to share. The ids are
 /// this row's own and no seeded one's: `0754…` names Q754 and keeps clear of the
-/// `0x1_0000`, `0x2_0000` and `0x5000_0000` ranges the two bound tests above use.
+/// `0x1_0000`, `0x2_0000`, `0x3_0000` and `0x5000_0000` ranges the two bound
+/// tests above use.
 fn fanout_role(index: usize) -> Uuid {
     Uuid::from_u128(
         0x0754_0000_0000_0000_0000_0000_0000_0000 + u128::try_from(index).expect("an index fits"),

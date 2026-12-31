@@ -127,3 +127,5 @@ tools/script-control-oracle/bin/
 tools/script-control-oracle/obj/
 tools/pos-oracle/bin/
 tools/pos-oracle/obj/
+tools/sort-oracle/bin/
+tools/sort-oracle/obj/
