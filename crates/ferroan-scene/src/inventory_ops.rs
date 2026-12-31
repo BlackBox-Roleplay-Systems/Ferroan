@@ -816,8 +816,10 @@ pub struct MoveTaskItemJob {
 /// and nothing on the pin. It takes both absences at once, and a real inventory
 /// service answers a Trash folder for every avatar:
 /// [TB477](../../../docs/tranquillity-bugs/tb477-a-delete-with-no-trash-folder-throws-out-of-the-scene-method.md)
-/// files the dereference the pin raises and Ferroan does not, and leaves this
-/// corner — where the two answers differ — unfiled.
+/// files the dereference the pin raises and Ferroan does not, and its "Ferroan
+/// does" cell names this corner as the second of the two divergences, says which
+/// of the fixture's cases almost reaches it, and says why no recorded case
+/// holds both absences.
 #[derive(Debug)]
 pub struct RemoveTaskItemJob {
     /// The remover: the circuit's authenticated agent, which is the
