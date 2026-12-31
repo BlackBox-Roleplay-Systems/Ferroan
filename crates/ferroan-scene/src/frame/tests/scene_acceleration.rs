@@ -67,6 +67,17 @@
 //!   a physical actor, and the getter's refresh (1131) having filled it before
 //!   that. A handler that answered the restore's column reddens on the second
 //!   half, and one that did not carry the refresh reddens on the first.
+//! - `switching_physics_off_on_a_phantom_root_answers_the_zero_stop_leaves_behind`
+//!   and `losing_physics_and_gaining_phantom_in_one_edit_answers_the_zero_stop_leaves_behind`:
+//!   the same `Stop()` at `UpdatePrimFlags` 4977 reached from the other side of
+//!   the branch — a root that clamps no actor either way, so the edit takes
+//!   `!keeps_actor` and the stop has to be carried there too. The first is
+//!   `llSetStatus(STATUS_PHYSICS, FALSE)` on an object that was **already**
+//!   phantom; the second is a solid root the viewer's flag packet makes phantom
+//!   and non-physical in one write. A `!keeps_actor` branch that exits on
+//!   `forget` and `continue` reddens on both, and so does one that tested "the
+//!   previous actor was physical" instead of 4974's own term, which reddens on
+//!   the first.
 //! - `a_read_with_no_worker_answers_the_stored_cache`: the `actor == null` arm
 //!   arriving through the call's absent worker rather than through the part's
 //!   flags, on a part that **is** physical. Both routes are asked and asserted
@@ -756,6 +767,226 @@ fn switching_physics_off_answers_the_zero_stop_leaves_behind() {
         "the admitted snapshot moved: the cache the two reads carry is an overlay \
          of it, and a handler or a stop transition that wrote the snapshot \
          would change what every other reader of the part sees"
+    );
+}
+
+/// Switching physics off on a root that was **already phantom**: the pin still
+/// runs `Stop()`, and the cache still answers zero.
+///
+/// This is the half of `docs/found/Q934.md`'s second finding that
+/// [`switching_physics_off_answers_the_zero_stop_leaves_behind`] does not reach.
+/// That test's root is solid, so the edit takes it out of a physical actor and
+/// the stop rides the in-body transition. Here the root is phantom already, so
+/// `actor_clamps_scale` gives it no actor before and after, the edit takes
+/// [`StoredScene::track_actor_edits`]' `!keeps_actor` branch, and the review
+/// found that branch exiting on `forget` and `continue` with no stop carried.
+///
+/// The pin has no branch to exit early. `UpdatePrimFlags` 4974 tests
+/// `SetPhantom && !UsePhysics && !SetVD` — and three terms beside it — and runs
+/// `Stop()` at 4977 **whatever `PhysActor` was**, so a phantom root that loses
+/// physics answers the zero written at 5952 through the getter's 1133. The door
+/// is `llSetStatus(STATUS_PHYSICS, FALSE)`: `ScriptSetPhysicsStatus`
+/// (`SceneObjectGroup.cs` 3601-3605) passes the group's **current** phantom, so
+/// the edit leaves the object phantom and non-physical, which is 4974's first
+/// term and the state the branch exists for.
+///
+/// The review's own note is why this test drives the pin's term and not "the
+/// previous actor was physical": with the region's `CollidablePrims` off,
+/// `actor_clamps_scale` answers false for every part, so a test on the previous
+/// actor cannot match one and the cache would stand. 4977's `Stop()` tests no
+/// actor, and neither does the branch that carries it.
+#[test]
+fn switching_physics_off_on_a_phantom_root_answers_the_zero_stop_leaves_behind() {
+    let mut group = accel_read_group(true);
+    group.parts[0].flags |= crate::prim_flags::PHANTOM;
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    for _ in 0..ACCEL_READ_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let host = rig.root;
+    // The review's probe reads before it edits, and so does this: the getter's
+    // refresh (1131) fills the cache from the body, so the figure the stale
+    // branch would leave standing is one the fall put there and not one the rig
+    // happened to leave.
+    let moving = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        moving,
+        rig.acceleration(host),
+        "the first read is not the phantom body's, so there is nothing for the \
+         cache to be refreshed from and the second half witnesses nothing"
+    );
+    assert_ne!(
+        moving, ACCEL_READ_STORED,
+        "the two sources answered the same figure, so this test cannot tell a \
+         refreshed cache from the one the restore loaded"
+    );
+    assert_eq!(
+        rig.scene.objects.root_is_phantom(host),
+        Some(true),
+        "the rig is not the one this test names: a solid root takes the other \
+         side of `UpdatePrimFlags` 4974 and \
+         `losing_physics_and_gaining_phantom_in_one_edit_answers_the_zero_stop_leaves_behind` \
+         covers it"
+    );
+    // `llSetStatus(STATUS_PHYSICS, FALSE)` on a phantom object, the review's
+    // first case: the script's door, which passes the group's current phantom.
+    rig.scene
+        .objects
+        .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
+            local_id: host,
+            use_physics: false,
+            phantom: true,
+        });
+    // The placement and the heartbeat the review's probe ran after the edit, so
+    // the zero below is the one that survives the region's next frame and not
+    // only the one the edit left behind.
+    sync_prim_bodies(&rig.physics, &mut rig.scene, true);
+    rig.beat();
+    assert_eq!(
+        rig.scene.objects.root_uses_physics(host),
+        Some(false),
+        "the flag edit did not reach the root, so the edit this test drives is \
+         not the one `ScriptSetPhysicsStatus` makes"
+    );
+    assert_eq!(
+        rig.scene.objects.root_is_phantom(host),
+        Some(true),
+        "the edit cleared the phantom bit as well, so this is the solid root's \
+         case and not 4974's phantom term"
+    );
+    assert!(
+        !rig.scene.objects.has_physical_actor(host),
+        "the scene still tracks a physical actor for the phantom root after the \
+         edit, so the branch under test never ran and the answer below proves \
+         nothing"
+    );
+    let stopped = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        stopped, [0.0; 3],
+        "a phantom root whose physics was switched off answered {stopped:?} where \
+         the pin answers zero: `UpdatePrimFlags` 4974 takes its first term and \
+         runs `Stop()` at 4977 whatever `PhysActor` was, `Stop()` assigns \
+         `Acceleration = Vector3.Zero` at 5952, and the getter answers the \
+         zeroed `m_acceleration` at 1133 rather than the {moving:?} the fall \
+         refreshed it to",
+    );
+    assert_eq!(
+        rig.cached_accel(host),
+        [0.0; 3],
+        "the runtime cache carries {:?} where 4977's `Stop()` wrote zero: the \
+         `!keeps_actor` branch exits on `forget` and `continue` without carrying \
+         the stop, and the figure the fall left is what the next read answers",
+        rig.cached_accel(host)
+    );
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the admitted snapshot moved: the cache the two reads carry is an overlay \
+         of it, and a stop transition that wrote the snapshot would change what \
+         every other reader of the part sees"
+    );
+}
+
+/// A solid root that loses physics and gains phantom in **one** edit: 4974's
+/// first term again, through the door that can move both bits at once.
+///
+/// `ScriptSetPhysicsStatus` passes the group's current phantom
+/// (`SceneObjectGroup.cs` 3603-3605), so no script write can do this. The
+/// viewer's flag packet can: `ObjectFlagUpdate` carries `UsePhysics`,
+/// `IsPhantom` and `IsTemporary` together (`LLClientView.cs` 9817-9852) and
+/// reaches Ferroan as [`crate::prim_flags::PrimFlagEdit::Flags`] through
+/// `ferroan_region::scene_call::flag_of`. With no `ExtraPhysicsBlock` the
+/// packet's shape type is `invalid` and the flag write runs over the whole group
+/// (`prim_flags.rs` 476-484), which for this rig's one part is the whole edit.
+///
+/// This is the review's second case, and it is a second test rather than a
+/// repetition because this root **had** a physical actor: 4974's branch removes
+/// it at 4981-4982, so the stop here rides the same branch as the case above but
+/// from the other side of the actor's life. The review's first proposal — zero
+/// only when the previous actor was physical — carries this one and misses the
+/// phantom root above, and both are the same unconditional `Stop()` at 4977.
+#[test]
+fn losing_physics_and_gaining_phantom_in_one_edit_answers_the_zero_stop_leaves_behind() {
+    let mut group = accel_read_group(true);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    for _ in 0..ACCEL_READ_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let host = rig.root;
+    let moving = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        moving,
+        rig.acceleration(host),
+        "the first read is not the body's, so there is nothing for the cache to \
+         be refreshed from and the second half witnesses nothing"
+    );
+    assert_ne!(
+        moving, ACCEL_READ_STORED,
+        "the two sources answered the same figure, so this test cannot tell a \
+         refreshed cache from the one the restore loaded"
+    );
+    assert_eq!(
+        rig.scene.objects.root_is_phantom(host),
+        Some(false),
+        "the rig is not the one this test names: the case is a **solid** root \
+         that gains the phantom bit in the same write"
+    );
+    // The viewer's flag packet with both bits moved and no extra-physics block,
+    // the temporary bit carried through as the pin's handler passes it.
+    let temporary = rig.scene.objects.root_is_temporary(host) == Some(true);
+    rig.scene
+        .objects
+        .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: host,
+            use_physics: false,
+            temporary,
+            phantom: true,
+            extra: None,
+        });
+    sync_prim_bodies(&rig.physics, &mut rig.scene, true);
+    rig.beat();
+    assert_eq!(
+        rig.scene.objects.root_uses_physics(host),
+        Some(false),
+        "the flag packet did not reach the root, so the edit this test drives is \
+         not the one `HandleObjectFlagUpdate` 9852 makes"
+    );
+    assert_eq!(
+        rig.scene.objects.root_is_phantom(host),
+        Some(true),
+        "the flag packet did not set the phantom bit, so 4974's first term is \
+         false and the branch under test never ran"
+    );
+    assert!(
+        !rig.scene.objects.has_physical_actor(host),
+        "the scene still tracks a physical actor for the root after the edit, so \
+         the `!keeps_actor` branch never ran and the answer below proves nothing"
+    );
+    let stopped = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        stopped, [0.0; 3],
+        "a solid root made phantom and non-physical in one flag packet answered \
+         {stopped:?} where the pin answers zero: `UpdatePrimFlags` 4974 takes its \
+         first term, runs `Stop()` at 4977 and removes the actor at 4982, and the \
+         getter answers the zeroed `m_acceleration` at 1133 rather than the \
+         {moving:?} the fall refreshed it to",
+    );
+    assert_eq!(
+        rig.cached_accel(host),
+        [0.0; 3],
+        "the runtime cache carries {:?} where 4977's `Stop()` wrote zero: the \
+         `!keeps_actor` branch exits on `forget` and `continue` without carrying \
+         the stop",
+        rig.cached_accel(host)
+    );
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the admitted snapshot moved: the cache the two reads carry is an overlay \
+         of it, and a stop transition that wrote the snapshot would change what \
+         every other reader of the part sees"
     );
 }
 

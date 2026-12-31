@@ -149,10 +149,13 @@
 //! needs no third writer for it: the overlay holds a nonzero figure only while a
 //! physical actor holds the part, which is the one state in which
 //! [`Scene::acceleration`] takes the worker route and never consults it, and
-//! every transition out of that state zeroes it
-//! ([`StoredScene::track_actor_edits`]). A kept root that is no longer physical
-//! therefore answers the zero the crossing wrote into the stored part, as the
-//! pin answers the zero `Stop()` wrote into the one field.
+//! [`StoredScene::track_actor_edits`] zeroes it on the way out — the two
+//! transitions above, plus `UpdatePrimFlags` 4974's phantom term, whose `Stop()`
+//! at 4977 runs **whatever the actor was** and so zeroes a part that never held a
+//! physical one either (Q934's review round, the finding this file's first draft
+//! recorded as a divergence). A kept root that is no longer physical therefore
+//! answers the zero the crossing wrote into the stored part, as the pin answers
+//! the zero `Stop()` wrote into the one field.
 //!
 //! [`Scene::acceleration`] below is the same pair over the same two sources and
 //! in the same order, and it selects between them the way the pin does: the

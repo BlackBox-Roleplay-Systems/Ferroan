@@ -3545,23 +3545,19 @@ impl StoredScene {
     /// - A part the flags leave without an actor loses it (4974–4983).
     /// - A part with no actor gets one through `AddToPhysics(UsePhysics)`,
     ///   physical when the edit asks for physics (4988–4998, 5115–5119).
-    /// - With `physical_prim` off, `DoPhysicsPropertyUpdate` returns before
-    ///   an existing actor turns physical, and before its phantom state is
-    ///   copied from the flags (2499–2500, 2564–2566).
+    /// - With `physical_prim` off, `DoPhysicsPropertyUpdate` returns before an
+    ///   existing actor turns physical or copies its phantom state (2499–2500, 2564–2566).
     /// - Clearing physics on a physical actor whose own phantom state is set
     ///   removes the actor unless it detects volume (2513–2523), whatever the
-    ///   flags now say. The next edit that keeps an actor makes a new one.
-    ///   A restored volume detector's actor is phantom even with the Phantom
-    ///   flag clear (2350–2360), so clearing physics and volume detection
-    ///   together removes it too.
-    /// - A part the edit takes out of a physical actor has its acceleration
-    ///   cache zeroed, which is `Stop()` (5948–5954) and two of its four live
-    ///   call sites, 2517 and 4977 (Q934's review round). The `!keeps_actor`
-    ///   branch runs the pin's `Stop()` at 4977 too and is **not** zeroed here:
-    ///   this predicate folds the region's `CollidablePrims` into `keeps_actor`
-    ///   and 4974's test does not, so zeroing there would stop parts whose actor
-    ///   the pin still holds. [docs/found/Q934.md](../../../docs/found/Q934.md)
-    ///   records the divergence.
+    ///   flags now say; the next edit that keeps an actor makes a new one. A
+    ///   restored volume detector's actor is phantom even with the Phantom flag
+    ///   clear (2350–2360), so clearing both removes it too.
+    /// - A part the edit takes out of a physical actor has its acceleration cache
+    ///   zeroed, which is `Stop()` (5948–5954) at two of its four live call sites,
+    ///   2517 and 4977 (Q934's review round). The `!keeps_actor` branch runs 4977
+    ///   too and zeroes there on 4974's phantom term alone, since that `Stop()`
+    ///   tests no actor and this predicate folds `CollidablePrims` in where 4974's
+    ///   does not. [docs/found/Q934.md](../../../docs/found/Q934.md) records the rest.
     fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) {
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
             return;
@@ -3583,6 +3579,7 @@ impl StoredScene {
         for (index, (previous, part)) in before.iter().zip(after.iter()).enumerate() {
             let is_root = index == 0;
             let id = part.local_id;
+            let changed = flag_edit_changes(previous, part);
             let keeps_actor = actor_clamps_scale(
                 part,
                 is_root,
@@ -3591,10 +3588,14 @@ impl StoredScene {
                 collidable,
             );
             if !keeps_actor {
+                // 4974's phantom term: `Stop()` at 4977 runs whatever the actor was.
+                if changed && set_phantom && !use_physics && !prim_volume(part) {
+                    stopped.push(id);
+                }
                 overrides.forget(id);
                 continue;
             }
-            if !flag_edit_changes(previous, part) {
+            if !changed {
                 continue;
             }
             let had_actor = actor_clamps_scale(
@@ -3628,11 +3629,11 @@ impl StoredScene {
             // through the setter, and the pin calls it from four places. This loop carries the
             // two that leave a physical actor: `DoPhysicsPropertyUpdate` 2517, in the
             // `pa.IsPhysical` arm the `UsePhysics != pa.IsPhysical` test above admits, and
-            // `UpdatePrimFlags` 4977, which also removes the actor. `end_crossing_kept` carries
+            // `UpdatePrimFlags` 4977, which also removes the actor. That `Stop()` tests no
+            // actor, so the `!keeps_actor` branch carries it too. `end_crossing_kept` carries
             // `SceneObjectGroup.cs` 1857 into the stored part and not here, safely: an overlay
-            // entry is nonzero only while a physical actor holds the part, the one state the read
-            // sends to the worker. A part whose actor was already nonphysical, or one that keeps
-            // one, runs no `Stop()` and keeps its cache — a restored column stands until moved.
+            // entry is nonzero only while a physical actor holds the part, the one state the
+            // read sends to the worker.
             if matches!(actor, Actor::Physical { .. }) && !matches!(next, Actor::Physical { .. }) {
                 stopped.push(id);
             }
@@ -3677,11 +3678,10 @@ impl StoredScene {
     /// take the direct write the branch selection exists to refuse.
     ///
     /// [`Self::track_actor_edits`] still reads the byte for its own attachment
-    /// term, and the divergence is inert: that reader only suppresses an
-    /// override, `keeps_actor` false taking the `forget` and `continue` at
-    /// 3223–3226, and `Actor::actor`'s gate is `!has_actor || removed` (708), so
-    /// a suppressed override leaves the flags to decide rather than contradicting
-    /// them.
+    /// term, and the divergence is inert: that reader suppresses an override,
+    /// `keeps_actor` false taking the `forget` and `continue` at 3595–3596, and
+    /// the zero beside it reads no attachment byte. `Actor::actor`'s gate is
+    /// `!has_actor || removed` (751), so a suppressed override leaves the flags.
     pub(crate) fn has_physical_actor(&self, local_id: u32) -> bool {
         let Some(root) = self.script_part(local_id) else {
             return false;
