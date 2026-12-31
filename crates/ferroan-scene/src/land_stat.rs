@@ -105,6 +105,7 @@
 //! replies carry `new LandStatReportItem[0]` and never reach 2044.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use ferroan_llsd::Llsd;
 use ferroan_scripting::ObjectScriptStats;
@@ -368,7 +369,11 @@ pub fn land_stat_plan(
 
     let mut owners: Vec<Uuid> = sends
         .iter()
-        .flat_map(|send| send.candidates.iter().map(|candidate| candidate.root.owner_id))
+        .flat_map(|send| {
+            send.candidates
+                .iter()
+                .map(|candidate| candidate.root.owner_id)
+        })
         .collect();
     owners.sort();
     owners.dedup();
@@ -389,30 +394,31 @@ pub fn land_stat_plan(
 /// runs in insertion order — and [`ROW_ORDER_RULE`] sorts stably, so that order
 /// is what breaks a tie between two roots carrying an equal figure. A hash order
 /// here would make the tie-break arbitrary and the report's rows unordered
-/// between two runs of one region.
+/// between two runs of one region. A vector of the merged figures and a map from
+/// a root to its place in that vector carry the order by construction, so no
+/// second lookup and no side vector can disagree with it.
 fn merge_engine_stats(stats: &[ObjectScriptStats]) -> Vec<(u32, f32, i32)> {
-    let mut merged: HashMap<u32, (f32, i32)> = HashMap::new();
-    let mut order: Vec<u32> = Vec::new();
+    let mut merged: Vec<(u32, f32, i32)> = Vec::new();
+    let mut placed: HashMap<u32, usize> = HashMap::new();
     for stat in stats {
-        if !merged.contains_key(&stat.local_id) {
-            order.push(stat.local_id);
-            merged.insert(stat.local_id, (0.0, 0));
+        match placed.entry(stat.local_id) {
+            // 1962-1966: an entry the dictionary already holds is added to.
+            Entry::Occupied(found) => {
+                let cell = &mut merged[*found.get()];
+                cell.1 += stat.time_ms;
+                // The pin's `acc.memory += d.memory` is an unchecked C# `int`
+                // accumulation, so it wraps past `i32::MAX` instead of trapping.
+                cell.2 = cell.2.wrapping_add(stat.memory);
+            }
+            // 1967-1975: a first entry is **copied**, not added to a zero, which
+            // is where a negative zero or a NaN figure would tell the two apart.
+            Entry::Vacant(slot) => {
+                slot.insert(merged.len());
+                merged.push((stat.local_id, stat.time_ms, stat.memory));
+            }
         }
-        // An internal invariant: the key was inserted above or is already held,
-        // so this cell exists and the map is not poisoned by anything outside.
-        let entry = merged.get_mut(&stat.local_id).expect("the key was just inserted");
-        entry.0 += stat.time_ms;
-        // The pin's `acc.memory += d.memory` is an unchecked C# `int`
-        // accumulation, so it wraps past `i32::MAX` instead of trapping.
-        entry.1 = entry.1.wrapping_add(stat.memory);
     }
-    order
-        .into_iter()
-        .map(|id| {
-            let (time, memory) = merged[&id];
-            (id, time, memory)
-        })
-        .collect()
+    merged
 }
 
 /// The ordered walk's first half, 2011-2042: the figures in descending time, the
@@ -435,14 +441,14 @@ fn walk(
     let mut candidates = Vec::new();
     for (local_id, time, memory) in ordered {
         // 2017-2020: the object may have been deleted since the data was read.
-        let Some(root) = by_id.get(&local_id) else {
+        let Some(root) = by_id.get(&local_id).copied() else {
             continue;
         };
         // 2023: `so == null || so.IsDeleted || so.inTransit` has no Ferroan
         // counterpart — the stored scene holds no deleted group and the frame
         // offers no root it does not hold a live record for — so the walk
         // reaches here with a live root or not at all.
-        let urls = (*root).urls;
+        let urls = root.urls;
         // 2027-2038: the row-level skip. Unreachable on one engine for the
         // reason this module's doc gives, and ported because the pin's code has
         // it and the url count is a third conjunct a second engine could turn.
@@ -450,11 +456,11 @@ fn walk(
             continue;
         }
         // 2040-2042: the parcel flag.
-        if (request.request_flags & 1) != 0 && (*root).parcel_id != request.parcel_id {
+        if (request.request_flags & 1) != 0 && root.parcel_id != request.parcel_id {
             continue;
         }
         candidates.push(LandStatCandidate {
-            root: (*root).clone(),
+            root: root.clone(),
             score: time,
             bytes: memory,
         });
@@ -468,13 +474,20 @@ fn walk(
 /// `names` is the region's answer for [`LandStatPlan::owners`]; an owner it does
 /// not name reads as the pin's miss text, which is what `GetUserName` answers
 /// when `GetUser` does (403).
-pub fn finish_send(request: &LandStatRequest, planned: &PlannedSend, names: &LandStatNames) -> LandStatSend {
+pub fn finish_send(
+    request: &LandStatRequest,
+    planned: &PlannedSend,
+    names: &LandStatNames,
+) -> LandStatSend {
     let filter = reformatted_filter(request);
     let mut rows = Vec::new();
     for candidate in &planned.candidates {
         let root = &candidate.root;
         // 2044: the name, which the region answered.
-        let owner_name = joined_owner_name(names.get(&root.owner_id).and_then(|pair| pair.as_ref()), root.owner_id);
+        let owner_name = joined_owner_name(
+            names.get(&root.owner_id).and_then(|pair| pair.as_ref()),
+            root.owner_id,
+        );
         // 2045-2046: the task and parcel names are the root's own.
         let task_name = root.task_name.clone();
         let parcel_name = root.parcel_name.clone();
@@ -542,15 +555,24 @@ fn reformatted_filter(request: &LandStatRequest) -> Option<String> {
     if (request.request_flags & 0x0000_0002) != 0 {
         // 1995-2003: the first `.`, replaced by a space when there is text
         // after it.
-        if let Some(index) = filter.find('.') {
-            if index > 0 {
-                let mut rejoined = filter[..index].to_owned();
-                if index < filter.chars().count() - 1 {
-                    rejoined.push(' ');
-                    rejoined.push_str(&filter[index + 1..]);
-                }
-                filter = rejoined;
+        //
+        // 1999's `indx < filter.Length - 1` asks whether any character follows
+        // the dot, and .NET counts `char`s on both sides of it: `IndexOf`
+        // answers a `char` index and `Length` a `char` count. A byte index read
+        // against a char count answers differently once a multi-byte character
+        // sits before the dot — `"aé.b"` has its dot at byte 3 of 4 characters,
+        // so `3 < 3` is false and the rejoin the pin makes at 2001 would be
+        // skipped — so the test is the emptiness of what follows the dot rather
+        // than an index comparison, and `dot > 0` stands for 1996's `indx > 0`
+        // because a byte index and a `char` index are both zero exactly when
+        // the dot is first.
+        if let Some(dot) = filter.find('.').filter(|&dot| dot > 0) {
+            let mut rejoined = filter[..dot].to_owned();
+            if !filter[dot + 1..].is_empty() {
+                rejoined.push(' ');
+                rejoined.push_str(&filter[dot + 1..]);
             }
+            filter = rejoined;
         }
     }
     // 2006's `filter.Trim()` is discarded by the pin and is not here.

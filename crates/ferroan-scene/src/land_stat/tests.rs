@@ -89,26 +89,63 @@ fn an_unknown_type_answers_its_own_empty_reply_and_then_the_report() {
     let stats = [stat(1, 19.0, 4096)];
 
     let unknown = land_stat_plan(&request(2, 0, ""), &roots, &stats, true);
-    assert_eq!(unknown.sends.len(), 2, "the unknown type did not double-send");
-    assert_eq!(unknown.sends[0].report_type, 2, "the first reply is not the request's type");
-    assert!(unknown.sends[0].candidates.is_empty(), "the first reply carries rows");
-    assert_eq!(unknown.sends[1].report_type, 0, "the second reply is not the literal 0");
-    assert_eq!(unknown.sends[1].candidates.len(), 1, "the report lost its row");
+    assert_eq!(
+        unknown.sends.len(),
+        2,
+        "the unknown type did not double-send"
+    );
+    assert_eq!(
+        unknown.sends[0].report_type, 2,
+        "the first reply is not the request's type"
+    );
+    assert!(
+        unknown.sends[0].candidates.is_empty(),
+        "the first reply carries rows"
+    );
+    assert_eq!(
+        unknown.sends[1].report_type, 0,
+        "the second reply is not the literal 0"
+    );
+    assert_eq!(
+        unknown.sends[1].candidates.len(),
+        1,
+        "the report lost its row"
+    );
 
     let known = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
     assert_eq!(known.sends.len(), 1, "a known type double-sent");
 
     let bare = land_stat_plan(&request(0, 0, ""), &roots, &[], true);
-    assert_eq!(bare.sends.len(), 1, "an engine with no figures answered twice");
-    assert_eq!(bare.sends[0].report_type, 0, "the empty reply is not the literal 0");
+    assert_eq!(
+        bare.sends.len(),
+        1,
+        "an engine with no figures answered twice"
+    );
+    assert_eq!(
+        bare.sends[0].report_type, 0,
+        "the empty reply is not the literal 0"
+    );
 
     // 1944-1948: with no script module answering, the empty reply carries the
     // request's own type — 2 here, where 1983 would have carried 0.
     let engineless = land_stat_plan(&request(2, 0, ""), &roots, &stats, false);
-    assert_eq!(engineless.sends.len(), 2, "the engineless path did not double-send");
-    assert_eq!(engineless.sends[0].report_type, 2, "the first reply is not the request's type");
-    assert_eq!(engineless.sends[1].report_type, 2, "1946 answers the request's type, not 0");
-    assert!(engineless.sends[1].candidates.is_empty(), "1946 answers rows");
+    assert_eq!(
+        engineless.sends.len(),
+        2,
+        "the engineless path did not double-send"
+    );
+    assert_eq!(
+        engineless.sends[0].report_type, 2,
+        "the first reply is not the request's type"
+    );
+    assert_eq!(
+        engineless.sends[1].report_type, 2,
+        "1946 answers the request's type, not 0"
+    );
+    assert!(
+        engineless.sends[1].candidates.is_empty(),
+        "1946 answers rows"
+    );
 
     // 1929-1933: the colliders report is Q742a's and the pin's handler returns
     // there, so Ferroan plans nothing for it.
@@ -140,7 +177,11 @@ fn the_rows_run_in_descending_score_and_stably() {
     let plan = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
     let send = finish_send(&request(0, 0, ""), &plan.sends[0], &names());
     let ids: Vec<u32> = send.rows.iter().map(|row| row.task_local_id).collect();
-    assert_eq!(ids, vec![2, 3, 4, 5], "the rows are not descending and stable");
+    assert_eq!(
+        ids,
+        vec![2, 3, 4, 5],
+        "the rows are not descending and stable"
+    );
     assert_eq!(
         send.rows.iter().map(|row| row.score).collect::<Vec<_>>(),
         vec![100.0, 75.0, 50.0, 50.0],
@@ -159,9 +200,17 @@ fn the_report_holds_at_most_one_hundred_rows() {
     // quietest 40 is the cap's and not the filter's.
     let stats: Vec<ObjectScriptStats> = (1..=140).map(|id| stat(id, id as f32, 2048)).collect();
     let plan = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
-    assert_eq!(plan.sends[0].candidates.len(), 140, "the walk capped before the cap");
+    assert_eq!(
+        plan.sends[0].candidates.len(),
+        140,
+        "the walk capped before the cap"
+    );
     let send = finish_send(&request(0, 0, ""), &plan.sends[0], &names());
-    assert_eq!(send.rows.len(), REPORT_ROWS, "the report is not capped at 100");
+    assert_eq!(
+        send.rows.len(),
+        REPORT_ROWS,
+        "the report is not capped at 100"
+    );
     assert_eq!(
         send.rows.first().map(|row| row.score),
         Some(140.0),
@@ -222,7 +271,10 @@ fn the_parcel_flag_keeps_only_the_requested_parcel() {
     let plan = land_stat_plan(&flagged, &roots, &stats, true);
     let send = finish_send(&flagged, &plan.sends[0], &names());
     assert_eq!(send.rows.len(), 1, "the parcel flag kept both roots");
-    assert_eq!(send.rows[0].task_name, "Here", "the parcel flag kept the wrong root");
+    assert_eq!(
+        send.rows[0].task_name, "Here",
+        "the parcel flag kept the wrong root"
+    );
 
     let plain = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
     let send = finish_send(&request(0, 0, ""), &plain.sends[0], &names());
@@ -247,17 +299,29 @@ fn the_three_filter_branches_run_in_the_pins_order() {
         &resolved,
     );
     assert_eq!(send.rows.len(), 1, "the owner filter dropped a match");
-    assert_eq!(send.rows[0].owner_name, "Ada Lovelace", "the name is not the pin's join");
+    assert_eq!(
+        send.rows[0].owner_name, "Ada Lovelace",
+        "the name is not the pin's join"
+    );
 
     // The same word with the owner resolved to nothing reads as the pin's miss
     // text, which the filter then does not match.
-    let bare = finish_send(&request(0, 0x02, "ada.lovelace"), &by_owner.sends[0], &LandStatNames::new());
-    assert!(bare.rows.is_empty(), "the miss text matched the owner filter");
+    let bare = finish_send(
+        &request(0, 0x02, "ada.lovelace"),
+        &by_owner.sends[0],
+        &LandStatNames::new(),
+    );
+    assert!(
+        bare.rows.is_empty(),
+        "the miss text matched the owner filter"
+    );
 
     // 0x04: the task.
     let by_task = land_stat_plan(&request(0, 0x04, "WIDGET"), &roots, &stats, true);
     assert_eq!(
-        finish_send(&request(0, 0x04, "WIDGET"), &by_task.sends[0], &resolved).rows.len(),
+        finish_send(&request(0, 0x04, "WIDGET"), &by_task.sends[0], &resolved)
+            .rows
+            .len(),
         1,
         "the task filter is case sensitive"
     );
@@ -265,7 +329,9 @@ fn the_three_filter_branches_run_in_the_pins_order() {
     // 0x08: the parcel.
     let by_parcel = land_stat_plan(&request(0, 0x08, "sweet"), &roots, &stats, true);
     assert_eq!(
-        finish_send(&request(0, 0x08, "sweet"), &by_parcel.sends[0], &resolved).rows.len(),
+        finish_send(&request(0, 0x08, "sweet"), &by_parcel.sends[0], &resolved)
+            .rows
+            .len(),
         1,
         "the parcel filter dropped a match"
     );
@@ -284,7 +350,9 @@ fn the_three_filter_branches_run_in_the_pins_order() {
     // runs, so every row is kept.
     let none = land_stat_plan(&request(0, 0x10, "widget"), &roots, &stats, true);
     assert_eq!(
-        finish_send(&request(0, 0x10, "widget"), &none.sends[0], &resolved).rows.len(),
+        finish_send(&request(0, 0x10, "widget"), &none.sends[0], &resolved)
+            .rows
+            .len(),
         1,
         "a word with no filter bit filtered"
     );
@@ -292,9 +360,33 @@ fn the_three_filter_branches_run_in_the_pins_order() {
     // 1991: no filter bit at all, so the text is never read.
     let unflagged = land_stat_plan(&request(0, 0, "widget"), &roots, &stats, true);
     assert_eq!(
-        finish_send(&request(0, 0, "widget"), &unflagged.sends[0], &resolved).rows.len(),
+        finish_send(&request(0, 0, "widget"), &unflagged.sends[0], &resolved)
+            .rows
+            .len(),
         1,
         "an unflagged filter was applied"
+    );
+}
+
+/// 1999's `indx < filter.Length - 1` counts `char`s on both sides, so a filter
+/// carrying a multi-byte character before the dot still gets the rejoin 2001
+/// writes. A byte index read against a char count would put `"adaé.b"`'s dot at
+/// byte 5 of 6 characters, answer `5 < 5` is false and leave the filter with its
+/// dot, which then matches no owner name — so this reddens on the byte reading
+/// and not only on a missing rejoin.
+#[test]
+fn the_owner_rejoin_counts_characters_and_not_bytes() {
+    let roots = [root(1, OWNER_A, "Widget", (0, "Home"))];
+    let stats = [stat(1, 19.0, 2048)];
+    let mut resolved = LandStatNames::new();
+    resolved.insert(OWNER_A, Some(("Adaé".to_owned(), "B".to_owned())));
+    let plan = land_stat_plan(&request(0, 0x02, "adaé.b"), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0x02, "adaé.b"), &plan.sends[0], &resolved)
+            .rows
+            .len(),
+        1,
+        "a multi-byte character before the dot skipped the rejoin"
     );
 }
 
@@ -317,7 +409,9 @@ fn the_discarded_trim_leaves_its_space_in_the_filter() {
     // apart rather than a filter that matches nothing at all.
     let plan = land_stat_plan(&request(0, 0x04, "widget"), &roots, &stats, true);
     assert_eq!(
-        finish_send(&request(0, 0x04, "widget"), &plan.sends[0], &resolved).rows.len(),
+        finish_send(&request(0, 0x04, "widget"), &plan.sends[0], &resolved)
+            .rows
+            .len(),
         1,
         "the unspaced filter did not match"
     );
@@ -329,11 +423,8 @@ fn the_discarded_trim_leaves_its_space_in_the_filter() {
 /// second engine, and the test hands the merge both.
 #[test]
 fn the_merge_accumulates_two_engines_and_wraps_its_memory() {
-    let merged = merge_engine_stats(&[
-        stat(1, 10.0, i32::MAX),
-        stat(1, 5.0, 2048),
-        stat(2, 1.0, 1),
-    ]);
+    let merged =
+        merge_engine_stats(&[stat(1, 10.0, i32::MAX), stat(1, 5.0, 2048), stat(2, 1.0, 1)]);
     let first = merged.iter().find(|(id, _, _)| *id == 1).expect("root 1");
     assert_eq!(first.1, 15.0, "the times did not accumulate");
     assert_eq!(first.2, -2_147_481_601, "the memory did not wrap");
@@ -354,7 +445,10 @@ fn the_event_carries_the_header_and_the_two_arrays() {
     let Llsd::Map(map) = &event else {
         panic!("the event is not a map");
     };
-    assert_eq!(map.get("message"), Some(&Llsd::String("LandStatReply".to_owned())));
+    assert_eq!(
+        map.get("message"),
+        Some(&Llsd::String("LandStatReply".to_owned()))
+    );
     let body = body(&event);
     let Llsd::Map(body) = body else {
         panic!("the body is not a map");
@@ -370,7 +464,10 @@ fn the_event_carries_the_header_and_the_two_arrays() {
     };
     assert_eq!(request_data.get("ReportType"), Some(&Llsd::Integer(0)));
     assert_eq!(request_data.get("RequestFlags"), Some(&Llsd::Integer(1)));
-    assert_eq!(request_data.get("TotalObjectCount"), Some(&Llsd::Integer(1)));
+    assert_eq!(
+        request_data.get("TotalObjectCount"),
+        Some(&Llsd::Integer(1))
+    );
 
     let Llsd::Array(report) = body.get("ReportData").expect("ReportData") else {
         panic!("ReportData is not an array");
@@ -395,7 +492,10 @@ fn the_event_carries_the_header_and_the_two_arrays() {
     // `Score` is the engine's millisecond figure and `OwnerName` the resolved
     // pair, which is the pair of fields the two named rules are about.
     assert_eq!(row.get("Score"), Some(&Llsd::Real(19.0)));
-    assert_eq!(row.get("OwnerName"), Some(&Llsd::String("Ada Lovelace".to_owned())));
+    assert_eq!(
+        row.get("OwnerName"),
+        Some(&Llsd::String("Ada Lovelace".to_owned()))
+    );
     assert_eq!(row.get("TaskID"), Some(&Llsd::Uuid(Uuid::from_u128(7))));
 
     let Llsd::Array(extended) = body.get("DataExtended").expect("DataExtended") else {
@@ -444,7 +544,10 @@ fn the_two_arrays_are_absent_when_there_are_no_rows() {
         panic!("RequestData is not a map");
     };
     assert_eq!(request_data.get("ReportType"), Some(&Llsd::Integer(2)));
-    assert_eq!(request_data.get("TotalObjectCount"), Some(&Llsd::Integer(0)));
+    assert_eq!(
+        request_data.get("TotalObjectCount"),
+        Some(&Llsd::Integer(0))
+    );
 }
 
 /// A word above `i32::MAX` saturates rather than wrapping negative: an LLSD
@@ -464,7 +567,10 @@ fn a_word_above_the_integer_width_saturates() {
 #[test]
 fn the_two_named_rules_are_the_ones_the_docs_name() {
     assert_eq!(ROW_ORDER_RULE, "descending Score, stable");
-    assert_eq!(SCORE_UNIT_RULE, "Score is milliseconds; ScriptTotal is seconds");
+    assert_eq!(
+        SCORE_UNIT_RULE,
+        "Score is milliseconds; ScriptTotal is seconds"
+    );
 }
 
 /// [`joined_owner_name`]: the pin's join and its miss text.
