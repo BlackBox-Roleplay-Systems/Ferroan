@@ -36,16 +36,18 @@ they do not cover. Then one line naming the three addresses the script was
 granted, and thirty-one cases of seven lines each: `case`, `port` (`h` the plain
 socket, `s` the TLS one), `req` the request head, `body` the payload after it,
 `ans` the answer's bytes, `end` how the answer's stream ended (`eof` the peer
-closed it, `cap` the recorder's read cap ran out, `reset` the peer broke the
-connection, `tls` the handshake failed) and `said` what the script said, its
+closed it, `cap` the recorder gave up — its 20 s or 120 s deadline, or the
+megabyte an answer may accumulate, `Recorder.AnswerBound` — `reset` the peer broke
+the connection, `tls` the handshake failed) and `said` what the script said, its
 lines joined with `" | "`. A `-` is nothing at all.
 
 The cases, in the order the fixture holds them: a hit the script answers; the
 four methods and one unusual one; the path and query as the script reads them; a
-body carrying a byte order mark; the seven content types `llSetContentType` can
-set, HTML among them — which records `text/plain`, because the pin's owner gate
-(`LSLSystemAPI.cs` 15381-15390) reads the owner viewer's own circuit address and
-no raw socket can pass it; a 301 and a 500 the script sets; the URI at and one
+body carrying a byte order mark; the eight `llSetContentType` cases, one for each
+of the eight `CONTENT_TYPE_*` constants at `SlConst.cs` 48-55 — seven of them get
+the type the pin serves and HTML records `text/plain`, because the pin's owner
+gate (`LSLSystemAPI.cs` 15381-15390) reads the owner viewer's own circuit address
+and no raw socket can pass it; a 301 and a 500 the script sets; the URI at and one
 over the parser's bound; a body one over and one over the parser's content
 length ceiling; a body at the ceiling, whose request is closed after it is
 written and whose answer is therefore nothing; the script's own time limit run
@@ -90,7 +92,12 @@ one; and the two cases that wait on the pin's script time limit are the reason a
 generate takes about two minutes. `verify` byte-compares the file, so a pin move,
 a header the pin did not write before, or a change to the run's own environment
 fails it; when the fixture names another revision it says so instead of
-reporting a wall of differences that are all the pin.
+reporting a wall of differences that are all the pin. A failure it cannot excuse
+prints the first line that differs with a window of both sides around the
+character they part at, because the longest recorded answer is 625 characters and
+a one-byte change is usually past any fixed cut from the start of the line: with
+the cut at 400 the same run refused the recording and printed no difference at
+all, the two lines it compared both being equal prefixes.
 
 ## Reference clone
 
@@ -99,5 +106,4 @@ shared reference checkout directly; `FERROAN_REF` names the clone it prepares
 from, which on this host is the full Pin10 checkout. The prepared clone carries
 28,806 commits and a `.git/shallow` of 97 boundary entries, so the depth-1
 Nerdbank.GitVersioning failure [docs/found/Q677.md](../../docs/found/Q677.md)
-records does not reach this project — twelve builds of it passed. It does not
-start the live harness.
+records does not reach this project — thirteen builds of it passed, `.scratch/probe-build.log` and `.scratch/build2.log` to `build13.log`, each reading `0 Warning(s)` and `0 Error(s)`. It does not start the live harness.
