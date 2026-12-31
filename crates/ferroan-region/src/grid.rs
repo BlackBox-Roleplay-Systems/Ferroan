@@ -56,6 +56,13 @@
 // and `UserAccount.PrincipalID`'s `UUID.TryParse` in
 // Source/OpenSim.Services.Interfaces/IUserAccountService.cs at 133-134, at
 // Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// The search behind [`account_search`] (Q920) follows the same connector's
+// `GetUserAccounts(UUID, string)` at 133-194 — the query over raw at 142, the
+// transport catch at 160-163, the `"null"` result at 171-174 and the walk over
+// the reply's values at 180-187 — with the `query` key it posts read at
+// Source/OpenSim.Server.Handlers/UserAccounts/UserAccountServerPostHandler.cs
+// 166 and the server's own zero-row answer at 179-182, at Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // The grid range read and the dictionary constructor it mirrors follow
 // OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // (Pin10, docs/REFERENCES.md). The home read behind [`GridHomeSource`] follows
@@ -87,7 +94,8 @@ use ferroan_client::{
     REGION_SIZE, TeleportNameOutcome, TeleportNameSource,
 };
 use ferroan_diag::{
-    Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT, hit,
+    Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_AVATAR_PICKER_ROWS,
+    REGION_PRESENCE_LOGOUT, drop_bound, hit,
 };
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::simulator_data::NeighbourRegion;
@@ -114,6 +122,20 @@ use crate::xmlrpc::trim_pin_whitespace;
 pub(crate) const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
 const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// One (26) avatar-picker search's call to the account service (Q920). The
+/// pin's connector posts through `SynchronousRestFormsRequester.MakeRequest`
+/// (`UserAccountServicesConnector.cs` 150-153 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which carries no deadline of its
+/// own and so waits on Robust's default; [`service_form`] keeps the same 30
+/// seconds for every other connector in this crate and this door's leg is the
+/// same call shape as [`get_account`]'s, so it keeps it too. Thirty seconds is
+/// not [`ACCOUNT_LEVEL_TIMEOUT`]'s five and is not meant to be: admission gates
+/// a login and a miss there is harmless, while a picker search the viewer is
+/// waiting on answers from the region's own async engine, which runs one job at a
+/// time (`LLClientView.cs` 555, `JobEngine.cs` 71 and 75-81). A tighter deadline
+/// here would refuse the (26) sooner and a looser one would hold that engine
+/// longer than the pin ever does.
+const AVATAR_PICKER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Transport attempts one serve-end Presence logout may make (Q269). The
 /// pinned C# detector attempts once and ignores the result
 /// (`PresenceDetector.cs` 94); a dropped POST leaves the session row until
@@ -897,6 +919,124 @@ async fn get_account(
         Some(Field::Map(result)) => Some(result),
         _ => None,
     })
+}
+
+/// The search half of the account connector:
+/// `UserAccountServicesConnector.GetUserAccounts(UUID, string)`
+/// (`UserAccountServicesConnector.cs` 133-194 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which Q920's (26) door needs
+/// and neither [`get_account`] nor [`get_account_named`] covers — both post
+/// `METHOD=getaccount` and answer one user, while this posts
+/// `METHOD=getaccounts` and answers a list.
+///
+/// The query goes over **raw**, neither trimmed nor lower-cased (142), under the
+/// lowercase key `query` the server's handler reads at
+/// `UserAccountServerPostHandler.cs` 166. `GetUserData` hands it the packet's
+/// text unchanged (`UserManagementModule.cs` 287), and the lower-cased form the
+/// cache pass matches with (310) is the region's own and not the connector's.
+///
+/// The three answers a caller can tell apart are the connector's own and are
+/// kept apart here. An empty or missing reply is its `null` (154-158) and
+/// `GetUserData` skips its account loop on it (288), so that is an empty list
+/// and not an error. `result` reading `"null"` (171-174) is the server's answer
+/// for zero rows (`UserAccountServerPostHandler.cs` 179-182) and is also an
+/// empty list. Anything else in the reply's values that is not a dictionary is
+/// logged and skipped (180-187), `result` among them, so this walks the values
+/// and keeps the maps rather than reading a keyed block. A transport failure is
+/// `Err`, which the caller reads as the connector's own catch (160-163) and not
+/// as a refusal: the pin logs it, falls through with an empty reply, parses
+/// nothing and answers an empty list, so the cache pass still runs.
+///
+/// The rows are bounded **here**, at intake, and the caller's bound is
+/// `max_rows` — the (26) door's own page size, which is the only one that knows
+/// what it will answer with. `MAX_SERVICE_REPLY`, one MiB, bounds what can be
+/// read and nothing more: `docs/limits/region.avatar-picker-rows.md` says of this
+/// reply that a mebibyte of minimal account fields holds far more than 500 rows,
+/// and collecting all of them would build that many `(Uuid, String, String)`
+/// triples and a set of their ids per in-flight search — four per circuit under
+/// `client.avatar-pickers` — to throw away all but the first few hundred. The
+/// connector answers every row it is given and this port does not, so the cut is
+/// reported under
+/// `region.avatar-picker-rows` with `Action::Drop` and the rows the reply held as
+/// its observed value; the assembled list's own cut in `avatar_picker.rs` keeps
+/// `Action::Truncate`, and the two are told apart by the action and not by the
+/// route, which is the same `"AvatarPickerRequest"` at both.
+///
+/// Bounding at intake moves no row the (26) answers with. The account pass runs
+/// first and the assembled list is cut from its front, so whenever the reply
+/// holds at least `max_rows` rows the answer is already the account pass's first
+/// `max_rows`; the rows past the bound reach no viewer either way. What changes
+/// is only what the region holds while it works, and the `found` set the cache
+/// pass deduplicates against is bounded with the rest — which can let a cache row
+/// whose id the reply carried past the bound be appended and then cut away, an
+/// append the answer never shows.
+pub async fn account_search(
+    uri: &str,
+    scope: Uuid,
+    query: &str,
+    max_rows: usize,
+) -> Result<Vec<(Uuid, String, String)>, GridError> {
+    // No account service, the same shape [`get_account`] and
+    // [`get_account_named`] take: an empty endpoint is no service and answers
+    // nothing rather than posting to a relative URL.
+    if uri.is_empty() {
+        return Ok(Vec::new());
+    }
+    let endpoint = format!("{}/accounts", uri.trim_end_matches('/'));
+    let mut fields = service_fields("getaccounts");
+    fields.insert("ScopeID".into(), Field::Str(scope.to_string()));
+    fields.insert("query".into(), Field::Str(query.to_owned()));
+    let reply = service_form_within(&endpoint, &fields, AVATAR_PICKER_TIMEOUT).await?;
+    if matches!(reply.get("result"), Some(Field::Str(text)) if text == "null") {
+        return Ok(Vec::new());
+    }
+    // Every dictionary in the reply is counted and only the first `max_rows` of
+    // them are collected. The count is free — the walk visits every value
+    // whatever the bound is — and it is what makes the readout say what the
+    // reply held rather than the bound plus one, the shape
+    // `regions_by_name`'s bound in this file and `region_info_write::cut_terrain_writes`
+    // both avoid in opposite directions: one stops at bound-plus-one because it
+    // refuses on the crossing row, and this one keeps going because the rows it
+    // does not take are the ones a reader would want the number of.
+    let mut rows = Vec::new();
+    let mut wanted = 0u64;
+    for value in reply.values() {
+        let Field::Map(map) = value else {
+            continue;
+        };
+        wanted += 1;
+        if rows.len() >= max_rows {
+            continue;
+        }
+        rows.push((
+            principal_id(map),
+            account_text(map, "FirstName"),
+            account_text(map, "LastName"),
+        ));
+    }
+    if wanted > max_rows as u64 {
+        drop_bound(
+            REGION_AVATAR_PICKER_ROWS,
+            Kind::Hard,
+            max_rows as u64,
+            wanted,
+            "AvatarPickerRequest",
+        );
+    }
+    Ok(rows)
+}
+
+/// One text cell of an account row, `UserAccount`'s own read of the dictionary
+/// the connector builds at `UserAccountServicesConnector.cs` 182. A key the
+/// reply does not carry is an empty name and not a refusal: C#'s `null` string
+/// reaches `Utils.StringToBytes` as an empty span (`UtilsConversions.cs`
+/// 1978-1979) and the (28) writes a length byte of 0 over it, so an account the
+/// grid's rows name only partly still goes out with the half it has.
+fn account_text(map: &FieldMap, key: &str) -> String {
+    match map.get(key) {
+        Some(Field::Str(text)) => text.clone(),
+        _ => String::new(),
+    }
 }
 
 /// `UserAccountServicesConnector.StoreUserAccount`
@@ -2455,6 +2595,96 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The same counter under `Action::Drop`, which is what
+    /// [`account_search`]'s intake bound reports.
+    fn limit_drops(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// [`account_search`]'s intake bound: the rows it answers are the caller's
+    /// bound and no more, whatever the reply held.
+    ///
+    /// This is the test that witnesses the bound and not only its readout. The
+    /// (26)'s answer cannot: the account pass runs first and the assembled list is
+    /// cut from its front, so a reply of 600 rows answers the same 500 rows with
+    /// the bound and without it, and `avatar_picker.rs`'s
+    /// `the_account_leg_bounds_at_intake_without_moving_a_row` says so of the door.
+    /// What the bound buys is the allocation — 600 `(Uuid, String, String)` triples
+    /// and a set of their ids instead of 500 — and the only way to see that from
+    /// outside is the length this function answers with. Delete the `continue` in
+    /// `account_search` and this test reddens on the length while the door's stays
+    /// green.
+    ///
+    /// The bound is the caller's, so the test passes its own figure rather than
+    /// reading a constant, and 600 against 500 keeps the two apart: a reply of
+    /// exactly the bound is `avatar_picker.rs`'s second test's case.
+    #[tokio::test]
+    async fn account_search_answers_at_most_the_callers_bound_and_reports_it() {
+        use ferroan_http::build_xml_response;
+
+        let before = limit_drops(REGION_AVATAR_PICKER_ROWS);
+        let mut reply = FieldMap::new();
+        for index in 0..600u32 {
+            let mut account = FieldMap::new();
+            account.insert(
+                "PrincipalID".into(),
+                Field::Str(format!("11111111-1111-4111-8111-{index:012}")),
+            );
+            account.insert("FirstName".into(), Field::Str("Resident".into()));
+            account.insert("LastName".into(), Field::Str("Example".into()));
+            reply.insert(format!("account{index}"), Field::Map(account));
+        }
+        // Near a hundred kilobytes, so `MAX_SERVICE_REPLY` is nowhere near firing
+        // and what bounds the answer is the caller's figure and not the bytes.
+        let body = build_xml_response(&reply).expect("the stub answers LLSD the region reads");
+        let served = body.clone();
+        let app = axum::Router::new().fallback(move |_body: String| {
+            let next = served.clone();
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+
+        let rows = account_search(&base, Uuid::nil(), "", 500)
+            .await
+            .expect("a reply the connector reads");
+
+        assert_eq!(
+            rows.len(),
+            500,
+            "the reply held 600 rows and the caller's bound is 500, so the leg answers 500 \
+             and not every row a megabyte could carry"
+        );
+        assert_eq!(
+            rows.first().map(|row| row.0.to_string()),
+            Some("11111111-1111-4111-8111-000000000000".to_owned()),
+            "the cut takes from the front, in the reply's own order"
+        );
+        assert_eq!(
+            rows.last().map(|row| row.0.to_string()),
+            Some("11111111-1111-4111-8111-000000000499".to_owned()),
+            "the last row answered is the bound's own and not the reply's last"
+        );
+        assert_eq!(
+            limit_drops(REGION_AVATAR_PICKER_ROWS) - before,
+            1,
+            "the cut reported nothing under {} action=drop",
+            REGION_AVATAR_PICKER_ROWS
+        );
+        serving.abort();
     }
 
     #[tokio::test]

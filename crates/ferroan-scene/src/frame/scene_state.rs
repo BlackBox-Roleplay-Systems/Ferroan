@@ -1178,7 +1178,12 @@ pub(super) struct Scene {
     /// the circuit task's own thread before they post, the frame's request
     /// channel being unbounded and a place taken only here leaving the queue in
     /// front of `admit_inventory_edit` unbilled (`region.inventory-op-jobs`,
-    /// Q854's count extended by Q912 and not a second bound).
+    /// Q854's count extended by Q912 and not a second bound). Q915's task
+    /// move is admitted here too, once its gate has run — the gate reads the
+    /// viewer's own rights and the parcel's administrator rule, and both live
+    /// on the scene — and reserves its place out of the counter
+    /// [`Self::inventory_op_waiting`] holds, the admit running on this thread
+    /// for the reason the take, buy, set-home and notecard admits do.
     pub(super) inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
     /// Cache-missed notecard fetches bound for the region's notecard worker
     /// (Q375).
@@ -1191,6 +1196,28 @@ pub(super) struct Scene {
     /// before the frame queues the job; [`NotecardInbox`] frees one as the
     /// worker takes it.
     pub(super) notecard_waiting: Arc<AtomicUsize>,
+    /// Operations accepted and not yet answered — the `region.inventory-op-jobs`
+    /// count, the same [`Arc`] the frame's own copy counts. A
+    /// [`MoveSlot`](crate::inventory_ops::MoveSlot) is reserved before the job
+    /// is built and freed when the frame applies the job's last delivery, or by
+    /// the worker itself where the job answers nothing.
+    pub(super) inventory_op_waiting: Arc<AtomicUsize>,
+    /// Task moves one viewer has deferred while an earlier move of theirs is
+    /// still out (Q915, `region.task-move-queued`). The pin serializes a viewer's
+    /// 288 on the circuit's `JobEngine` (concurrency one, `JobEngine.cs` 75),
+    /// finishing 2069's removal before the next queued packet's handler looks the
+    /// row up at 2098; Ferroan posts the job to the region's worker and the removal
+    /// lands on a later frame turn, so a second drag for the same viewer while the
+    /// first is out is held here and re-run when that completion drains it. An
+    /// entry exists exactly while the seated viewer has a move out or drags queued,
+    /// and one agent holds at most one: the queue belongs to a circuit generation
+    /// ([`TaskMoveWait::generation`]), a generation that has been replaced or
+    /// removed has no queue (Q915's design, point 3 — `frame.rs`'s `Pose` and
+    /// `ViewChild` arms drop it at the moment the seat changes, and `Remove` drops
+    /// it with the viewer), and a drag from any other generation is refused at
+    /// admission. That is what gives each circuit its own bound of 16, so one
+    /// circuit's queue cannot use up another's (point 2).
+    pub(super) task_move_waits: HashMap<Uuid, TaskMoveWait>,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,
@@ -1528,6 +1555,26 @@ pub(super) struct Scene {
     /// never replaces its map; the default extent stands for a region with no
     /// terrain, as [`crate::walk::DEFAULT_EXTENT`] does for the stand-in.
     pub(super) character_extent: (f32, f32),
+    /// Whether this region writes the per-step physics record (Q909, row
+    /// P3.15j). Resolved once when the scene opens from `[Startup]
+    /// PhysicsStepLog` on the region's own ini, and false on every frame that
+    /// did not open from one, so the record is a diagnostic and not a behaviour:
+    /// nothing reads it back and no field of a pose depends on it. The live
+    /// harness writes the key into both regions' ini for the physics course and
+    /// into no other run's, which is what makes the two sides' logs comparable.
+    pub(super) physics_step_log: bool,
+    /// How many character drains [`super::character::apply`] has run, which is
+    /// the `step=` number each record line carries. Counted on every drain that
+    /// carried a character state and not on every call, so a frame whose answer
+    /// was only a collision plane spends no number and every line of one drain
+    /// carries the same one; and counted whether or not the record is on, so the
+    /// number a switched-on run starts at is the number of drains this region
+    /// ran before it, and a reader pairing two sides' logs is pairing two
+    /// regions' own counts and not one shared clock. Bounded by nothing because
+    /// nothing comes from outside: it is a `u64` of drain-rate increments on one
+    /// region's lifetime, and it wraps rather than panicking so a diagnostic
+    /// cannot be the reason a frame stops.
+    pub(super) physics_steps: u64,
 }
 
 /// One agent's deferred appearance broadcast and row write
@@ -1627,6 +1674,54 @@ pub(super) struct AttachCopyWait {
     /// True once a ground drop has asked for this item's delete while the copy
     /// was in flight, so the reply posts the delete instead of dropping it.
     pub(super) drop_asked: bool,
+}
+
+/// One seated circuit's deferred task moves while an earlier move of theirs is
+/// still out (Q915). The pin's per-circuit `JobEngine` (`JobEngine.cs` 75,
+/// concurrency one) runs one `MoveTaskInventory` handler to 2069's removal before
+/// the next queued packet's handler looks the row up at 2098, so a second drag out
+/// of the same prim cannot build a second item from a row the first has not yet
+/// taken. Ferroan posts the job to the region's worker and the removal lands on a
+/// later frame turn, so the second drag is held in `pending` and re-run, in arrival
+/// order, when the first's completion drains it — the re-run finding the row gone
+/// and answering 2098-2106's silence, as the pin's serialized handler would.
+///
+/// The entry is the queue of **one** circuit generation, and not of the agent
+/// across its circuits (Q915's design, points 2 and 3): one agent holds at most one
+/// entry, a generation that has been replaced or removed has none, and a drag that
+/// arrives under any other generation is refused at admission rather than queued.
+pub(super) struct TaskMoveWait {
+    /// The admission generation of the circuit this queue belongs to — the `Uuid`
+    /// the region's admission made for that circuit (`simulation.rs` 1279-1345),
+    /// stamped into the 288 by the receiving circuit before the post leaves it
+    /// (`circuit.rs`'s `HandleMoveTaskInventory` arm) and carried through to the
+    /// frame, which compares it against the generation it seated. This is the pin's
+    /// per-circuit `JobEngine` identity: closing a circuit stops its packet
+    /// processor and disposes its waiting queue (`LLClientView.cs` 637,
+    /// `JobEngine.cs` 107, 123, 221), so the queue of a generation that has closed
+    /// or been replaced must not be drained by a completion of the circuit that is,
+    /// and must not stand between the seated circuit's first drag and the bound.
+    /// [`Scene::drain_queued_task_moves`] re-runs this queue only while the
+    /// completion carries this same generation (point 4), and `frame.rs`'s `Pose`
+    /// and `ViewChild` arms drop the entry the moment the seat moves to another.
+    pub(super) generation: Uuid,
+    /// True while one of this circuit's task-move jobs is out with the region's
+    /// worker and the frame has not yet applied its completion. A drag that
+    /// arrives while this is true is deferred into `pending` rather than admitted,
+    /// because the row it names is still in the part until that completion removes
+    /// it. Set only when the job's post actually landed: a post the channel refuses
+    /// leaves no move out, so the next drag admits.
+    pub(super) in_flight: bool,
+    /// The drags this circuit deferred while `in_flight`, in arrival order, each the
+    /// part's local id, the row's item id and the folder the packet named. They
+    /// re-run `apply_move_task_inventory` — under this entry's own generation, which
+    /// the drain passes back — when the completion drains. No drag carries a
+    /// circuit of its own: the whole queue belongs to one, so a seat change drops
+    /// them all at once and a re-run cannot be attributed to a circuit other than
+    /// the one that asked for it. Bounded by `TASK_MOVE_QUEUED`; a drag past the
+    /// bound is refused and reported (`region.task-move-queued`), as the pin's queue
+    /// is the circuit's own packet buffer and not a Ferroan one.
+    pub(super) pending: VecDeque<(u32, Uuid, Uuid)>,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.

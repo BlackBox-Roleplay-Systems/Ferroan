@@ -254,7 +254,7 @@ async fn the_running_region_delivers_a_scripts_message() {
 
     // The same entry the region start runs, before the script is started: a
     // script that calls on its first drive finds the door already on the frame.
-    let mut route = ScriptInstantMessage::install(&frame)
+    let mut route = ScriptInstantMessage::install(&frame, None)
         .await
         .expect("the door installs on a running region");
     assert!(route.is_open());
@@ -386,7 +386,7 @@ async fn a_message_to_nobody_is_counted_and_the_region_goes_on() {
     let frame = region().await;
     let feed = frame.new_feed();
 
-    let mut route = ScriptInstantMessage::install(&frame)
+    let mut route = ScriptInstantMessage::install(&frame, None)
         .await
         .expect("the door installs on a running region");
 
@@ -415,9 +415,10 @@ async fn a_message_to_nobody_is_counted_and_the_region_goes_on() {
         "the script did not start: {started:?}"
     );
 
-    // Both recipients are absent here, so the count is two and nothing is on
-    // any feed. The wait is the count reaching two, not a sleep: the delivery
-    // thread raises it after it has taken both messages.
+    // Both recipients are absent here and the route was installed with no offline
+    // module, so the count is two and nothing is on any feed. The wait is the
+    // count reaching two, not a sleep: the delivery thread raises it after it has
+    // taken both messages.
     let deadline = Instant::now() + Duration::from_secs(30);
     while route.undelivered() < 2 && Instant::now() < deadline {
         for packet in feed.take_avatar_packets(64) {
