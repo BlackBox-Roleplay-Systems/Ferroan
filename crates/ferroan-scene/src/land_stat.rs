@@ -648,25 +648,36 @@ pub fn joined_owner_name(pair: Option<&(String, String)>, owner: Uuid) -> String
 ///
 /// `StartEvent("LandStatReply")` writes the `message` map with its `body` map
 /// (`EventQueueGetHandlers.cs` 48-56), `AddArrayAndMap("RequestData", …)` writes
-/// the three-word header, and the two row arrays follow only when
-/// `lsrpia.Length > 0` (3649). Every key keeps the order the pin writes it in,
-/// which is the order [`ferroan_llsd`] preserves.
+/// the three-word header inside an array of one map, and the two row arrays
+/// follow only when `lsrpia.Length > 0` (3649). Every key keeps the order the
+/// pin writes it in, which is the order [`ferroan_llsd`] preserves.
+///
+/// The five figures the pin types `uint` — `ReportType`, `RequestFlags`,
+/// `TotalObjectCount`, `TaskLocalID` and `TimeStamp` — leave as `<binary>` over
+/// four big-endian bytes, which is [`Llsd::uint`]: `SendLandStatReply`'s own
+/// parameter types (3611) and `LandStatReportItem`'s `TaskLocalID` and `Time`,
+/// over `AddElem(string, uint)` (`LLSDxmlEncode.cs` 535-538 and `uintToByteArray`
+/// 961-969). `PublicURLs` is the one figure typed `int` (3677) and stays an
+/// integer, `<integer />` at zero. A word above `i32::MAX` leaves unchanged and
+/// not saturated, because that is what the pin does with the viewer's own
+/// `RequestFlags`.
 ///
 /// The element carries the rows' names, so it is built **after** the region's
 /// answer lands.
 pub fn land_stat_event(send: &LandStatSend) -> Llsd {
     let mut body = Llsd::new_map();
     // 3643-3647: `AddArrayAndMap("RequestData", sb)`, three `AddElem`s, then
-    // `AddEndMapAndArray`. `TotalObjectCount` is `(uint)lsrpia.Length` (3646),
-    // the row count and not a separate argument.
+    // `AddEndMapAndArray`. The two calls are one array and one map: the first
+    // opens both (`LLSDxmlEncode.cs` 440-445) and the second closes both
+    // (113-116), so the header leaves as an array holding one map and a viewer
+    // reads it as `RequestData[0]`, the shape the pin sends.
+    // `TotalObjectCount` is `(uint)lsrpia.Length` (3646), the row count and not
+    // the `resultCount` parameter (3611).
     let mut request_data = Llsd::new_map();
-    request_data.insert("ReportType", Llsd::Integer(widen(send.report_type)));
-    request_data.insert("RequestFlags", Llsd::Integer(widen(send.request_flags)));
-    request_data.insert(
-        "TotalObjectCount",
-        Llsd::Integer(widen(send.rows.len() as u32)),
-    );
-    body.insert("RequestData", request_data);
+    request_data.insert("ReportType", Llsd::uint(send.report_type));
+    request_data.insert("RequestFlags", Llsd::uint(send.request_flags));
+    request_data.insert("TotalObjectCount", Llsd::uint(send.rows.len() as u32));
+    body.insert("RequestData", Llsd::Array(vec![request_data]));
 
     // 3649-3684: both arrays, and only when there is at least one row.
     if !send.rows.is_empty() {
@@ -682,7 +693,7 @@ pub fn land_stat_event(send: &LandStatSend) -> Llsd {
             item.insert("OwnerName", Llsd::String(row.owner_name.clone()));
             item.insert("Score", Llsd::Real(f64::from(row.score)));
             item.insert("TaskID", Llsd::Uuid(row.task_id));
-            item.insert("TaskLocalID", Llsd::Integer(widen(row.task_local_id)));
+            item.insert("TaskLocalID", Llsd::uint(row.task_local_id));
             item.insert("TaskName", Llsd::String(row.task_name.clone()));
             report_data.push(item);
 
@@ -696,7 +707,7 @@ pub fn land_stat_event(send: &LandStatSend) -> Llsd {
             extended.insert("ParcelName", Llsd::String(row.parcel_name.clone()));
             extended.insert("PublicURLs", Llsd::Integer(row.urls));
             extended.insert("Size", Llsd::Real(f64::from(row.bytes)));
-            extended.insert("TimeStamp", Llsd::Integer(widen(row.time)));
+            extended.insert("TimeStamp", Llsd::uint(row.time));
             data_extended.push(extended);
         }
         body.insert("ReportData", Llsd::Array(report_data));
@@ -709,17 +720,6 @@ pub fn land_stat_event(send: &LandStatSend) -> Llsd {
     event.insert("message", "LandStatReply");
     event.insert("body", body);
     event
-}
-
-/// A `u32` as the `Llsd` integer the pin's `AddElem` over a `uint` writes.
-///
-/// The pin's uint overload writes the value as an LLSD integer, and an LLSD
-/// integer is 32 bits, so a word above `i32::MAX` has no representation the
-/// element can carry; it saturates rather than wrapping negative, which no
-/// viewer reads as the number the region meant. `RequestFlags` is the one field
-/// that can reach it, being the viewer's own word.
-fn widen(value: u32) -> i32 {
-    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 #[cfg(test)]

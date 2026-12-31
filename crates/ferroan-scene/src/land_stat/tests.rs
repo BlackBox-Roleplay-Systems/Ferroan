@@ -494,8 +494,9 @@ fn the_merge_accumulates_two_engines_and_wraps_its_memory() {
     assert_eq!((second.1, second.2), (1.0, 1), "the second root moved");
 }
 
-/// The element's shape: `message` beside `body`, the three-word `RequestData`,
-/// and the two row arrays with the pin's key order inside each map.
+/// The element's shape: `message` beside `body`, the three-word `RequestData`
+/// inside its array of one map, and the two row arrays with the pin's key order
+/// inside each map.
 #[test]
 fn the_event_carries_the_header_and_the_two_arrays() {
     let roots = [root(1, OWNER_A, "Widget", (0, "Home"))];
@@ -521,14 +522,35 @@ fn the_event_carries_the_header_and_the_two_arrays() {
         "the body's keys are not the pin's order"
     );
 
-    let Llsd::Map(request_data) = body.get("RequestData").expect("RequestData") else {
-        panic!("RequestData is not a map");
+    // 3643-3647: `AddArrayAndMap` opens the array and the map with one call and
+    // `AddEndMapAndArray` closes both, so the header is an array of one map and
+    // a viewer reads it as `RequestData[0]`.
+    let Llsd::Array(request_data) = body.get("RequestData").expect("RequestData") else {
+        panic!("RequestData is not an array");
     };
-    assert_eq!(request_data.get("ReportType"), Some(&Llsd::Integer(0)));
-    assert_eq!(request_data.get("RequestFlags"), Some(&Llsd::Integer(1)));
+    assert_eq!(
+        request_data.len(),
+        1,
+        "RequestData holds more than the one map the pin opens"
+    );
+    let Llsd::Map(request_data) = &request_data[0] else {
+        panic!("RequestData's one element is not a map");
+    };
+    // The three header words are `uint`s and leave as `<binary>` over four
+    // big-endian bytes. They are spelled out as bytes and not written through
+    // [`Llsd::uint`], because an assertion that called the same helper the
+    // encoder calls would pass on any conversion the helper made.
+    assert_eq!(
+        request_data.get("ReportType"),
+        Some(&Llsd::Binary(vec![0, 0, 0, 0]))
+    );
+    assert_eq!(
+        request_data.get("RequestFlags"),
+        Some(&Llsd::Binary(vec![0, 0, 0, 1]))
+    );
     assert_eq!(
         request_data.get("TotalObjectCount"),
-        Some(&Llsd::Integer(1))
+        Some(&Llsd::Binary(vec![0, 0, 0, 1]))
     );
 
     let Llsd::Array(report) = body.get("ReportData").expect("ReportData") else {
@@ -580,7 +602,12 @@ fn the_event_carries_the_header_and_the_two_arrays() {
     );
     assert_eq!(extra.get("MonoScore"), Some(&Llsd::Real(0.0)));
     assert_eq!(extra.get("Size"), Some(&Llsd::Real(4096.0)));
-    assert_eq!(extra.get("TimeStamp"), Some(&Llsd::Integer(1_700_000_001)));
+    // `Time` is a `uint` (3679) and `1700000001` leaves as the four bytes the
+    // pin base64s to `ZVPxAQ==`, not as the integer 1700000001.
+    assert_eq!(
+        extra.get("TimeStamp"),
+        Some(&Llsd::Binary(vec![0x65, 0x53, 0xF1, 0x01]))
+    );
 }
 
 /// 3649: both arrays are written only when `lsrpia.Length > 0`, so an empty
@@ -602,25 +629,91 @@ fn the_two_arrays_are_absent_when_there_are_no_rows() {
         vec!["RequestData"],
         "an empty reply wrote the row arrays"
     );
-    let Llsd::Map(request_data) = body.get("RequestData").expect("RequestData") else {
-        panic!("RequestData is not a map");
+    let Llsd::Array(request_data) = body.get("RequestData").expect("RequestData") else {
+        panic!("RequestData is not an array");
     };
-    assert_eq!(request_data.get("ReportType"), Some(&Llsd::Integer(2)));
+    let Llsd::Map(request_data) = &request_data[0] else {
+        panic!("RequestData's one element is not a map");
+    };
+    assert_eq!(
+        request_data.get("ReportType"),
+        Some(&Llsd::Binary(vec![0, 0, 0, 2]))
+    );
+    // A zero `uint` is four zero bytes and not the empty byte array the builder
+    // family reduces to `<binary />`: `uintToByteArray` writes the word's own
+    // four bytes whatever its value, so the element carries `AAAAAA==`.
     assert_eq!(
         request_data.get("TotalObjectCount"),
-        Some(&Llsd::Integer(0))
+        Some(&Llsd::Binary(vec![0, 0, 0, 0]))
     );
 }
 
-/// A word above `i32::MAX` saturates rather than wrapping negative: an LLSD
-/// integer is 32 bits and the pin's uint overload has no representation for a
-/// larger one, and `RequestFlags` is the viewer's own word so it is the field
-/// that can reach it.
+/// A word above `i32::MAX` leaves unchanged. `RequestFlags` is the viewer's own
+/// word, `SendLandStatReply` takes it as a `uint` (3611), and the overload writes
+/// the word's four big-endian bytes with no branch that narrows them — so the
+/// pin echoes `0x80000001` as `gAAAAQ==` and `u32::MAX` as `/////w==`. The test
+/// this replaces asserted a saturation to `i32::MAX`, which is a number no viewer
+/// sent and no viewer reads as the one it sent.
 #[test]
-fn a_word_above_the_integer_width_saturates() {
-    assert_eq!(widen(i32::MAX as u32), i32::MAX);
-    assert_eq!(widen(u32::MAX), i32::MAX);
-    assert_eq!(widen(7), 7);
+fn a_word_above_the_integer_width_leaves_unchanged() {
+    let send = LandStatSend {
+        report_type: u32::MAX,
+        request_flags: 0x8000_0001,
+        rows: vec![LandStatRow {
+            location: [0.0, 0.0, 0.0],
+            owner_name: String::new(),
+            score: 0.0,
+            task_id: Uuid::nil(),
+            task_local_id: 0x8000_0001,
+            task_name: String::new(),
+            owner_id: Uuid::nil(),
+            parcel_name: String::new(),
+            urls: 0,
+            bytes: 0,
+            time: 0x8000_0001,
+        }],
+    };
+    let event = land_stat_event(&send);
+    let body = body(&event);
+    let Llsd::Map(body) = body else {
+        panic!("the body is not a map");
+    };
+    let Llsd::Array(header) = body.get("RequestData").expect("RequestData") else {
+        panic!("RequestData is not an array");
+    };
+    let Llsd::Map(header) = &header[0] else {
+        panic!("RequestData's one element is not a map");
+    };
+    assert_eq!(
+        header.get("ReportType"),
+        Some(&Llsd::Binary(vec![0xFF, 0xFF, 0xFF, 0xFF]))
+    );
+    assert_eq!(
+        header.get("RequestFlags"),
+        Some(&Llsd::Binary(vec![0x80, 0, 0, 1]))
+    );
+
+    let Llsd::Array(report) = body.get("ReportData").expect("ReportData") else {
+        panic!("ReportData is not an array");
+    };
+    let Llsd::Map(row) = &report[0] else {
+        panic!("a row is not a map");
+    };
+    assert_eq!(
+        row.get("TaskLocalID"),
+        Some(&Llsd::Binary(vec![0x80, 0, 0, 1]))
+    );
+
+    let Llsd::Array(extended) = body.get("DataExtended").expect("DataExtended") else {
+        panic!("DataExtended is not an array");
+    };
+    let Llsd::Map(extra) = &extended[0] else {
+        panic!("an extended row is not a map");
+    };
+    assert_eq!(
+        extra.get("TimeStamp"),
+        Some(&Llsd::Binary(vec![0x80, 0, 0, 1]))
+    );
 }
 
 /// The two named rules the module doc carries, pinned as strings so a doc and a
