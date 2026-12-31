@@ -1532,7 +1532,7 @@ mod tests {
             features
                 .try_get_open_sim_extra_feature(CURRENCY_BASE_URI)
                 .expect("left alone"),
-            "http://preset.example/"
+            &ferroan_llsd::Llsd::String("http://preset.example/".to_owned())
         );
         // feature-unset-local-uri and feature-blank-local-uri.
         assert_eq!(
