@@ -894,9 +894,12 @@ mod tests {
     /// exact: the sibling cut test fires the same bound and libtest runs the two
     /// in parallel threads of one binary, so an unlocked delta read across a call
     /// can be moved by the other test's cut. The 80 stays a second length on
-    /// purpose — the ring holds the first hit of the minute and not the last,
-    /// and a second cut at a second length is what witnesses that: were the ring
-    /// to hold the last, the assertion below would read `observed=80`.
+    /// purpose, and the assertion after it is the only thing that witnesses
+    /// why: the ring holds the first hit of the minute and not the last, so a
+    /// second cut adds no line, and were the ring to hold the last instead that
+    /// assertion would carry an `observed=80` the first does not. The
+    /// `observed=64` line above is measured *before* the 80 cut and so cannot
+    /// see it either way.
     #[tokio::test]
     async fn a_cut_folder_name_reports_the_name_and_an_exact_one_reports_nothing() {
         let _guard = NAME_METRICS.lock().await;
@@ -972,10 +975,9 @@ mod tests {
         // ring's slot is the order the lock happens to give; what is exact is
         // that both fire at one unit past the bound, so the slot carries
         // `observed=64` from whichever ran first and the sibling's 64 and this
-        // test's 64 are the same 64. The third ask below is what keeps that a
-        // fact and not an accident: it cuts at 80, and the ring holding the
-        // first hit of the minute and not the last is what keeps 80 out of this
-        // line.
+        // test's 64 are the same 64. This line is measured before the third ask
+        // below and says nothing about it; that ask's witness is the comparison
+        // after it.
         assert!(
             report.contains(&format!(
                 "limit {} hard truncate configured={} observed={} route={CAP}",
@@ -987,9 +989,32 @@ mod tests {
              own route and the one unit past the bound this call cut: {report}"
         );
 
+        // This bound's own ring lines, taken here so the comparison after the
+        // cut has something to compare against. Two filters and not one:
+        // `render` is process-global and carries this id twice, once as a ring
+        // line and once as the `# limits` counter row whose `hits` figure the
+        // 80 cut is about to move, so matching the id alone would compare a
+        // counter against itself. The ring line is the one `hit` formats, and it
+        // is the only line here that begins `limit `.
+        let this_bound = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|line| {
+                    line.starts_with("limit ")
+                        && line.contains(ferroan_diag::REGION_INVENTORY_CATEGORY_FOLDER_NAME)
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        let before_the_80 = this_bound(&report);
+        assert!(
+            !before_the_80.is_empty(),
+            "the assertion above matched a line, so this bound is in the render \
+             and the comparison below is not vacuous: {report}"
+        );
+
         // 80 units, a second length on purpose: the counter moves and the ring
         // does not, the ring holding the first hit of the minute and not the
-        // last, which is what keeps `observed=64` above true rather than 80.
+        // last.
         let long = "a".repeat(80);
         let (answer, sent) = ask(&frame, &client, &mock, &long).await;
         assert_eq!(answer.status, StatusCode::OK);
@@ -1003,6 +1028,20 @@ mod tests {
             sent.encode_utf16().count(),
             MAX_FOLDER_NAME_UNITS,
             "and the name on the wire is 63 units of the 80"
+        );
+
+        // The witness the doc above claims: a second cut at a second length adds
+        // no ring line and replaces none. The counter moved by one, so the cut
+        // was reported and counted; what the ring kept is the first hit of the
+        // minute, because `take_log` suppresses a second hit inside
+        // `RATE_INTERVAL` and pushes nothing. Were the ring to hold the last hit
+        // instead, `after_the_80` would carry an `observed=80` line the first
+        // does not and this would fail.
+        let after_the_80 = this_bound(&ferroan_diag::render());
+        assert_eq!(
+            before_the_80, after_the_80,
+            "the 80-unit cut added no ring line and replaced none: the ring holds \
+             the first hit of the minute and not the last"
         );
     }
 
