@@ -673,6 +673,18 @@ pub fn joined_owner_name(pair: Option<&(String, String)>, owner: Uuid) -> String
 /// empty owner name is `<string />`. The other serializers write the paired open
 /// element for each of the three, which is a byte difference a viewer reads, and
 /// `fixtures/land-stat/events.txt` records the builder side.
+///
+/// The bytes are recorded and not argued for. That file holds what
+/// `SendLandStatReply` enqueued for six row shapes — an empty reply, a fractional
+/// position and score, a row of zeros and nils and empty names, a word above
+/// `i32::MAX`, a byte count past 2^24 with `Urls` at `int.MaxValue`, and the two
+/// figures Q754 measured against the pin's tie rule — and
+/// `the_event_is_the_bytes_the_pin_enqueued` requires this element to be them.
+/// `tools/land-stat-oracle` records them from the assembly the pin's
+/// `Directory.Build.props` 32 binds, so the comparison is against the encoder's own
+/// code and not against a Ferroan round trip. The walk is not in the recording and
+/// is not claimed to be: the order rule, the cap, the two skips, the parcel flag
+/// and the three filter branches are proved against 1927-2092.
 pub fn land_stat_event(send: &LandStatSend) -> Llsd {
     let mut body = Llsd::new_map();
     // 3643-3647: `AddArrayAndMap("RequestData", sb)`, three `AddElem`s, then

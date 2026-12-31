@@ -773,3 +773,324 @@ fn the_owner_name_is_the_pins_join_or_its_miss_text() {
         format!("UnknownUMM2 {OWNER_A}")
     );
 }
+/// `fixtures/land-stat/events.txt`, read the way
+/// `crates/ferroan-client/src/circuit_groups.rs` reads the group-membership
+/// recording: the `env` line names the assembly, and each `case` line carries the
+/// oracle's canonical form of its input beside the exact bytes it recorded.
+/// `tools/land-stat-oracle` builds no Tranquillity source and needs no pin
+/// checkout, because the package version is the whole stack — so what is recorded
+/// here is `LLSDxmlEncode2`'s own code and not a runtime table.
+fn land_stat_recording() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let recording = include_str!("../../../../fixtures/land-stat/events.txt");
+    assert!(
+        recording.starts_with("env structured-data=1.2.0.0\n"),
+        "the recording is not the 1.2.9 assembly's"
+    );
+    recording
+        .lines()
+        .filter_map(|line| line.strip_prefix("case "))
+        .map(|rest| {
+            let (name, fields) = rest
+                .split_once(" in=")
+                .expect("case line without an input field");
+            let (input, out_hex) = fields
+                .split_once(" out=")
+                .unwrap_or_else(|| panic!("case {name} without an output field: {fields}"));
+            let out = if out_hex == "-" {
+                Vec::new()
+            } else {
+                unhex(name, out_hex)
+            };
+            (name, input, out)
+        })
+        .collect()
+}
+
+/// One case's recorded bytes, with the case's own input checked against the send
+/// the caller means to feed, so no case answers for a different one.
+fn recorded_bytes(name: &str, input: &str) -> Vec<u8> {
+    let (_, recorded_input, out) = land_stat_recording()
+        .into_iter()
+        .find(|(case, _, _)| *case == name)
+        .unwrap_or_else(|| panic!("the recording carries no case {name}"));
+    assert_eq!(
+        recorded_input, input,
+        "case {name}'s recorded input is not the test's"
+    );
+    out
+}
+
+fn unhex(name: &str, hex: &str) -> Vec<u8> {
+    assert_eq!(
+        hex.len() % 2,
+        0,
+        "case {name}'s recorded bytes are not whole"
+    );
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&hex[i..i + 2], 16)
+                .unwrap_or_else(|error| panic!("case {name}: bad hex {hex}: {error}"))
+        })
+        .collect()
+}
+
+/// The six cases `tools/land-stat-oracle/Program.cs` 58-168 records, rebuilt here
+/// from the same figures. The rebuild is not a second transcription of the input:
+/// `canonical` formats these very values into the string the recording's `in=`
+/// field holds, so a case whose figures drifted would fail that comparison before
+/// it reached the bytes.
+///
+/// The ids are the seeded-uuid shape `fixtures/group-memberships/seed.sql` uses,
+/// which is what the oracle's own three carry (`Program.cs` 54-56).
+fn recorded_cases() -> Vec<(&'static str, LandStatSend)> {
+    let owner = Uuid::from_u128(9);
+    let task = Uuid::from_u128(7);
+    let other = Uuid::from_u128(10);
+    vec![
+        // The unknown type's empty answer, which carries that type and no rows
+        // (`EstateManagementModule.cs` 1935-1936) and so no two arrays at 3649.
+        (
+            "empty-reply",
+            LandStatSend {
+                report_type: 2,
+                request_flags: 0,
+                rows: Vec::new(),
+            },
+        ),
+        (
+            "fractional-row",
+            LandStatSend {
+                report_type: 0,
+                request_flags: 1,
+                rows: vec![LandStatRow {
+                    location: [128.3, 256.7, 30.125],
+                    owner_name: "Ada Lovelace".to_owned(),
+                    score: 0.1,
+                    task_id: task,
+                    task_local_id: 1,
+                    task_name: "Widget".to_owned(),
+                    owner_id: owner,
+                    parcel_name: "Home".to_owned(),
+                    urls: 3,
+                    bytes: 4096,
+                    time: 1_700_000_001,
+                }],
+            },
+        ),
+        // The empty merged figure's answer, which carries the literal 0
+        // (1981-1986) and a row of zeros, nils and empty names — the shapes the
+        // builder family reduces to `<real>0</real>`, `<string />`, `<uuid />` and
+        // `<integer />`, and the other serializers do not.
+        (
+            "zero-nil-empty",
+            LandStatSend {
+                report_type: 1,
+                request_flags: 0,
+                rows: vec![LandStatRow {
+                    location: [0.0, 0.0, 0.0],
+                    owner_name: String::new(),
+                    score: 0.0,
+                    task_id: Uuid::nil(),
+                    task_local_id: 0,
+                    task_name: String::new(),
+                    owner_id: Uuid::nil(),
+                    parcel_name: String::new(),
+                    urls: 0,
+                    bytes: 0,
+                    time: 0,
+                }],
+            },
+        ),
+        (
+            "flags-above-int-max",
+            LandStatSend {
+                report_type: 0,
+                request_flags: 0x8000_0001,
+                rows: vec![LandStatRow {
+                    location: [1.0, 2.0, 3.0],
+                    owner_name: "A".to_owned(),
+                    score: 5.0,
+                    task_id: task,
+                    task_local_id: 0x8000_0001,
+                    task_name: "B".to_owned(),
+                    owner_id: other,
+                    parcel_name: "P".to_owned(),
+                    urls: 2,
+                    bytes: 8,
+                    time: 0x8000_0001,
+                }],
+            },
+        ),
+        (
+            "wide-size",
+            LandStatSend {
+                report_type: 0,
+                request_flags: 0,
+                rows: vec![LandStatRow {
+                    // 16777217 is 2^24 + 1, past the point where an `int` stops
+                    // being exact as a `float`, so the cast at 3678 rounds it; and
+                    // `Urls` at `int.MaxValue` is the one figure typed `int`, which
+                    // stays an integer at its own width's ceiling.
+                    location: [4.0, 5.0, 6.0],
+                    owner_name: "C".to_owned(),
+                    score: 7.0,
+                    task_id: task,
+                    task_local_id: 9,
+                    task_name: "D".to_owned(),
+                    owner_id: owner,
+                    parcel_name: "E".to_owned(),
+                    urls: i32::MAX,
+                    bytes: 16_777_217,
+                    time: 10,
+                }],
+            },
+        ),
+        (
+            "ties",
+            LandStatSend {
+                report_type: 0,
+                request_flags: 0,
+                rows: vec![
+                    LandStatRow {
+                        location: [1.0, 2.0, 3.0],
+                        owner_name: "Tie".to_owned(),
+                        score: f32::from_bits(0x4300_0003),
+                        task_id: task,
+                        task_local_id: 11,
+                        task_name: "U".to_owned(),
+                        owner_id: owner,
+                        parcel_name: "V".to_owned(),
+                        urls: 1,
+                        bytes: 12,
+                        time: 13,
+                    },
+                    LandStatRow {
+                        location: [1.0, 2.0, 3.0],
+                        owner_name: "Tie".to_owned(),
+                        score: f32::from_bits(0x4300_0400),
+                        task_id: task,
+                        task_local_id: 12,
+                        task_name: "V".to_owned(),
+                        owner_id: other,
+                        parcel_name: "W".to_owned(),
+                        urls: 1,
+                        bytes: 12,
+                        time: 13,
+                    },
+                ],
+            },
+        ),
+    ]
+}
+
+/// One case's input in the oracle's canonical form, which
+/// `tools/land-stat-oracle/Program.cs` 267-290 writes: `reportType,requestFlags`
+/// and then one `|`-separated group of thirteen comma-separated fields per row in
+/// `LandStatReportItem`'s own field order — the order that decides which `AddElem`
+/// overload each figure takes at 3656-3679. The three positions and the score are
+/// the eight hex digits of their bits and not a decimal spelling, so a recorded
+/// figure is exact and a reader need not guess the width it was read at; the names
+/// are their UTF-8 bytes in uppercase hex, or `-` when empty, so the empty string
+/// and a name of one NUL are different fields. The two ids come off `as_bytes` and
+/// not off an integer form, the way `circuit_groups.rs`'s `hex32` takes them, so
+/// the digits are the pin's field order and not a width the crate chose.
+fn canonical(send: &LandStatSend) -> String {
+    let mut text = format!("{},{}", send.report_type, send.request_flags);
+    for row in &send.rows {
+        text.push('|');
+        text.push_str(&bits(row.location[0]));
+        text.push(',');
+        text.push_str(&bits(row.location[1]));
+        text.push(',');
+        text.push_str(&bits(row.location[2]));
+        text.push(',');
+        text.push_str(&hex_text(&row.owner_name));
+        text.push(',');
+        text.push_str(&hex32(row.owner_id));
+        text.push(',');
+        text.push_str(&bits(row.score));
+        text.push(',');
+        text.push_str(&hex32(row.task_id));
+        text.push(',');
+        text.push_str(&row.task_local_id.to_string());
+        text.push(',');
+        text.push_str(&hex_text(&row.task_name));
+        text.push(',');
+        text.push_str(&row.bytes.to_string());
+        text.push(',');
+        text.push_str(&row.urls.to_string());
+        text.push(',');
+        text.push_str(&row.time.to_string());
+        text.push(',');
+        text.push_str(&hex_text(&row.parcel_name));
+    }
+    text
+}
+
+/// A `float` as the eight uppercase hex digits of its own bits, which is what
+/// `Program.cs` 294's `SingleToUInt32Bits(value).ToString("X8")` writes.
+fn bits(value: f32) -> String {
+    format!("{:08X}", value.to_bits())
+}
+
+/// A name as its UTF-8 bytes in uppercase hex, or `-` when it is empty, which is
+/// `Program.cs` 298-302.
+fn hex_text(value: &str) -> String {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
+        return "-".to_owned();
+    }
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02X}"));
+    }
+    text
+}
+
+fn hex32(value: Uuid) -> String {
+    let mut text = String::with_capacity(32);
+    for byte in value.as_bytes() {
+        text.push_str(&format!("{byte:02X}"));
+    }
+    text
+}
+
+/// FIX 4's evidence: [`land_stat_event`] against the bytes
+/// `LLClientView.SendLandStatReply` (3611-3688) enqueued through
+/// `EventQueueGetHandlers.StartEvent`/`EndEventToBytes` (48-56, 68-73), which is
+/// the encoder's own output and not a Ferroan round trip. `to_xml_builder`'s
+/// wrapper comes off the way the event queue takes it, because the queue stores
+/// the element and not the document (`event_queue.rs`), and the builder family is
+/// the one whose empty rules the pin's encoder writes.
+///
+/// What this does **not** cover is the walk: the order rule, the 100-row cap, the
+/// two skips, the parcel flag and the three filter branches are proved against the
+/// lines at 1927-2092 and not against a recording, because the pin's rows come out
+/// of a live engine's figures and no fixture can carry them.
+/// `docs/found/Q742.md` says the same of its own evidence line.
+#[test]
+fn the_event_is_the_bytes_the_pin_enqueued() {
+    let recording = land_stat_recording();
+    let cases = recorded_cases();
+    assert_eq!(
+        recording
+            .iter()
+            .map(|(name, _, _)| *name)
+            .collect::<Vec<_>>(),
+        cases.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        "the recording and the test's cases are not the same list"
+    );
+    for (name, send) in &cases {
+        let document = ferroan_llsd::to_xml_builder(&land_stat_event(send));
+        assert!(
+            document.starts_with(b"<llsd>") && document.ends_with(b"</llsd>"),
+            "case {name}'s document carries no wrapper to strip"
+        );
+        assert_eq!(
+            &document[6..document.len() - 7],
+            recorded_bytes(name, &canonical(send)).as_slice(),
+            "case {name}'s event is not the bytes the pin enqueued"
+        );
+    }
+}
