@@ -837,25 +837,25 @@ mod tests {
     /// scenario, and an empty list all fail the read, as does a flood.
     #[test]
     fn traffic_refuses_a_state_that_is_not_a_movement_state_or_a_flood() {
-        let airborne = vec![vec![(STAND, 1)], vec![(WALK, 2)], vec![(FALLDOWN, 3)]];
+        let airborne = [vec![(STAND, 1)], vec![(WALK, 2)], vec![(FALLDOWN, 3)]];
         let error = traffic("Ferroan west", &airborne[LOGIN_ANIMATIONS..], true).unwrap_err();
         assert!(error.contains("not a resting STAND"), "{error}");
         // An animation the walker started, which the region does send for
         // `AgentAnimation` but which is not a movement state.
         let started = Uuid::from_u128(0xfe770a50_0000_4000_8000_00000000a001);
-        let foreign = vec![vec![(STAND, 1)], vec![(started, 2)]];
+        let foreign = [vec![(STAND, 1)], vec![(started, 2)]];
         let error = traffic("Ferroan east", &foreign[LOGIN_ANIMATIONS..], false).unwrap_err();
         assert!(error.contains("not a numbered movement state"), "{error}");
-        let empty = vec![vec![(STAND, 1)], vec![]];
+        let empty = [vec![(STAND, 1)], vec![]];
         let error = traffic("Ferroan east", &empty[LOGIN_ANIMATIONS..], false).unwrap_err();
         assert!(error.contains("not a numbered movement state"), "{error}");
-        let still = vec![vec![(STAND, 1)]];
+        let still = [vec![(STAND, 1)]];
         let error = traffic("Ferroan east", &still[LOGIN_ANIMATIONS..], false).unwrap_err();
         assert!(
             error.contains("no animation pack past its login STAND 1"),
             "{error}"
         );
-        let never_walked = vec![vec![(STAND, 1)], vec![(STAND, 2)]];
+        let never_walked = [vec![(STAND, 1)], vec![(STAND, 2)]];
         let error = traffic("Ferroan west", &never_walked[LOGIN_ANIMATIONS..], true).unwrap_err();
         assert!(error.contains("no WALK animation pack"), "{error}");
         let flood: Vec<Vec<(Uuid, i32)>> = (0..=TRAFFIC_MAX).map(|_| vec![(WALK, 2)]).collect();
