@@ -546,3 +546,49 @@ async fn the_idle_interval_keeps_a_resident_expired_between_two_purges() {
     assert!(region.cached_users().is_empty());
     assert!(region.shared.cache.lock().unwrap().purge_due.is_none());
 }
+
+/// Q920's merge round: the purge watcher keeps no strong reference of its own
+/// across the sleep it spends waiting for the next fire. The cache is therefore
+/// gone with the region's last [`RegionNames`], and the task ends at the wake
+/// after that instead of holding the cache up to one interval longer and
+/// reporting a sweep for a region that no longer exists.
+///
+/// This is red while the `Arc` the due-time read takes lives across the `match`:
+/// the watcher would then still hold `Shared`, the upgrade below would keep
+/// answering `Some`, and the wake past the due would purge an abandoned cache
+/// and report it. The eight turns are for [`serve_lookups`], which closes with
+/// the queue and is the other holder; the watcher holds nothing at an await
+/// point once the read is scoped, so no number of turns is ever too few.
+#[tokio::test(start_paused = true)]
+async fn the_purge_watcher_holds_no_strong_reference_across_its_sleep() {
+    let id = Uuid::from_u128(50);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    let weak = Arc::downgrade(&region.shared);
+    region.add_arrival(id, "Ada", "Resident");
+    // The add arms the schedule and wakes the watcher, which reads the due and
+    // sleeps to it: this is the sleep a reference would be held across.
+    tokio::task::yield_now().await;
+    assert!(
+        region.shared.cache.lock().unwrap().purge_due.is_some(),
+        "the add did not arm the schedule"
+    );
+
+    // The region goes, and with it the last holder this side controls.
+    drop(region);
+    for _ in 0..8 {
+        if weak.upgrade().is_none() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        weak.upgrade().is_none(),
+        "something still holds the name cache after the region's last RegionNames went"
+    );
+
+    // Past the due the task stays ended: it does not come back to sweep a cache
+    // nobody owns.
+    tokio::time::advance(Duration::from_millis(120_000)).await;
+    tokio::task::yield_now().await;
+    assert!(weak.upgrade().is_none());
+}

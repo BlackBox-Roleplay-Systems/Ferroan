@@ -604,18 +604,23 @@ async fn serve_lookups(shared: Arc<Shared>, mut rx: mpsc::Receiver<Job>) {
 /// against a schedule that moved under it is a no-op
 /// [`Retained::purge`]'s own due guard makes until the new due arrives, and a
 /// re-arm is always later than the due the task last slept to, because
-/// emptying and re-arming both happen after it. The task holds the cache only
-/// weakly, so it ends within one interval of the region's last
-/// [`RegionNames`] dropping: the lookup queue closes with it and the cache's
-/// last strong reference goes with that.
+/// emptying and re-arming both happen after it. The task keeps no strong
+/// reference across a sleep — the read above takes one and drops it before the
+/// `match` — so it holds the cache only through `owner` and ends at the wake
+/// after the region's last [`RegionNames`] drops: the lookup queue closes with
+/// it, the cache's last strong reference goes with that, and the failed upgrade
+/// ends the task without a sweep of a cache nobody owns.
 async fn serve_purge(owner: Weak<Shared>) {
     loop {
-        let Some(shared) = owner.upgrade() else {
-            return;
-        };
-        // The schedule is read under the lock and the guard dropped before any
-        // await, so no purge holds the cache across a sleep.
+        // The schedule is read under the lock, and the guard and the strong
+        // reference that read needs are both dropped before the `match`: the
+        // task then holds the cache only through `owner`, so a region whose last
+        // `RegionNames` has gone ends the task at its next wake instead of
+        // sweeping an abandoned cache and reporting a purge nobody owns.
         let due = {
+            let Some(shared) = owner.upgrade() else {
+                return;
+            };
             let cache = shared
                 .cache
                 .lock()
