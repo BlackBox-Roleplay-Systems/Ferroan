@@ -233,10 +233,18 @@ impl Handler {
     /// are disjoint, so the order decides nothing a caller can observe: text,
     /// then [`InventoryArm`](crate::grid_arms::InventoryArm), then
     /// [`LureArm`](crate::grid_arms::LureArm).
+    ///
+    /// `offers` is [`crate::offer_drive`]'s queue, `None` for a region with no
+    /// scene loaded or no `[InventoryService] InventoryServerURI`. It is an
+    /// argument and not something built here because the worker that holds the
+    /// receiver is spawned beside the frame in `startup.rs`, and because the
+    /// handler is built once per region and cloned per request: a channel built
+    /// here would be a second queue with no worker in front of it.
     pub fn new(
         frame: Option<Arc<TerrainFrame>>,
         control_plane: ControlPlaneAccess,
         messaging: &crate::config::Messaging,
+        offers: Option<tokio::sync::mpsc::Sender<crate::offer_drive::OfferJob>>,
     ) -> Self {
         let mut dispatch = Dispatch::new();
         let admission = Arc::new(Admission::new());
@@ -244,7 +252,7 @@ impl Handler {
             dispatch.subscribe(Arc::new(TextSubscriber::new(frame.clone())));
         }
         if messaging.inventory_subscriber {
-            dispatch.subscribe(Arc::new(InventoryArm::new(frame.clone())));
+            dispatch.subscribe(Arc::new(InventoryArm::new(frame.clone(), offers)));
         }
         if messaging.lure_subscriber {
             dispatch.subscribe(Arc::new(LureArm::new(frame.clone())));
@@ -450,15 +458,26 @@ impl Handler {
         // subscription took still answers `"TRUE"` here as it does at 409.
         //
         // The one case that answers otherwise is a message a subscription took
-        // and did not hand over: the frame stopped, or the slot was gone. The
-        // pin has no delivery of its own to fail — `MessageTransferModule.cs`
-        // 402-411 raises and 409 answers from the presence search — so `FALSE`
-        // is Ferroan's, and it is the answer the pin's own catch at 425-429 gives
-        // a request it could not finish. The sending region is then told to look
-        // the recipient up again rather than to believe the text arrived.
+        // and did not hand over: the frame stopped, the slot was gone, or an
+        // offer's queue was full or closed. The pin has no delivery of its own to
+        // fail — `MessageTransferModule.cs` 402-411 raises and 409 answers from
+        // the presence search — so `FALSE` is Ferroan's, and it is the answer the
+        // pin's own catch at 425-429 gives a request it could not finish. The
+        // sending region is then told to look the recipient up again rather than
+        // to believe the text arrived.
+        //
+        // `owed` is what keeps this branch off the two offers (Q907). An offer
+        // whose read the pin would make at 445, 457, 483 or 491 cannot be read
+        // here — the frame thread does no I/O and this raise runs on the HTTP
+        // task — so `crate::offer_drive` owes the bulk update and the post after
+        // the reply is written, and one of `InventoryTransferModule`'s own silent
+        // returns at 431, 436, 447-448 or 459-460 posted nothing and will post
+        // nothing later. Neither is a failure the region can report: 409 answers
+        // from the presence search either way, so a `FALSE` here would contradict
+        // the pin.
         if report.raises() > 0 {
             let triggered = self.dispatch.trigger(&mut message, slot);
-            if triggered.taken && !triggered.delivered {
+            if triggered.taken && !triggered.delivered && !triggered.owed {
                 tracing::warn!(
                     target: TARGET,
                     dialog = message.dialog,
@@ -468,16 +487,17 @@ impl Handler {
             }
             if !triggered.taken {
                 // One line, with the dialog number, because a dialog the three
-                // subscriptions built here refuse is either one another module at
-                // the pin takes and this tree does not load — the nonlocal kick
-                // 250 (`GodsModule.cs` 332-346), the calling card 211
+                // subscriptions built here refuse is one another module at the pin
+                // takes and this tree does not load — the nonlocal kick 250
+                // (`GodsModule.cs` 332-346), the calling card 211
                 // (`CallingCardModule.cs` 297-307), the group invitation and the
-                // group notice of the XmlRpcGroups module — or one of the two
-                // inventory offers 4 and 9, whose arm is subscribed here and
-                // whose copy-reading cases the row `docs/found/Q907.md` names
-                // owns. The pin's answer stands — presence decided it — and this
-                // is the only record that a message arrived for a module that is
-                // not here, or for a case of one that is.
+                // group notice of the XmlRpcGroups module. The two inventory
+                // offers 4 and 9 are not among them any more (Q907): their arm is
+                // subscribed here, takes them at `InventoryTransferModule.cs` 429
+                // and 472 and answers `Owed`, so an offer that arrives is never
+                // untaken and this line never names one. The pin's answer stands —
+                // presence decided it — and this is the only record that a message
+                // arrived for a module that is not here.
                 tracing::warn!(
                     target: TARGET,
                     dialog = message.dialog,
@@ -571,11 +591,13 @@ pub async fn attach(
     terrain: &Option<Arc<TerrainFrame>>,
     control_plane: &ControlPlaneAccess,
     shared: Option<&Arc<RemoteAdmin>>,
+    offers: Option<tokio::sync::mpsc::Sender<crate::offer_drive::OfferJob>>,
 ) -> Router {
     let handler = Arc::new(Handler::new(
         terrain.clone(),
         control_plane.clone(),
         messaging,
+        offers,
     ));
     match shared {
         Some(admin) => {
@@ -859,6 +881,7 @@ mod tests {
             Some(Arc::clone(&frame)),
             ControlPlaneAccess::default(),
             &gates(true),
+            None,
         );
         let mut held = Vec::new();
         for index in 0..GRID_INFLIGHT {
@@ -1097,6 +1120,7 @@ mod tests {
             Some(Arc::clone(&frame)),
             ControlPlaneAccess::default(),
             &gates(true),
+            None,
         );
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(Arc::new(TextSubscriber::new(Some(closed))));

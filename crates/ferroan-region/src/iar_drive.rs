@@ -45,6 +45,11 @@ use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient, Inventor
 /// The caller name the limit readout shows for one queued event.
 const CALLER: &str = "iar-bulk-update";
 
+/// The route the two walk ceilings report under, which is the drive's own name and not
+/// the caller's: `iar.walk-folders` and `iar.walk-items` are this walk's bounds and
+/// [`crate::offer_drive`] names its own when it runs the same walk for an offer.
+const ROUTE: &str = "iar";
+
 /// `UpdateClientWithLoadedNodes` for one owner: the presence gate, then one
 /// push per loaded node in the load's order.
 pub async fn update_client_with_loaded_nodes(
@@ -155,8 +160,15 @@ async fn push_folder_node(
             return false;
         }
     };
-    let mut tree = match fetch_tree(inventory, agent, node.id, MAX_WALK_FOLDERS, MAX_WALK_ITEMS)
-        .await
+    let mut tree = match fetch_tree(
+        inventory,
+        agent,
+        node.id,
+        MAX_WALK_FOLDERS,
+        MAX_WALK_ITEMS,
+        ROUTE,
+    )
+    .await
     {
         Ok(tree) => tree,
         Err(FetchTreeError::Service(error)) => {
@@ -204,13 +216,16 @@ async fn push_folder_node(
 /// exactly the folders the walk visits: every subfolder it discovers is one
 /// it fetches. Both counts are bounded — the folder count and the item total
 /// the collected collections name — because the packets the walk builds from
-/// them accumulate in one `Vec` before the frame delivers them.
-async fn fetch_tree(
+/// them accumulate in one `Vec` before the frame delivers them. `route` names the
+/// caller in both ceilings' readouts, because the walk belongs to whoever asked for
+/// it and not to the module that first wrote it.
+pub(crate) async fn fetch_tree(
     inventory: &InventoryClient,
     agent: Uuid,
     root: Uuid,
     max_folders: usize,
     max_items: usize,
+    route: &str,
 ) -> Result<WalkTree, FetchTreeError> {
     let mut contents: HashMap<Uuid, FolderContents> = HashMap::new();
     let mut items = 0usize;
@@ -243,7 +258,7 @@ async fn fetch_tree(
                 Kind::Hard,
                 max_folders as u64,
                 contents.len() as u64,
-                "iar",
+                route,
             );
             return Err(FetchTreeError::TooManyFolders);
         }
@@ -259,7 +274,7 @@ async fn fetch_tree(
                 Kind::Hard,
                 max_items as u64,
                 items as u64,
-                "iar",
+                route,
             );
             return Err(FetchTreeError::TooManyItems);
         }
@@ -271,17 +286,17 @@ async fn fetch_tree(
 /// `iar.load-folders`, the most folders a single IAR load can place, so a
 /// walk of a legitimately loaded tree never reaches it. One row in
 /// `docs/LIMITS.md` (`iar.walk-folders`).
-const MAX_WALK_FOLDERS: usize = 65_536;
+pub(crate) const MAX_WALK_FOLDERS: usize = 65_536;
 
 /// The largest item count one walk collects: the same value as
 /// `iar.load-items`, the most items a single IAR load can place, so a walk
 /// of a legitimately loaded tree never reaches it. One row in
 /// `docs/LIMITS.md` (`iar.walk-items`).
-const MAX_WALK_ITEMS: usize = 65_536;
+pub(crate) const MAX_WALK_ITEMS: usize = 65_536;
 
 /// Why a walk's collection fetch stopped.
 #[derive(Debug)]
-enum FetchTreeError {
+pub(crate) enum FetchTreeError {
     /// The service failed the read.
     Service(InventoryError),
     /// The service named more folders than the ceiling allows.
@@ -298,7 +313,7 @@ impl From<InventoryError> for FetchTreeError {
 
 /// The fetched collections behind the walk's synchronous read.
 #[derive(Debug)]
-struct WalkTree {
+pub(crate) struct WalkTree {
     contents: HashMap<Uuid, FolderContents>,
 }
 
@@ -336,7 +351,7 @@ fn folder_contents(collection: &Collection) -> FolderContents {
 /// `InventoryItemBase` to the fields both bulk-update paths read — the same
 /// mapping the create-update reply makes: the creator text parsed as the
 /// uuid and zero when it does not parse, and the `(sbyte)` casts.
-fn push_item(item: &InvItem) -> PushItem {
+pub(crate) fn push_item(item: &InvItem) -> PushItem {
     PushItem {
         item_id: item.id,
         asset_id: item.asset_id,
@@ -363,7 +378,7 @@ fn push_item(item: &InvItem) -> PushItem {
 
 /// `InventoryFolderBase` to the fields the folder block reads, with the
 /// `(sbyte)` cast the pin's block makes.
-fn push_folder(folder: &InvFolder) -> PushFolder {
+pub(crate) fn push_folder(folder: &InvFolder) -> PushFolder {
     PushFolder {
         id: folder.id,
         parent: folder.parent_id,
@@ -1152,13 +1167,13 @@ mod tests {
         let client = client(&base);
         let root = Uuid::from_u128(0x684_0000);
 
-        let tree = fetch_tree(&client, agent(), root, 2, MAX_WALK_ITEMS).await;
+        let tree = fetch_tree(&client, agent(), root, 2, MAX_WALK_ITEMS, ROUTE).await;
         assert!(
             matches!(tree, Err(FetchTreeError::TooManyFolders)),
             "a chain past the ceiling fails the walk instead of fetching it whole: {tree:?}"
         );
 
-        let tree = fetch_tree(&client, agent(), root, 99, MAX_WALK_ITEMS)
+        let tree = fetch_tree(&client, agent(), root, 99, MAX_WALK_ITEMS, ROUTE)
             .await
             .unwrap();
         assert_eq!(
@@ -1270,7 +1285,7 @@ mod tests {
         let root = Uuid::from_u128(0x686_0000);
 
         let before = count();
-        let tree = fetch_tree(&client, agent(), root, usize::MAX, 2).await;
+        let tree = fetch_tree(&client, agent(), root, usize::MAX, 2, ROUTE).await;
         assert!(
             matches!(tree, Err(FetchTreeError::TooManyItems)),
             "a walk past the item ceiling fails instead of collecting it whole: {tree:?}"
@@ -1281,7 +1296,7 @@ mod tests {
             "the refusal reports `iar.walk-items` once"
         );
 
-        let tree = fetch_tree(&client, agent(), root, usize::MAX, 99)
+        let tree = fetch_tree(&client, agent(), root, usize::MAX, 99, ROUTE)
             .await
             .unwrap();
         assert_eq!(

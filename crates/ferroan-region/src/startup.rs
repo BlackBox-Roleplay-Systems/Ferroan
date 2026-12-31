@@ -180,6 +180,8 @@ pub(super) async fn serve(
         mut response_drive,
         mut inventory_ops_drive,
         mut notecard_drive,
+        offer_sender,
+        mut offer_drive,
         mut account_drive,
         mut owner_name_drive,
         mut landmark_drive,
@@ -300,6 +302,7 @@ pub(super) async fn serve(
         remote_admin_listener,
         &teleport_hub,
         estate_connector.clone(),
+        offer_sender,
     )
     .await?;
     // Q675: the region's one map upload worker. It draws the tile from a
@@ -339,6 +342,7 @@ pub(super) async fn serve(
         &mut response_drive,
         &mut inventory_ops_drive,
         &mut notecard_drive,
+        &mut offer_drive,
         &mut account_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
@@ -1430,6 +1434,13 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        // Q907: the offer arm's queue and the worker that drains it, in that
+        // order and beside the two other region-side workers they follow. The
+        // sender is not a handle: the shutdown stage cancels the worker and the
+        // arm stops sending on its own, so what the caller holds is the door and
+        // not the thread.
+        Option<mpsc::Sender<ferroan_region::offer_drive::OfferJob>>,
+        Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
@@ -1518,6 +1529,8 @@ async fn stage_workers(
     let mut response_drive = None;
     let mut inventory_ops_drive = None;
     let mut notecard_drive = None;
+    let mut offer_sender = None;
+    let mut offer_drive = None;
     let mut account_drive = None;
     let mut owner_name_drive = None;
     let mut landmark_drive = None;
@@ -2113,6 +2126,41 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the inventory-operations queue was already taken");
             }
         }
+        // The inventory-offer worker (Q907). A grid offer the inventory arm took
+        // at `InventoryTransferModule.OnGridInstantMessage` 429-471 and 472-506
+        // waits here for the recipient's own copy — the service read at 445, 457,
+        // 483 or 491 — for the bulk update 451 or 461 owes and for the post 469 or
+        // 504 makes, in that order and in one frame request. The queue is the arm's
+        // and not the frame's, because the raise runs on the HTTP task and the
+        // frame thread does no I/O (D39), so neither of the two places the arm runs
+        // can read; a missing inventory URI leaves the sender without a worker and
+        // the arm answers the handler's `FALSE` with a line of its own. Only a full
+        // queue reports `im.grid-offer-jobs` (docs/limits/).
+        {
+            let http = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(30))
+                .build()
+                .ok();
+            let inventory = http
+                .as_ref()
+                .and_then(|http| InventoryClient::new(&config.inventory_server_uri, http.clone()));
+            match inventory {
+                Some(inventory) => {
+                    let (sender, inbox) =
+                        tokio::sync::mpsc::channel(ferroan_region::offer_drive::OFFER_JOBS);
+                    offer_sender = Some(sender);
+                    offer_drive = Some(ferroan_region::offer_drive::spawn(
+                        Arc::clone(frame),
+                        inbox,
+                        inventory,
+                    ));
+                }
+                None => tracing::warn!(
+                    "ferroan-region: grid inventory offers will not be answered; the inventory service URI is missing"
+                ),
+            }
+        }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
         // their misses here, as the pin queues every miss on the thread pool
         // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
@@ -2455,6 +2503,8 @@ async fn stage_workers(
         response_drive,
         inventory_ops_drive,
         notecard_drive,
+        offer_sender,
+        offer_drive,
         account_drive,
         owner_name_drive,
         landmark_drive,
@@ -2927,6 +2977,13 @@ async fn stage_http(
     // `stage_circuits`, so the route and the (260) `estatechangeinfo`
     // completion post through the one connector and the one queue.
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // Q907: the inventory arm's queue. `stage_workers` built it beside the offer
+    // worker that holds the receiver and `serve` carries it here, because the arm
+    // is subscribed inside the handler `attach` builds and the handler is built
+    // once per region. `None` is a region with no scene loaded or no inventory
+    // service URI, and the arm answers the offers it cannot hand over with its own
+    // line and the handler's `FALSE`.
+    offers: Option<mpsc::Sender<ferroan_region::offer_drive::OfferJob>>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -3087,13 +3144,18 @@ async fn stage_http(
     // `grid_instant_message` on the region's own server while the module is
     // enabled, and the mount — including the `[Messaging] MessageTransferModule`
     // 77-80 gate in front of it — is `grid_instant_message::attach`, whose own
-    // doc names the two shapes and the fault a disabled module leaves.
+    // doc names the two shapes and the fault a disabled module leaves. The last
+    // argument is Q907's offer queue: the inventory arm the handler subscribes
+    // hands the two dialogs it cannot finish here to `stage_workers`' worker
+    // through it, and `None` leaves the arm answering those offers with its own
+    // line and the handler's `FALSE`.
     let app = ferroan_region::grid_instant_message::attach(
         app,
         &config.messaging,
         terrain,
         &config.control_plane,
         remote_admin_shared.as_ref(),
+        offers,
     )
     .await;
     let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
@@ -3175,6 +3237,7 @@ async fn stage_register(
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    offer_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3357,6 +3420,17 @@ async fn stage_register(
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The inventory-offer worker goes with it (Q907): a service read, a folder
+        // walk or a post in flight is abandoned the way the response worker's is,
+        // so the offer it owed is never posted and the slot it carried is dropped
+        // with the job. The task holds the frame while it waits for the next job
+        // and the frame owns the router the arm's sender lives in, so a leak here
+        // retains the generation before it across `region_restart::run_starts`,
+        // exactly as Q854's finding named for the inventory-operations worker.
+        if let Some(task) = offer_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
