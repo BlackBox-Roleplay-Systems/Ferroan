@@ -1284,6 +1284,7 @@ const QUIET: Duration = Duration::from_millis(50);
 /// parked and nothing is in flight: a slot still reading zero then is one nothing
 /// will take out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[cfg_attr(windows, ignore = "over half an hour on a four-core runner, see Q963")]
 async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
     /// Threads holding the recipient's places and releasing them together.
     const HOLDERS: usize = MAX_UNDER_WAY_PER_RECIPIENT;
