@@ -126,6 +126,26 @@ fn an_unknown_type_answers_its_own_empty_reply_and_then_the_report() {
         "the empty reply is not the literal 0"
     );
 
+    // 1983 against 1946 in the one case that tells the two literals apart: an
+    // unknown type has no `return` at 1936, so it double-sends over an empty
+    // merge too, and the second reply still carries the literal 0 where 1946
+    // carries the request's own type. With a known type the two are the same
+    // word and no test can see the difference.
+    let unknown_bare = land_stat_plan(&request(2, 0, ""), &roots, &[], true);
+    assert_eq!(
+        unknown_bare.sends.len(),
+        2,
+        "an unknown type with no figures did not double-send"
+    );
+    assert_eq!(
+        unknown_bare.sends[1].report_type, 0,
+        "1983 answered the request's type, not the literal 0"
+    );
+    assert!(
+        unknown_bare.sends[1].candidates.is_empty(),
+        "1983 answered rows"
+    );
+
     // 1944-1948: with no script module answering, the empty reply carries the
     // request's own type — 2 here, where 1983 would have carried 0.
     let engineless = land_stat_plan(&request(2, 0, ""), &roots, &stats, false);
@@ -370,22 +390,38 @@ fn the_three_filter_branches_run_in_the_pins_order() {
 
 /// 1999's `indx < filter.Length - 1` counts `char`s on both sides, so a filter
 /// carrying a multi-byte character before the dot still gets the rejoin 2001
-/// writes. A byte index read against a char count would put `"adaé.b"`'s dot at
-/// byte 5 of 6 characters, answer `5 < 5` is false and leave the filter with its
-/// dot, which then matches no owner name — so this reddens on the byte reading
-/// and not only on a missing rejoin.
+/// writes. A byte index read against a char count answers differently there:
+/// `"adaé.b"`'s dot is at byte 5 of 6 characters, so `5 < 5` is false and the
+/// rejoin is skipped.
+///
+/// One row alone cannot show it. The owner branch matches with `contains`, and
+/// the text before the dot is a prefix of the rejoined text, so a truncation
+/// still matches the owner the rejoin would have matched. Two owners sharing
+/// that prefix — `Adaé B` and `Adaé C` — answer one row to the rejoin and two to
+/// the truncation, so this reddens on the byte reading and not only on a rejoin
+/// that is missing altogether.
 #[test]
 fn the_owner_rejoin_counts_characters_and_not_bytes() {
-    let roots = [root(1, OWNER_A, "Widget", (0, "Home"))];
-    let stats = [stat(1, 19.0, 2048)];
+    let owner_b = Uuid::from_u128(742_000_000_000_000_000_000_000_000_000_002);
+    let roots = [
+        root(1, OWNER_A, "Widget", (0, "Home")),
+        root(2, owner_b, "Gadget", (0, "Home")),
+    ];
+    let stats = [stat(1, 19.0, 2048), stat(2, 9.0, 2048)];
     let mut resolved = LandStatNames::new();
     resolved.insert(OWNER_A, Some(("Adaé".to_owned(), "B".to_owned())));
-    let plan = land_stat_plan(&request(0, 0x02, "adaé.b"), &roots, &stats, true);
+    resolved.insert(owner_b, Some(("Adaé".to_owned(), "C".to_owned())));
+    let req = request(0, 0x02, "adaé.b");
+    let plan = land_stat_plan(&req, &roots, &stats, true);
+    let send = finish_send(&req, &plan.sends[0], &resolved);
+    let owners: Vec<&str> = send
+        .rows
+        .iter()
+        .map(|row| row.owner_name.as_str())
+        .collect();
     assert_eq!(
-        finish_send(&request(0, 0x02, "adaé.b"), &plan.sends[0], &resolved)
-            .rows
-            .len(),
-        1,
+        owners,
+        ["Adaé B"],
         "a multi-byte character before the dot skipped the rejoin"
     );
 }
