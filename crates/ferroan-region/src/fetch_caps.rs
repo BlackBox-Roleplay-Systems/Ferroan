@@ -116,6 +116,7 @@ use uuid::Uuid;
 use crate::config::{RegionConfig, ScriptEditors, StaffPermissions};
 use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient};
 use crate::library::{Library, LibraryItem};
+use crate::object_costs::deserialize_body;
 use crate::remote_asset::AssetClient;
 use crate::staff::StaffGate;
 
@@ -2045,6 +2046,17 @@ enum SaveRequest {
 /// life of the region, so a 404 here is the handler's own and not the
 /// listener's no-handler branch.
 ///
+/// The deserialization at 99 is `OSDParser.Deserialize(httpRequest.InputStream)`
+/// and not an XML read: the stream overload at libopenmetaverse `a3596616`
+/// `StructuredData.cs` 2429-2460 sniffs the first fifteen bytes and picks XML,
+/// notation, binary or JSON, and every one of the seven savers is behind it.
+/// [`deserialize_body`] is that dispatch already ported for the build window's
+/// three cost caps, and the sniff table both read is
+/// `fixtures/region-write/cases/sniff.txt`. Reading XML alone here answered a
+/// bare 400 to a JSON `{}` the pin casts to an empty map and takes through to
+/// the delegate, whose nil item id is the refusal that goes out as a 200
+/// (`UpdateItemAsset.cs` 73-80) — Q880's first ground.
+///
 /// The gates run ahead of every delegate, including the anim-set's, which is
 /// why [`save_offer_unhandled`] passes through them and answers nothing else.
 fn save_request(exchange: &CapExchange) -> SaveRequest {
@@ -2055,7 +2067,9 @@ fn save_request(exchange: &CapExchange) -> SaveRequest {
     // swallowed throw (`UpdateItemAsset.cs` 57-71) leaves both ids at
     // `UUID.Zero` and answers the zero-item refusal, so a body that parses and
     // names no usable item is a different case from one that does not parse.
-    let Ok(body) = from_xml(&exchange.body) else {
+    // The route is the cap's own name, which is what the JSON arm's two
+    // bounds report under (`region.cap-json-bytes`, `region.cap-json-depth`).
+    let Some(body) = deserialize_body(&exchange.name, &exchange.body) else {
         return SaveRequest::Answered(save_plain(StatusCode::BAD_REQUEST));
     };
     // The handler casts the deserialized value to a map, and a value that is
@@ -6397,6 +6411,116 @@ mod tests {
                 rig.mock.paths().is_empty(),
                 "{why}: the delegate never ran, so the item was never read"
             );
+        }
+    }
+
+    /// The four encodings `OSDParser.Deserialize(httpRequest.InputStream)`
+    /// dispatches on, each spelling the same offer and all reaching the
+    /// delegate (Q880). The offer read XML alone, so headered notation,
+    /// headered binary and LLSD JSON were a bare 400 where the pin casts the
+    /// value to a map and takes it through to the offer. The routing is
+    /// `fixtures/region-write/cases/sniff.txt`, which records the pin answering
+    /// `parsed=Map` to each of the three and to the XML control beside them.
+    ///
+    /// The binary arm is spliced and not written by `to_binary_framed`, whose
+    /// header is the **unspaced** `<?llsd/binary?>` the pin's own serializer
+    /// emits and which names no arm on either side; `binary-framed` in that
+    /// table is the row recording it, and `binary-spaced-header` the one
+    /// parsing.
+    #[tokio::test]
+    async fn a_save_offer_in_any_of_the_four_encodings_reaches_the_delegate() {
+        let item = save_item_id();
+        let mut offer = Llsd::new_map();
+        offer.insert("item_id", item);
+        let mut binary = b"<? llsd/binary ?>\n".to_vec();
+        binary.extend_from_slice(&ferroan_llsd::to_binary(&offer));
+        let bodies = [
+            ("xml", to_xml(&offer)),
+            (
+                "notation",
+                ferroan_llsd::to_notation_full(&offer).into_bytes(),
+            ),
+            ("binary", binary),
+            // The fourth arm reads what a viewer sends and this crate writes no
+            // JSON, so the body is spelled the way `object_costs`' own four
+            // encoding rows spell theirs: the dashed uuid in quotes.
+            ("json", format!("{{\"item_id\":\"{item}\"}}").into_bytes()),
+        ];
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        for (name, body) in bodies {
+            let rig = save_rig(vec![SaveItem::Notecard]).await;
+            let path =
+                offered_save_request(&rig, "UpdateNotecardAgentInventory", Some(loopback), body)
+                    .await;
+            assert!(
+                !path.is_empty(),
+                "{name}: the offer named an uploader behind its own base"
+            );
+            assert!(
+                !rig.caps.save.lock().unwrap().is_empty(),
+                "{name}: and the path it named is waiting"
+            );
+        }
+    }
+
+    /// A JSON body the sniff frames no reader for is read by LitJson, and `{}`
+    /// is the map the handler casts at `SimpleOSDMapHandler.cs` 99: the offer
+    /// runs, reads no item id, and its own refusal — `failed to recode request`
+    /// against `UUID.Zero` (`UpdateItemAsset.cs` 57-61, 73-80) — goes out as a
+    /// 200. An XML-only reader answers the same body a bare 400, which is Q880's
+    /// first ground; `sniff json-empty-object` is the pin's half of it.
+    ///
+    /// A JSON value that is not a map is the cast throwing in the same place, so
+    /// it is the 400 both readers give, and `sniff json-list` and
+    /// `sniff json-bare-string` are the pin's half of each.
+    #[tokio::test]
+    async fn a_json_offer_that_is_a_map_is_read_and_one_that_is_not_is_refused() {
+        let rig = save_rig(vec![SaveItem::Notecard]).await;
+        for body in [r#"{"a": 1}"#.to_owned(), "{}".to_owned()] {
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "UpdateNotecardAgentInventory",
+                    "/seed",
+                    body.clone().into_bytes(),
+                    None,
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{body}");
+            let reply = from_xml(&answer.body).unwrap();
+            assert_eq!(
+                reply.get("message").as_str(),
+                "failed to recode request",
+                "{body}"
+            );
+            assert_eq!(
+                reply.get("identifier").as_uuid(),
+                Uuid::nil(),
+                "{body}: every offer refusal carries UUID.Zero (77, 89, 98, 111)"
+            );
+            assert!(
+                rig.caps.save.lock().unwrap().is_empty(),
+                "{body}: no path waits behind a refusal"
+            );
+            assert!(
+                rig.mock.paths().is_empty(),
+                "{body}: the item is never read, because the refusal precedes the read"
+            );
+        }
+        for body in ["[]".to_owned(), "\"a string\"".to_owned()] {
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "UpdateNotecardAgentInventory",
+                    "/seed",
+                    body.clone().into_bytes(),
+                    None,
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(answer.body.is_empty(), "{body}: no body of its own");
         }
     }
 

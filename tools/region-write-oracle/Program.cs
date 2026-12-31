@@ -2112,7 +2112,10 @@ public static partial class Program
 
     /// The pin's header sniff, on the forms it compares ordinally, on the
     /// pin's own serialized bodies, and on the fallbacks. Ferroan's
-    /// parse_body mirrors the routing these lines record.
+    /// parse_body mirrors the routing these lines record, and so does the
+    /// saved-item offer's, which Q880 moved off XML alone onto the same
+    /// dispatch (`SimpleOSDMapHandler.cs` 99 calls the `Stream` overload at
+    /// `StructuredData.cs` 2429-2460, and the four arms below are its four).
     static void SniffCases(List<string> cases)
     {
         var map = new OSDMap();
@@ -2158,10 +2161,49 @@ public static partial class Program
         Sniff("binary-unframed", binaryUnframed);
         Sniff("binary-spaced-header", Splice("<? llsd/binary ?>\n", binaryUnframed));
         Sniff("json", "{\"a\": 1, \"b\": 2, \"c\": 3}"u8.ToArray());
+        // The fourth arm's other three shapes. LitJson reads all four and the
+        // sniff frames none of them, so all four reach it and the handler's
+        // cast to `OSDMap` (`SimpleOSDMapHandler.cs` 99) is what decides the
+        // three that are not maps. `{}` is the one a save offer answers: it
+        // casts, the item id reads as nothing, and the delegate's own refusal
+        // goes out as a 200 rather than the bare 400 an XML-only reader gives
+        // the same body.
+        Sniff("json-empty-object", "{}"u8.ToArray());
+        Sniff("json-list", "[1, 2, 3]"u8.ToArray());
+        Sniff("json-bare-string", "\"a string\""u8.ToArray());
         Sniff("garbage", "not llsd at all"u8.ToArray());
         Sniff("short", "<lls"u8.ToArray());
         Sniff("upper-case", "<LLSD><map></map></LLSD>"u8.ToArray());
         Sniff("empty", Array.Empty<byte>());
+        // Leading white space frames no reader either. The compare is over the
+        // first fifteen bytes and carries no `StringComparison`, so a body
+        // that opens with a space, a tab or a newline is XML and notation to
+        // no arm and falls to LitJson, which skips the white space and reads
+        // what is behind it. A viewer that indents its LLSD therefore has its
+        // JSON read and its XML and notation refused.
+        Sniff("leading-space-json", "  {\"a\": 1, \"b\": 2, \"c\": 3}"u8.ToArray());
+        Sniff("leading-newline-xml", "\n<llsd><map><key>a</key><integer>1</integer></map></llsd>"u8.ToArray());
+        Sniff("leading-tab-notation", Splice("\t", notationUnframed));
+        // One byte. The window is fifteen and a shorter body is read as far as
+        // it goes and then padded, so neither byte frames an arm; `{` is the
+        // one a JSON reader would otherwise take for the start of an object.
+        Sniff("one-byte-brace", "{"u8.ToArray());
+        Sniff("one-byte-lt", "<"u8.ToArray());
+        // The case the `Stream` overload does not compare in. It passes no
+        // `StringComparison` to `StartsWith` (2445-2454), so the compare takes
+        // .NET's own default, which the rows below measure to be
+        // case-sensitive; the `byte[]` overload at 2395-2411 passes
+        // `InvariantCultureIgnoreCase` and is not, and
+        // `SimpleOSDMapHandler.Handle` 99 is a caller of the former.
+        // `upper-case` above is the `<llsd>` half of the same fact.
+        Sniff("upper-case-xml-decl", "<?XML VERSION=\"1.0\"?>\n<llsd><map><key>a</key><integer>1</integer></map></llsd>"u8.ToArray());
+        Sniff("upper-case-notation-header", Splice("<? LLSD/NOTATION ?>\n", notationUnframed));
+        Sniff("upper-case-binary-header", Splice("<? LLSD/BINARY ?>\n", binaryUnframed));
+        // The notation header is the fifteen characters `<? llsd/notatio` and
+        // no more, so the unspaced form a serializer would have to write for
+        // it names no arm; `binary-framed` is the binary half of the same
+        // fact, and `notation-spaced-header` the row that parses.
+        Sniff("notation-unspaced-header", Splice("<?llsd/notation?>\n", notationUnframed));
 
         static byte[] Splice(string header, byte[] payload)
         {
