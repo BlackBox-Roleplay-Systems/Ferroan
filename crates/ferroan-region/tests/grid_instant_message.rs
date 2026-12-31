@@ -399,12 +399,55 @@ async fn offer_worker(
 /// never asked for anything.
 struct OfferStub {
     methods: std::sync::Mutex<Vec<String>>,
+    contents: ContentsAnswer,
 }
+
+/// What the stub answers the walk's *contents* read with. The two answers are
+/// the two faces the pin's `catch` takes, and they are not one answer: an HTTP
+/// error never reaches a reader, while a 200 whose body the reader refuses does,
+/// and only the second one tells a decode that swallows a failure apart from one
+/// that keeps it.
+#[derive(Clone, Copy)]
+enum ContentsAnswer {
+    /// An HTTP 500 with no body, which [`InventoryClient::post`] turns into
+    /// `InventoryError::Transport` before it reads anything.
+    HttpError,
+    /// An HTTP 200 carrying [`UNPARSEABLE_CONTENTS`], which the pin's
+    /// `ParseXmlResponse(Stream)` raises `XmlException` on and Ferroan's
+    /// `parse_xml_response_stream` answers `InventoryError::Reply` for.
+    Unparseable,
+}
+
+/// A 200 reply the pin's stream reader throws on, copied byte for byte from
+/// `fixtures/http/xml-stream-uppercase-hex-ref-before-root.json`'s `input`,
+/// which records that body's pin answer as `"stream_error": "XmlException"` and
+/// whose `"string_parsed"` is `{}`. `crates/ferroan-http/tests/oracle_fixtures.rs`
+/// replays it and asserts `parse_xml_response_stream` fails on it, so the refusal
+/// is witnessed on both sides of the port and not argued here.
+///
+/// It is an inventory-shaped reply and not a random one: two item rows behind a
+/// paragraph of text, which is what a service answers when it has a message and
+/// rows to send. The upper-case `&#X` is what the reader stops at — it takes the
+/// `&#`, looks for a decimal digit and finds the `X` — so the rows behind it are
+/// never reached, which is the whole of the loss this round's FIX is about.
+const UNPARSEABLE_CONTENTS: &str = concat!(
+    "<p>Inventory unavailable &#X2014; retry later</p>",
+    "<ServerResponse>",
+    "<item><ID>00000000-0000-0000-0000-0000000000d1</ID><Name>one</Name></item>",
+    "<item><ID>00000000-0000-0000-0000-0000000000d2</ID><Name>two</Name></item>",
+    "</ServerResponse>",
+);
 
 impl OfferStub {
     fn new() -> Arc<Self> {
+        Self::answering(ContentsAnswer::HttpError)
+    }
+
+    /// [`OfferStub::new`] with another answer for the contents read.
+    fn answering(contents: ContentsAnswer) -> Arc<Self> {
         Arc::new(Self {
             methods: std::sync::Mutex::new(Vec::new()),
+            contents,
         })
     }
 
@@ -452,11 +495,17 @@ impl OfferStub {
                         }
                         "GETITEM" => (axum::http::StatusCode::OK, item_reply()),
                         // Every other method is the contents read the walk makes,
-                        // which is the failure the two folder cases are about.
-                        _ => (
-                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                            String::new(),
-                        ),
+                        // which is the failure the folder cases are about.
+                        _ => match stub.contents {
+                            ContentsAnswer::HttpError => (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                String::new(),
+                            ),
+                            ContentsAnswer::Unparseable => (
+                                axum::http::StatusCode::OK,
+                                UNPARSEABLE_CONTENTS.to_owned(),
+                            ),
+                        },
                     }
                 }
             }),
@@ -513,8 +562,21 @@ async fn offered_over_a_stub(
     Option<ferroan_protocol::msgs::ImprovedInstantMessage>,
     Vec<String>,
 ) {
+    offered_over_a_stub_with(dialog, ContentsAnswer::HttpError).await
+}
+
+/// [`offered_over_a_stub`] with the contents read answered another way.
+async fn offered_over_a_stub_with(
+    dialog: &str,
+    contents: ContentsAnswer,
+) -> (
+    Vec<&'static str>,
+    Option<ferroan_protocol::msgs::BulkUpdateInventory>,
+    Option<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    Vec<String>,
+) {
     let frame = region().await;
-    let stub = OfferStub::new();
+    let stub = OfferStub::answering(contents);
     let service = serve(stub.router()).await;
     let inventory =
         InventoryClient::new(&service, reqwest::Client::new()).expect("the stub names an endpoint");
@@ -3002,6 +3064,133 @@ async fn a_task_offer_survives_a_contents_read_that_fails() {
     );
 }
 
+/// Q907's review FIX, the second half: a contents reply the reader **refuses** is
+/// a failure and not a refusal, and the folder offer still goes out.
+///
+/// The two cases above answer an HTTP 500, which never reaches a reader. This one
+/// answers a 200 whose body [`UNPARSEABLE_CONTENTS`] is, and the two answers part
+/// at the decode. `MakePostDicRequest` reads a reply that names a nonzero length
+/// through `ServerUtils.ParseXmlResponse(Stream)` (838-841), the overload with no
+/// `catch`, and rethrows what it raises (847). `GetMultipleFoldersContent` — the
+/// plural read the walk goes through — catches that at 320-323 and 325 returns the
+/// array 241 built, which for a request that never parsed is all nulls, so 2730's
+/// folder block still goes out and 469 still posts.
+///
+/// A decode that swallowed the failure read the same body as `{}`, which
+/// [`check_return`] answers as `CheckReturn`'s false — the one null 215-216 gives,
+/// the one the pin's walk dereferences at `LLClientView.cs` 2739 and throws on —
+/// and the offer was lost while the sending region had already been answered
+/// `TRUE` at 409. `folders_content` reads through `post_raw_stream` now, so the
+/// refusal arrives as `InventoryError::Reply` and [`iar_drive::fetch_tree`]'s
+/// failure arm walks the folder empty.
+#[tokio::test]
+async fn a_folder_offer_survives_a_contents_reply_the_reader_refuses() {
+    let (kinds, bulk, message, methods) =
+        offered_over_a_stub_with("BA==", ContentsAnswer::Unparseable).await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "445 read the folder and the walk then read its contents, which is the reply \
+         the reader refused: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "the refused body is a failure and not a refusal, so 2730's folder block went \
+         out over the empty collection and 469 posted the offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    assert_eq!(
+        bulk.agent_data.agent_id, RECIPIENT,
+        "the recipient's own client"
+    );
+    assert!(
+        bulk.item_data.is_empty(),
+        "the reply named no row the walk could read, so 2740's loop never ran: {:?}",
+        bulk.item_data
+    );
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, OFFERED,
+        "the block names the folder 443 read out of the bucket and 445 asked for"
+    );
+
+    let message = message.expect("469 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 4, "the dialog the body named");
+    assert_eq!(
+        message.message_block.to_agent_id, RECIPIENT,
+        "416-421's recipient"
+    );
+    assert_eq!(
+        message.message_block.binary_bucket,
+        offer_bucket(),
+        "465-467 rewrote the bucket, and the folder the stub echoed back carries the \
+         id the bucket named"
+    );
+    assert_eq!(
+        message.message_block.timestamp, STAMP,
+        "162-163 belongs to the text subscription and did not run"
+    );
+}
+
+/// The same refused contents reply on the `TaskInventoryOffered` arm.
+///
+/// 483's folder is the session id 490 reads and not the bucket's, so the block the
+/// walk sends names [`SESSION`]; 499-502 still cuts the bucket to its one byte, and
+/// 504 posts behind the update exactly as 469 does. This dialog is the one that
+/// loses a message the pin delivers after a worse failure, because 485-486 and
+/// 493-495 skip the bulk update and 504 posts whatever the read answered — but a
+/// *refusal* is not one of those answers: the pin's walk throws on the null at
+/// 2739 and `EventManager.cs` 2136-2140 catches it, so nothing is posted for
+/// either dialog, which is what this case keeps from happening.
+#[tokio::test]
+async fn a_task_offer_survives_a_contents_reply_the_reader_refuses() {
+    let (kinds, bulk, message, methods) =
+        offered_over_a_stub_with("CQ==", ContentsAnswer::Unparseable).await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "483 read the session's folder and the walk then read its contents: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "2730's folder block went out over the empty collection and 504 posted the \
+         offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, SESSION,
+        "490 reads the folder out of `im.imSessionID` and not out of the bucket, so \
+         the block names the session"
+    );
+
+    let message = message.expect("504 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 9, "the dialog the body named");
+    assert_eq!(
+        message.message_block.binary_bucket,
+        vec![ferroan_scene::inventory_transfer::ASSET_TYPE_FOLDER as u8],
+        "499-502 cut the bucket to the one byte 478 read the type from"
+    );
+}
+
 /// Q907's order, read at the frame where it is written.
 ///
 /// `InventoryTransferModule.cs` 451 and 461 send the bulk update and only then
@@ -3094,11 +3283,12 @@ async fn the_bulk_update_precedes_the_offer_that_announces_it() {
 /// passes every recorded case, because a line carries only the bucket's length.
 ///
 /// The order is read off the give sink and not off the viewer feed, and the two
-/// are drained in one pass in that order for a reason worth stating. 461's update
-/// and 469's message are both posted from the frame's own thread, one after the
-/// other, at `frame.rs` 23584-23588 and 23596, so a pass that has seen the
-/// message has necessarily seen the element first. A reversed pair is therefore
-/// a defect and not the test's schedule.
+/// are drained in one pass with the sink's kind pushed first for a reason worth
+/// stating. 461's update and 469's message are both posted from the frame's own
+/// thread, one after the other, at `frame.rs` 23584-23588 and 23596, so a pass
+/// that has seen the message has necessarily seen the element first — which is
+/// also why the pass takes the feed before it drains the sink. A reversed pair is
+/// therefore a defect and not the test's schedule.
 #[tokio::test]
 async fn an_item_offer_sends_the_row_the_service_answered() {
     let frame = region().await;
@@ -3154,6 +3344,17 @@ async fn an_item_offer_sends_the_row_the_service_answered() {
     let mut message = None;
     let deadline = Instant::now() + ARRIVAL;
     while Instant::now() < deadline && message.is_none() {
+        // The feed is taken before the sink is drained, and the sink's kind is
+        // pushed before the feed's, because the two channels carry the two halves
+        // of one post and no ordering between them is published. `deliver_offer`
+        // raises the element at `frame.rs` 23584-23588 and the message at 23596,
+        // both on the frame's own thread, so the element is queued before the
+        // message exists: a pass that has taken the message has necessarily had
+        // the element too, and taking the feed first is what lets the test see
+        // that. Draining the sink first left a window the other way — the frame
+        // could post both between the two reads, and the pass would then hold the
+        // message and no element, which is the failure this order cannot produce.
+        let packets = feed.take_avatar_packets(64);
         let held: Vec<(Uuid, String)> = {
             let mut guard = queued.lock().unwrap_or_else(|poison| poison.into_inner());
             std::mem::take(&mut *guard)
@@ -3162,7 +3363,7 @@ async fn an_item_offer_sends_the_row_the_service_answered() {
             kinds.push("bulk_update_element");
             element.get_or_insert((agent, text));
         }
-        for packet in feed.take_avatar_packets(64) {
+        for packet in packets {
             match packet {
                 AvatarPacket::BulkUpdate(_) => kinds.push("bulk_update"),
                 AvatarPacket::InstantMessage(incoming) => {
