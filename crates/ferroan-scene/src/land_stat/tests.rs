@@ -303,8 +303,10 @@ fn the_parcel_flag_keeps_only_the_requested_parcel() {
 
 /// The three filter branches run in the pin's order — owner at 2052, task at
 /// 2057, parcel at 2062 — and the `0x02` branch rejoins `firstname.lastname` at
-/// 1995-2003 before matching. A word carrying no filter bit sets `hasfilter` and
-/// matches nothing, which is the pin's own shape at 1991 against 2048-2065.
+/// 1995-2003 before matching. A word carrying no bit inside `0x0e` never reaches
+/// them: the guard at 1991 is `(requestFlags & 0x0e) != 0`, and the three branches
+/// test exactly `0x02`, `0x04` and `0x08`, so `hasfilter` cannot be true with none
+/// of the three set and the pin's chain has no fall-through to take.
 #[test]
 fn the_three_filter_branches_run_in_the_pins_order() {
     let roots = [root(1, OWNER_A, "Widget", (0, "Home Sweet Home"))];
@@ -366,8 +368,10 @@ fn the_three_filter_branches_run_in_the_pins_order() {
         "the owner branch did not win over the task branch"
     );
 
-    // A word carrying no filter bit at all: `hasfilter` is true and no branch
-    // runs, so every row is kept.
+    // 0x10 carries no bit inside `0x0e`, so the guard at 1991 is false, `hasfilter`
+    // stays false, `reformatted_filter` answers `None` and no branch runs at all:
+    // every row is kept, and it is kept by the absent filter rather than by a
+    // branch that matched nothing.
     let none = land_stat_plan(&request(0, 0x10, "widget"), &roots, &stats, true);
     assert_eq!(
         finish_send(&request(0, 0x10, "widget"), &none.sends[0], &resolved)
@@ -878,10 +882,14 @@ fn recorded_cases() -> Vec<(&'static str, LandStatSend)> {
                 }],
             },
         ),
-        // The empty merged figure's answer, which carries the literal 0
-        // (1981-1986) and a row of zeros, nils and empty names — the shapes the
-        // builder family reduces to `<real>0</real>`, `<string />`, `<uuid />` and
-        // `<integer />`, and the other serializers do not.
+        // An encoder input and not a reply the pin sends. Report type 1 is
+        // Q742a's report, which 1929-1933 delegates and which `land_stat_plan`
+        // answers with no send at all, so no send of that type ever carries a row;
+        // and the empty merged figure's own answer at 1981-1986 carries the literal
+        // 0 and `new LandStatReportItem[0]`, not a row. What this case witnesses is
+        // the four shapes the builder family reduces to `<real>0</real>`,
+        // `<string />`, `<uuid />` and `<integer />`, and the other serializers do
+        // not.
         (
             "zero-nil-empty",
             LandStatSend {

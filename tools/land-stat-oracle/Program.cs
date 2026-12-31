@@ -49,8 +49,11 @@ if (args.Length < 1)
 // The owner and task ids the rows carry, in the seeded-uuid shape
 // fixtures/group-memberships/seed.sql uses, and the six cases. `empty-reply` is
 // the unknown type's answer, which carries report type 2 and no rows
-// (`EstateManagementModule.cs` 1935-1936), `zero-nil-empty` the empty report's,
-// which carries the literal 0 (1981-1986), and the rest the report itself (2091).
+// (`EstateManagementModule.cs` 1935-1936), and the rest the report itself (2091).
+// `zero-nil-empty` is an encoder input and not a reply the pin sends: report type
+// 1 is the colliders report 1929-1933 delegates and which the handler answers with
+// no rows, and the empty merged figure's own answer at 1981-1986 carries the
+// literal 0 and an empty array. The case is there for the four empty rules.
 UUID owner = new("00000000-0000-0000-0000-000000000009");
 UUID task = new("00000000-0000-0000-0000-000000000007");
 UUID other = new("00000000-0000-0000-0000-00000000000a");
