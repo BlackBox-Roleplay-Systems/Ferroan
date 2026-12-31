@@ -45,14 +45,14 @@
 //! `ObjectJobEngine` built at 87, and a worker runs
 //! `SendGridInstantMessageViaXMLRPCAsync` (489-602): the remembered region of
 //! the last success out of `m_UserRegionMap` (53, read at 495-500, written at
-//! 567-575), or a fresh `PresenceService.GetAgents` (517-527) when there is
+//! 567-575), or a fresh `PresenceService.GetAgents` (516-530) when there is
 //! none or the remembered region is the one just tried; then
 //! `GridService.GetRegionByUUID(UUID.Zero, regionID)` (553-556) for that
 //! region's `ServerURI`; then `doIMSending` (610-647), which posts one
 //! `grid_instant_message` XML-RPC call through an `HttpClient` carrying a 10 s
 //! deadline and answers `true` only when the reply's `success` member is the
-//! string `"TRUE"` (621-634). A failure recurses once with the region just
-//! tried (595), and every path that cannot resolve the recipient runs
+//! string `"TRUE"` (620-635). A failure recurses once with the region just
+//! tried (589), and every path that cannot resolve the recipient runs
 //! `HandleUndeliverableMessage` (186-205).
 //!
 //! This module is that, with the two lookups answered by the service clients
@@ -81,10 +81,10 @@
 //!
 //! # The body, and the hypergrid selection
 //!
-//! `HGMessageTransferModule.cs` 125-203 reaches the same wire for a local
+//! `HGMessageTransferModule.cs` 125-204 reaches the same wire for a local
 //! recipient through `HGInstantMessageService` and
-//! `InstantMessageServiceConnector.cs` 48-113, whose own
-//! `ConvertGridInstantMessageToXMLRPC` (84-113) carries the same seventeen
+//! `InstantMessageServiceConnector.cs` 48-77, whose own
+//! `ConvertGridInstantMessageToXMLRPC` (84-114) carries the same seventeen
 //! members, the same `region_handle = 0`, the same method name, the same
 //! ten-second client and the same `"TRUE"` test. One encoder therefore serves
 //! the plain send and the hypergrid module's local send, and `request_body` is
@@ -97,9 +97,10 @@
 //! what is stable is the member set and the envelope. The tests compare those.
 //!
 //! Under `[Messaging] MessageTransferModule = HGMessageTransferModule` the plain
-//! module is disabled (`MessageTransferModule.Initialise` 74-80) and
-//! `HGMessageTransferModule.cs` 125-203 runs instead. Its one difference for
-//! this row is at 168-201. A recipient the region knows to belong to **another
+//! module is disabled (`MessageTransferModule.Initialise` 70-88, its
+//! `[Messaging]` gate at 74-80) and `HGMessageTransferModule.cs` 125-204 runs
+//! instead. Its one difference for this row is at 167-202. A recipient the
+//! region knows to belong to **another
 //! grid** is forwarded to that grid's `IMServerURI`, and when that send fails
 //! `result(success)` at 201 is the whole answer — no undeliverable event, so
 //! the offline store never hears of it. A recipient of the **local** grid is
@@ -108,17 +109,18 @@
 //! keeps a local recipient's message out of the store only after it has been
 //! tried.
 //!
-//! The locality is `UserManagementModule.IsLocalGridUser` (171), which is
-//! `UserManagementModule.cs` 1312-1335: an absent account service answers every
-//! agent local (1323-1324) and otherwise the account row decides, a miss and a
-//! failed call both answering false (1327-1328). Ferroan reads it the way the
-//! two places that already port it do — `set_home_drive.rs` 183-190 and
-//! `profile_writes.rs`' `Services::endpoint` — so an empty
-//! `[UserAccountService] UserAccountServerURI` is this region's answer and
-//! every recipient is local, which is also what the pin answers when no
-//! `IUserManagement` module is registered and its 168 guard is false.
+//! The locality is `UserManagementModule.IsLocalGridUser` (173), which is
+//! `UserManagementModule.cs` 1312-1335: no scene at all answers every agent
+//! local (1314-1315), so does an absent account service (1323-1324), a row
+//! already tried answers from the cache (1317-1321), and a null account
+//! answers false unless the cache holds a resident awaiting one (1326-1328).
+//! Ferroan reads it the way the two places that already port it do —
+//! `set_home_drive.rs` 185-190 and `profile_writes.rs`' `Services::endpoint`
+//! — so an empty `[UserAccountService] UserAccountServerURI` is this region's
+//! answer and every recipient is local, which is also what the pin answers
+//! when no `IUserManagement` module is registered and its 171 guard is false.
 //!
-//! The foreign half — the UUI lookup at 178-193, `GetUserServerURL`, the 120 s
+//! The foreign half — the UUI lookup at 181-195, `GetUserServerURL`, the 120 s
 //! location and 300 s region caches inside `HGInstantMessageService`, and the
 //! forward itself — is Q37e's and is not built here. A foreign recipient gets
 //! nothing from this region: no send, no store, no event, and the `result(false)`
@@ -171,8 +173,8 @@ pub const GRID_SEND_QUEUE: usize = 64;
 /// the estate connector's send worker does.
 pub const GRID_SEND_WORKERS: usize = 3;
 /// The deadline of one post. The pin's `WebUtil.GetNewGlobalHttpClient(10000)`
-/// (620) sets `HttpClient.Timeout` to that many milliseconds, and the `Send` at
-/// 621 is the only call it covers: the two service lookups keep the 30 s every
+/// (618) sets `HttpClient.Timeout` to that many milliseconds, and the `Send` at
+/// 619 is the only call it covers: the two service lookups keep the 30 s every
 /// connector in `crate::grid` uses.
 pub const GRID_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents the remembered-region map holds. Ferroan's bound: the pin's
@@ -194,7 +196,7 @@ pub const GRID_SEND_ATTEMPTS: usize = crate::instant_message::GRID_ATTEMPT_CAP;
 ///
 /// The hook runs on the worker, not on the frame and not on the caller's
 /// thread, because the pin raises it from `SendGridInstantMessageViaXMLRPCAsync`
-/// on an `ObjectJobEngine` worker (540, 547, 585, 595 and 600). Nothing on
+/// on an `ObjectJobEngine` worker (540, 547, 595 and 600). Nothing on
 /// `main` subscribes: Q869's offline store is the subscriber and it is not
 /// merged, so this route raises an event nobody hears and `HandleUndeliverableMessage`'s
 /// own answer to the caller is the whole observable.
@@ -389,8 +391,8 @@ impl GridSendRoute {
             return;
         }
         let im = GridInstantMessage::from(&message);
-        // `HGMessageTransferModule.cs` 168-175 reads the locality before the
-        // send, and 199-201 answers a foreigner's failure without raising the
+        // `HGMessageTransferModule.cs` 167-176 reads the locality before the
+        // send, and 199-202 answers a foreigner's failure without raising the
         // undeliverable event. The read is a service call, so it runs here on
         // the worker and not on the door's thread. A foreigner's forward is
         // Q37e's: this region sends nothing, stores nothing and raises nothing,
@@ -415,7 +417,7 @@ impl GridSendRoute {
                 Some(found) if found != prev => found,
                 _ => match self.locate(to, prev).await {
                     Some(found) => found,
-                    // 534-541 and 543-548: nothing to send to, and the
+                    // 534-541 and 544-549: nothing to send to, and the
                     // undeliverable event is the whole answer.
                     None => {
                         self.undeliverable(&im, &result);
@@ -428,7 +430,7 @@ impl GridSendRoute {
             let server = match self.grid.region_server_by_uuid(Uuid::nil(), region).await {
                 Ok(Some(server)) => server,
                 Ok(None) => {
-                    // 585-586's warning names the region and not the URI 641 logs.
+                    // 594's warning names the region and not the URI 641 logs.
                     tracing::warn!(
                         "ferroan-region: grid send: unable to find region {region} for {to}"
                     );
@@ -449,13 +451,13 @@ impl GridSendRoute {
                 answer(&result, true);
                 return;
             }
-            // 595's recursion, with the region just tried as the previous one
+            // 589's recursion, with the region just tried as the previous one
             // so the next pass looks the agent up again.
             prev = region;
         }
         // The loop ran out of tries: the agent kept moving to a region this
         // message had not been tried in, which is the cycle the pin's recursion
-        // (595) leaves open and [`GRID_SEND_ATTEMPTS`] bounds. 540-547's
+        // (589) leaves open and [`GRID_SEND_ATTEMPTS`] bounds. 540 and 547's
         // undeliverable is what the pin reaches by recursing into it, and
         // `im.grid-attempts` is the readout the decision core raises for the same
         // exhaustion in `deliver_grid`, so one figure and one id for one loop.
@@ -465,21 +467,25 @@ impl GridSendRoute {
     }
 
     /// `UserManagementModule.IsLocalGridUser` inverted: `HGMessageTransferModule.cs`
-    /// 171's `foreigner`, which is `UserManagementModule.cs` 1312-1335.
+    /// 173's `foreigner`, which is `UserManagementModule.cs` 1312-1335.
     ///
     /// An empty `[UserAccountService] UserAccountServerURI` is no account
     /// service at all and 1323-1324 answers every agent local. Otherwise 1326's
-    /// account row decides, and 1327-1328's `u != null && IsResidentAwaitingAccount(u)`
-    /// answers false on both a miss and a failed call, so a recipient whose row
-    /// cannot be read is a foreigner and the send is not made. The names the
-    /// row carries are dropped: 1326 tests the account and not its contents.
+    /// account row decides, and 1327-1328's `u != null &&
+    /// IsResidentAwaitingAccount(u)` answers false whenever the cache holds no row
+    /// and the account is null, so a recipient whose row cannot be read is a
+    /// foreigner and the send is not made. A read that throws is not that case:
+    /// the pin lets it out of the module, and `set_home_drive.rs` 178-183
+    /// already answers it as a stranger's, which is what this does and not a
+    /// second opinion. The names the row carries are dropped: 1326 tests the
+    /// account and not its contents.
     ///
-    /// This is the read `set_home_drive.rs` 183-190 and `profile_writes.rs`'
+    /// This is the read `set_home_drive.rs` 185-190 and `profile_writes.rs`'
     /// `Services::endpoint` already make for the same function, and it is not a
     /// second opinion: the pin's own `UserManagementModule` property
-    /// (`HGMessageTransferModule.cs` 118-124) resolves to a registered
+    /// (`HGMessageTransferModule.cs` 56-63) resolves to a registered
     /// `IUserManagement` module or to null, and a Ferroan region registers
-    /// none, which is the 168 guard answering false and every recipient local —
+    /// none, which is the 171 guard answering false and every recipient local —
     /// the same answer an empty URI gives here.
     async fn foreign(&self, to: Uuid) -> bool {
         let uri = self.settings.user_account_server_uri.as_str();
@@ -499,15 +505,15 @@ impl GridSendRoute {
         }
     }
 
-    /// `PresenceService.GetAgents` (517-527) for one recipient: the first row
+    /// `PresenceService.GetAgents` (516-530) for one recipient: the first row
     /// whose region is not zero, or `None` when the service answered nothing,
     /// answered null, or has only the region already tried.
     ///
     /// The pin's `presences != null && presences.Length > 0` and its loop over
     /// the rows collapse to one `find` here, and so do its two refusals: a null
     /// reply, an empty array and an array of nothing but zero regions all leave
-    /// `upd` null, and 543-548 answers the undeliverable event for all three.
-    /// As at 521-527 the returned row's user id is not compared with the id
+    /// `upd` null, and 544-549 answers the undeliverable event for all three.
+    /// As at 522-529 the returned row's user id is not compared with the id
     /// asked for.
     async fn locate(&self, to: Uuid, prev: Uuid) -> Option<Uuid> {
         let rows = self.presence.get_agents(&[to.to_string()]).await?;
@@ -560,7 +566,7 @@ impl GridSendRoute {
         match &self.settings.undeliverable {
             Some(handler) => {
                 handler(im);
-                // 195-198: a store that took the message suppresses the
+                // 196-199: a store that took the message suppresses the
                 // viewer's error text for an agent's message and not for a
                 // dialog that is not one, because the giver of the other
                 // dialogs is told the message did not arrive.
@@ -728,12 +734,12 @@ pub fn request_body(im: &GridInstantMessage, message_key: &str) -> Result<Vec<u8
     Ok(serialize_call(METHOD, &[XmlValue::struct_of(members)]))
 }
 
-/// 621-634: the reply's first parameter, its `success` member, and the string
+/// 620-635: the reply's first parameter, its `success` member, and the string
 /// `"TRUE"` and nothing else.
 ///
 /// A fault, a non-struct parameter, a missing member and a member of another
-/// type are all the pin's `false`: 622 casts the value to a hashtable inside the
-/// `try`, 623 tests the key and 628 compares the string. Only a
+/// type are all the pin's `false`: 620 casts the value to a hashtable inside the
+/// `try`, 621 tests the key and 623 compares the string. Only a
 /// `methodResponse` whose one parameter is a struct holding `success` as text
 /// can answer `true`.
 fn success(reply: &[u8]) -> bool {

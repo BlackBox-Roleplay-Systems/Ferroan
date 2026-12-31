@@ -2598,8 +2598,9 @@ pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// 1000 ms hold time and a concurrency of 3, and that engine's
 /// `BlockingCollection<object>` has no capacity, so a region that cannot reach
 /// the grid grows the collection for as long as it runs. The three workers are
-/// the pin's own figure and are kept — three long-lived tasks drain this queue,
-/// so three sends are in flight at a time and no more. The depth is Ferroan's
+/// the pin's own figure and are kept — one long-lived task drains this queue
+/// holding at most three sends, so three are in flight at a time and no more.
+/// The depth is Ferroan's
 /// and sits with the two other bounded routes in this crate, the
 /// instant-message door's 64 (`script.instant-message-queue`) and the estate
 /// connector's 16 (`estate.post-queue`). A full queue refuses the send with this

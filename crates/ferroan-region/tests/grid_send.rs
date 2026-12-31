@@ -46,7 +46,7 @@
 //! hand-off. Every message here therefore goes through [`GridSendRoute::send`],
 //! which is Q847's empty-callback shape (`LSLSystemAPI.cs` 1710), and the
 //! undeliverable *hook* stands in for the answer: the hook is the seam Q869's
-//! offline store hangs off, and a store that took the message is what 195-198
+//! offline store hangs off, and a store that took the message is what 196-199
 //! answers `true` for. The end-to-end run — one region's script message reaching
 //! another region's seated viewer — is in `tests/grid_instant_message.rs`.
 //!
@@ -394,9 +394,9 @@ async fn accounts(State(fake): State<Arc<Fake>>, body: Body) -> Response {
     document(&account_document(known))
 }
 
-/// The region the grid pointed the message at: `doIMSending` 610-645's other
+/// The region the grid pointed the message at: `doIMSending` 610-647's other
 /// end. The body is kept whole so a test can parse it back, and the answer is
-/// the one 623-634 tests.
+/// the one 620-635 tests.
 async fn receiving_region(State(fake): State<Arc<Fake>>, body: Body) -> Response {
     let bytes = read_body(body, ferroan_http::MAX_XML_CHARS)
         .await
@@ -578,7 +578,7 @@ async fn the_remembered_region_spares_the_second_lookup() {
     route.close();
 }
 
-/// 595's recursion with the agent having moved: the failed send tries again with
+/// 589's recursion with the agent having moved: the failed send tries again with
 /// the region just tried as the previous one, the fresh lookup finds a different
 /// region, and that one carries it.
 #[tokio::test]
@@ -647,7 +647,7 @@ async fn a_recipient_who_has_not_moved_ends_the_retry_undeliverable() {
     route.close();
 }
 
-/// 543-548's other door: a recipient the presence service does not know. The
+/// 544-549's other door: a recipient the presence service does not know. The
 /// send is not made and the hook runs.
 #[tokio::test]
 async fn a_recipient_the_presence_service_does_not_know_is_undeliverable() {
@@ -670,7 +670,7 @@ async fn a_recipient_the_presence_service_does_not_know_is_undeliverable() {
     route.close();
 }
 
-/// 585-586: the region the presence service named is not one the grid knows. The
+/// 592-596: the region the presence service named is not one the grid knows. The
 /// warning names the region and not the URI 641 logs, and the message is
 /// undeliverable.
 #[tokio::test]
@@ -776,8 +776,8 @@ async fn under_the_hypergrid_selection_a_local_recipient_is_sent_for_and_stored_
     route.close();
 }
 
-/// A foreign recipient stores nothing and stays Q37e's: 199-201's `else` branch
-/// answers the caller `false` and raises nothing, so the offline store never
+/// A foreign recipient stores nothing and stays Q37e's: the `else` branch at
+/// 201-202 answers the caller `false` and raises nothing, so the offline store never
 /// hears a message this region never tried to send.
 #[tokio::test]
 async fn under_the_hypergrid_selection_a_foreign_recipient_is_never_sent_for() {
