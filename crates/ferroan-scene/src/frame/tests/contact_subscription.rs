@@ -51,7 +51,7 @@
 //!   (`a_static_scripted_part_is_told_of_an_avatar_that_lands_on_it`), the
 //!   review's second case, over the rig `avatar_collision.rs` places an arrival
 //!   above. The pin's `CreateDetObject(ScenePresence)` (2864-2884) takes the
-//!   key from `av.UUID` at 2870 and the part's from `obj.UUID` at 2849, so the
+//!   key from `av.UUID` at 2869 and the part's from `obj.UUID` at 2852, so the
 //!   two cases expect a key from two different builders and the avatar's is the
 //!   one `collision_raise_replay.rs` records the oracle cannot reach.
 //!
@@ -228,8 +228,8 @@ fn cs_item(uuid: u128) -> Uuid {
 /// Three of the four fields on that line are witnesses and none of them is a
 /// number decoded from the rig's own input. The key is `llDetectedKey(0)`,
 /// which the pin fills from `obj.UUID` for a part collider
-/// (`SceneObjectPart.cs` 2849 at Pin10) and from `av.UUID` for a presence
-/// (2870), so each worker test expects the uuid its own rig placed.
+/// (`SceneObjectPart.cs` 2852 at Pin10) and from `av.UUID` for a presence
+/// (2869), so each worker test expects the uuid its own rig placed.
 ///
 /// `placed_z` adds the review's second NIT and the Q928 review's standing ask,
 /// and only where the rig can carry it. `CreateDetObject`'s three motion getters
@@ -662,7 +662,7 @@ fn the_contact_subscription_gate_follows_the_scripts_published_word() {
 /// the cut table and the gate test above cannot stand in for it.
 ///
 /// The expected key is the drop's own uuid, which is what the pin's
-/// `CreateDetObject(SceneObjectPart)` fills `keyUUID` with at 2849. The two
+/// `CreateDetObject(SceneObjectPart)` fills `keyUUID` at 2852. The two
 /// trailing words are the review's second NIT: they hold that the same record's
 /// pose and velocity come off the worker's live readout and not off the stored
 /// field, which is what `det_object_part`'s actor branch decides at 882 and
@@ -737,7 +737,7 @@ fn a_static_scripted_part_is_told_of_a_contact_by_a_physical_part_that_falls_on_
         got.says[0],
         format!("door 1 key {drop} actor actor"),
         "the door's first line is the pin's `collision_start` over the drop's own \
-         key (SceneObjectPart.cs 2849 at Pin10 7dbaf74dd6); the run said {:?} and \
+         key (SceneObjectPart.cs 2852 at Pin10 7dbaf74dd6); the run said {:?} and \
          completed {} state entries",
         got.says,
         got.settled
@@ -918,7 +918,7 @@ fn a_static_scripted_part_is_told_of_an_avatar_that_lands_on_it() {
         got.says[0],
         format!("platform 1 key {agent}"),
         "the platform's first line is the pin's `collision_start` over the \
-         presence's own key (SceneObjectPart.cs 2870 at Pin10 7dbaf74dd6); the run \
+         presence's own key (SceneObjectPart.cs 2869 at Pin10 7dbaf74dd6); the run \
          said {:?} over {frames} frames",
         got.says
     );
