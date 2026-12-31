@@ -75,9 +75,16 @@ use ferroan_services::account::{
 use sqlx::Row;
 use uuid::Uuid;
 
-/// The offerer: the viewer whose circuit posts the packet.
+/// The viewer whose circuit posts the packet. On the offer that is the offerer;
+/// on the accept and the decline it is the viewer **answering** an offer, and the
+/// pin's `friendID` (734-738, 775-802) is the one who raised it — 736's own log
+/// reads "{client.AgentId} accepted friendship from {friendID}". The identifier
+/// is named for the offer case and this is the general definition, so the two
+/// halves read as independent scenarios and not as one story continued.
 const OFFERER: Uuid = Uuid::from_u128(0x914_0001);
-/// The friend: the viewer whose feed the message lands on.
+/// The viewer whose feed the message lands on: `ToAgentID` on the offer and
+/// `friendID` on the accept and the decline, which is the party the offer was
+/// raised against there and the party it is answered to here.
 const FRIEND: Uuid = Uuid::from_u128(0x914_0002);
 /// A viewer the region holds no presence for, the cross-region case's subject.
 const AWAY: Uuid = Uuid::from_u128(0x914_0003);
@@ -767,9 +774,14 @@ fn offer_datagram(to: Uuid) -> OfferPacket {
     }
 }
 
-/// **The accept, end to end.** A 297 from the offerer's circuit stores both
-/// directions with `CanSeeOnline`, messages the friend with dialog 39, and
-/// answers the caller with a (322) naming the friend.
+/// **The accept, end to end.** A 297 stores both directions with `CanSeeOnline`,
+/// messages its `friendID` with dialog 39 — 751's "Notify the friend", and the
+/// viewer who raised the offer, not the one answering it — and answers the caller
+/// with a (322) naming that same `friendID` (757). The caller is the viewer
+/// answering: 736's log reads "{client.AgentId} accepted friendship from
+/// {friendID}", so the packet comes off the acceptor's circuit. On this case that
+/// caller is `OFFERER` and `friendID` is `FRIEND`, per the note on the two
+/// constants; nothing below reads the two as the ends of one offer.
 #[tokio::test]
 async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
     let service = Service::start().await;
@@ -843,7 +855,7 @@ async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
         "97 stamps the estate parent, and the frame answers it per message"
     );
 
-    // Nothing on the offerer's own feed: 757's packet goes out on the caller's
+    // Nothing on the caller's own feed: 757's packet goes out on the caller's
     // circuit and not through the frame, and the frame holds nothing for it.
     assert!(
         offerer_feed.take_avatar_packets(64).is_empty(),
@@ -875,8 +887,12 @@ async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
     service.stop().await;
 }
 
-/// **The decline, end to end.** A 298 deletes both directions and messages the
-/// offerer with dialog 40, and answers the caller with nothing.
+/// **The decline, end to end.** A 298 deletes both directions, answers the caller
+/// with nothing, and messages its `friendID` with dialog 40 — 996-1010 finds that
+/// viewer by id, and 777's log names that viewer as the party the friendship was
+/// denied **to**, which is the one who raised the offer. On this case that
+/// `friendID` is `FRIEND` and the caller is `OFFERER`, per the note on the two
+/// constants.
 #[tokio::test]
 async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
     let service = Service::start().await;
@@ -895,7 +911,7 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
         .await;
     module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
     // A friendship already stored, so the decline has something to delete. The
-    // accept's own message is taken off the offerer's feed here, because the
+    // accept's own message is taken off `FRIEND`'s feed here, because the
     // decline's is the one this case reads.
     let accepted = accept_datagram(FRIEND);
     let (online, _) = notices(friendship_accept(
@@ -907,8 +923,8 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
     .await;
     assert_eq!(online, vec![FRIEND]);
     // 996-1010 sends to `friendID`, which on this door is the viewer whose offer
-    // is being declined, so the accept's own message is taken off that feed here
-    // and the decline's is the one this case reads.
+    // is being declined and is `FRIEND`, so the accept's own message is taken off
+    // `friend_feed` here and the decline's is the one this case reads.
     let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
     assert_eq!(service.rows().await.len(), 2, "both directions stored");
 
@@ -941,9 +957,10 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
         "1003 passes userID.ToString() as the message"
     );
     // 786 is 755's expression on the other door: the decliner's own `client.Name`
-    // (451), which on this case is the seated offerer's login name. The account
-    // service is up and would answer [`ACCOUNT_NAME`], so this too separates the
-    // two reads.
+    // (451), which on this case is the seated caller's login name and the caller
+    // is `OFFERER`. The account service is up, seeds its one account for
+    // `OFFERER` and would answer [`ACCOUNT_NAME`] for it, so this too separates
+    // the two reads.
     assert_eq!(
         field_text(&sent.message_block.from_agent_name),
         OFFERER_LOGIN_NAME,
