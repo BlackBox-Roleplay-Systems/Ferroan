@@ -30,21 +30,34 @@
 //! public API.
 //!
 //! The second recipient holds no presence, which is the pin's second and third
-//! arm's input — the hypergrid send and the offline store, neither installed
-//! (`docs/found/Q847.md`). That call is made *first*, so the delivery thread's
-//! FIFO order means the recipient's packet is proof it was already counted:
-//! nothing arrives for it and `undelivered` reads one.
+//! arm's input. Q847 counted it and dropped it, the hypergrid send and the
+//! offline store neither installed (`docs/found/Q847.md`); Q944 (P5.120) gave
+//! the second arm the route, and the last case here runs the same script over
+//! one, so that message reaches the wire instead of the count. The call is made
+//! *first* in every case, so the delivery thread's FIFO order means the
+//! recipient's packet is proof it was already counted: nothing arrives for it
+//! and `undelivered` reads one.
 //!
 //! The sink's two answers a running region cannot reach — a full queue and a
 //! closed route — are the two unit tests beside
 //! `crate::instant_message_door`.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use ferroan_http::xmlrpc::{Call, ReplyBody, XmlValue, parse_call, serialize_reply};
+use ferroan_http::{Field, FieldMap, build_xml_response, read_body};
+use ferroan_region::grid_send::{GridSendRoute, GridSendSettings};
 use ferroan_region::instant_message_door::ScriptInstantMessage;
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
@@ -85,6 +98,20 @@ const PRIM_NAME: &str = "Q847 Sender";
 /// wire (`Util.osUTF8Getbytes`, `LLClientView.cs` 1211); both cuts are Q369's
 /// and are not what this test is for.
 const TEXT: &str = "hello from the script";
+/// The text the script sends to the recipient who is not here. One value, read
+/// by `source()` and by the case that follows that message onto the wire.
+const ABSENT_TEXT: &str = "nobody here";
+/// The region the presence service says the absent recipient holds, which is
+/// the one the grid is then asked for a server of.
+const THERE: Uuid = Uuid::from_u128(0x847_0030);
+/// `[Messaging] MessageKey`, which the encoder writes last of its members.
+const KEY: &str = "not-a-real-key";
+/// How long the wire is given: the script puts two 2000 ms sleeps on the clock
+/// before its second call, and the machine this runs on carries other lanes.
+const ARRIVAL: Duration = Duration::from_secs(30);
+
+const XML_TYPE: HeaderName = HeaderName::from_static("content-type");
+const XML_VALUE: HeaderValue = HeaderValue::from_static("application/xml");
 
 /// The script the region starts: the absent recipient first, the present one
 /// second, so the delivery thread's order makes the second arrival proof the
@@ -97,7 +124,7 @@ const TEXT: &str = "hello from the script";
 fn source() -> String {
     format!(
         "default {{\n    state_entry() {{\n        \
-         llInstantMessage(\"{ABSENT}\", \"nobody here\");\n        \
+         llInstantMessage(\"{ABSENT}\", \"{ABSENT_TEXT}\");\n        \
          llInstantMessage(\"{RECIPIENT}\", \"{TEXT}\");\n    }}\n}}\n"
     )
 }
@@ -441,4 +468,278 @@ async fn a_message_to_nobody_is_counted_and_the_region_goes_on() {
     );
 
     route.close();
+}
+
+/// The three services the route asks on its way to the wire, all on one port:
+/// presence, which says where the recipient is; the grid, which says which
+/// server that region lives on; and the region itself, which takes the call and
+/// answers the way 620-635 tests. This is the plain shape of the harness
+/// `tests/grid_send.rs` carries in full — one answer for one agent, no retries,
+/// no bound and no gate — and the door case needs nothing else of it.
+struct Services {
+    /// `http://127.0.0.1:<port>` with no trailing slash: the presence and grid
+    /// clients append their own path to what they are handed.
+    base: String,
+    /// The port's number, for the region row's own `serverHttpPort`.
+    port: u16,
+    /// Where the grid sends a message for the region it knows: this same port,
+    /// and the trailing slash the pin's `GridRegion.ServerURI` setter adds.
+    receive: String,
+    /// Every `grid_instant_message` body the region took, in order.
+    received: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Services {
+    /// Bind the port, serve the three paths and hand back the handle.
+    async fn start() -> Arc<Self> {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral loopback port");
+        let address: SocketAddr = socket.local_addr().expect("the bound address");
+        let services = Arc::new(Self {
+            base: format!("http://{address}"),
+            port: address.port(),
+            receive: format!("http://{address}/im/"),
+            received: Mutex::new(Vec::new()),
+        });
+        let app = axum::Router::new()
+            .route("/presence", post(presence))
+            .route("/grid", post(grid))
+            // Only the slashed form: `parse_region_server` appends the slash the
+            // pin's setter would have added, so an unslashed registration would
+            // never be reached and would answer 404 instead of failing loudly.
+            .route("/im/", post(receiving_region))
+            .with_state(Arc::clone(&services));
+        tokio::spawn(async move {
+            axum::serve(socket, app).await.expect("the listener serves");
+        });
+        services
+    }
+
+    /// The settings `startup.rs` builds for the plain module over a region with
+    /// no `[UserAccountService]`, which is the module that never asks it.
+    fn settings(&self) -> GridSendSettings {
+        GridSendSettings {
+            grid_server_uri: self.base.clone(),
+            presence_server_uri: self.base.clone(),
+            user_account_server_uri: String::new(),
+            scope_id: Uuid::nil(),
+            message_key: KEY.to_owned(),
+            hypergrid: false,
+            undeliverable: None,
+        }
+    }
+
+    /// The calls the region took, parsed back as the pin's request.
+    fn calls(&self) -> Vec<Call> {
+        self.received
+            .lock()
+            .expect("unpoisoned")
+            .iter()
+            .map(|body| parse_call(body).expect("the body is a call"))
+            .collect()
+    }
+}
+
+/// The agent the presence service was asked for, out of the posted form. Read
+/// rather than assumed, so a route that asked for someone else is answered for
+/// someone else and the case says so instead of passing on a coincidence.
+fn asked_agent(form: &str) -> Uuid {
+    form.split("uuids[]=")
+        .nth(1)
+        .and_then(|rest| Uuid::parse_str(rest.split('&').next().unwrap_or_default()).ok())
+        .unwrap_or(Uuid::nil())
+}
+
+async fn posted(body: Body) -> String {
+    let bytes = read_body(body, ferroan_http::MAX_XML_CHARS)
+        .await
+        .expect("the posted body is within the cap");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn document(fields: &FieldMap) -> Response {
+    let xml = build_xml_response(fields).expect("the reply builds");
+    (StatusCode::OK, [(XML_TYPE, XML_VALUE)], xml).into_response()
+}
+
+/// `PresenceServerPostHandler.cs` 237's row: one `presence0`, which is the form
+/// `get_agents` reads as a row and the only one it reads.
+async fn presence(State(_services): State<Arc<Services>>, body: Body) -> Response {
+    let form = posted(body).await;
+    let mut row = FieldMap::new();
+    row.insert(
+        "UserID".to_owned(),
+        Field::Str(asked_agent(&form).to_string()),
+    );
+    row.insert("RegionID".to_owned(), Field::Str(THERE.to_string()));
+    let mut reply = FieldMap::new();
+    reply.insert("presence0".to_owned(), Field::Map(row));
+    document(&reply)
+}
+
+/// The `/grid` document narrowed to the cells `parse_region_server` reads and
+/// pointed at this port's `/im/`.
+async fn grid(State(services): State<Arc<Services>>, body: Body) -> Response {
+    let _ = posted(body).await;
+    let mut row = FieldMap::new();
+    row.insert("uuid".to_owned(), Field::Str(THERE.to_string()));
+    row.insert("locX".to_owned(), Field::Str("8192".to_owned()));
+    row.insert("locY".to_owned(), Field::Str("8192".to_owned()));
+    row.insert("sizeX".to_owned(), Field::Str("256".to_owned()));
+    row.insert("sizeY".to_owned(), Field::Str("256".to_owned()));
+    row.insert("regionName".to_owned(), Field::Str("Q847 Next".to_owned()));
+    row.insert("access".to_owned(), Field::Str("13".to_owned()));
+    row.insert(
+        "owner_uuid".to_owned(),
+        Field::Str(Uuid::from_u128(OWNER).to_string()),
+    );
+    row.insert("serverIP".to_owned(), Field::Str("127.0.0.1".to_owned()));
+    row.insert(
+        "serverHttpPort".to_owned(),
+        Field::Str(services.port.to_string()),
+    );
+    row.insert("serverURI".to_owned(), Field::Str(services.receive.clone()));
+    let mut reply = FieldMap::new();
+    reply.insert("result".to_owned(), Field::Map(row));
+    document(&reply)
+}
+
+/// The region the grid pointed the message at: `doIMSending` 610-647's other
+/// end. The body is kept whole so the case can parse it back, and the answer is
+/// the one 620-635 tests.
+async fn receiving_region(State(services): State<Arc<Services>>, body: Body) -> Response {
+    let bytes = read_body(body, ferroan_http::MAX_XML_CHARS)
+        .await
+        .expect("the posted body is within the cap");
+    services
+        .received
+        .lock()
+        .expect("unpoisoned")
+        .push(bytes.to_vec());
+    let reply = serialize_reply(&ReplyBody::Param(XmlValue::struct_of(vec![(
+        "success".to_owned(),
+        XmlValue::Text("TRUE".to_owned()),
+    )])));
+    (
+        StatusCode::OK,
+        [(XML_TYPE, HeaderValue::from_static("text/xml"))],
+        reply,
+    )
+        .into_response()
+}
+
+/// One member of the call's parameter, as text.
+fn member(call: &Call, name: &str) -> String {
+    let value = call
+        .params
+        .first()
+        .and_then(|param| param.member(name))
+        .unwrap_or_else(|| panic!("the call carries no {name}"));
+    match value {
+        XmlValue::Text(text) => text.clone(),
+        other => panic!("{name} is not a string member: {other:?}"),
+    }
+}
+
+/// Wait for `probe` to answer something, up to [`ARRIVAL`].
+async fn arrives<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + ARRIVAL;
+    while Instant::now() < deadline {
+        if let Some(value) = probe() {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{what} did not arrive within {ARRIVAL:?}");
+}
+
+/// The door's second arm over a real route: the script's first call is for an
+/// agent who is not here, and the message reaches the region the grid named
+/// instead of being counted and dropped.
+///
+/// This is the one behaviour Q944 changes in the door and the one neither of the
+/// cases above reaches, because both install no route. Nothing here is asserted
+/// about what the route then makes of the message beyond the call arriving: the
+/// presence lookup, the grid lookup, the one retry and both undeliverable doors
+/// are `tests/grid_send.rs`'s, and the packet the second recipient gets is the
+/// first case's field by field. What this witnesses is the hand-off — the
+/// delivery thread finding no seat, raising the count and putting the message on
+/// the route — and that the route it was handed is the one these services answer
+/// on, so a door installed over a route nobody serves would fail here.
+#[tokio::test]
+async fn a_scripts_message_for_an_agent_who_is_not_here_reaches_the_wire() {
+    let services = Services::start().await;
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+
+    let route = GridSendRoute::build(services.settings());
+    let mut door = ScriptInstantMessage::install(&frame, Some(route))
+        .await
+        .expect("the door installs on a running region");
+    assert_eq!(door.undelivered(), 0);
+
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(ITEM),
+                part_id: Uuid::from_u128(PRIM),
+                asset_id: Uuid::nil(),
+            },
+            source().as_bytes(),
+            true,
+            sink,
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(
+        matches!(started, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {started:?}"
+    );
+
+    // The absent recipient's message is on the wire, carrying what the script
+    // said, the region the frame was told it is and the configured key.
+    let call = arrives("a call at the region the grid named", || {
+        services.calls().first().cloned()
+    })
+    .await;
+    assert_eq!(call.method, "grid_instant_message");
+    assert_eq!(member(&call, "to_agent_id"), ABSENT.to_string());
+    assert_eq!(member(&call, "message"), ABSENT_TEXT);
+    assert_eq!(member(&call, "region_id"), REGION.to_string());
+    assert_eq!(member(&call, "message_key"), KEY);
+    // The second arm counted the message it handed over: the count Q847 left as
+    // the readout of what the row leaves open is raised on the way to the
+    // route, and not instead of it.
+    assert_eq!(door.undelivered(), 1);
+
+    // The present recipient's packet is on their own feed, so the delivery
+    // thread ran both arms in order and the first went to the route rather than
+    // to the frame. The two are not interchangeable, and this run holds both.
+    let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the recipient never got the script's message");
+    assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+
+    let mut notes = Vec::new();
+    while let Ok(note) = rx.recv_timeout(Duration::from_millis(200)) {
+        notes.push(note);
+    }
+    assert!(
+        notes
+            .iter()
+            .all(|note| !matches!(note, RegionNote::Killed { .. } | RegionNote::Fault(_))),
+        "the script died: {notes:?}"
+    );
+
+    door.close();
+    assert!(!door.is_open(), "close joined the delivery thread");
 }
