@@ -583,9 +583,11 @@ pub fn finish_send(
 /// line assigns nothing — so a leading or trailing space survives into the
 /// lowercased text the three branches match against; and `ToLower()` at 2007 runs
 /// under the server's current culture, which on a shipped region is invariant.
-/// The `0x02` branch's `firstname.lastname` rejoin (1995-2003) replaces the
-/// **first** `.` with a space only when the index is greater than zero and not
-/// the last character, and leaves the text alone otherwise.
+/// The `0x02` branch's `firstname.lastname` rejoin (1995-2003) cuts at the
+/// **first** `.` whenever its index is greater than zero, and appends the rest
+/// after a space only when a character follows it: a filter whose dot is the
+/// last character loses the dot and keeps what precedes it, and a filter whose
+/// dot is first is left alone entirely by 1996's guard.
 fn reformatted_filter(request: &LandStatRequest) -> Option<String> {
     // 1991: `(requestFlags & 0x0e) != 0 && !string.IsNullOrWhiteSpace(filter)`.
     // Rust's `trim` is Unicode whitespace where .NET's is `Char.IsWhiteSpace`,
@@ -595,8 +597,11 @@ fn reformatted_filter(request: &LandStatRequest) -> Option<String> {
     }
     let mut filter = request.filter.clone();
     if (request.request_flags & 0x0000_0002) != 0 {
-        // 1995-2003: the first `.`, replaced by a space when there is text
-        // after it.
+        // 1995-2003: the cut at the first `.` is unconditional once 1996's index
+        // is greater than zero, and the space and the text after it are appended
+        // only when a character follows the dot — so a dot that is the last
+        // character is dropped and what precedes it is kept, which is what 2002's
+        // `filter = tmp` does outside the guard at 1999.
         //
         // 1999's `indx < filter.Length - 1` asks whether any character follows
         // the dot, and .NET counts `char`s on both sides of it: `IndexOf`

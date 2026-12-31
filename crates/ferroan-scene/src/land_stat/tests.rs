@@ -386,6 +386,32 @@ fn the_three_filter_branches_run_in_the_pins_order() {
         1,
         "an unflagged filter was applied"
     );
+
+    // 1997-2003: the cut at the first dot is made whenever 1996's index is
+    // greater than zero, and only the text after it is appended when a character
+    // follows. A filter whose dot is last therefore loses the dot and matches,
+    // where a reading that leaves the text alone would carry the dot into 2048's
+    // `contains` and match nothing.
+    let trailing = land_stat_plan(&request(0, 0x02, "ada."), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0x02, "ada."), &trailing.sends[0], &resolved)
+            .rows
+            .len(),
+        1,
+        "the pin's cut at a last-character dot was not made"
+    );
+
+    // 1996's guard: a dot at index zero is no rejoin, and the text reaches 2008
+    // as it came, where a lone dot matches no owner name. A cut made
+    // unconditionally empties that filter, 2008 then reads it as no filter at
+    // all and the row is kept — so this is the case that reddens on the guard.
+    let leading = land_stat_plan(&request(0, 0x02, "."), &roots, &stats, true);
+    assert!(
+        finish_send(&request(0, 0x02, "."), &leading.sends[0], &resolved)
+            .rows
+            .is_empty(),
+        "1996's `indx > 0` guard was not carried"
+    );
 }
 
 /// 1999's `indx < filter.Length - 1` counts `char`s on both sides, so a filter
