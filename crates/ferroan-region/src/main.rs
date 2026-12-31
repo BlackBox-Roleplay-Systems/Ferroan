@@ -34858,8 +34858,13 @@ mod tests {
             staff: None,
             library: ferroan_services::library::Library::absent(),
         };
-        let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            None,
+            gates,
+        );
 
         let mut harness = Harness::with_scene(
             false,
@@ -35434,8 +35439,13 @@ mod tests {
             staff: None,
             library: ferroan_services::library::Library::absent(),
         };
-        let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            None,
+            gates,
+        );
 
         // Not `mut`: the harness moves into the rig and `DeleteThrowRig::finish`
         // takes itself by value, so it is the rig's own binding that carries the
