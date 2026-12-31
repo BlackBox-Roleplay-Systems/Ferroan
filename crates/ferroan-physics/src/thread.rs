@@ -2485,6 +2485,17 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.prim_body_state(local)))
     }
 
+    /// `JoltPrim.HullCount` (`JoltPrim.cs` 264–267) for one placed part or for a
+    /// **welded child of one**, or `None` when the scene does not hold the id.
+    /// A welded child has no body of its own and so no
+    /// [`crate::PrimBodyState`], but the pin keeps its actor and the build
+    /// window's `PhysicsCost` reads that actor's count for it
+    /// (`SceneObjectPart.cs` 1893). The count is raw: the `none` zero at 273 is
+    /// the caller's, which holds the part beside the local id.
+    pub fn scene_prim_hull_count(&self, local: u32) -> Result<Option<u32>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_hull_count(local)))
+    }
+
     /// The mass one placed part's built body holds, read back from the
     /// backend's motion properties, or `None` when the part is not placed or
     /// its body is not dynamic. The live-body counterpart of the pin's

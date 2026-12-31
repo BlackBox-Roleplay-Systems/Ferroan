@@ -919,8 +919,10 @@ struct HeldPrim {
     /// dynamic, and for a part that has none.
     body_mass: f32,
     /// The welded children in link order (`_linkChildren`). Each left
-    /// `prims` when it was welded and has no body of its own.
-    children: Vec<WeldedChild>,
+    /// `prims` when it was welded and has no body of its own. The list rides
+    /// with a position index by child local id ([`LinkChildren`]), so a read
+    /// that names one child is a hash hit and not a scan from the head.
+    children: LinkChildren,
     /// A dynamic body created asleep and woken at the top of the next
     /// `advance` (`RegisterPendingActivation`, `JoltPrim.cs` 632–640).
     pending: bool,
@@ -1293,6 +1295,83 @@ struct WeldedChild {
     /// (`JoltPrim.cs` 294–304), so it rides with the child beside its
     /// [`CookFacts`], which carries the child's `_hullCount`.
     shape_none: bool,
+}
+
+/// One root's welded children: the list in link order, which every iteration
+/// and the compound build read, plus a position index by child local id,
+/// which every read that names one child uses.
+///
+/// The index is what keeps a selected root's pricing linear in its children
+/// instead of quadratic: [`RegionScene::prim_hull_count`] answers one child's
+/// count per call, and a scan from the head of the list made the *i*-th child
+/// cost *i* comparisons — 49,995,000 of them for one root id at the documented
+/// 10 000-part linkset limit
+/// ([region.build-cost-ids](../../../docs/limits/region.build-cost-ids.md)).
+/// A local enters the list only through the drain's `prims.remove`, so no two
+/// children share a local and the first position a push writes is the one the
+/// `find` it replaced would have returned; `remove` repairs the positions the
+/// list's own shift leaves stale. Both travel with the list through the
+/// drain's take and write-back, so the index and the list can never drift.
+#[derive(Default)]
+struct LinkChildren {
+    list: Vec<WeldedChild>,
+    at: std::collections::HashMap<u32, usize>,
+}
+
+impl LinkChildren {
+    fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, WeldedChild> {
+        self.list.iter()
+    }
+
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, WeldedChild> {
+        self.list.iter_mut()
+    }
+
+    fn as_slice(&self) -> &[WeldedChild] {
+        &self.list
+    }
+
+    /// The child with this local id, or `None` when the list holds none.
+    fn get(&self, local: u32) -> Option<&WeldedChild> {
+        let index = *self.at.get(&local)?;
+        self.list.get(index)
+    }
+
+    /// The mutable child with this local id, or `None` when the list holds
+    /// none.
+    fn get_mut(&mut self, local: u32) -> Option<&mut WeldedChild> {
+        let index = *self.at.get(&local)?;
+        self.list.get_mut(index)
+    }
+
+    /// Appends a child and records its position. The first position of a
+    /// duplicated local wins, as the `find` this replaced did.
+    fn push(&mut self, child: WeldedChild) {
+        self.at.entry(child.local).or_insert(self.list.len());
+        self.list.push(child);
+    }
+
+    /// Removes the child with this local id, or `None` when the list holds
+    /// none, and moves every position after it down by the one the list's own
+    /// removal shifts.
+    fn remove(&mut self, local: u32) -> Option<WeldedChild> {
+        let index = self.at.remove(&local)?;
+        let child = self.list.remove(index);
+        for position in self.at.values_mut() {
+            if *position > index {
+                *position -= 1;
+            }
+        }
+        Some(child)
+    }
 }
 
 /// A root a link or a delink marked since the last drain, with the children
@@ -4699,7 +4778,7 @@ impl RegionScene {
             .get_mut(&root)
             .map(|held| std::mem::take(&mut held.children))
             .unwrap_or_default();
-        for child in &mut children {
+        for child in children.iter_mut() {
             let (position, prim_rotation) = linked_pose(&root_part, child.offset, child.relative);
             child.part.position = position;
             child.part.prim_rotation = prim_rotation;
@@ -4852,7 +4931,7 @@ impl RegionScene {
         // is the root's and its mass factor is within `OwnDensityMargin` of one
         // (378–380). The recorded case differs in density; a concave part that
         // weighs less than its cells' volume differs in the factor.
-        for child in &mut children {
+        for child in children.iter_mut() {
             // SAFETY:
             // Ownership: each re-cook destroys that child's own shape exactly once,
             // and the new one becomes the `WeldedChild`'s, whose `remove_prim` and
@@ -4920,14 +4999,16 @@ impl RegionScene {
                     root_shape,
                     JOLT_SHAPE_DENSITY * mass_factor(root_shape, root_part.mass_volume),
                 );
-                for child in &children {
+                for child in children.iter() {
                     set_shape_density(
                         child.shape,
                         JOLT_SHAPE_DENSITY * child.part.density / root_part.density
                             * mass_factor(child.shape, child.part.mass_volume),
                     );
                 }
-                let Some(compound) = build_compound(root, root_shape, &root_part, &children) else {
+                let Some(compound) =
+                    build_compound(root, root_shape, &root_part, children.as_slice())
+                else {
                     if let Some(held) = self.prims.get_mut(&root) {
                         held.children = children;
                     }
@@ -4994,7 +5075,7 @@ impl RegionScene {
                             // shape, not the compound.
                             let mut linkset_mass =
                                 own_volume(root_shape, root_part.mass_volume) * root_part.density;
-                            for child in &children {
+                            for child in children.iter() {
                                 linkset_mass += own_volume(child.shape, child.part.mass_volume)
                                     * child.part.density;
                             }
@@ -5021,7 +5102,7 @@ impl RegionScene {
         };
         let Ok((id, compound, body_mass)) = rebuilt else {
             // No body: the root's entry and its children leave the scene.
-            for child in &children {
+            for child in children.iter() {
                 self.linked_to.remove(&child.local);
             }
             if let Some(mut held) = self.prims.remove(&root) {
@@ -5048,7 +5129,7 @@ impl RegionScene {
         {
             let mut users = vec![root];
             let mut materials = vec![(root_part.friction, root_part.restitution)];
-            for child in &children {
+            for child in children.iter() {
                 users.push(child.local);
                 materials.push((child.part.friction, child.part.restitution));
             }
@@ -5430,7 +5511,7 @@ impl RegionScene {
                             axis: axis_correction,
                             compound: std::ptr::null_mut(),
                             body_mass,
-                            children: Vec::new(),
+                            children: LinkChildren::default(),
                             pending: prim.dynamics.is_some(),
                             weld,
                             // A placed part's body is born at rest, and the
@@ -5804,7 +5885,7 @@ impl RegionScene {
                     JPH_Shape_Destroy(shape);
                     return Err(NativeError::Bounds);
                 };
-                let Some(child) = held.children.iter_mut().find(|c| c.local == prim.local) else {
+                let Some(child) = held.children.get_mut(prim.local) else {
                     JPH_Shape_Destroy(shape);
                     return Err(NativeError::Bounds);
                 };
@@ -6146,7 +6227,7 @@ impl RegionScene {
             }
         } else if let Some(root) = self.linked_to.get(&local).copied()
             && let Some(held) = self.prims.get_mut(&root)
-            && let Some(child) = held.children.iter_mut().find(|c| c.local == local)
+            && let Some(child) = held.children.get_mut(local)
         {
             child.actor.sim_density = clamped;
             child.part.density = physical;
@@ -6272,7 +6353,7 @@ impl RegionScene {
                 let Some(held) = self.prims.get_mut(&root) else {
                     return PrimSet::Missing;
                 };
-                let Some(child) = held.children.iter_mut().find(|c| c.local == local) else {
+                let Some(child) = held.children.get_mut(local) else {
                     return PrimSet::Missing;
                 };
                 child.actor.gravity_modifier = clamped;
@@ -6391,7 +6472,7 @@ impl RegionScene {
                 let Some(held) = self.prims.get_mut(&root) else {
                     return PrimSet::Missing;
                 };
-                let Some(child) = held.children.iter_mut().find(|c| c.local == local) else {
+                let Some(child) = held.children.get_mut(local) else {
                     return PrimSet::Missing;
                 };
                 child.actor.buoyancy = clamped;
@@ -6579,7 +6660,7 @@ impl RegionScene {
                 let placed = self
                     .prims
                     .get(&root)
-                    .and_then(|held| held.children.iter().find(|c| c.local == local));
+                    .and_then(|held| held.children.get(local));
                 let Some(child) = placed else {
                     return PrimSet::Missing;
                 };
@@ -6610,7 +6691,7 @@ impl RegionScene {
             .linked_to
             .get(&local)
             .and_then(|root| self.prims.get_mut(root))
-            && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+            && let Some(child) = held.children.get_mut(local)
         {
             child.actor.friction = friction;
             child.actor.restitution = restitution;
@@ -6708,10 +6789,7 @@ impl RegionScene {
         }
         let root = self.linked_to.get(&local)?;
         let held = self.prims.get(root)?;
-        held.children
-            .iter()
-            .find(|child| child.local == local)
-            .map(|child| child.actor)
+        held.children.get(local).map(|child| child.actor)
     }
 
     /// What the recording replay reads back for one placed part
@@ -6728,7 +6806,7 @@ impl RegionScene {
         } else {
             let root = *self.linked_to.get(&local)?;
             let held = self.prims.get(&root)?;
-            let child = held.children.iter().find(|c| c.local == local)?;
+            let child = held.children.get(local)?;
             (root, child.actor, None)
         };
         let id = self.prims.get(&root)?.id;
@@ -8035,6 +8113,31 @@ impl RegionScene {
         }
     }
 
+    /// `JoltPrim.HullCount` (`JoltPrim.cs` 264–267) for one placed part **or a
+    /// welded child of one**, and `None` for an id the scene does not hold.
+    ///
+    /// Welding takes a child out of `prims` and retains its [`CookFacts`] under
+    /// its root's `children` (`WeldedChild.cook`), which is where the pin keeps
+    /// the child's actor too: `RebuildCompoundNow` welds it into the root's
+    /// compound at `JoltPrim.cs` 2395–2405 without releasing the child's
+    /// `JoltPrim`, so `ComplexityCount` (273) still answers the child's own
+    /// `_hullCount` and `PhysicsCost` (276) reports it — `SceneObjectPart.cs`
+    /// 1893 reads that actor for a part of a welded linkset exactly as it reads
+    /// one for a lone part. [`Self::prim_body_state`] cannot answer this read:
+    /// it reads a **body**, and a welded child has none.
+    ///
+    /// The count is raw. The `none` zero at 273 is not applied here, because the
+    /// shape type that zero reads is the part's own and a caller that has the
+    /// local id has the part beside it; [`Self::object_complexity`] applies it.
+    pub(crate) fn prim_hull_count(&self, local: u32) -> Option<u32> {
+        if let Some(held) = self.prims.get(&local) {
+            return Some(held.cook.hulls);
+        }
+        let root = self.linked_to.get(&local)?;
+        let held = self.prims.get(root)?;
+        held.children.get(local).map(|child| child.cook.hulls)
+    }
+
     /// The mass one placed part's built body holds, read back from the backend
     /// ([`body_mass`]), or `None` for an id that is not placed and for a body
     /// that is not dynamic. This is the live-body counterpart of the pin's
@@ -8096,7 +8199,7 @@ impl RegionScene {
             law.clear_parts(held.id);
         }
         self.retire_wants(held.id);
-        for child in &held.children {
+        for child in held.children.iter() {
             self.linked_to.remove(&child.local);
         }
         let _guard = system_lock();
@@ -8160,10 +8263,9 @@ impl RegionScene {
         let Some(held) = self.prims.get_mut(&root) else {
             return false;
         };
-        let Some(index) = held.children.iter().position(|child| child.local == local) else {
+        let Some(child) = held.children.remove(local) else {
             return false;
         };
-        let child = held.children.remove(index);
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the child left its root's list, so this is the one
@@ -8310,7 +8412,7 @@ impl RegionScene {
         ) = match self.prims.get(&root) {
             Some(held) => match self.current_part(held) {
                 Some(root_part) => {
-                    let Some(child) = held.children.iter().find(|c| c.local == local) else {
+                    let Some(child) = held.children.get(local) else {
                         return false;
                     };
                     (
@@ -8407,7 +8509,7 @@ impl RegionScene {
         };
         self.note_sensor_created(moved.layer);
         if let Some(held) = self.prims.get_mut(&root) {
-            held.children.retain(|child| child.local != local);
+            held.children.remove(local);
         }
         self.linked_to.remove(&local);
         place.center = position;
@@ -8429,7 +8531,7 @@ impl RegionScene {
                 axis: moved.axis,
                 compound: std::ptr::null_mut(),
                 body_mass: mass,
-                children: Vec::new(),
+                children: LinkChildren::default(),
                 // Asleep until the drain wakes it, as a created body is.
                 pending: true,
                 weld: Some(moved),
@@ -8520,7 +8622,7 @@ impl RegionScene {
                 }
             }
         }
-        for child in &held.children {
+        for child in held.children.iter() {
             total += i64::from(complexity_count(child.cook.hulls, child.shape_none));
         }
         Some(total)
@@ -8642,7 +8744,7 @@ impl RegionScene {
         }
         if let Some(root) = self.linked_to.get(&local).copied() {
             if let Some(held) = self.prims.get_mut(&root)
-                && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+                && let Some(child) = held.children.get_mut(local)
             {
                 child.part.angular = angular;
             }
@@ -8706,7 +8808,7 @@ impl RegionScene {
         }
         if let Some(root) = self.linked_to.get(&local).copied() {
             if let Some(held) = self.prims.get_mut(&root)
-                && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+                && let Some(child) = held.children.get_mut(local)
             {
                 child.part.linear = linear;
             }
@@ -8771,7 +8873,7 @@ impl RegionScene {
             if !held.shape.is_null() {
                 JPH_Shape_Destroy(held.shape);
             }
-            for child in &held.children {
+            for child in held.children.iter() {
                 if !child.shape.is_null() {
                     JPH_Shape_Destroy(child.shape);
                 }
@@ -9400,8 +9502,8 @@ impl RegionScene {
                 // (`SceneObjectPart` of the child) and tells the struck part.
                 subscribed: root
                     .children
-                    .iter()
-                    .any(|child| child.local == *id && child.prim.wants_contact_events),
+                    .get(*id)
+                    .is_some_and(|child| child.prim.wants_contact_events),
                 volume_detect: root.prim.sensor,
                 physical: root.prim.physical,
             });
@@ -9721,7 +9823,7 @@ impl RegionScene {
         unsafe {
             if let Some(root) = self.linked_to.get(&local).copied() {
                 let held = self.prims.get(&root)?;
-                let child = held.children.iter().find(|child| child.local == local)?;
+                let child = held.children.get(local)?;
                 let part = self.current_part(held)?;
                 let (position, rotation) = linked_pose(&part, child.offset, child.relative);
                 return Some(ScenePrimState {
@@ -9827,7 +9929,7 @@ impl RegionScene {
                     // (`vehicle_math::div_scalar`).
                     let mut sum = crate::vehicle_math::mul(center, own);
                     let mut total = own;
-                    for child in &held.children {
+                    for child in held.children.iter() {
                         let (place, turn) = linked_pose(&part, child.offset, child.relative);
                         let mass = own_mass(child.shape, &child.part);
                         let child_center = own_center(child.shape, place, child.part.axis, turn);
@@ -9905,7 +10007,7 @@ impl RegionScene {
         unsafe {
             let shape = if let Some(root) = self.linked_to.get(&local).copied() {
                 let held = self.prims.get(&root)?;
-                let child = held.children.iter().find(|child| child.local == local)?;
+                let child = held.children.get(local)?;
                 child.shape
             } else {
                 let held = self.prims.get(&local)?;
@@ -11727,7 +11829,7 @@ impl RegionScene {
         // Not in `prims`: a welded child, whose kind the weld moved with it.
         let root = self.linked_to.get(&local).copied()?;
         let held = self.prims.get(&root)?;
-        let child = held.children.iter().find(|child| child.local == local)?;
+        let child = held.children.get(local)?;
         (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
             body: held.id,
             kind: child.kind,
@@ -11776,7 +11878,7 @@ impl RegionScene {
         if held.id == INVALID_BODY {
             return None;
         }
-        let child = held.children.iter().find(|child| child.local == local)?;
+        let child = held.children.get(local)?;
         let part = self.current_part(held)?;
         let (position, rotation) = linked_pose(&part, child.offset, child.relative);
         // SAFETY: as above, for the child's own shape, which the weld moved
@@ -11997,7 +12099,7 @@ impl Drop for RegionScene {
                 if !held.shape.is_null() {
                     JPH_Shape_Destroy(held.shape);
                 }
-                for child in &held.children {
+                for child in held.children.iter() {
                     if !child.shape.is_null() {
                         JPH_Shape_Destroy(child.shape);
                     }
@@ -26915,6 +27017,110 @@ mod tests {
                 scene.prims[&5150].script.attachment.is_some(),
                 "the forwarded vectors did not attach the provider on the root"
             );
+            Ok(())
+        });
+    }
+
+    /// The welded-record index across a delink and a re-weld: every read that
+    /// names one child answers that child's own record. The index is what
+    /// `prim_hull_count` and the per-child setters use, so a position the
+    /// removal left stale would answer one child through another's record —
+    /// the delinked head's departure shifts every position behind it down by
+    /// one, and the re-weld appends at the end. The hull counts alone cannot
+    /// tell the children apart (every analytic box cooks to one), so the
+    /// witnesses are the stored actor fields a setter writes per child.
+    #[test]
+    fn the_welded_record_index_follows_a_delink_and_a_reweld() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = |local: u32, link: u32, position: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.0,
+                rotation_axis_locks: 0,
+                wants_contact_events: false,
+            };
+            let root = 7400;
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(root, root, [128.0, 128.0, 45.0])]),
+                1
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(7401, root, [130.0, 128.0, 45.0])]),
+                1
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(7402, root, [132.0, 128.0, 45.0])]),
+                1
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(7403, root, [134.0, 128.0, 45.0])]),
+                1
+            );
+            scene.drain_dirty_links();
+            for local in [7401, 7402, 7403] {
+                assert!(
+                    !scene.prims.contains_key(&local),
+                    "the child welded into its root"
+                );
+                assert_eq!(
+                    scene.prim_hull_count(local),
+                    Some(1),
+                    "the welded child's own hull count"
+                );
+            }
+            // Each child's setter writes its own record.
+            assert_eq!(scene.set_prim_buoyancy(7401, 0.1), PrimSet::Applied);
+            assert_eq!(scene.set_prim_buoyancy(7402, 0.2), PrimSet::Applied);
+            assert_eq!(scene.set_prim_buoyancy(7403, 0.3), PrimSet::Applied);
+            let buoyancy = |scene: &RegionScene, local: u32| {
+                scene.stored_actor(local).map(|actor| actor.buoyancy)
+            };
+            assert_eq!(buoyancy(scene, 7401), Some(0.1));
+            assert_eq!(buoyancy(scene, 7402), Some(0.2));
+            assert_eq!(buoyancy(scene, 7403), Some(0.3));
+            // The delink of the head shifts every position behind it down by
+            // one; the shifted children still answer their own records.
+            assert!(scene.delink_prim(7401));
+            assert!(
+                scene.prims.contains_key(&7401),
+                "the delinked part is a part again"
+            );
+            assert_eq!(scene.set_prim_buoyancy(7402, 0.25), PrimSet::Applied);
+            assert_eq!(buoyancy(scene, 7402), Some(0.25));
+            assert_eq!(
+                buoyancy(scene, 7403),
+                Some(0.3),
+                "the tail's record was not the one the write landed on"
+            );
+            // The re-weld appends the part at the end of the list.
+            assert!(scene.link_prim(7401, root));
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&7401),
+                "the re-welded child left prims"
+            );
+            assert_eq!(scene.prim_hull_count(7401), Some(1));
+            assert_eq!(scene.set_prim_buoyancy(7401, 0.15), PrimSet::Applied);
+            assert_eq!(buoyancy(scene, 7401), Some(0.15));
+            assert_eq!(buoyancy(scene, 7402), Some(0.25));
+            assert_eq!(buoyancy(scene, 7403), Some(0.3));
             Ok(())
         });
     }

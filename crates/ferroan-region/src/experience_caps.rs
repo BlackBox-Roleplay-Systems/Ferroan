@@ -1679,7 +1679,16 @@ fn member<'a>(map: &'a ferroan_llsd::Map, key: &str) -> &'a Llsd {
 /// zero of them included, answers the nil UUID. Nothing throws, so a body
 /// carrying a wrong-typed id reads as an experience the service does not know
 /// rather than as a fault.
-fn osd_as_uuid(value: &Llsd) -> Uuid {
+///
+/// `pub(crate)` because the build window's three cost caps read their ids
+/// through the same rule and it must not be written twice:
+/// [`object_costs`](crate::object_costs)'s `object_ids[i].AsUUID()` at
+/// `BunchOfCaps.cs` 1489, 1535 and 1903 is this conversion, and the review's
+/// Q919 finding 4 measured what a 16-byte binary element answers there — the
+/// nil id, as here, and not the id its bytes spell
+/// ([`Llsd::as_uuid`](ferroan_llsd::Llsd::as_uuid) reads a binary of 16 bytes
+/// as one, which is the old crate's rule and not the pin's).
+pub(crate) fn osd_as_uuid(value: &Llsd) -> Uuid {
     match value {
         Llsd::Uuid(id) => *id,
         Llsd::String(text) => omv_try_parse_id(text).unwrap_or_default(),
