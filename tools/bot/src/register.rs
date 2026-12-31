@@ -134,6 +134,8 @@ pub enum Bot {
     Limits,
     Report,
     Ferrobot,
+    /// Q922. The first hour, walked one step at a time on one server.
+    FirstHour,
 }
 
 /// Stored-prim viewer runs. The harness compares the capture afterwards.
@@ -226,6 +228,14 @@ pub enum Compare {
     /// and the object uuids are in neither file: a window is a window, not a
     /// timestamp.
     TempObjects,
+    /// Q922. The run leg reads its own recording back, checks the side it claims
+    /// and reports the verdict counts. It writes no table: a run has no second
+    /// side to put beside the first, and one column of a two-column table is not
+    /// the brief's table. `live compare first-hour` runs both sides, judges the
+    /// two recordings together against `fixtures/first-hour/gaps.txt` and
+    /// `fixtures/first-hour/untried.txt`, and only then writes
+    /// `first-hour-table.txt` into the run directory.
+    FirstHour,
 }
 
 /// Parcel overlay installed on the home region.
@@ -580,6 +590,13 @@ const HELP_SET_APPEARANCE: &str = concat!(
 const HELP_GROUP_ACTIVATE: &str = concat!(
     "       cargo xtask live run group-activate grid --region ferroan\n",
     "       cargo xtask live run group-activate grid --physics basicphysics\n",
+);
+
+/// Q922: the first hour, one step at a time, on one server.
+const HELP_FIRST_HOUR: &str = concat!(
+    "       cargo xtask live run first-hour grid\n",
+    "       cargo xtask live run first-hour grid --region ferroan\n",
+    "       cargo xtask live compare first-hour\n",
 );
 
 const HELP_TEMP_OBJECTS: &str = concat!(
@@ -1128,6 +1145,18 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::TempObjects,
     )
     .help(117, HELP_TEMP_OBJECTS),
+    row(
+        "first-hour",
+        // `Flags::Any`, like `temp-objects`: this row judges a recording of
+        // what a viewer got, not a Pin8 wire capture, so it selects no physics
+        // engine and both legs run the same shape.
+        Flags::Any,
+        Ferroan::Allow(39),
+        Bot::FirstHour,
+        Compare::FirstHour,
+    )
+    .standalone()
+    .help(121, HELP_FIRST_HOUR),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1340,7 +1369,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach, group-activate, physics-course and temp-objects scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach, group-activate, physics-course, temp-objects and first-hour scenarios"
         );
     }
 }
