@@ -120,9 +120,9 @@ use ferroan_protocol::msgs::{
     GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
     ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
     MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
-    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
-    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
+    ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
+    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
     ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
     ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
     OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
@@ -1670,6 +1670,38 @@ pub enum SceneCall {
     /// its own — the region's inventory-edit check sets the two figures the
     /// file's asset ids and its privileged mask are built from.
     RequestTaskInventory { local_id: u32 },
+    /// `MoveTaskInventory` (288, Q915, P5.117): one item out of one prim's
+    /// contents into the folder the viewer named. `HandleMoveTaskInventory`
+    /// (`LLClientView.cs` 10643-10650) casts the packet and invokes
+    /// `OnMoveTaskItem` with the client, `AgentData.FolderID`,
+    /// `InventoryData.LocalID` and `InventoryData.ItemID`, and reads nothing
+    /// else of it. One post, and the answer is not a reply to this post: the
+    /// region gives the built copy to the inventory service and that add owes
+    /// the mover an `UpdateCreateInventoryItem` whatever it answered
+    /// (`Scene.Inventory.cs` 711-715), which comes back on the feed as
+    /// `AvatarPacket::CreateUpdate`. As with 289 the packet carries `AgentData`,
+    /// so `valid_packet_ids` checked both ids above and the handler runs no gate
+    /// of its own; the one thing 288's layout has that 289's does not is
+    /// `FolderID`, which travels inside `AgentData` and not in a block beside it.
+    ///
+    /// `generation` is not the packet's. It is the circuit's own identity — the
+    /// generation this region's admission made for it, the same [`CircuitExpect`]
+    /// field the estate delta carries — stamped here, before the post leaves the
+    /// circuit, because the pin's handler is queued on the *receiving* client's
+    /// own `JobEngine` (`LLClientView.cs` 786, one engine per view at 555) and a
+    /// closed circuit's engine is stopped and its queue disposed (637,
+    /// `JobEngine.cs` 123). The scene thread cannot recover that identity later:
+    /// a receive loop that was told to stop can still handle one buffered
+    /// datagram before it polls the stop again, so a drag posted after the seat
+    /// changed would otherwise be attributed to the circuit that took the seat.
+    /// The frame compares it against the generation it seated and refuses a drag
+    /// from any other (Q915's design, points 1 and 3).
+    MoveTaskInventory {
+        local_id: u32,
+        item_id: Uuid,
+        folder_id: Uuid,
+        generation: Uuid,
+    },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -8055,6 +8087,40 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == MoveTaskInventory::ID {
+            // `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) casts
+            // the packet to reach both blocks and invokes `OnMoveTaskItem` with
+            // the client and three fields: `AgentData.FolderID` (10647),
+            // `InventoryData.LocalID` (10648) and `InventoryData.ItemID`
+            // (10649). The decode here is that cast — a body that does not
+            // decode posts nothing, as a packet the pin could not deserialize
+            // never reaches its handler. The ids were already checked: the
+            // template gives this message `AgentData` and the pin registers it
+            // with id validation (8613), so `valid_packet_ids` above dropped a
+            // mismatched packet. `Scene.cs` 3689 wires the event to
+            // `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs`
+            // 2082-2114), which resolves the prim, finds the row, puts
+            // `CanCopyObjectInventory` (2273-2309) over it and builds the copy
+            // — all of it store reads, all of it on the frame thread — and the
+            // one service call rides the region's inventory worker, which posts
+            // the `UpdateCreateInventoryItem` the pin's 714 owes and the
+            // completion 2069's prim-side removal rides.
+            if let Ok(move_task) = packet.decode::<MoveTaskInventory>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::MoveTaskInventory {
+                        local_id: move_task.inventory_data.local_id,
+                        item_id: move_task.inventory_data.item_id,
+                        folder_id: move_task.agent_data.folder_id,
+                        // This circuit's own admission generation, stamped where
+                        // the packet is handled and not where it is read: the
+                        // pin queues the handler on this client's `JobEngine`
+                        // (`LLClientView.cs` 786) and the frame must be able to
+                        // tell this circuit's drag from a replacement's.
+                        generation: expect.generation,
+                    },
+                );
+            }
         } else if packet.id == ForceScriptControlRelease::ID {
             // `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617)
             // takes the packet as `_`: it reads no field of it and invokes
@@ -12840,6 +12906,10 @@ mod tests {
                 // reply is a `ReplyTaskInventory` packet the region sends to the
                 // viewer that asked.
                 | SceneCall::RequestTaskInventory { .. }
+                // Q915's task-inventory move is a post with no answer too: the
+                // reply is the `UpdateCreateInventoryItem` the inventory
+                // service's add owes the mover, and it comes back on the feed.
+                | SceneCall::MoveTaskInventory { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
