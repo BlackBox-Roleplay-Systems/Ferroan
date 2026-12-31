@@ -377,13 +377,18 @@ impl Services {
     /// A stopped frame refuses the question, which reads as no presence and lets the
     /// write proceed, as 1445's null does.
     pub(super) async fn note_target_is_npc(&self, target: Uuid) -> bool {
-        let Ok(pending) = self.terrain.presence_rows() else {
+        // `None` is the slot this caller does not hold: Q868's `im.grid-inflight`
+        // bound counts the round trips the grid instant message handler has
+        // outstanding and this write is not one of them, so it posts no bound and
+        // the answer carries no permit back (`PresenceRead`'s own `slot` field).
+        // The rows are the frame's whole presence list either way.
+        let Ok(pending) = self.terrain.presence_rows(None) else {
             return false;
         };
         matches!(
             pending.wait().await,
-            Ok(rows)
-                if rows.iter().any(|row| {
+            Ok(read)
+                if read.rows.iter().any(|row| {
                     row.uuid == target
                         && !row.child
                         && matches!(row.kind, ferroan_scene::npc::PresenceType::Npc)

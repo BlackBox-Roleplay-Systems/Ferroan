@@ -14,8 +14,10 @@
 // ScenePresence off a live client's SceneAgent, the scene's
 // AuthenticateHandler and two module handles, so running it needs a whole
 // region. The transcription below follows the pin's lines in the pin's order,
-// the stance tools/instant-message-oracle takes for MessageTransferModule,
-// whose class is likewise not executed. The constants it transcribes are
+// the stance tools/instant-message-oracle takes for MessageTransferModule's
+// outbound send, which reaches PresenceService, GridService and a worker
+// thread; that fixture executes the module's inbound handler and transcribes
+// the send for this reason and no other. The constants it transcribes are
 // cited, not read: Constants.TeleportFlags.ViaHGLogin is 1 << 30
 // (Source/OpenSim.Framework/Constants.cs 152) and the connector's Name is
 // "Groups HG Service Connector" (86–88).

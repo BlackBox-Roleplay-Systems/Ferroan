@@ -23,6 +23,8 @@
 //! [docs/limits/client.group-requests.md](../../../../docs/limits/client.group-requests.md)
 //! and
 //! [docs/limits/client.group-names.md](../../../../docs/limits/client.group-names.md)),
+//! the (59)'s two stored text fields are [`GROUP_NOTICE_TEXT_MAX`] bytes under
+//! [docs/limits/client.group-notice-text-bytes.md](../../../../docs/limits/client.group-notice-text-bytes.md),
 //! and the profile's quiet window is [`GROUP_PROFILE_QUIET`] and [`GROUP_PROFILE_REWIND`].
 
 use super::*;
@@ -83,6 +85,57 @@ pub(super) fn agent_group_data_update_event(agent: Uuid, rows: &[SceneGroupMembe
     event.insert("message", "AgentGroupDataUpdate");
     event.insert("body", body);
     event
+}
+
+/// The (59)'s wire allowance for one stored text field: `Util.StringToBytes256`
+/// at `LLClientView.cs` 12159-12160, which `Util.cs` 2880-2882 defines over
+/// `Utils.StringToBytes(str, 255)`.
+const GROUP_NOTICE_TEXT_MAX: usize = 255;
+
+/// [`GROUP_NOTICE_TEXT_MAX`] over one stored notice field, reported when the cut
+/// takes something (`client.group-notice-text-bytes`).
+///
+/// The bytes are `string_to_bytes`'s and stay its: the first U+0000 ends the text,
+/// 254 bytes of it fit, a cap landing inside a character floors onto the boundary
+/// at or below it, and the terminator is the 255th. A 254-byte field and a
+/// 255-byte one therefore answer the same 255 bytes on the wire, which is the
+/// pin's and not a reason to skip the readout.
+///
+/// What reports is the *length* bound and nothing else. A text the stored row's own
+/// NUL ended is the pin's rule — `Utils.StringToBytes` stops there, and
+/// `fixtures/alert-bytes/str2bytes.txt` and `fixtures/dialog-bytes/dialog-bytes.txt`
+/// settle it — and not a bound of Ferroan's, so it does not report; neither does a
+/// text at or under the bound, which is not cut.
+fn notice_text(text: &str) -> Vec<u8> {
+    let bytes = string_to_bytes(text, GROUP_NOTICE_TEXT_MAX);
+    if notice_text_cut(text, &bytes) {
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES,
+            kind: Kind::Hard,
+            configured: GROUP_NOTICE_TEXT_MAX as u64,
+            observed: text.split('\0').next().unwrap_or_default().len() as u64,
+            action: ferroan_diag::Action::Truncate,
+            route: "groups",
+            agent_id: None,
+        });
+    }
+    bytes
+}
+
+/// True when the length bound took something from `text`: the stored text up to its
+/// first U+0000 is longer than the text bytes `bytes` wrote for it. One terminator
+/// is what `string_to_bytes` appends and it appends none to an empty text, so
+/// `len - 1` is the text it wrote, and the difference is what the bound took.
+///
+/// Split from [`notice_text`] so the decision can be read against the pin's own
+/// recording without touching the process-global counter:
+/// `notice_text_answers_the_bytes_the_pin_recorded_for_every_str2bytes_case` runs
+/// all 19 cases of `fixtures/alert-bytes/str2bytes.txt` through it and requires the
+/// recorded bytes and this answer to agree case by case, which leaves
+/// [`notice_text`] the two lines of wiring between them.
+fn notice_text_cut(text: &str, bytes: &[u8]) -> bool {
+    let stored = text.split('\0').next().unwrap_or_default();
+    stored.len() > bytes.len().saturating_sub(1)
 }
 
 impl State {
@@ -234,6 +287,50 @@ impl State {
         )
     }
 
+    /// `HandleGroupNoticesListRequest` (`LLClientView.cs` 12135-12167): the
+    /// handler reads `Data.GroupID` alone and answers with one (59) however many
+    /// rows the module returned, so the group rides the answer and the serve loop
+    /// needs no per-request state. The pin counts nothing; this circuit's own
+    /// [`MAX_GROUP_REQUESTS`] bound is what a viewer can have in flight, and the
+    /// rows one answer may name are bounded on the region's read by
+    /// `groups.notice-list-rows`.
+    pub(super) fn request_group_notices_list(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupNoticesListRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.data.group_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupNoticesList(group),
+            move |result| match result {
+                Ok(SceneReply::GroupNotices(notices)) => {
+                    Some(GroupRequest::Notices { group, notices })
+                }
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleGroupNoticeRequest` (12169-12176): the handler reads
+    /// `Data.GroupNoticeID`, invokes the module, and the module's method
+    /// (1144-1151) sends the `GroupNoticeRequested` instant message itself
+    /// through `OutgoingInstantMessage` (1656-1665). Nothing comes back for this
+    /// circuit to queue — the handler is `void` and the pin's own answer to the
+    /// (60) is the message, not a packet — so the bridge carries the notice id to
+    /// the region and the answer is discarded.
+    pub(super) fn request_group_notice(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupNoticeRequest,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::GroupNotice(request.data.group_notice_id),
+            |_| None,
+        )
+    }
+
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
     /// before the bridge is spawned, as the pin reads and writes it in its
@@ -358,8 +455,11 @@ impl State {
                 group_name: string_to_bytes(&row.group_name, 255),
             });
         }
+        // One 389 however many groups the viewer holds, and a list-shaped one:
+        // past the splitter's budget the reply is refused whole and the circuit
+        // goes on, as [`Self::send_group_notices`] says.
         if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
             return Err(error);
         }
@@ -382,6 +482,11 @@ impl State {
                     id,
                     group_name: string_to_bytes(&name, 255),
                 });
+            // No `Split(_)` here, where the three list-shaped senders around it
+            // carry it: this loop puts one 238 on the wire per name, and a 238
+            // holding the one `UUIDNameBlock` and a 255-byte name is a single
+            // datagram at any bound, so no splitter refusal is reachable and a
+            // branch for it would be one no test can drive.
             if let Err(error) = self.enqueue_task(&reply)
                 && !matches!(error, CircuitError::TooLarge)
             {
@@ -414,8 +519,62 @@ impl State {
                 selected: title.selected,
             });
         }
+        // One 376 however many titles the group carries, and list-shaped in the
+        // same way as the 389 above and the (59) below.
         if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupNoticesListRequest` (12135-12167): one (59) per
+    /// request, its `AgentData` the requester and the group the request asked
+    /// for, and one `Data` block per row in the order the region returned them —
+    /// the pin's `foreach` at 12153 sorts nothing and skips nothing, and a group
+    /// with no notices still answers, with no block. `FromName` and `Subject` go
+    /// through the same 255-byte rule as the titles', which is
+    /// `Util.StringToBytes256` at 12159-12160.
+    ///
+    /// The reply is list-shaped and its rows are not bounded by this circuit:
+    /// `groups.notice-list-rows` admits 4,096 of them on the region's read, and a
+    /// `Data` block carrying two 255-byte strings is 534 bytes — 16 for the notice
+    /// id, 4 for the timestamp, 256 each for `FromName` and `Subject` with their
+    /// length byte, and one each for the flag and the type. Two blocks therefore
+    /// share one datagram at the 1,200-byte budget, whose 41 fixed bytes leave
+    /// 1,159 for the blocks, so the reliable window's 256 un-acked entries carry
+    /// 512 rows and an admitted list can want 2,048 datagrams against a budget of
+    /// 256. The splitter refuses a reply past that budget whole and reports it
+    /// under `udp.split-datagrams` before the circuit drops it, and the refusal is
+    /// swallowed here exactly as [`Self::send_group_memberships`] and
+    /// [`Self::send_group_titles`] swallow theirs, and as `circuit.rs` swallows
+    /// the same refusal in `take_avatar_packets` (3532), `release_wearables`
+    /// (4019), `answer_cached_texture` (4648) and `send_agent_data_update` (4757):
+    /// the refused message costs itself, and the viewer keeps the circuit and its
+    /// next request. Letting it reach the serve loop would end service over one
+    /// group's notice list.
+    pub(super) fn send_group_notices(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        notices: Vec<SceneGroupNotice>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = GroupNoticesListReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.agent_data.group_id = group;
+        for notice in notices {
+            reply.data.push(group_notices_list_reply::Data {
+                notice_id: notice.notice_id,
+                timestamp: notice.timestamp,
+                from_name: notice_text(&notice.from_name),
+                subject: notice_text(&notice.subject),
+                has_attachment: notice.has_attachment,
+                asset_type: notice.asset_type,
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
             return Err(error);
         }
@@ -625,11 +784,14 @@ mod tests {
         out
     }
 
+    /// One of a case's recorded bytes. The wording stays neutral because the
+    /// group-event recording reads its `out` through this and the `str2bytes`
+    /// recording reads both fields through it.
     fn unhex(name: &str, hex: &str) -> Vec<u8> {
         assert_eq!(
             hex.len() % 2,
             0,
-            "case {name}'s recorded output is not whole bytes"
+            "case {name}'s recorded bytes are not whole"
         );
         (0..hex.len())
             .step_by(2)
@@ -638,6 +800,20 @@ mod tests {
                     .unwrap_or_else(|error| panic!("case {name}: bad hex {hex}: {error}"))
             })
             .collect()
+    }
+
+    /// The counter for one limit id and action, read out of
+    /// [`ferroan_diag::metrics`]'s render. Only a lower bound is assertable with
+    /// it: the store is process-global and the circuit's own witness for the (59)'s
+    /// text fields reports the same id from another thread between the two reads.
+    /// A race can only add counts, so the assertion below is `> before` and not
+    /// `== before + 1`.
+    fn hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
     }
 
     /// The canonical input form the oracle writes: the agent's 32 hex digits,
@@ -718,6 +894,106 @@ mod tests {
                 "case {name}'s event is not the bytes the handler enqueued"
             );
         }
+    }
+
+    /// [`notice_text`]'s answer to every input the pin recorded for the two-argument
+    /// form, and the report it raises beside it.
+    ///
+    /// `fixtures/alert-bytes/str2bytes.txt` holds nineteen cases of
+    /// `Utils.StringToBytes(str, 255)` — the cap `Util.cs` 2880-2882 passes and
+    /// `LLClientView.cs` 12159-12160 applies to the (59)'s `FromName` and
+    /// `Subject` — each one `case <name> in=<hex> out=<hex>`, its header naming the
+    /// OpenMetaverse 1.2.0.0 assembly. All three comparisons are against the
+    /// recording and not against Ferroan: the bytes [`notice_text`] returns are the
+    /// `out` the pin wrote; they are also what [`ferroan_protocol::string_to_bytes`]
+    /// still answers, so the shared helper cannot drift from the recording without a
+    /// test saying so; and [`notice_text_cut`] answers whether the *length* bound
+    /// took something, which is `true` for the nine cases whose stored text runs
+    /// past the 254 bytes that fit and `false` for the ten it does not.
+    ///
+    /// Those ten are the half that matters, and four of them are the row's whole
+    /// question: `embedded-nul-short` and `-long`, `slash-nul` and
+    /// `slash-embedded-nul-short` answer two or three bytes out of three and out of
+    /// three hundred and three, and report nothing, because a text the stored row's
+    /// own NUL ended is the pin's rule and not a bound of Ferroan's. The nine names
+    /// are pinned below so a change to either half of that split fails here rather
+    /// than in a readout nobody reads.
+    #[test]
+    fn notice_text_answers_the_bytes_the_pin_recorded_for_every_str2bytes_case() {
+        let recording = include_str!("../../../fixtures/alert-bytes/str2bytes.txt");
+        assert!(
+            recording.starts_with("env openmetaverse=1.2.0.0\n"),
+            "the recording is not the 1.2.9 assembly's"
+        );
+        let mut cut_cases = Vec::new();
+        for line in recording.lines() {
+            let Some(rest) = line.strip_prefix("case ") else {
+                continue;
+            };
+            let (name, fields) = rest
+                .split_once(" in=")
+                .unwrap_or_else(|| panic!("case line without an input field: {line}"));
+            let (in_hex, out_hex) = fields
+                .split_once(" out=")
+                .unwrap_or_else(|| panic!("case {name} without an output field: {fields}"));
+            let field = |hex: &str| -> Vec<u8> {
+                if hex == "-" {
+                    Vec::new()
+                } else {
+                    unhex(name, hex)
+                }
+            };
+            let stored = field(in_hex);
+            let recorded = field(out_hex);
+            let text = std::str::from_utf8(&stored).unwrap_or_else(|error| {
+                panic!("case {name}: the recording's input is not UTF-8: {error}")
+            });
+
+            let before = hits(ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES, "truncate");
+            let bytes = notice_text(text);
+            assert_eq!(
+                bytes, recorded,
+                "case {name} is not the {GROUP_NOTICE_TEXT_MAX}-byte answer the pin recorded"
+            );
+            assert_eq!(
+                bytes,
+                ferroan_protocol::string_to_bytes(text, GROUP_NOTICE_TEXT_MAX),
+                "case {name} drifted from the helper the (59) is not the only reader of"
+            );
+            // The report's expectation is read off the recording and not off the
+            // implementation: the length bound took something exactly when the
+            // stored text up to its own NUL is longer than the text bytes the pin
+            // wrote for it, and one terminator is what the pin wrote after them.
+            let upto_nul = text.split('\0').next().unwrap_or_default();
+            let cut = notice_text_cut(text, &bytes);
+            assert_eq!(
+                cut,
+                upto_nul.len() > recorded.len().saturating_sub(1),
+                "case {name}: the cut's answer is not the recording's"
+            );
+            if cut {
+                assert!(
+                    hits(ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES, "truncate") > before,
+                    "case {name} cut the text and reported nothing"
+                );
+                cut_cases.push(name.to_owned());
+            }
+        }
+        assert_eq!(
+            cut_cases,
+            vec![
+                "a255",
+                "a256",
+                "a300",
+                "mb-exact-255",
+                "mb-straddle",
+                "emoji-straddle",
+                "e-plus-254a",
+                "slash-mb-long",
+                "slash-a-long",
+            ],
+            "the cases the length bound cuts are not the nine this row names"
+        );
     }
 
     fn state(agent: Uuid) -> super::super::State {
