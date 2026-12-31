@@ -618,6 +618,17 @@ mod scene_detach;
 // field, the two public doors beside `object_drop`, the two `Inbound` apply
 // arms and the two call sites in `moved_away` and the `Request::Remove` arm.
 mod scene_attachment_save;
+// Q887's (P2.13g1) own module, and not a banner group: the row adds no method
+// to this file, so the explicit attachment change record, its bound and its
+// refusal live here from the start, beside the three call sites that record a
+// wear or a take-off — the wear in `scene_attachments.rs` and the two take-offs
+// that can lift a record, the ground detach in `scene_detach.rs` and the
+// inventory form in `scene_attachment_save.rs`. This file carries the
+// declaration and the two places the record is read or ended from here:
+// `queue_save` snapshots the list onto the job, and the arrival's read leg ends
+// the stretch with `AttachmentChanges::clear`. `pub` because the job shape in
+// `set_appearance.rs` names the change and the region's save worker reads it.
+pub mod attachment_changes;
 // Q478's (P4.G9.4) own module, not a Q795 move: the row adds no banner group
 // to this file, so the two attach forms, the detach's gates, the worn point's
 // read and the three list reads live in their own `impl Scene` from the
@@ -14250,7 +14261,25 @@ fn answer(
                 match rows {
                     Some(rows) => {
                         avatar.appearance_attachments.load(&rows);
+                        // Q887's review FIX 1: the rows are what the service
+                        // still holds, and a save that has not fired yet has not
+                        // written them, so the read alone can put a stored item
+                        // back over one the wearer replaced. The stretch is
+                        // replayed onto the model the read loaded before the
+                        // model is treated as authoritative, through the same two
+                        // writes the wearer's own doors made.
+                        avatar
+                            .attachment_changes
+                            .reconcile(&mut avatar.appearance_attachments);
                         avatar.attachments_unread = false;
+                        // Q887: the rows are known now, so the stretch the
+                        // explicit-change record exists for ends here and with
+                        // it everything it holds. A change made after this
+                        // arrival records nothing, because the model carries it
+                        // and the save writes the model; a change made before it
+                        // would otherwise be replayed onto whatever rows a later
+                        // failed read brings back (`AttachmentChanges::clear`).
+                        avatar.attachment_changes.clear();
                     }
                     // Q571g: the region's login `getavatar` failed, so this
                     // presence wears nothing because it knows nothing, not
@@ -23131,11 +23160,23 @@ impl Scene {
                     .unwrap_or_default(),
             )
         };
+        // Q887: the explicit changes this presence made while its rows were
+        // unknown, which the worker merges into the rows it read back. Empty on
+        // every other path — a presence whose rows were read records nothing,
+        // because its model carries the change and the job carries the model,
+        // and one nothing changed carries nothing — so the worker's merge branch
+        // is the failed login read's alone.
+        let changes = self
+            .presences
+            .get(&agent)
+            .map(|avatar| avatar.attachment_changes.snapshot())
+            .unwrap_or_default();
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),
             height: look.height,
             attachments,
+            changes,
         };
         match tx.try_send(job) {
             Ok(()) => {}
