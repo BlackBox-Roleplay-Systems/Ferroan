@@ -372,13 +372,13 @@ async fn copy_bundle(
         // order and the viewer is told where the item went before it is told
         // the item exists. The seat resolves inside `placement_notice` before
         // 680's read; a closed 677 gate answers no notice and posts nothing.
-        if let Some(notice) = placement_notice(frame, inventory, &reply, &folder).await {
-            if let Err(error) = frame.inventory_placement(notice) {
-                tracing::error!(
-                    "ferroan-region: the placement of taken item {} was not posted: {error}; the taker is not told which folder it went to",
-                    item.id
-                );
-            }
+        if let Some(notice) = placement_notice(frame, inventory, &reply, &folder).await
+            && let Err(error) = frame.inventory_placement(notice)
+        {
+            tracing::error!(
+                "ferroan-region: the placement of taken item {} was not posted: {error}; the taker is not told which folder it went to",
+                item.id
+            );
         }
     }
     if let Err(error) = frame.inventory_create_update(agent, reply) {

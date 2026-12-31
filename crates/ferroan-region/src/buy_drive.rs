@@ -267,13 +267,12 @@ async fn copy_job(
             // nothing.
             if let Some(notice) =
                 crate::take_drive::placement_notice(frame, inventory, &reply, folder).await
+                && let Err(error) = frame.inventory_placement(notice)
             {
-                if let Err(error) = frame.inventory_placement(notice) {
-                    tracing::error!(
-                        "ferroan-region: the placement of bought item {} was not posted: {error}; the buyer is not told which folder it went to",
-                        item.id
-                    );
-                }
+                tracing::error!(
+                    "ferroan-region: the placement of bought item {} was not posted: {error}; the buyer is not told which folder it went to",
+                    item.id
+                );
             }
         }
         // `SendInventoryItemCreateUpdate(item, 0)` (232). The frame resolves
@@ -406,13 +405,12 @@ async fn contents_job(
                         &folder,
                     )
                     .await
+                        && let Err(error) = frame.inventory_placement(notice)
                     {
-                        if let Err(error) = frame.inventory_placement(notice) {
-                            tracing::error!(
-                                "ferroan-region: the placement of bought task item {} was not posted: {error}; the buyer is not told which folder it went to",
-                                item.id
-                            );
-                        }
+                        tracing::error!(
+                            "ferroan-region: the placement of bought task item {} was not posted: {error}; the buyer is not told which folder it went to",
+                            item.id
+                        );
                     }
                 }
                 if removes_from_prim(task, bypass) {
