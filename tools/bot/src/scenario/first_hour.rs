@@ -1250,27 +1250,38 @@ fn no_builder(step: &Step) -> &'static str {
             "an inventory write answers by a later inventory fetch, which this crate does not do"
         }
         // Q936's teleport steps that are left. `teleport-map` is not here, it is
-        // knocked on by [`people_travel`]. Each of the three below is refused by
-        // the pin's own handler or never reaches one, so none of them has an
-        // answer this row could record, and the reason is the pin's and not the
-        // walk's.
+        // knocked on by [`people_travel`]. Each of the three below is a door the
+        // *walk* has not built and not a refusal by the pin: the reason each one
+        // used to give said the reference region would not answer it, and each of
+        // those four claims was false against the pin at Pin10. The first review
+        // round of 30 December 2026 found them and cited the handler that answers;
+        // what is left is the work of building the doors, which is DISCUSS 1's
+        // question and not this file's.
         "teleport-landmark" => {
-            "the pin refuses a landmark id the grid holds no asset for, and planting one is \
-             the upload row's"
+            "the pin makes a landmark without an upload -- `CreateInventoryItem` with the \
+             landmark type builds the asset from the avatar's position, stores it and creates \
+             the item with its asset id (`InventoryAccessModule.cs` 205-222 at Pin10) -- so \
+             the walk has not built the door and the reference would answer it"
         }
         "teleport-home" => {
-            "the pin sets home only inside an allow chain the harness's account is not in, so \
-             the reference region refuses a teleport home"
+            "the harness's account is the estate owner the home region names (`xtask/src/live.rs` \
+             1537-1551, `xtask/src/grid.rs` 1805) and the default parcel is the estate owner's \
+             (`LandManagementModule.cs` 321 at Pin10), so `ClientOnSetHome`'s land-owner case \
+             lets the reference set home; the walk has not built the door"
         }
         "teleport-offer" => {
-            "the pin's instant-message dispatch drops every dialog it does not name, so the \
-             reference region answers a teleport offer with nothing"
+            "a viewer sends an offer as `StartLure` (`LLClientView.cs` 12264 at Pin10) and not \
+             as an instant message, `LureModule.OnStartLure` sends the target a \
+             `RequestTeleport` and the module is on by default, so the reference answers it and \
+             the walk has not built the door"
         }
         // Q936's other four. `make-friendship` and `end-friendship` are not here,
         // they are knocked on by [`people_travel`].
         "find-person" => {
-            "the pin answers a search only for a prey that is still a friend, and this \
-             walk's own end-friendship step, three steps earlier, ended that friendship"
+            "the reason this step used to carry was `FindAgent`'s, which tracks a friend on the \
+             map; the people search is `AvatarPickerRequest` and `HandleAvatarPickerRequest` \
+             always replies (`UserManagementModule.cs` 240-247 at Pin10), so the walk has not \
+             built that door"
         }
         "create-group" | "join-group" | "leave-group" => {
             "the group module is switched off in the pin's region defaults and this row seeds \
@@ -1286,7 +1297,16 @@ fn no_builder(step: &Step) -> &'static str {
         "upload-texture" | "upload-mesh" => {
             "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
         }
-        "log-out-in" => "logging out ends the walk; the run's own teardown does it",
+        // The reason this step used to carry said the inventory read was a door this
+        // crate does not have. It has one: `fetch_folder` (`tools/bot/src/scenario.rs`
+        // 2851), which `scenario/attach.rs` 68 already uses, with `enter` and `leave`
+        // for the relogin beside it.
+        "log-out-in" => {
+            "the walk does not log out inside a run, because logging out ends the session the \
+             remaining steps use, and the pieces it would need are already here (`fetch_folder` \
+             at `tools/bot/src/scenario.rs` 2851, `enter` and `leave`), so this is a door the \
+             walk has not built and not one the crate lacks"
+        }
         "edit-shirt-save" => "Q931 owns editing a shirt, and this walk does not edit one",
         // Reached by nothing today: the test below holds this to [`answers`].
         _ => NO_REASON,

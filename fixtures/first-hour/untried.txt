@@ -28,10 +28,10 @@ rename-item	Q935	an inventory write answers by a later inventory fetch, which pa
 copy-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
 move-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
 delete-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-teleport-landmark	Q936	the pin refuses a landmark id the grid holds no asset for, and planting one is the upload row's
-teleport-home	Q936	the pin sets home only inside an allow chain the harness's account is not in, so the reference region refuses a teleport home
-teleport-offer	Q936	the pin's instant-message dispatch drops every dialog it does not name, so the reference region answers a teleport offer with nothing
-find-person	Q936	the pin answers a search only for a prey that is still a friend, and this walk's own end-friendship step, three steps earlier, ended that friendship
+teleport-landmark	Q936	the pin makes a landmark without an upload, from the avatar's own position (InventoryAccessModule 205-222 at Pin10), so this is a door the walk has not built
+teleport-home	Q936	the harness's account is the estate owner the home region names, so the pin's land-owner case lets it set home; the walk has not built the door
+teleport-offer	Q936	a viewer sends an offer as StartLure and not as an instant message, and the pin's LureModule is on by default; the walk has not built the door
+find-person	Q936	the people search is AvatarPickerRequest and the pin always replies to it; the reason this step carried was FindAgent's, which tracks a friend on the map
 create-group	Q936	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 join-group	Q936	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 leave-group	Q936	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
@@ -43,5 +43,5 @@ open-object-contents	Q935	the door's answer is not bounded from the pin yet
 select-land	Q935	the door's answer is not bounded from the pin yet
 upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
 upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
-log-out-in	Q936	logging out ends the walk; the run's teardown does it
+log-out-in	Q936	the walk does not log out inside a run; the inventory read and the relogin it needs are already in this crate
 edit-shirt-save	Q937	Q931 owns editing a shirt and saving it, and Q937 carries it
