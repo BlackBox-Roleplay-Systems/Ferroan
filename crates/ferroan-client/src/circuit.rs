@@ -2401,9 +2401,22 @@ pub enum SceneAnswer {
     /// part the moment it arrives; [`SceneAnswer::reply`] has no single answer
     /// for this shape and refuses it, so a caller that cannot express the parts
     /// sends no packet rather than one part of three.
+    ///
+    /// The third field says what a circuit that goes away costs the driver
+    /// (Q759's fifth FIX). `false` cancels it with the worker, which is what
+    /// [`spawn_group_requests`] has done since its first FIX and what a driver
+    /// reaching another grid over HTTP must keep being: such a driver can hang
+    /// for as long as that grid takes, and a task retained per disconnected
+    /// circuit is the leak the one queue was built to end. `true` marks a driver
+    /// whose writes have already begun in the store this process owns, so
+    /// cancelling it between two of them leaves the store holding what no viewer
+    /// asked for. [`spawn_group_requests`] releases the queue either way and
+    /// then waits the marked driver out; the pin's engine does the same because
+    /// it has no other choice (`JobEngine.cs` 225, 246).
     Parts(
         std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
         mpsc::Receiver<SceneResult>,
+        bool,
     ),
 }
 
@@ -2414,11 +2427,44 @@ impl SceneAnswer {
 
     /// Build a [`SceneAnswer::Parts`] from a driver and the channel its parts
     /// arrive on. The bound is the region's, which owns the sending half.
+    ///
+    /// The driver is cancelled when its circuit goes. That is right for a driver
+    /// that has written nothing of the region's own yet — a duplicate name is
+    /// refused before the service is asked, a level gate refuses before the
+    /// store is touched — and for one whose writes belong to another grid, which
+    /// this process cannot finish and must not wait for. A driver that has begun
+    /// writing here is built by [`Self::parts_holding_writes`].
     pub fn parts(
         driver: impl std::future::Future<Output = ()> + Send + 'static,
         parts: mpsc::Receiver<SceneResult>,
     ) -> Self {
-        Self::Parts(Box::pin(driver), parts)
+        Self::Parts(Box::pin(driver), parts, false)
+    }
+
+    /// Build a [`SceneAnswer::Parts`] whose driver has begun writes in the store
+    /// this process owns, and which a circuit that goes away must therefore be
+    /// allowed to finish (Q759's fifth FIX).
+    ///
+    /// The pin's stopped engine has no branch of its own here: `Stop()` cancels
+    /// the token its worker waits on and disposes the collection the jobs are on
+    /// (`JobEngine.cs` 110-124), and `ProcessRequests` runs `currentJob.Action()`
+    /// to completion with no cancellation point inside it (225, 246). For
+    /// `GroupsService.CreateGroup` that action is the group row and then the
+    /// three roles and the founder's membership as separate statements
+    /// (`GroupsService.cs` 197-212), so an engine that cancelled mid-action — or
+    /// a driver cancelled between two of those statements — leaves the name
+    /// taken with no founder in it, and the next create of that name is refused
+    /// as a duplicate forever after.
+    ///
+    /// The mark costs the circuit no bound of its own: the worker releases the
+    /// queue behind the request the moment the circuit goes, marked or not, so
+    /// what is retained is one driver this region began and nothing a viewer
+    /// asked for after it.
+    pub fn parts_holding_writes(
+        driver: impl std::future::Future<Output = ()> + Send + 'static,
+        parts: mpsc::Receiver<SceneResult>,
+    ) -> Self {
+        Self::Parts(Box::pin(driver), parts, true)
     }
 
     /// The frame did not take the post (a full queue or a stopped frame).
@@ -2428,7 +2474,7 @@ impl SceneAnswer {
             // A parts answer is not a refusal the frame made; it is a shape
             // [`Self::reply`] cannot answer. Reported as one so a caller that
             // asks either way is told the post produced no answer it can use.
-            Self::Parts(_, _) => true,
+            Self::Parts(_, _, _) => true,
             Self::Ready(_) | Self::Waiting(_) => false,
         }
     }
@@ -2437,7 +2483,7 @@ impl SceneAnswer {
         match self {
             Self::Ready(result) => result,
             Self::Waiting(future) => future.await,
-            Self::Parts(mut driver, mut parts) => {
+            Self::Parts(mut driver, mut parts, _) => {
                 // Unreachable from the one caller that raises a parts answer:
                 // the circuit's group worker takes the two pieces apart and
                 // sends every part. Reached anyway, the driver still runs, so
@@ -2466,7 +2512,7 @@ impl std::fmt::Debug for SceneAnswer {
         match self {
             Self::Ready(result) => formatter.debug_tuple("Ready").field(result).finish(),
             Self::Waiting(_) => formatter.write_str("Waiting"),
-            Self::Parts(_, parts) => formatter
+            Self::Parts(_, parts, _) => formatter
                 .debug_tuple("Parts")
                 .field(&format_args!("{} part(s) queued", parts.len()))
                 .finish(),
@@ -2911,13 +2957,23 @@ fn spawn_async_engine(
 /// on (121-124). The requests left on this queue are lowered out of the bound's
 /// count as they go, so the figure ends where it started.
 ///
-/// One divergence is recorded in `docs/found/Q759.md`. The pin's engine leaves a
-/// running action to finish (`JobEngine.cs` 221-246: `Stop()` returns while the
-/// action runs), whereas this worker holds the scene future and nothing else
-/// does, so ending the worker cancels it. For [`SceneCall::CreateGroup`] that
-/// leaves a create the region had begun incomplete. The way not to cancel would
-/// be a detached task per held call, which is the shape this item removes, and a
-/// create whose founder never reconnects is work no viewer will ever see.
+/// The queue is released before the driver, not with it (Q759 FIX 5). A parts
+/// answer marked as holding writes this region has already begun — one create
+/// against the local connector, which stores the group and then writes its
+/// three roles and its founder's membership as separate statements
+/// (`GroupsService.cs` 197-212) — is waited out rather than dropped, because
+/// dropping it between two of those statements leaves the name taken with no
+/// founder in it and every later create of that name refused as a duplicate
+/// (`group_bridge.rs`'s own duplicate read). The pin's engine has no branch
+/// here: `Stop()` returns while `currentJob.Action()` runs and the action has no
+/// cancellation point inside it (225, 246), so it always lets the running action
+/// finish. An unmarked driver is still dropped, and so is a single-reply call:
+/// one reaching another grid over HTTP can hang for as long as that grid takes,
+/// and that grid's own engine finishes its own create whatever this region does
+/// with the request. Waiting out a marked driver retains this task and nothing
+/// else — the queue behind it is already gone and no new request is admitted —
+/// so the retention is bounded by the writes the region itself began.
+/// `docs/found/Q759.md` records the change.
 fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<GroupRequest>) {
     let (answers, answers_rx) = mpsc::channel(MAX_GROUP_REQUESTS);
     let (jobs, mut queue) = mpsc::channel::<GroupJob>(MAX_GROUP_REQUESTS);
@@ -2980,25 +3036,47 @@ fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<Gro
             // and the count below is lowered once for the request it cancelled.
             let mut cancelled = false;
             match scene(agent, call) {
-                SceneAnswer::Parts(mut driver, mut parts) => {
+                SceneAnswer::Parts(mut driver, mut parts, holds_writes) => {
+                    // Set the moment the circuit goes, so the queue is released
+                    // once and the two arms below know whether an answer still
+                    // has anywhere to leave to.
+                    let mut went = false;
                     loop {
                         tokio::select! {
                             biased;
                             // The circuit went while the region was still
-                            // working. The parts left unread go with it and the
-                            // driver is cancelled with the worker that holds it,
-                            // which diverges from the pin — the pin lets a
-                            // running action finish, and [`spawn_group_requests`]
-                            // records why this one cannot. The answer has
-                            // nowhere to leave to either way: `LLClientView`
-                            // went with the circuit.
-                            _ = gone.as_mut() => {
-                                cancelled = true;
-                                break;
+                            // working. The queue behind this request is
+                            // released at once and not with the driver, which
+                            // is the order the pin's engine has: `Stop()`
+                            // cancels the token and disposes the collection the
+                            // jobs are on (`JobEngine.cs` 110-124) while
+                            // `currentJob.Action()` runs on to its end (225,
+                            // 246). What the driver then costs depends on what
+                            // it has written. An unmarked driver is dropped with
+                            // the worker that holds it — the shape this worker's
+                            // first FIX bought, and the one a driver reaching
+                            // another grid must keep, because that grid's own
+                            // engine finishes its own `CreateGroup` whatever
+                            // this region does with the request and waiting
+                            // here would retain a task per disconnected viewer.
+                            // A marked driver has begun writing in this
+                            // region's own store, and the pin lets it finish, so
+                            // this waits it out; its parts are read and dropped
+                            // below, because `LLClientView` went with the
+                            // circuit and no packet has anywhere to arrive.
+                            _ = gone.as_mut(), if !went => {
+                                went = true;
+                                release_queued(&mut queue, &inflight);
+                                if !holds_writes {
+                                    cancelled = true;
+                                    break;
+                                }
                             }
                             part = parts.recv() => match part {
                                 Some(result) => {
-                                    queue_group_answer(&mut answers, answer(result)).await;
+                                    if !went {
+                                        queue_group_answer(&mut answers, answer(result)).await;
+                                    }
                                 }
                                 // The region closed the parts channel and
                                 // every part behind it has been read, which
@@ -3014,11 +3092,19 @@ fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<Gro
                             // selected over a part again.
                             _ = &mut driver => {
                                 while let Some(result) = parts.recv().await {
-                                    queue_group_answer(&mut answers, answer(result)).await;
+                                    if !went {
+                                        queue_group_answer(&mut answers, answer(result)).await;
+                                    }
                                 }
                                 break;
                             }
                         }
+                    }
+                    // A driver waited out has finished the writes it began, so
+                    // this request is over either way and the worker ends with
+                    // the circuit that asked for it.
+                    if went {
+                        cancelled = true;
                     }
                 }
                 // The reply is read before the call and not inside it, so
@@ -3051,11 +3137,26 @@ fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<Gro
         // rather than retained, each one lowering the count it raised, so the
         // figure ends where it began and no request's answer closure outlives
         // the circuit that asked for it.
-        while queue.try_recv().is_ok() {
-            inflight.fetch_sub(1, Ordering::AcqRel);
-        }
+        release_queued(&mut queue, &inflight);
     });
     (engine, answers_rx)
+}
+
+/// Release every request still on the circuit's queue, lowering the count each
+/// one raised as it goes, so the figure ends where it began and no request's
+/// answer closure outlives the circuit that asked for it.
+///
+/// This is the pin's stopped engine disposing the collection its jobs are still
+/// on (`JobEngine.cs` 121-124) after cancelling the token its worker waits on
+/// (110-111). Q759's fifth FIX moved the first half of it ahead of the driver:
+/// a create whose writes must be waited out releases what is behind it first,
+/// and not when the write finishes, because the requests behind it belong to a
+/// viewer who is no longer connected and the bound their admissions raised is
+/// this circuit's, not the write's.
+fn release_queued(queue: &mut mpsc::Receiver<GroupJob>, inflight: &AtomicUsize) {
+    while queue.try_recv().is_ok() {
+        inflight.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Queue one finished part for the serve loop, waiting for room when the

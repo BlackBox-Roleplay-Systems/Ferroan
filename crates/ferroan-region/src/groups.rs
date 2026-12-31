@@ -448,6 +448,29 @@ impl GroupsClient {
         self.notices_enabled
     }
 
+    /// Whether a create made through this client writes into the store this
+    /// process owns, and so is work this region has begun by the time the
+    /// service answers (Q759's fifth FIX).
+    ///
+    /// True for the local connector alone. `GroupsService.CreateGroup`
+    /// (`GroupsService.cs` 169-215) stores the group row and then writes its
+    /// three roles and its founder's membership as five further separate
+    /// statements, each its own call into the store, with no transaction around
+    /// them — the pin's `SQLiteGroupsData` has none either — so a driver
+    /// cancelled between two of them leaves the name taken with no founder in
+    /// it. The remote connector posts one request to another grid, whose own
+    /// engine runs its own `CreateGroup` to completion whatever this region does
+    /// with the request, so there is no half-written state here to protect and
+    /// waiting on it would retain a task per disconnected viewer.
+    ///
+    /// `PendingLocal` answers false: the service has not opened, so
+    /// [`create_group`](Self::create_group) answers an error and writes nothing.
+    /// A caller reads this only after [`registered`](Self::registered), which
+    /// both connectors that can write answer true.
+    pub fn create_writes_here(&self) -> bool {
+        matches!(self.source, Some(Source::Local(_)))
+    }
+
     /// `GroupsModule.m_levelGroupCreate` (`GroupsModule.cs` 57, read at 89),
     /// the staff level `CreateGroup` (986) requires. Zero in every
     /// configuration that registers no module, because the C# field

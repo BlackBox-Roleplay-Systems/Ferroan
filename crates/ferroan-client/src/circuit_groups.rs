@@ -1832,6 +1832,172 @@ mod tests {
         );
     }
 
+    /// Q759 FIX 5, the review's verification in its two halves: a create whose
+    /// writes have begun is held, the circuit goes away, the backlog behind it is
+    /// released **while the write is still held**, and then the write is resumed
+    /// and the driver finishes what it began.
+    ///
+    /// The pin's engine has no branch of its own here. `Stop()` cancels the token
+    /// its worker waits on and disposes the collection the jobs are on
+    /// (`JobEngine.cs` 110-124), and `ProcessRequests` runs `currentJob.Action()`
+    /// to completion with no cancellation point inside it (225, 246) — so the
+    /// action, which for `GroupsService.CreateGroup` is the group row at 197 and
+    /// then the three roles and the founder's membership at 199-212 as five
+    /// separate statements, always finishes. A worker that dropped the driver
+    /// between two of those statements leaves the name taken with no founder in
+    /// it, and the region's own duplicate read refuses every later create of that
+    /// name.
+    ///
+    /// The driver below stands in for that sequence: it records each write in the
+    /// pin's order and parks between the group row and the roles, which is the
+    /// window the review names. The witnesses are the same two the test above
+    /// uses and for the same reason. The queued request's answer closure carries
+    /// a [`Released`] flag, so its rising is the job having been released and not
+    /// merely skipped; the driver's future carries one too, and while the write
+    /// is held its **not** rising is the witness — on the shape this test means to
+    /// fail the worker drops the driver at the circuit's going and the flag rises
+    /// before the backlog is even read.
+    #[tokio::test]
+    async fn a_create_already_writing_is_released_from_its_backlog_and_waited_out() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        // The writes the driver has made, in the pin's order.
+        let writes: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&writes);
+        // The driver's own witness, which rises when the worker drops it rather
+        // than when the writes end.
+        let driver_dropped = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::clone(&driver_dropped);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            let (parts, parts_rx) = tokio::sync::mpsc::channel::<SceneResult>(GROUP_ANSWER_PARTS);
+            let gate = Arc::clone(&held);
+            let writes = Arc::clone(&recorded);
+            let dropped = Arc::clone(&dropped);
+            let driver = async move {
+                // The witness rides the future and not its completion, so it
+                // rises when the worker drops the driver and not when the
+                // writes are done.
+                let _dropped = Released::new(dropped);
+                // `GroupsService.cs` 197: the group row is stored.
+                writes.lock().unwrap().push("group");
+                // 199-212: the three roles and the founder's membership are four
+                // further statements, and the circuit goes away between them.
+                let _permit = gate.acquire().await;
+                writes.lock().unwrap().push("everyone");
+                writes.lock().unwrap().push("officers");
+                writes.lock().unwrap().push("owners");
+                writes.lock().unwrap().push("founder");
+                // The three parts, as `create_parts` sends them. The channel is
+                // bounded at the count one create raises, so the driver never
+                // waits for room and the worker's reading of them is not what
+                // lets it finish.
+                for _ in 0..GROUP_ANSWER_PARTS {
+                    if parts.send(Ok(SceneReply::Applied)).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            // Marked: the writes above are this region's own store's, which is
+            // what `group_bridge.rs` reads off `GroupsClient::create_writes_here`.
+            SceneAnswer::parts_holding_writes(driver, parts_rx)
+        });
+        let (mut state, answers, expect) = worker_on(scene);
+
+        // The create, whose driver stores the group row and is then held.
+        state
+            .request_group(
+                &expect,
+                SceneCall::CreateGroup {
+                    name: "Test".to_owned(),
+                    settings: SceneGroupSettings {
+                        charter: String::new(),
+                        show_in_list: true,
+                        insignia_id: Uuid::nil(),
+                        membership_fee: 0,
+                        open_enrollment: false,
+                        allow_publish: false,
+                        mature_publish: false,
+                    },
+                },
+                |_| None,
+            )
+            .expect("a circuit with a scene and a worker admits it");
+        assert!(
+            settles(
+                || !writes.lock().unwrap().is_empty(),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the create stored its group row and is held behind it"
+        );
+
+        // The request queued behind the create, with the witness that says when
+        // the queue releases it.
+        let queued_released = Arc::new(AtomicBool::new(false));
+        let witness = Released::new(Arc::clone(&queued_released));
+        state
+            .request_group(&expect, SceneCall::GroupNames(Vec::new()), move |_result| {
+                let _hold = &witness;
+                None
+            })
+            .expect("the queue has room behind the create");
+        assert_eq!(
+            admitted(&state),
+            2,
+            "both requests are admitted before either is finished"
+        );
+
+        // Both circuit-side handles go, as they do when the serve loop returns.
+        let GroupRequests { jobs, inflight } =
+            state.group_requests.take().expect("the worker is armed");
+        drop(jobs);
+        drop(answers);
+
+        // The backlog goes first, and the write is still held when it does.
+        assert!(
+            settles(
+                || queued_released.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the request queued behind the create is released while its write is still held"
+        );
+        assert!(
+            !driver_dropped.load(Ordering::SeqCst),
+            "the create that is already writing is not dropped with the backlog behind it"
+        );
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            ["group"],
+            "no write behind the group row has run while the driver is held"
+        );
+
+        // The write is resumed, and the driver finishes what it began.
+        gate.add_permits(1);
+        assert!(
+            settles(|| writes.lock().unwrap().len() == 5, Duration::from_secs(5)).await,
+            "the create finishes the three roles and the founder's membership after the circuit went"
+        );
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            ["group", "everyone", "officers", "owners", "founder",],
+            "the writes are the pin's five and in the pin's order"
+        );
+        assert!(
+            settles(
+                || driver_dropped.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the driver is let go once it has finished, and no task is retained"
+        );
+        assert_eq!(
+            inflight.load(Ordering::SeqCst),
+            0,
+            "every request the queue admitted is released, so the count ends where it began"
+        );
+    }
+
     /// The seven (340) cases whose message the field carries whole: the
     /// success, the module's two refusals, the service's reason, the funds text
     /// the pin cannot reach, and the empty one. `reply-message-past-the-field`

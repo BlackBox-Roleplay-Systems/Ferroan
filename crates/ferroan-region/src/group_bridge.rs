@@ -436,10 +436,26 @@ pub(super) fn group_create(
     // the circuit's queue of requests, which is `client.group-requests` and
     // already reported.
     let (parts, answers) = mpsc::channel(GROUP_ANSWER_PARTS);
-    SceneAnswer::parts(
-        create_parts(parts, groups, names, frame, agent, name, settings),
-        answers,
-    )
+    // Q759's fifth FIX: a create against the local connector writes the group
+    // and then its roles and its founder's membership as separate statements
+    // (`GroupsService.cs` 197-212), so a circuit that goes away while the driver
+    // is between two of them leaves the name taken with no founder in it and
+    // every later create of that name refused as a duplicate by the read at the
+    // top of `create_parts`. The pin's engine lets a running action finish
+    // (`JobEngine.cs` 225, 246) and has no branch of its own here, so the driver
+    // is marked and the circuit waits it out — releasing its queue first, which
+    // is the half of the pin's `Stop()` that disposes the job collection
+    // (121-124). A create against another grid is not marked: that grid's own
+    // engine finishes its own create, and waiting on a request to it would
+    // retain a task per disconnected viewer. The read is taken before `groups`
+    // moves into the driver.
+    let writes_here = groups.create_writes_here();
+    let driver = create_parts(parts, groups, names, frame, agent, name, settings);
+    if writes_here {
+        SceneAnswer::parts_holding_writes(driver, answers)
+    } else {
+        SceneAnswer::parts(driver, answers)
+    }
 }
 
 /// The driver behind [`group_create`], in the pin's order and with the pin's
@@ -775,7 +791,7 @@ mod tests {
     /// performs, read together so that neither the driver nor the receiver can
     /// block on the other.
     async fn parts_of(answer: SceneAnswer) -> Vec<SceneResult> {
-        let SceneAnswer::Parts(mut driver, mut parts) = answer else {
+        let SceneAnswer::Parts(mut driver, mut parts, _) = answer else {
             panic!("the bridge did not answer in parts");
         };
         let mut collected = Vec::new();
@@ -794,6 +810,18 @@ mod tests {
             }
         }
         collected
+    }
+
+    /// Whether a bridge's parts driver is marked as holding writes this region
+    /// has already begun, which is what tells the circuit's worker to wait a
+    /// disconnected create out rather than drop it (Q759's fifth FIX). Read off
+    /// the answer and not off the connector, because the mark is the bridge's to
+    /// make and the worker's to read.
+    fn holds_writes(answer: &SceneAnswer) -> bool {
+        match answer {
+            SceneAnswer::Parts(_, _, holds) => *holds,
+            other => panic!("the bridge did not answer in parts: {other:?}"),
+        }
     }
 
     /// The record the store holds for `group` now, which is the read-back Q759's
@@ -1262,6 +1290,133 @@ mod tests {
             .collect();
         rows.sort_unstable();
         assert_eq!(rows, ["East", "New Group", "West"]);
+        scratch.dir.assert_removed();
+    }
+
+    /// Q759's fifth FIX, the region's half: which connector's create is marked as
+    /// holding writes, and what the mark is for.
+    ///
+    /// `GroupsService.CreateGroup` (169-215) stores the group row at 197 and then
+    /// writes Everyone, Officers and Owners at 199-207 and the founder's
+    /// membership at 209-212, six statements with no transaction around them —
+    /// the pin's `SQLiteGroupsData` has none either — so a driver cancelled
+    /// between two of them leaves the name taken with no founder in it, and the
+    /// duplicate read at the top of `create_parts` refuses every later create of
+    /// that name. The local connector is the only one whose writes are this
+    /// region's own, so it is the only one whose driver is marked; the remote
+    /// connector posts to another grid, whose own engine runs its own create to
+    /// completion whatever this region does with the request.
+    ///
+    /// The read-back at the end is the review's: all three roles and the
+    /// founder's membership, read out of the store the create wrote rather than
+    /// inferred from the bridge's bool, which the local connector answers true
+    /// unconditionally (`groups.rs` 2636-2651) and so witnesses nothing. TB331's
+    /// dead second membership call is what leaves the founder out of Officers.
+    ///
+    /// **What this half does not witness.** The review asks for a hold taken
+    /// between the stored row and the roles, a disconnect inside that hold and a
+    /// resume after it. The hold and the disconnect are witnessed one layer up,
+    /// in `circuit_groups.rs`'s
+    /// `a_create_already_writing_is_released_from_its_backlog_and_waited_out`,
+    /// whose driver parks between two writes; they are not witnessed here over
+    /// the real service, because `GroupsStoreBackend` is a concrete enum and
+    /// nothing between the bridge and SQLite can be made to pause. What this
+    /// test adds is the two ends the synthetic driver cannot supply: that the
+    /// mark is taken from the connector and not assumed, and that a create run
+    /// through the real store ends with all three roles and the founder in two
+    /// of them.
+    #[tokio::test]
+    async fn only_a_local_creates_driver_is_marked_as_holding_writes() {
+        let (scratch, groups) = seeded(None).await;
+        assert!(
+            groups.create_writes_here(),
+            "the local connector writes the store this region owns"
+        );
+        let local = group_create(
+            groups.clone(),
+            names(),
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        );
+        assert!(
+            holds_writes(&local),
+            "a local create's driver holds writes this region has begun, so a \
+             circuit that goes away waits it out instead of dropping it between \
+             two of them"
+        );
+
+        // The remote connector, which posts one request to another grid. The
+        // stub is never reached: `group_create` hands back the driver without
+        // awaiting it, and this test reads the mark and not the reply. The
+        // `registered` assert is what keeps the negative below from passing for
+        // the wrong reason — an unopened client answers false too.
+        let (remote, task) = stub_robust(|_| NO_RECORD.to_owned()).await;
+        assert!(
+            remote.registered(),
+            "the remote connector registered, so its false below is a false about \
+             locality and not about a client that never opened"
+        );
+        assert!(
+            !remote.create_writes_here(),
+            "the remote connector writes another grid's store"
+        );
+        let remote_answer = group_create(
+            remote,
+            names(),
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        );
+        assert!(
+            !holds_writes(&remote_answer),
+            "a remote create's driver holds no write of this region's, so a \
+             circuit that goes away drops it rather than retain a task per \
+             disconnected viewer"
+        );
+        task.abort();
+
+        // The local create, driven to its end, and then the store read back.
+        let parts = parts_of(local).await;
+        let group_id = match &parts[0] {
+            Ok(SceneReply::CreateGroup(reply)) => {
+                assert!(reply.success, "1013: a create that took answered false");
+                reply.group_id
+            }
+            other => panic!("1013: a create that took answered {other:?}"),
+        };
+        let roles = groups
+            .group_roles(Uuid::nil(), group_id)
+            .await
+            .expect("the seeded store answers the roles");
+        let mut role_names: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
+        role_names.sort_unstable();
+        assert_eq!(
+            role_names,
+            ["Everyone", "Officers", "Owners"],
+            "199-207: the create stored three roles"
+        );
+        let owners = roles
+            .iter()
+            .find(|role| role.name == "Owners")
+            .expect("the Owners role")
+            .role_id;
+        let mut held: Vec<Uuid> = groups
+            .group_role_members(MEMBER, group_id)
+            .await
+            .expect("the seeded store answers the membership")
+            .into_iter()
+            .map(|pair| pair.role_id)
+            .collect();
+        held.sort_unstable();
+        assert_eq!(
+            held,
+            vec![Uuid::nil(), owners],
+            "209-212: TB331 — the dead second membership call leaves the founder \
+             holding Everyone and Owners and not Officers"
+        );
         scratch.dir.assert_removed();
     }
 
