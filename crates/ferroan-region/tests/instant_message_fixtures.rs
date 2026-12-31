@@ -2,13 +2,13 @@
 
 //! Digest and literal lines from `tools/instant-message-oracle` on .NET 10.0.14.
 //!
-//! Four kinds, and two stances. `wire` and `route` are recorded from a model of
+//! Five kinds, and two stances. `wire` and `route` are recorded from a model of
 //! the pin, because the outbound send reaches services a fixture cannot supply.
-//! `inbound` and `deliver` are recorded from the pin's own assemblies: the
-//! recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's three
+//! `inbound`, `deliver` and `offer` are recorded from the pin's own assemblies:
+//! the recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's three
 //! instant-message modules -- text, inventory transfer and lure -- to the scene
 //! event manager the way each one's `RegionLoaded` does, and puts a recording
-//! client on every seated root. This file recomputes all four from the port and
+//! client on every seated root. This file recomputes all five from the port and
 //! compares, so the two stances are held to one standard and the second is a
 //! check on the first rather than a restatement of it.
 
@@ -21,6 +21,7 @@ use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
     RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
 };
+use ferroan_region::offer_drive::{Plan, Target, plan_grid_offer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -400,6 +401,12 @@ fn inbound_line(case: &Value) -> String {
 /// `OnGridInstantMessage` returns on. The three are disjoint, so no order of
 /// asking them changes the answer and the pin's event carries no order to
 /// observe.
+///
+/// The fourth arm, `grid_arms::OFFERS`, is deliberately not here. It takes the
+/// two offers and then hands them to a worker, so whether the recipient hears
+/// anything is what the read answered and not the claim; `offer_line` records
+/// that, and `filter` on an offer is what the order it built left. No `deliver`
+/// case carries dialog 4 or 9, so the omission moves no line.
 fn takes(incoming: &Incoming, dialog: u8) -> bool {
     incoming.passed || ANSWERS.contains(&dialog) || INVITATIONS.contains(&dialog)
 }
@@ -416,14 +423,14 @@ fn takes(incoming: &Incoming, dialog: u8) -> bool {
 /// the chain cannot reach, would read `none` on both sides for a reason the port
 /// does not model.
 ///
-/// Two of the pin's behaviours are no cases here, and `docs/found/Q907.md`
-/// records both in words rather than in this digest. An offer -- dialog 4 or 9 --
-/// has no arm in the port: `InventoryTransferModule` 429-471 returns without
-/// delivering when the inventory read answers null while 472-506 delivers whatever
-/// it answered, so the pin's two offer lines would agree with the port on neither.
-/// A `[Messaging]` module gate moves `filter` and nothing else, and answering one
-/// here would mean restating a rule that lives in the region's `config.rs` and
-/// that its own tests already drive.
+/// An offer -- dialog 4 or 9 -- is not a `deliver` case and has its own kind,
+/// because its line carries a read, an update and an order and this one carries
+/// none of the three. What stays here is the seven dialogs the two subscriptions
+/// post, and one behaviour of the pin that is still no case: a `[Messaging]`
+/// module gate moves `filter` and nothing else, and answering one here would mean
+/// restating a rule that lives in the region's `config.rs` and that its own tests
+/// already drive. `docs/found/Q907.md` names it and the rows the unbuilt
+/// subscribers belong to.
 ///
 /// `unhandled` counts the event 412-422 raises, which the pin raises only when
 /// nothing raised, so it and `raise` cannot both be non-zero on one line.
@@ -465,12 +472,133 @@ fn deliver_line(case: &Value) -> String {
     )
 }
 
+/// One offer case, read back from the port.
+///
+/// An offer is not a delivery a subscription makes and `filter` can report on its
+/// own. `InventoryTransferModule` 429-471 and 472-506 read the recipient's own
+/// copy first, and what that read answers decides both whether the bulk update
+/// goes and whether the message goes at all: 447-448 and 459-460 return before
+/// 469 for `InventoryOffered`, while 485-486 and 493-495 skip the update and fall
+/// through to 504 for `TaskInventoryOffered`. So the line carries the read and its
+/// answer, the count of bulk updates and the order the client saw them in, and
+/// `filter` is what that order leaves rather than a subscription's opinion.
+///
+/// The decision is the port's own [`plan_grid_offer`] and not a second copy of it:
+/// it returns at 431, 436 and 474 before any service call, names the node 445,
+/// 457, 483 or 491 reads, and carries the bucket 465-467 or 499-502 leaves the
+/// message holding. What it cannot know is whether the recipient had a copy, so
+/// the case says. An `inventory` block names the row the fixture's inventory
+/// service answers and its absence answers nothing, which is the same null the
+/// pin's four branches turn on. The block is a sibling of `fields` and not a
+/// member of it, because `MessageTransferModule` 241-251 copies every member of
+/// the hashtable into the message and a nested object there is not a field the
+/// pin could have read.
+///
+/// `bucket` is the length the message carries once the case has run. For both
+/// dialogs that is the length the pin sent, because 465-467 and 499-502 mutate
+/// `im.binaryBucket` in place before 469 and 504; for every return path it is the
+/// length the wire carried, because nothing rewrote it. The one byte 499-502 cuts
+/// a seventeen-byte bucket to is the reason `off-task-folder` and `off-folder`
+/// carry the same seventeen bytes and record seventeen and one.
+///
+/// A case the raise loop never raised on is not one the arm sees either: 412-422
+/// raises the unhandled event and 424's switch is never reached, so the plan is
+/// `NotMine`, nothing is read and nothing is sent, while `dialog` and the rest of
+/// the line still describe the message the handler parsed.
+fn offer_line(case: &Value) -> String {
+    let transfer = transfer_of(case);
+    let (report, mut message) = transfer
+        .accept_message(&inbound_of(case), caller_of(case).as_ref())
+        .unwrap();
+    let raised = report.raises() > 0;
+    let incoming = subscription(raised, &mut message);
+    let parsed = report.stop == InboundStop::Done;
+    let stamp = if !parsed {
+        "-".to_owned()
+    } else if incoming.stamped {
+        "filled".to_owned()
+    } else {
+        incoming.timestamp.to_string()
+    };
+    let shown = |value: String| if parsed { value } else { "-".to_owned() };
+
+    let plan = if parsed && raised {
+        plan_grid_offer(report.dialog, &message.binary_bucket, message.im_session_id)
+    } else {
+        Plan::NotMine
+    };
+    let copied = case
+        .get("inventory")
+        .and_then(|inventory| inventory.get("node"))
+        .and_then(Value::as_str)
+        .is_some_and(|node| !node.is_empty());
+    let (read, posted, updates, bucket) = match &plan {
+        Plan::NotMine | Plan::Return => ("-".to_owned(), false, 0, message.binary_bucket.len()),
+        Plan::Read {
+            target,
+            bucket: delivered,
+            posts_without_a_copy,
+        } => {
+            let posted = copied || *posts_without_a_copy;
+            (
+                match target {
+                    Target::Folder(_) => "folder".to_owned(),
+                    Target::Item(_) => "item".to_owned(),
+                },
+                posted,
+                usize::from(copied),
+                if posted {
+                    delivered.len()
+                } else {
+                    message.binary_bucket.len()
+                },
+            )
+        }
+    };
+    let order = if !posted {
+        "none".to_owned()
+    } else if updates > 0 {
+        "update,message".to_owned()
+    } else {
+        "message".to_owned()
+    };
+    let copy = if read == "-" {
+        "-".to_owned()
+    } else if copied {
+        "yes".to_owned()
+    } else {
+        "no".to_owned()
+    };
+    format!(
+        "OFF {id} success={} raise={} unhandled={} filter={} dialog={} offline={} stamp={} to={} read={} copy={} updates={} order={} bucket={}",
+        if report.success { "TRUE" } else { "FALSE" },
+        report.raises(),
+        if report.delivery == Delivery::Unhandled {
+            1
+        } else {
+            0
+        },
+        if posted { "pass" } else { "none" },
+        shown(report.dialog.to_string()),
+        shown(report.offline.to_string()),
+        stamp,
+        shown(report.to_agent_id.to_string()),
+        read,
+        copy,
+        updates,
+        order,
+        shown(bucket.to_string()),
+        id = case["id"].as_str().unwrap(),
+    )
+}
+
 fn line_of(case: &Value) -> String {
     match case["kind"].as_str().unwrap() {
         "wire" => wire_line(case),
         "route" => route_line(case),
         "inbound" => inbound_line(case),
         "deliver" => deliver_line(case),
+        "offer" => offer_line(case),
         other => panic!("kind {other}"),
     }
 }
@@ -527,7 +655,7 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         .collect();
     assert_eq!(
         kinds,
-        BTreeSet::from(["wire", "route", "inbound", "deliver"]),
+        BTreeSet::from(["wire", "route", "inbound", "deliver", "offer"]),
         "the recorder's kinds changed"
     );
     for kind in &kinds {
@@ -539,13 +667,14 @@ fn instant_messages_match_dotnet_digest_and_literals() {
             "no literal case records the {kind} kind"
         );
     }
-    // The two kinds the recorder runs from the pin's assemblies carry every case:
-    // their lines are the observations, so a reader comparing the port against the
-    // pin has to be able to see all of them and not a selection. `route` and
-    // `wire` are the transcribed ones and the sample carries eight and two.
+    // The three kinds the recorder runs from the pin's assemblies carry every
+    // case: their lines are the observations, so a reader comparing the port
+    // against the pin has to be able to see all of them and not a selection.
+    // `route` and `wire` are the transcribed ones and the sample carries eight
+    // and two.
     for case in &cases {
         let kind = case["kind"].as_str().unwrap();
-        if kind != "inbound" && kind != "deliver" {
+        if kind != "inbound" && kind != "deliver" && kind != "offer" {
             continue;
         }
         let id = case["id"].as_str().unwrap();

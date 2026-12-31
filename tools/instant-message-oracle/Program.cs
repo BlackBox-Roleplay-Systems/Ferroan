@@ -84,10 +84,9 @@ Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 // Every dialog this harness reads off the pinned enum, whether or not a recorded
 // case carries it: the enum is declared in the OpenMetaverse assembly and not
 // anywhere in the pin's `Source/`, so a byte typed by hand would be a guess. The
-// two offers belong to the row after this one and no case here reaches them,
-// because the port has no arm for an offer yet; their numbers are recorded
-// anyway, since that row is written against them and a digest that never names
-// them would leave the next reader to take the numbers from a comment.
+// two offers are read off it for that reason as the rest are, and eleven `offer`
+// cases now reach them through
+// `InventoryTransferModule.OnGridInstantMessage` 429-506.
 string dialogs = string.Join(",", new[]
 {
     ((byte)InstantMessageDialog.MessageFromAgent).ToString(CultureInfo.InvariantCulture),
@@ -124,7 +123,7 @@ if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElemen
     return 1;
 }
 
-// Four controls run before any case is recorded, and any one failing stops the
+// Five controls run before any case is recorded, and any one failing stops the
 // run. The handler's catch-all at 425-429 answers `InstantMessageResponse(false)`
 // for a wiring failure exactly as it answers a refusal, and `EventManager` 2136
 // -2140 swallows a delegate that throws and carries on, so a harness whose
@@ -143,9 +142,20 @@ if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElemen
 // once and delivers once through `InventoryTransferModule` 507-512, and dialog
 // 22 raises once and delivers once through `LureModule` 203-213. Without them a
 // digest whose new cases all read `filter=none` would be indistinguishable from
-// a harness that never wired either module. None of the four is in `cases.json`;
-// they are written here so that a change to the fixture cannot change what the
-// harness has to prove about itself.
+// a harness that never wired either module.
+//
+// The fifth says the two things only an offer reaches: that an `IInventoryService`
+// is registered on the scene, so `Scene.InventoryService` 636-650 answers a row
+// instead of throwing into 2136-2140's catch, and that the recording client has a
+// `SendBulkUpdateInventory` arm, so the update at 451, 461, 486 or 495 is recorded
+// ahead of the message at 469 or 504. Dialog 9 with the inventory block present
+// raises once, delivers once, reads the folder and answers it, and calls the
+// client `update,message` in that order. Without it every offer line would read
+// `read=- updates=0 order=none`, which is the shape 474-475's empty bucket gives
+// and not tellable apart from a harness that never wired the read at all.
+//
+// None of the five is in `cases.json`; they are written here so that a change to
+// the fixture cannot change what the harness has to prove about itself.
 string control = Control("delivers", "AA==", 1, 1);
 if (control == null)
     control = Control("refuses", "Aw==", 1, 0);
@@ -153,6 +163,8 @@ if (control == null)
     control = Control("inventory answers", "BQ==", 1, 1);
 if (control == null)
     control = Control("teleport invitations", "Fg==", 1, 1);
+if (control == null)
+    control = OfferControl("task inventory offered", "CQ==", "CP////////////////////8=");
 if (control != null)
 {
     Console.Error.WriteLine(control);
@@ -171,6 +183,7 @@ foreach (var item in document.RootElement.EnumerateArray())
         "route" => Route(item),
         "inbound" => Inbound(item),
         "deliver" => Deliver(item),
+        "offer" => Offer(item),
         _ => null,
     };
     if (line == null)
@@ -204,15 +217,15 @@ var digestJson = new Dictionary<string, object>
     ["dialogs"] = dialogs,
     ["digest"] = digest,
 };
-// The sample carries every `inbound` and `deliver` case, whose lines are the
-// observations, and eight of the sixteen `route` ones with both `wire` ones. The
-// split is asserted and not left to the digest:
+// The sample carries every `inbound`, `deliver` and `offer` case, whose lines are
+// the observations, and eight of the sixteen `route` ones with both `wire` ones.
+// The split is asserted and not left to the digest:
 // `crates/ferroan-region/tests/instant_message_fixtures.rs` requires every kind
-// the recorder knows to appear and no `inbound` or `deliver` case to be missing,
-// so a kind cannot be added to the cases without its bytes being recorded beside
-// the digest. Which eight `route` cases the sample leaves out is not claimed
-// here, because the fixture does not say so either; the sixteen lines are all
-// under the digest and `FERROAN_IM_CANONICAL` writes them out.
+// the recorder knows to appear and no `inbound`, `deliver` or `offer` case to be
+// missing, so a kind cannot be added to the cases without its bytes being
+// recorded beside the digest. Which eight `route` cases the sample leaves out is
+// not claimed here, because the fixture does not say so either; the sixteen lines
+// are all under the digest and `FERROAN_IM_CANONICAL` writes them out.
 var literalIds = new HashSet<string>
 {
     "object-wire", "bits-wire", "zero-agent", "muted", "root-before-child",
@@ -224,13 +237,22 @@ var literalIds = new HashSet<string>
     "del-invitation", "del-session", "del-twice", "del-child-only",
     "del-god-trusted", "del-teleport-untrusted",
     // Q907's two modules: the four answers `InventoryTransferModule` 507-512 posts
-    // unchanged and the three invitations `LureModule` 203-213 forwards. The two
-    // offers at 429-506 and a module gate are not cases here: an offer has no arm
-    // in the port for the pin's delivery to agree with, and a gate moves only
-    // `filter`, which the port could answer only by restating a config rule.
+    // unchanged, the three invitations `LureModule` 203-213 forwards, and the two
+    // offers at 429-506 the eleven cases below record. A module gate is still not
+    // a case here: it moves only `filter`, which the port could answer only by
+    // restating a config rule.
     "del-answer-accepted", "del-answer-declined", "del-answer-task-accepted",
     "del-answer-task-declined", "del-invite-teleport", "del-invite-god",
     "del-invite-lure",
+    // The two offers, `InventoryTransferModule.OnGridInstantMessage` 429-471 for
+    // dialog 4 and 472-506 for dialog 9: the row found and the row missing on
+    // each branch, the two refusals that read nothing, and the empty bucket that
+    // refuses before it reads. Every one of them is in the sample, because the
+    // test above requires no `offer` case to be missing.
+    "off-folder", "off-item", "off-folder-missing", "off-item-missing",
+    "off-short", "off-link",
+    "off-task-folder", "off-task-item", "off-task-folder-missing",
+    "off-task-item-missing", "off-task-empty",
 };
 var literalCases = new List<object>();
 foreach (var row in lines)
@@ -382,6 +404,53 @@ static string Deliver(JsonElement item)
         + " to=" + (parsed ? built.toAgentID.ToString() : "-");
 }
 
+/// One offer case, recorded from the same run `Deliver` runs, over the same first
+/// eight fields and for the same reasons.
+///
+/// The five fields after `to` are what the offer path adds, and not one of them is
+/// read off the case: `read` and `copy` are written by the inventory proxy at the
+/// moment the pin calls it, `updates` and `order` by the recording client's two
+/// arms, and `bucket` by the message the run left behind.
+///
+/// `read` names the read the pin actually made -- `GetFolder` at 445 or 483,
+/// `GetItem` at 457 or 491 -- and `-` when it made none, which is 431-432's short
+/// bucket, 436-437's link and 474-475's empty one. `copy` says whether that read
+/// answered a row. `no` is 447-448 and 459-460's `return` on dialog 4, and on
+/// dialog 9 it is 485-486 and 493-495's skipped update, which still posts at 504.
+///
+/// `order` is the literal sequence of the calls the pin makes on the recipient
+/// client, in the order it makes them, and `none` when it made neither: the
+/// update at 451 or 461 ahead of the message at 469 on dialog 4, the update at
+/// 486 or 495 ahead of the message at 504 on dialog 9.
+///
+/// `bucket` is the length the message carries *after* the run and not the length
+/// the wire carried, because 465-467 replaces the bucket with the asset type and
+/// the copy id before 469 sends it and 499-502 truncates it to its first byte
+/// before 504 does. It is the same post-mutation value `Inbound` prints. On
+/// dialog 4 it is 17 whatever went in, and the copy id written at 467 is the row's
+/// own `ID` and not the id the bucket named, which is where a port that reads the
+/// bytes rather than their length would see the difference.
+static string Offer(JsonElement item)
+{
+    Run run = Drive(item);
+    GridInstantMessage built = run.Bound ?? run.Unbound;
+    bool parsed = built != null;
+    return "OFF " + item.GetProperty("id").GetString()
+        + " success=" + (run.Success ? "TRUE" : "FALSE")
+        + " raise=" + Count(run.Raises)
+        + " unhandled=" + Count(run.Unhandled)
+        + " filter=" + (run.Sent.Count > 0 ? "pass" : "none")
+        + " dialog=" + (parsed ? Number(built.dialog) : "-")
+        + " offline=" + (parsed ? Number(built.offline) : "-")
+        + " stamp=" + (parsed ? Stamp(run, built) : "-")
+        + " to=" + (parsed ? built.toAgentID.ToString() : "-")
+        + " read=" + run.Read
+        + " copy=" + run.Copy
+        + " updates=" + Count(run.Updates.Count)
+        + " order=" + (run.Calls.Count == 0 ? "none" : string.Join(",", run.Calls))
+        + " bucket=" + (parsed ? Count(built.binaryBucket?.Length ?? 0) : "-");
+}
+
 static string Control(string name, string dialog, int raises, int sent)
 {
     using JsonDocument canary = JsonDocument.Parse(Canary(dialog));
@@ -392,6 +461,37 @@ static string Control(string name, string dialog, int raises, int sent)
         return "control '" + name + "' raised " + Count(run.Raises) + ", want " + Count(raises);
     if (run.Sent.Count != sent)
         return "control '" + name + "' delivered to " + Count(run.Sent.Count) + " clients, want " + Count(sent);
+    return null;
+}
+
+/// The fifth control, and the two things the other four cannot witness: an
+/// `IInventoryService` registered on the scene and a `SendBulkUpdateInventory`
+/// arm on the recording client. Both failures are silent where the first four are
+/// not. `Scene.InventoryService` 636-650 throws when nothing is registered, and
+/// the throw leaves through `EventManager` 2136-2140's per-delegate catch, so a
+/// run with no proxy records `read=-` and a delivery the pin never refused; and a
+/// client proxy with no bulk-update arm would throw the same way at 451, 461, 486
+/// or 495 and lose the message at 469 or 504 with it, because both calls are in
+/// one delegate. What the control asks for is the shape `off-task-folder` has:
+/// dialog 9, a seventeen-byte folder bucket, the inventory block present, and the
+/// client called `update` then `message`.
+static string OfferControl(string name, string dialog, string bucket)
+{
+    using JsonDocument canary = JsonDocument.Parse(OfferCanary(dialog, bucket));
+    Run run = Drive(canary.RootElement);
+    if (!run.Success)
+        return "control '" + name + "' answered success=FALSE";
+    if (run.Raises != 1)
+        return "control '" + name + "' raised " + Count(run.Raises) + ", want 1";
+    if (run.Sent.Count != 1)
+        return "control '" + name + "' delivered to " + Count(run.Sent.Count) + " clients, want 1";
+    if (run.Updates.Count != 1)
+        return "control '" + name + "' sent " + Count(run.Updates.Count) + " bulk updates, want 1";
+    if (run.Read != "folder" || run.Copy != "yes")
+        return "control '" + name + "' read " + run.Read + " and copied " + run.Copy + ", want folder and yes";
+    string calls = run.Calls.Count == 0 ? "nothing" : string.Join(",", run.Calls);
+    if (calls != "update,message")
+        return "control '" + name + "' called the client " + calls + ", want update,message";
     return null;
 }
 
@@ -423,6 +523,39 @@ static string Canary(string dialog) =>
       }
     }
     """.Replace("__DIALOG__", dialog);
+
+/// The offer control's case: the shape `off-task-folder` has, with the dialog and
+/// the bucket the control asks for. Written out rather than read from the fixture
+/// for the reason `Canary`'s own comment gives, and carrying the `inventory` block
+/// beside `fields` and not inside it, because `Request` 597-604 copies every
+/// `fields` property into a hashtable and `FieldValue` 606-611 throws on a value
+/// that is not a string or null.
+static string OfferCanary(string dialog, string bucket) =>
+    """
+    {
+      "id": "canary",
+      "kind": "offer",
+      "scenes": [[{ "agent": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "child": false, "deleted": false }]],
+      "inventory": { "node": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" },
+      "fields": {
+        "from_agent_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "to_agent_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "im_session_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "timestamp": "12",
+        "from_agent_name": "A",
+        "message": "hi",
+        "dialog": "__DIALOG__",
+        "from_group": "FALSE",
+        "offline": "AQ==",
+        "parent_estate_id": "4",
+        "position_x": "1",
+        "position_y": "-1",
+        "position_z": "1.5",
+        "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+        "binary_bucket": "__BUCKET__"
+      }
+    }
+    """.Replace("__DIALOG__", dialog).Replace("__BUCKET__", bucket);
 
 /// One run of the pinned handler over one case, and everything it observed.
 ///
@@ -463,6 +596,15 @@ static Run Drive(JsonElement item)
         // always is.
         scene.RegisterModuleInterface<IPresenceService>(InputProxy.For<IPresenceService>(
             (method, _) => method == "GetAgents" ? null : throw Unexpected(method)));
+        // Q907's offers read the recipient's inventory through
+        // `Scene.InventoryService`, which is `Scene.cs` 636-650: it asks the scene
+        // for the interface and throws when nothing answers, so a scene without one
+        // takes 445, 457, 483 or 491 into a throw that leaves through
+        // `EventManager` 2136-2140's catch and records as a pin that refused. The
+        // proxy is registered on every scene of every case and not only on the
+        // offers, because a case that never reads it is unaffected either way and
+        // the alternative is a fixture whose wiring depends on its own kind.
+        scene.RegisterModuleInterface<IInventoryService>(InventoryProxy(run, item));
         scenes.Add(scene);
         JsonElement agents = listed[index];
         for (int slot = 0; slot < agents.GetArrayLength(); slot++)
@@ -640,6 +782,10 @@ static void Seat(FixtureScene scene, string agentText, bool root, bool deleted, 
         "get_StartFar" => 128f,
         "RefreshGroupMembership" => null,
         "SendInstantMessage" => Record(run, args),
+        // Q907's offers. Both arms are on this one proxy because the pin makes both
+        // calls on `user.ControllingClient`, and both have to be answered here for
+        // the order at 451-469 and 486-504 to be the pin's and not this file's.
+        "SendBulkUpdateInventory" => RecordUpdate(run, args),
         _ when method.StartsWith("add_", StringComparison.Ordinal) => null,
         _ => throw Unexpected(method),
     });
@@ -656,11 +802,80 @@ static void Seat(FixtureScene scene, string agentText, bool root, bool deleted, 
 }
 
 /// What the pin writes to the recipient at `MessageTransferModule.cs` 168 or
-/// 177. Recorded, not forwarded: nothing else in the process is a client.
+/// 177, or at `InventoryTransferModule.cs` 469 or 504 for an offer. Recorded, not
+/// forwarded: nothing else in the process is a client. `Sent` holds these packets
+/// and nothing else, because `filter` counts them, so the inventory update goes to
+/// its own list and the two together go to `Calls` in the order the pin made them.
 static object Record(Run run, object[] args)
 {
     run.Sent.Add((GridInstantMessage)args[0]);
+    run.Calls.Add("message");
     return null;
+}
+
+/// What the pin writes to the recipient's inventory at `InventoryTransferModule.cs`
+/// 451, 461, 486 or 495. Recorded and not inspected: the line carries a count and
+/// not the row, and the row is whatever the case's `inventory` block built. The
+/// node is held as `object` because one method name carries both declarations at
+/// `IClientAPI.cs` 1209-1210 and the offer path only ever calls the single-node
+/// one, so a cast here would assert more than the recording witnesses.
+static object RecordUpdate(Run run, object[] args)
+{
+    run.Updates.Add(args[0]);
+    run.Calls.Add("update");
+    return null;
+}
+
+/// The inventory service the offers read through, and the only place `read` and
+/// `copy` are written. Twenty-three members the interface declares and two the
+/// offer path calls: `GetFolder` at 445 or 483 and `GetItem` at 457 or 491, and
+/// `Unexpected(method)` for the other twenty-one, exactly as the presence and
+/// account proxies do, so a question the fixture did not mean to ask is loud.
+///
+/// `inventory.node` names the row the service answers for *any* read, and it
+/// deliberately differs from the uuid the bucket or the session names on the
+/// dialog-4 cases: 465-467 writes the row's own `ID` into the bucket the pin sends,
+/// so a case whose two ids agreed would record the same bytes whether or not the
+/// rewrite ran. Only the length reaches this line, and the rewrite is therefore
+/// witnessed by the port's own bytes and not by the digest.
+///
+/// Absent, or present with a null `node`, every read answers null: 447-448 and
+/// 459-460's `return` on dialog 4, and 485-486 and 493-495's skipped update on
+/// dialog 9, which still posts at 504.
+static IInventoryService InventoryProxy(Run run, JsonElement item)
+{
+    string node = null;
+    if (item.TryGetProperty("inventory", out JsonElement block)
+        && block.ValueKind == JsonValueKind.Object
+        && block.TryGetProperty("node", out JsonElement id)
+        && id.ValueKind == JsonValueKind.String)
+    {
+        node = id.GetString();
+    }
+    return InputProxy.For<IInventoryService>((method, _) => method switch
+    {
+        "GetFolder" => InventoryRead(run, true, node),
+        "GetItem" => InventoryRead(run, false, node),
+        _ => throw Unexpected(method),
+    });
+}
+
+/// One read, recorded as it happens and answered with the row the case asked for.
+/// The row is built with the simplest initialiser that compiles and sets `ID`,
+/// because `ID` is the only field the pin's own path reads off it -- 450 and 462
+/// take it as the copy id -- and the rest goes straight to a client that records
+/// it without looking.
+static object InventoryRead(Run run, bool folder, string node)
+{
+    run.Read = folder ? "folder" : "item";
+    if (node == null)
+    {
+        run.Copy = "no";
+        return null;
+    }
+    UUID id = new(node);
+    run.Copy = "yes";
+    return folder ? new InventoryFolderBase(id) : new InventoryItemBase(id);
 }
 
 /// A call the fixture did not mean to answer. Written to the error stream before
@@ -807,14 +1022,26 @@ sealed class FixtureTransfer : MessageTransferModule
 /// Everything one run observed. `Bound` and `Unbound` are the message the raise
 /// loop carried and the one 412-422 raised; both are null when the handler
 /// returned before 379-400 or threw on the way out of it.
+///
+/// `Sent` is the message packets and nothing else, which is what `filter` counts
+/// and what the four controls before the fifth check. The inventory updates are a
+/// second list beside it, and `Calls` is the one ordered list both arms append to,
+/// so `order` reads the pin's sequence and not one inferred from two counts.
+///
+/// `Read` and `Copy` are written by the inventory proxy and stay `-` on a run that
+/// never asked the service anything, which is every case but the offers.
 sealed class Run
 {
     public bool Success;
     public int Raises;
     public int Unhandled;
     public readonly List<GridInstantMessage> Sent = new();
+    public readonly List<object> Updates = new();
+    public readonly List<string> Calls = new();
     public readonly List<int> Scenes = new();
     public readonly List<int> UnhandledScenes = new();
+    public string Read = "-";
+    public string Copy = "-";
     public GridInstantMessage Bound;
     public GridInstantMessage Unbound;
     public GridInstantMessage After;

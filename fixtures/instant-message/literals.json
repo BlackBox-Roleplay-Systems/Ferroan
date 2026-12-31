@@ -163,6 +163,50 @@
     {
       "id": "del-invite-lure",
       "line": "DEL del-invite-lure success=TRUE raise=1 unhandled=0 filter=pass dialog=26 offline=0 stamp=27 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "off-folder",
+      "line": "OFF off-folder success=TRUE raise=1 unhandled=0 filter=pass dialog=4 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=folder copy=yes updates=1 order=update,message bucket=17"
+    },
+    {
+      "id": "off-item",
+      "line": "OFF off-item success=TRUE raise=1 unhandled=0 filter=pass dialog=4 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=item copy=yes updates=1 order=update,message bucket=17"
+    },
+    {
+      "id": "off-folder-missing",
+      "line": "OFF off-folder-missing success=TRUE raise=1 unhandled=0 filter=none dialog=4 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=folder copy=no updates=0 order=none bucket=17"
+    },
+    {
+      "id": "off-item-missing",
+      "line": "OFF off-item-missing success=TRUE raise=1 unhandled=0 filter=none dialog=4 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=item copy=no updates=0 order=none bucket=17"
+    },
+    {
+      "id": "off-short",
+      "line": "OFF off-short success=TRUE raise=1 unhandled=0 filter=none dialog=4 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=- copy=- updates=0 order=none bucket=1"
+    },
+    {
+      "id": "off-link",
+      "line": "OFF off-link success=TRUE raise=1 unhandled=0 filter=none dialog=4 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=- copy=- updates=0 order=none bucket=17"
+    },
+    {
+      "id": "off-task-folder",
+      "line": "OFF off-task-folder success=TRUE raise=1 unhandled=0 filter=pass dialog=9 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=folder copy=yes updates=1 order=update,message bucket=1"
+    },
+    {
+      "id": "off-task-item",
+      "line": "OFF off-task-item success=TRUE raise=1 unhandled=0 filter=pass dialog=9 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=item copy=yes updates=1 order=update,message bucket=1"
+    },
+    {
+      "id": "off-task-folder-missing",
+      "line": "OFF off-task-folder-missing success=TRUE raise=1 unhandled=0 filter=pass dialog=9 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=folder copy=no updates=0 order=message bucket=1"
+    },
+    {
+      "id": "off-task-item-missing",
+      "line": "OFF off-task-item-missing success=TRUE raise=1 unhandled=0 filter=pass dialog=9 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=item copy=no updates=0 order=message bucket=1"
+    },
+    {
+      "id": "off-task-empty",
+      "line": "OFF off-task-empty success=TRUE raise=1 unhandled=0 filter=none dialog=9 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb read=- copy=- updates=0 order=none bucket=0"
     }
   ]
 }
