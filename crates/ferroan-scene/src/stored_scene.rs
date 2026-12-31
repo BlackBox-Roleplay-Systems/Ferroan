@@ -17134,6 +17134,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: true,
                 position: [40.0, 40.0, 30.5],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17198,6 +17199,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position: [14.0, 20.0, 30.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17214,6 +17216,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position: [10.0, 28.0, 30.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17253,6 +17256,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position: [1.0, 2.0, 3.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17307,6 +17311,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position,
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17338,6 +17343,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position,
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17628,6 +17634,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position: [10.0, 20.0, 30.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
@@ -17644,6 +17651,7 @@ mod inertia_tests {
             ScenePrimState {
                 body: true,
                 welded: false,
+                physical: false,
                 position: [10.0, 20.0, 30.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],

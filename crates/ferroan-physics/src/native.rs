@@ -1916,6 +1916,20 @@ pub struct ScenePrimState {
     pub body: bool,
     /// `IsWeldedChild`: the part is a sub-shape of its root's compound.
     pub welded: bool,
+    /// `IsPhysical` (`JoltPrim.cs` 1368-1370, Pin10 `7dbaf74dd6`): the actor's
+    /// `_isPhysical`, which is the part's `PrimFlags.Physics` bit from the
+    /// descriptor it was placed with (229) and which a toggle writes (1371-1400,
+    /// mirrored onto the descriptor by `set_prim_physical`).
+    ///
+    /// It gates **one** read and no other, and a consumer that takes the pose and
+    /// the motion out of one readout has to carry the bit to apply the right rule
+    /// to each. `SceneObjectPart.GroupPosition` (882) and `RotationOffset` (1007)
+    /// take the actor's whenever `PhysActor != null` and say nothing about
+    /// physicality; `Velocity` (1055) takes `actor.Velocity` **only** while
+    /// `actor.IsPhysical` and answers the part's own `m_velocity` otherwise - a
+    /// non-physical prim keeps the velocity it was stored with, and the actor's
+    /// copy is the zero its setter writes on the way out (1387).
+    pub physical: bool,
     /// `_position`, in region coordinates.
     pub position: [f32; 3],
     /// `_orientation`, XYZW: the prim rotation, a cylinder's axis correction
@@ -9801,6 +9815,14 @@ impl RegionScene {
                 return Some(ScenePrimState {
                     body: false,
                     welded: true,
+                    // The root's bit, and the child's by construction: a group is
+                    // physical or it is not, because `scene_prim` writes every
+                    // member from the root's `PrimFlags.Physics` and the weld
+                    // takes the child out of `prims` without touching the root's
+                    // descriptor. A child has no actor of its own to ask
+                    // (`JoltPrim.cs` 183's `IsPhysicalBody` is per part, and a
+                    // welded part's body is its root's compound).
+                    physical: held.prim.physical,
                     position,
                     rotation,
                     velocity: child.part.linear,
@@ -9922,6 +9944,11 @@ impl RegionScene {
             Some(ScenePrimState {
                 body: true,
                 welded: false,
+                // The placed descriptor's own bit, which is the actor's
+                // `_isPhysical` (229) and which a toggle mirrors back onto it
+                // (`set_prim_physical`), so this stays the actor's answer across
+                // an `llSetStatus(STATUS_PHYSICS)` and not the store's.
+                physical: held.prim.physical,
                 position,
                 rotation,
                 velocity: linear,
