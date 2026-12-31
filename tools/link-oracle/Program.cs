@@ -96,6 +96,21 @@ public static class Program
     const int FixtureCreationDate = 1700000000;
 
     /// <summary>
+    /// The metre cube every fixture part is, on all three axes.
+    ///
+    /// <c>CreateBox</c> (PrimitiveBaseShape.cs 330-341) leaves <c>_scale</c> at
+    /// zero and <c>ClampScale</c> (SceneObjectPart.cs 3252-3294) then lifts it
+    /// to the scene's <c>m_minNonphys</c>, one millimetre (Scene.cs 206), so a
+    /// part the harness never sizes is a millimetre cube rather than the metre
+    /// the Rust replay builds its fixture parts at. Nothing recorded before Q864
+    /// reads the shape, and the duplicate-on-ray row is the first that does:
+    /// <c>ScaleOffset</c> (Scene.cs 3930-3940) pushes the copy half a scale out
+    /// along the hit's normal, so a millimetre box lands its copy a thousandth
+    /// of a metre off the target and the two sides disagree about where it is.
+    /// </summary>
+    const float FixturePartScale = 1f;
+
+    /// <summary>
     /// The local-id counter before the first admitted part. Scene.cs 870 takes
     /// it from Random.Shared; the fixture records the ids it produces.
     /// </summary>
@@ -360,6 +375,101 @@ public static class Program
             Op("duplicate-missing-prim", "duplicate", ("agent", S("owner")), ("local", D(999999)),
                 ("offset", Arr(D(3), D(0), D(0))), ("flags", D(0)), ("group", S("zero")))));
 
+        // ---- duplicate on a ray (Q864) -------------------------------------
+        //
+        // `Scene.doObjectDuplicateOnRay` (Scene.cs 3900-3967), reached the way
+        // the viewer reaches it: `HandleObjectDuplicateOnRay` (10079-10098)
+        // folds the group and walks the blocks.
+        //
+        // Every part here is the fixture's own metre cube at y 64 and z 25
+        // (`FixturePartScale`), so the target's box spans half a metre either
+        // side of its position, the hit point is a number the case can carry by
+        // hand, and the copy lands one metre above the target: `ScaleOffset`
+        // reads the *source's* scale (3930, 3935-3940) and pushes the hit point
+        // out half of it along the hit's normal (3943), which over a box is half
+        // again, so a cube of side s lands its copy s above the target's centre.
+        // The trace is six ray-plane equations and not a clip to the face
+        // (SceneObjectPart.cs 4403-4405, the pin's own TODO), so a ray anywhere
+        // over the target's axis hits its top plane. The ray is the two ends of a
+        // segment the pin normalises (3914-3915) and traces forward without bound
+        // (3926), so `rayEnd` fixes the direction and its distance from
+        // `rayStart` carries nothing.
+
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132))),
+            Op("dup-ray-onto-top", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // The same ray a tenth of a metre off the target's axis, with and
+        // without `CopyCenters`: the trace's own argument (3926), which moves
+        // the hit point to the face's centre and leaves the copy's landing
+        // place a tenth of a metre apart between the two.
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132))),
+            Op("dup-ray-off-centre", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132.1), D(64), D(40))),
+                ("rayEnd", Arr(D(132.1), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132))),
+            Op("dup-ray-face-centre", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132.1), D(64), D(40))),
+                ("rayEnd", Arr(D(132.1), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(true)), ("copyRotates", B(false)))));
+
+        // `CopyRotates` (3949-3957): the copy takes the ray target's world
+        // rotation, a quarter turn about z here. `SceneGraph.DuplicateObject`
+        // hands it to `UpdateGroupRotationR` (SceneGraph.cs 2257-2258), which is
+        // the root part's `UpdateRotation` (SceneObjectGroup.cs 5973-5976) and so
+        // schedules a terse update on the root alone (SceneObjectPart.cs
+        // 5188-5199). The full update the duplicate is scheduled with anyway
+        // (SceneGraph.cs 2270) already carries every bit the terse one sets, and
+        // a generated part's crc is recorded as `"clock"`, so the rotation is
+        // what this pair witnesses. Without the flag the copy keeps the rotation
+        // its clone carried.
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132, rot: z90))),
+            Op("dup-ray-turns", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(true)))));
+
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132, rot: z90))),
+            Op("dup-ray-no-rotate", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // The three refusals, each a guard of the pin's own: a ray that hits
+        // nothing (`if (ei.HitTF)`, 3933), a target the scene does not hold
+        // (`target2 is not null`, 3912) and a source the agent may not copy
+        // (`CanDuplicateObject`, inside `SceneGraph.DuplicateObject` 2197).
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132))),
+            Op("dup-ray-miss", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(50))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132))),
+            Op("dup-ray-no-target", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("zero")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        var rayNoCopy = P("a-root", 120);
+        rayNoCopy.OwnerMask = MoveTransfer;
+        cases.Add(Case(W(G("a", rayNoCopy), G("b", P("b-root", 132))),
+            Op("dup-ray-no-copy", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        cases.Add(Case(W(G("a", P("a-root", 120)), G("b", P("b-root", 132))),
+            Op("dup-ray-create-selected", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))),
+                ("flags", D((uint)PrimFlags.CreateSelected)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
         // ---- drag and turn (Q859) -------------------------------------------
         //
         // Every part here is non-physical and carries no script, which is the
@@ -478,6 +588,7 @@ public static class Program
 
     static JsonNode S(string value) => JsonValue.Create(value);
     static JsonNode D(double value) => JsonValue.Create(value);
+    static JsonNode B(bool value) => JsonValue.Create(value);
 
     static JsonNode Names(params string[] names)
     {
@@ -737,6 +848,7 @@ public static class Program
         {
             var shape = PrimitiveBaseShape.CreateBox();
             shape.TextureEntry = null;
+            shape.Scale = new Vector3(FixturePartScale, FixturePartScale, FixturePartScale);
             if (ps.Mesh)
                 shape.ExtraParams = MeshExtra;
             var part = new SceneObjectPart(
@@ -873,6 +985,26 @@ public static class Program
                 case "duplicate":
                     Scene.DuplicateObject(
                         Local(input["local"]), Offset(input), Flags(input), Agent(input), GroupOf(input));
+                    break;
+                case "dup-ray":
+                    // The argument order is `Scene.doObjectDuplicateOnRay`'s
+                    // (Scene.cs 3900-3902). BypassRaycast and
+                    // RayEndIsIntersection are two of its arguments and the
+                    // body reads neither (3910-3967), so the harness passes
+                    // false for both and no case names them: a fixture field
+                    // nothing reads would witness nothing.
+                    Scene.doObjectDuplicateOnRay(
+                        Local(input["local"]),
+                        Flags(input),
+                        Agent(input),
+                        GroupOf(input),
+                        RayTarget(input["rayTarget"]),
+                        ReadVector(input["rayEnd"]),
+                        ReadVector(input["rayStart"]),
+                        false,
+                        false,
+                        Bool(input["copyCenters"]),
+                        Bool(input["copyRotates"]));
                     break;
                 case "drag":
                     Drag(input);
@@ -1018,6 +1150,29 @@ public static class Program
             "deed" => DeedId,
             _ => throw new InvalidOperationException("unknown group"),
         };
+
+        /// <summary>
+        /// The ray duplicate's target prim, as
+        /// <c>Scene.doObjectDuplicateOnRay</c> takes it: a full uuid, because
+        /// <c>GetSceneObjectPart(RayTargetObj)</c> (Scene.cs 3908) resolves the
+        /// overload at 5894 and not the local-id one at 5883. The case names the
+        /// part by its fixture name and this reads its uuid, so the recording
+        /// carries a number the world generated nowhere; <c>"zero"</c> names the
+        /// nil uuid, which resolves to no part and refuses the copy exactly as
+        /// an unknown target does.
+        /// </summary>
+        UUID RayTarget(JsonNode node) =>
+            node is JsonValue value && value.TryGetValue<string>(out var name)
+                ? name switch
+                {
+                    "zero" => UUID.Zero,
+                    _ => partNames.TryGetValue(name, out var part)
+                        ? part.UUID
+                        : throw new InvalidOperationException("the fixture names no part " + name),
+                }
+                : throw new InvalidOperationException("the case names no ray target");
+
+        static bool Bool(JsonNode node) => node is not null && node.GetValue<bool>();
 
         JsonObject Snapshot()
         {

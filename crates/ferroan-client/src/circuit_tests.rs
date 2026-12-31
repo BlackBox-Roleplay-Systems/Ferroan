@@ -1375,6 +1375,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // the pin's `ProcessViewerEffect` (`Scene.PacketHandlers.cs`
             // 493-529) returns void, so a post of it reads as `Applied`.
             SceneCall::ViewerEffect(_) => Ok(SceneReply::Applied),
+            // Q864's `ObjectDuplicateOnRay` is one post and no answer, as
+            // `HandleObjectDuplicateOnRay` (`LLClientView.cs` 10079-10098)
+            // returns void and the stub holds no objects for the frame to copy.
+            SceneCall::ObjectDuplicateOnRay { .. } => Ok(SceneReply::Applied),
         };
         result.into()
     })
@@ -6461,6 +6465,87 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
             assert_eq!(local_ids.as_slice(), [10, 11]);
         }
         other => panic!("expected a duplicate post, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectDuplicateOnRay`
+/// (`fixtures/oracle/packet/ObjectDuplicateOnRay.bin`, reliable and not
+/// zerocoded, flags 64): the fill UUID for the agent, the session, the group
+/// and the ray target, both vectors `1 2 3`, all four booleans true, the
+/// duplicate flags and the one local id `0x01020304`. The post carries the
+/// group, the flags, the two vectors, the target and both copy flags and every
+/// id; `BypassRaycast` and `RayEndIsIntersection` are on the wire and not in
+/// the post, because `doObjectDuplicateOnRay` takes both as arguments and
+/// reads neither (`Scene.cs` 3900–3902 at Pin10 `7dbaf74dd6`). The template's
+/// `IdCheck` is agent at 0 and session at 16, so the fill in both blocks is
+/// what lets the arm run at all.
+///
+/// The two identical vectors are the generator's fill, not a ray: a zero
+/// direction meets no face, so this witnesses the decode and the post and
+/// says nothing about where a copy lands. Q864's fixture family
+/// (`fixtures/link/`) carries that.
+#[tokio::test]
+async fn the_pinned_object_duplicate_on_ray_datagram_posts_the_ray() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectDuplicateOnRay.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            SceneCall::ObjectDuplicateOnRay {
+                group_id,
+                flags,
+                ray_start,
+                ray_end,
+                ray_target,
+                copy_centers,
+                copy_rotates,
+                local_ids,
+            },
+        ] => {
+            assert_eq!(*group_id, fill);
+            assert_eq!(*flags, 0x0102_0304);
+            assert_eq!(*ray_start, [1.0, 2.0, 3.0]);
+            assert_eq!(*ray_end, [1.0, 2.0, 3.0]);
+            assert_eq!(*ray_target, fill);
+            assert!(*copy_centers);
+            assert!(*copy_rotates);
+            assert_eq!(local_ids.as_slice(), [0x0102_0304]);
+        }
+        other => panic!("expected the ray duplicate, got {other:?}"),
     }
 }
 

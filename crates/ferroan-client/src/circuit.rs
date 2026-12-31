@@ -122,10 +122,10 @@ use ferroan_protocol::msgs::{
     MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
     MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
     ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
-    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
-    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
-    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ObjectDrop, ObjectDuplicate, ObjectDuplicateOnRay, ObjectExtraParams, ObjectFlagUpdate,
+    ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop,
+    ObjectSpinUpdate, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
     ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
     ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
     ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
@@ -1253,6 +1253,27 @@ pub enum SceneCall {
         group_id: Uuid,
         offset: [f32; 3],
         flags: u32,
+        local_ids: Vec<u32>,
+    },
+    /// `ObjectDuplicateOnRay` (91, Q864): the ray's two ends, the target
+    /// prim's uuid, the packet's two copy flags and every block's local id, in
+    /// packet order with duplicates kept. `HandleObjectDuplicateOnRay`
+    /// (`LLClientView.cs` 10079–10098) folds the group through the membership
+    /// cache and then invokes `Scene.doObjectDuplicateOnRay` once per block, so
+    /// one post carries the whole packet and the frame walks the blocks.
+    /// `BypassRaycast` and `RayEndIsIntersection` are arguments of that body and
+    /// it reads neither, so they are not carried — the convention
+    /// [`SceneCall::ObjectOwner`] sets for a field no handler reads. The list
+    /// rides the format's u8 count, so one post copies at most 255 ids. One
+    /// post, no answer: the pin's handler returns void.
+    ObjectDuplicateOnRay {
+        group_id: Uuid,
+        flags: u32,
+        ray_start: [f32; 3],
+        ray_end: [f32; 3],
+        ray_target: Uuid,
+        copy_centers: bool,
+        copy_rotates: bool,
         local_ids: Vec<u32>,
     },
     /// `ObjectOwner` (100, Q757): the header's `OwnerID` and `GroupID` and
@@ -7336,6 +7357,37 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ObjectDuplicateOnRay::ID {
+            // HandleObjectDuplicateOnRay (`LLClientView.cs` 10079–10098) folds
+            // the packet's group through the client's membership cache and then
+            // walks the blocks; the frame repeats the fold from its login
+            // membership map. Its registration at 8587 carries the table's
+            // `doasync` flag, as `ObjectDuplicate`'s at 8578 does, and the pin
+            // runs it on the client's async job queue. It checks no AgentData
+            // id: NeedValidateIDs already did — the template derives the check
+            // for this message, its `AgentData` carrying both ids.
+            if let Ok(request) = packet.decode::<ObjectDuplicateOnRay>() {
+                let ray_start = request.agent_data.ray_start;
+                let ray_end = request.agent_data.ray_end;
+                let local_ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectDuplicateOnRay {
+                        group_id: request.agent_data.group_id,
+                        flags: request.agent_data.duplicate_flags,
+                        ray_start: [ray_start.x, ray_start.y, ray_start.z],
+                        ray_end: [ray_end.x, ray_end.y, ray_end.z],
+                        ray_target: request.agent_data.ray_target_id,
+                        copy_centers: request.agent_data.copy_centers,
+                        copy_rotates: request.agent_data.copy_rotates,
+                        local_ids,
+                    },
+                );
+            }
         } else if packet.id == ObjectOwner::ID {
             // HandleObjectOwner (`LLClientView.cs` 11536–11547) reads the
             // header's `OwnerID` and `GroupID` and collects every
@@ -12873,6 +12925,7 @@ mod tests {
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::ObjectDuplicateOnRay { .. }
                 | SceneCall::ObjectOwner { .. }
                 | SceneCall::ParcelBuy(_)
                 | SceneCall::SetRegionInfo(_)
