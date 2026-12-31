@@ -322,9 +322,8 @@ struct Piece {
     name: &'static str,
     /// Metres down the walk line from the arrival.
     along: f32,
-    /// Metres the centre of the box sits above the ground the course stands on,
-    /// which [`PLATFORM`] puts at the terrain surface under the arrival and every
-    /// other piece stands on.
+    /// Metres the centre sits above [`PLATFORM`]'s top, the terrain surface under
+    /// the arrival. Not every piece rests on it: the landing is raised above it.
     above: f32,
     /// The box in metres, in the piece's own frame: X along the walk, Y across
     /// it, Z up. A step is wide and low, a ramp is thin and long, a wall is narrow
@@ -383,7 +382,8 @@ const PLATFORM: Piece = Piece {
     pitch: 0.0,
 };
 
-/// The five pieces that stand on [`PLATFORM`], in the order the bot rezzes them.
+/// The five pieces of the course, in the order the bot rezzes them. Four rest on
+/// [`PLATFORM`]; the landing is raised above it.
 ///
 /// All of them stand on the walk line rather than beside it, so the fixed input
 /// script is routed along the line the pieces occupy. Contact is not part of what
