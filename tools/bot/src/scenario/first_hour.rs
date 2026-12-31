@@ -352,8 +352,10 @@ struct Rez {
 /// pcode is also what makes its bound honest: [`super::edit_transform::KNOWN_PRIMS`] is
 /// charged against distinct prims, and a set that also held every avatar the
 /// region reported would spend that bound on objects no object step can answer
-/// with. [`super::edit_transform::note_objects`] is the one place it is filled, so the
-/// bound and the refusal are the same code the `edit-transform` scenarios use.
+/// with. Nothing in this file adds to it except through [`fill_known`], which is
+/// [`super::edit_transform::note_objects`] and no other code, so the bound and the
+/// refusal are the same code the `edit-transform` scenarios use and a bare
+/// `BTreeSet::insert` here cannot put the set a step past it.
 #[derive(Default)]
 struct Built {
     first: Option<u32>,
@@ -363,7 +365,7 @@ struct Built {
     /// Once this is set the walk cannot tell a new prim from an old one, so the
     /// three object steps are not knocked on at all and say so
     /// ([`object_step_unready`]) rather than recording a PASS they cannot witness.
-    /// [`note_known`] stops filling the set, which also keeps the refusal reported
+    /// [`fill_known`] stops filling the set, which also keeps the refusal reported
     /// through `ferroan-diag` to once: a region that keeps sending prims after the
     /// bound would otherwise report a bound hit per packet.
     exhausted: bool,
@@ -392,10 +394,27 @@ const KNOWN_PRIMS_FULL: &str = "the walk reached its bound of 100000 distinct pr
 /// would refuse the one object the step is waiting for, so no build, link or copy
 /// could ever answer.
 fn note_known(built: &mut Built, packet: &IncomingPacket) {
+    fill_known(built, &world::objects_in(packet));
+}
+
+/// The one way this file adds to [`Built::known`], and so the one way the bound is
+/// enforced here.
+///
+/// [`built_in`] accepts a prim and records it, and that insert goes through here
+/// too rather than being a bare `BTreeSet::insert`: a direct insert would let the
+/// one prim a build accepts put the set a step past [`super::edit_transform::KNOWN_PRIMS`]
+/// and the claim that the set cannot grow past it would be false, in a file whose
+/// own limit row says the set is checked before each insert.
+///
+/// The `exhausted` guard is what keeps the refusal reported once. Without it a
+/// region that keeps sending prims past the bound would report a bound hit per
+/// packet, and [`note_known`] and [`built_in`] would both keep calling into a set
+/// that can no longer take anything.
+fn fill_known(built: &mut Built, objects: &[world::SeenObject]) {
     if built.exhausted {
         return;
     }
-    if super::edit_transform::note_objects(&mut built.known, &world::objects_in(packet)).is_err() {
+    if super::edit_transform::note_objects(&mut built.known, objects).is_err() {
         built.exhausted = true;
     }
 }
@@ -1411,15 +1430,21 @@ fn seed_known(session: &mut Session, built: &mut Built) {
 /// avatar, and neither is one for a prim anywhere but `at`. The tolerance is the
 /// one `rez_prim` proves for a box rezzed at a known place, widened to survive
 /// the region settling it, and still far under the two metres that separate this
-/// walk's two boxes. A prim this function accepts is added to `known`, so the
-/// same object arriving twice in one wait is reported once.
+/// walk's two boxes. A prim this function accepts is added to `known` through
+/// [`fill_known`] and not by a bare insert, so the same object arriving twice in
+/// one wait is reported once and the set cannot go past the bound because of it.
+///
+/// An accepted prim is returned whatever the bound says. It is the region's answer
+/// to this step's request and refusing to write it down does not unanswer the
+/// step; what the bound costs is the steps behind it, which [`object_step_unready`]
+/// then stops from being knocked on.
 fn built_in(built: &mut Built, packet: &IncomingPacket, at: Vec3) -> Option<u32> {
     for object in world::objects_in(packet) {
         if object.pcode == world::PCODE_PRIM
             && !built.known.contains(&object.full_id)
             && near(object.position, at.to_array(), PLACE_TOLERANCE)
         {
-            built.known.insert(object.full_id);
+            fill_known(built, std::slice::from_ref(&object));
             return Some(object.local_id);
         }
     }
@@ -3264,14 +3289,15 @@ mod tests {
     }
 
     /// The bound is the one `edit-transform` charges, it is reached rather than
-    /// carried on past, and once reached the three object steps say so instead of
-    /// reading an old prim as a new one.
+    /// carried on past, the build's own accept is charged to it too, and once
+    /// reached the three object steps say so instead of reading an old prim as a
+    /// new one.
     ///
     /// This does not measure `ferroan-diag`'s refusal counter, for the reason
     /// `edit_transform`'s own bound test gives: the counter is process-global,
     /// libtest runs a crate's tests on several threads, and that test reads deltas
     /// of this same id. The once-only reporting is `note_objects`'s, which that
-    /// test measures; what is measured here is that [`note_known`] stops calling
+    /// test measures; what is measured here is that `fill_known` stops calling
     /// it, which is the `exhausted` guard and nothing else.
     #[test]
     fn a_walk_at_its_prim_bound_stops_recording_and_says_so() {
@@ -3335,6 +3361,41 @@ mod tests {
         assert!(
             KNOWN_PRIMS_FULL.contains(&crate::scenario::edit_transform::KNOWN_PRIMS.to_string()),
             "the note does not name the bound it hit: {KNOWN_PRIMS_FULL}"
+        );
+
+        // The build's own accept is charged to the same bound, so the one insert in
+        // this file that is not a drain cannot put the set a step past it either.
+        // The answer still stands -- the region did answer this step's request, and
+        // refusing to write the answer down does not unanswer the step -- and what
+        // the bound costs is the state the steps behind it read.
+        let mut full = Built {
+            known: (1..=bound as u128).map(Uuid::from_u128).collect(),
+            exhausted: false,
+            ..Default::default()
+        };
+        let placed = HERE + Vec3::Y * 2.0;
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(block(
+            world::PCODE_PRIM,
+            11,
+            Uuid::from_u128(bound as u128 + 2),
+            0,
+            placed,
+        ));
+        let packet = packet_of(ObjectUpdate::ID, &update);
+        assert_eq!(
+            built_in(&mut full, &packet, placed),
+            Some(11),
+            "the region answered the build, and that answer is not the bound's to refuse"
+        );
+        assert!(
+            full.exhausted,
+            "the prim the build accepted was not reported as past the bound"
+        );
+        assert_eq!(
+            full.known.len(),
+            bound,
+            "the prim the build accepted was added anyway"
         );
     }
 }
