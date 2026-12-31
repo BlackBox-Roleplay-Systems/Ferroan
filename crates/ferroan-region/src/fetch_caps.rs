@@ -5659,7 +5659,7 @@ mod tests {
         /// The path the object arm's notecard cap answers
         /// (`BunchOfCaps.cs` 254, the pin's own "// a object inv", on the same
         /// handler and delegate as the agent name above). Exchanged beside
-        /// [`Self::names`] and not in place of it: the six `an-object-*` cases
+        /// [`Self::names`] and not in place of it: the seven `an-object-*` cases
         /// name this one cap and the agent arm's cases name the other, so a rig
         /// that holds prims asks for both.
         async fn object_name(&self, http: &reqwest::Client) -> String {
@@ -8502,7 +8502,7 @@ mod tests {
         let administrator_paths = administrator.names(&http).await;
         let no_choices_paths = no_choices.names(&http).await;
         let refusing_paths = refusing.names(&http).await;
-        // The region the six `an-object-*` cases were recorded on: the prims they
+        // The region the seven `an-object-*` cases were recorded on: the prims they
         // name, admitted before the first avatar attaches, and nothing else in it.
         // Its rows come out of the recording and not out of a figure this test
         // chose, so a save is replayed against the row the pin's own rig held.
@@ -8917,9 +8917,13 @@ mod tests {
                     "{name}: the object arm writes the prim's row, and not the \
                      inventory service"
                 );
-                // Four of the six refuse at the offer and name no row after it,
-                // because 760-786 answers before 852 stores anything. The two
-                // that reach the write each name the row it left.
+                // Two of the seven leave no row behind after the offer — one
+                // because its item is not there and one because its prim is not —
+                // and the other five do. Three of those five
+                // are rows the offer's own gates left exactly as they were
+                // seeded, because 760-786 answers before 852 stores anything; a
+                // fourth reached the write and was refused at 782; the fifth ran
+                // to 852-856 and names the asset it stored.
                 if let Some(recorded) = case.get("object_after").filter(|row| !row.is_null()) {
                     let prim = case["prim_id"]
                         .as_str()
