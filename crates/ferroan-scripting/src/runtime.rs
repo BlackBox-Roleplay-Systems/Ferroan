@@ -311,6 +311,52 @@ pub struct ScriptTotals {
     pub memory_used: i32,
 }
 
+/// One root's engine-side script figures, as the land-stat report's script
+/// section reads them (Q742, P5.21): the pin's `ScriptTopStatsData`
+/// (`Source/OpenSim.Region.Framework/Interfaces/IScriptModule.cs` 36-41 at
+/// Pin10 `7dbaf74dd6`, whose three fields are `localID`, `time` and `memory`).
+///
+/// The two figures are the engine's own and not the object-detail codes'
+/// reading, and the difference between them is the **unit**.
+/// [`ScriptTotals::time_s`] is seconds because `LSLSystemAPI`'s `ScriptTotal`
+/// divides the group's sum by 1000.0f (`LSLSystemAPI.cs` 11402); the land-stat
+/// report writes the sum **undivided**, because
+/// `EstateManagementModule.HandleLandStatRequest` passes the engine's own
+/// figure straight to `LandStatReportItem.Score`
+/// (`Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs`
+/// 2072 at Pin10) and the engine's figure is already milliseconds —
+/// `PhloxEngine.GetTopObjectStats` casts `st.ExecMs`
+/// (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2304, over 2291-2327) and
+/// `XMREngine.GetTopObjectStats` casts `instance.m_CPUTime`
+/// (`Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs` 2076, over
+/// 2066-2100), which the same file's own doc calls "a representative execution
+/// time in milliseconds of all scripts in the link set" (2102-2106).
+///
+/// So one held session reads as seconds to the object-detail codes and as
+/// milliseconds to this report, and [`Self::time_ms`] is the second. The two
+/// servers' `Score` figures are therefore not equal by any arithmetic one side
+/// can perform on the other's, and a comparison between them has to carry this
+/// rule under a name rather than compare the numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectScriptStats {
+    /// The group's root local id, the pin's `ScriptTopStatsData.localID`, which
+    /// `ResolveRootLocalId` (`PhloxEngine.cs` 2331-2339) reads off a script's
+    /// host part and which answers zero for a missing or deleted group.
+    /// Ferroan's caller walks roots and offers no entry for one it does not
+    /// hold, so no zero id is ever produced here.
+    pub local_id: u32,
+    /// The admitted scripts' execution time in **milliseconds**, summed in the
+    /// pin's float order: each session's decaying average cast to `f32`
+    /// (`PhloxEngine.cs` 2304, `XMREngine.cs` 2076) and accumulated into a
+    /// `float`. This is the figure the report writes as `Score`.
+    pub time_ms: f32,
+    /// The admitted scripts' VM memory in use in bytes, summed with the
+    /// unchecked `int` wrap the pin's accumulation carries
+    /// (`PhloxEngine.cs` 2305 over `MemInfo.MemoryUsed`, an `int` at
+    /// `MemoryInfo.cs` 29). This is the figure the report writes as `Bytes`.
+    pub memory: i32,
+}
+
 /// The clock every run-time mark is measured on: the script thread's own
 /// monotonic milliseconds since its epoch, or the frozen reading
 /// [`ScriptThread::set_region_clock`](crate::ScriptThread::set_region_clock)
@@ -1975,6 +2021,82 @@ impl SharedRuntime {
         totals
     }
 
+    /// The land-stat report's script section, one entry per root (Q742, P5.21):
+    /// the pin's `IScriptModule.GetTopObjectStats(mintime, minmemory, out _,
+    /// out _)`, whose Phlox half is `PhloxEngine.GetTopObjectStats`
+    /// (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2291-2327 at Pin10
+    /// `7dbaf74dd6`) and whose XMR half is `XMREngine.GetTopObjectStats`
+    /// (`Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs` 2066-2100).
+    /// Ferroan runs one engine, so this is the shape the TASKS.md row means by
+    /// "the pin's merge loop over one module's stats".
+    ///
+    /// `roots` pairs each root's local id with its LSL task-inventory item ids,
+    /// the key the pin builds by `ResolveRootLocalId` (`PhloxEngine.cs` 2301)
+    /// and which answers zero for a host whose group is missing or deleted; the
+    /// frame offers no zero, so the pin's `if (root == 0) continue` (2302) has
+    /// no Ferroan counterpart and is not here.
+    ///
+    /// # The admission filter
+    ///
+    /// `min_time_ms` and `min_memory` are the report's own two bounds — the
+    /// `0.001f` and `1024` `HandleLandStatRequest` passes at 1956 — and the pin
+    /// applies them **per script**, not per root: `if (time > mintime || mem >
+    /// minmemory)` (2309, and 2080 in the XMR half) sits inside the per-instance
+    /// loop and outside the merge, so a script that fails it contributes to
+    /// neither figure and a root whose scripts all fail it produces **no entry
+    /// at all** — the pin's dictionary simply has no key for it, and the report's
+    /// walk never sees it. Both halves of the disjunction are strict, and
+    /// `mintime`'s `0.001f` is a millisecond figure against a millisecond
+    /// reading, so the bound is one microsecond and not one millisecond.
+    ///
+    /// The two `out` totals the pin accumulates before the filter (2306-2307)
+    /// are not answered: its only call site passes `out _, out _` (1956), so
+    /// nothing reads them and a figure no caller can observe is not a figure
+    /// this port carries.
+    pub fn object_script_stats(
+        &self,
+        roots: &[(u32, &[Uuid])],
+        min_time_ms: f32,
+        min_memory: i32,
+    ) -> Vec<ObjectScriptStats> {
+        let marks = self.lock_marks();
+        let mut stats = Vec::new();
+        for (local_id, items) in roots {
+            let mut time: f32 = 0.0;
+            let mut memory: i32 = 0;
+            let mut admitted = false;
+            for item in *items {
+                let Some(mark) = marks.get(&SessionId::Item(*item)) else {
+                    continue;
+                };
+                // The cast to the pin's float, then the filter, then the sum:
+                // the same order as 2304-2311, and the same reason — a session
+                // the engine holds but that ran for less than a microsecond and
+                // holds less than a kilobyte is not in the report.
+                let script_ms = mark.exec_ms as f32;
+                let script_memory = mark.memory_used;
+                if script_ms > min_time_ms || script_memory > min_memory {
+                    admitted = true;
+                    time += script_ms;
+                    // The pin's `sd.memory += mem` (2314) is an unchecked C#
+                    // `int` accumulation over a `MemInfo.MemoryUsed` `int`
+                    // (`MemoryInfo.cs` 29), so it wraps past `i32::MAX` instead
+                    // of trapping; [`Self::script_totals`] wraps the same way
+                    // and for the same reason.
+                    memory = memory.wrapping_add(script_memory);
+                }
+            }
+            if admitted {
+                stats.push(ObjectScriptStats {
+                    local_id: *local_id,
+                    time_ms: time,
+                    memory,
+                });
+            }
+        }
+        stats
+    }
+
     /// The pin's `scriptEvents.anytouch` (`SceneObjectGroup.cs` 155:
     /// `touch | touch_end | touch_start`), over the engine's own event indices
     /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, 3 through 5 for the trio) and
@@ -2561,6 +2683,149 @@ mod tests {
             "the sum did not wrap the way the pin's unchecked int sum does"
         );
         assert_eq!(totals.running, 2, "the wrap lost a held session");
+    }
+
+    /// The land-stat report's script section, and the **unit rule** its rows are
+    /// compared against the C# server's under (Q742, P5.21). One held session
+    /// folded to 19.0 ms reads two ways: `ScriptTotals::time_s` divides it by
+    /// 1000.0f as `LSLSystemAPI`'s `ScriptTotal` does (`LSLSystemAPI.cs` 11402)
+    /// and answers 0.019, while [`SharedRuntime::object_script_stats`] carries it
+    /// undivided as `EstateManagementModule.cs` 2072 writes it to
+    /// `LandStatReportItem.Score` and answers 19.0. Both figures come from the
+    /// same `RuntimeMark::exec_ms`, so the two servers' `Score` columns are the
+    /// same quantity in two units and neither is a correction of the other.
+    ///
+    /// The test also carries the filter's strictness on the time half: a bound
+    /// the mark **equals** admits nothing, because `PhloxEngine.cs` 2309 tests
+    /// `time > mintime` and not `>=`.
+    #[test]
+    fn the_reports_figure_is_milliseconds_and_its_bounds_are_strict() {
+        let runtime = frozen_runtime(1_000_000);
+        let item = Uuid::from_u128(74_204);
+        let session = SessionId::Item(item);
+        runtime.mark(session, 1_000_000);
+        runtime.note_drive(session, 100.0);
+        // 0.0 * 0.9 + 100 * 0.1 = 10.0, then 10.0 * 0.9 + 100 * 0.1 = 19.0:
+        // the decay's own figure, exact in binary, so the bound test below is
+        // against a number and not against a rounding.
+        runtime.note_drive(session, 100.0);
+
+        let items = [item];
+        // The report's own bound is `0.001f` (`EstateManagementModule.cs` 1956),
+        // a millisecond figure against a millisecond reading: one microsecond.
+        let admitted = runtime.object_script_stats(&[(744, &items[..])], 0.001, 1024);
+        assert_eq!(admitted.len(), 1, "a 19 ms session was not admitted");
+        assert_eq!(admitted[0].time_ms, 19.0, "the milliseconds reading moved");
+        assert_eq!(admitted[0].local_id, 744, "the root id was not carried");
+
+        let totals = runtime.script_totals(&items);
+        assert_eq!(
+            totals.time_s,
+            19.0f32 / 1000.0,
+            "the seconds reading moved with the milliseconds one"
+        );
+
+        // The same mark against a bound it equals: strict, so nothing is
+        // admitted and the root answers no entry at all.
+        let at_bound = runtime.object_script_stats(&[(744, &items[..])], 19.0, 0);
+        assert!(
+            at_bound.is_empty(),
+            "the time bound admitted a script that only equals it"
+        );
+    }
+
+    /// The admission filter is **per script** and not per root
+    /// (`PhloxEngine.cs` 2309 sits inside the per-instance loop and outside the
+    /// merge at 2311-2325), so a session the engine holds but that fails both
+    /// halves contributes to neither figure, and a root whose scripts all fail
+    /// answers **no entry** — the pin's dictionary has no key for it, which is
+    /// the whole of the report's skip.
+    #[test]
+    fn the_reports_admission_filter_is_per_script_and_drops_a_root_that_fails() {
+        let runtime = frozen_runtime(1_000_000);
+        let loud_item = Uuid::from_u128(74_201);
+        let quiet_item = Uuid::from_u128(74_202);
+        let loud = SessionId::Item(loud_item);
+        let quiet = SessionId::Item(quiet_item);
+        runtime.mark(loud, 1_000_000);
+        runtime.note_drive(loud, 100.0);
+        runtime.note_drive(loud, 100.0);
+        runtime.note_memory(loud, 4096);
+        // Held, silent, and on the same root: 0.0 ms and 0 bytes.
+        runtime.mark(quiet, 1_000_000);
+
+        let items = [loud_item, quiet_item];
+        let stats = runtime.object_script_stats(&[(742, &items[..])], 0.001, 1024);
+        assert_eq!(stats.len(), 1, "the root did not answer one entry");
+        assert_eq!(stats[0].time_ms, 19.0, "the silent script added time");
+        assert_eq!(stats[0].memory, 4096, "the silent script added memory");
+
+        // The silent session alone on a root of its own: held, and still no
+        // entry. `script_totals` counts it as running; the report does not see
+        // it, and the two readings are not in conflict.
+        let alone = [quiet_item];
+        assert!(
+            runtime
+                .object_script_stats(&[(746, &alone[..])], 0.001, 1024)
+                .is_empty(),
+            "a held silent session answered an entry"
+        );
+        assert_eq!(
+            runtime.script_totals(&alone).running,
+            1,
+            "the held session was not held"
+        );
+    }
+
+    /// Both bounds are strict and the memory one is the report's `1024` bytes
+    /// (`EstateManagementModule.cs` 1956): a script at the bound is out and one
+    /// byte over it is in, which is the only pair of figures that tells `>` from
+    /// `>=` on the memory half.
+    #[test]
+    fn the_memory_bound_is_strict_at_the_reports_1024_bytes() {
+        let runtime = frozen_runtime(1_000_000);
+        let item = Uuid::from_u128(74_203);
+        let session = SessionId::Item(item);
+        runtime.mark(session, 1_000_000);
+        runtime.note_memory(session, 1024);
+        let items = [item];
+
+        assert!(
+            runtime
+                .object_script_stats(&[(743, &items[..])], 0.001, 1024)
+                .is_empty(),
+            "a script at the memory bound was admitted"
+        );
+        let over = runtime.object_script_stats(&[(743, &items[..])], 0.001, 1023);
+        assert_eq!(over.len(), 1, "a script over the bound was not admitted");
+        assert_eq!(over[0].memory, 1024, "the admitted figure moved");
+    }
+
+    /// The report's memory sum wraps the way the pin's unchecked `int`
+    /// accumulation wraps, for the reason
+    /// `the_memory_sum_wraps_like_the_pins_unchecked_int` gives. The expected
+    /// figure is the literal and not a second `wrapping_add`, so the test pins
+    /// the number and not the operation.
+    #[test]
+    fn the_reports_memory_sum_wraps_like_the_pins_unchecked_int() {
+        let runtime = frozen_runtime(1_000_000);
+        let item_a = Uuid::from_u128(74_205);
+        let item_b = Uuid::from_u128(74_206);
+        let a = SessionId::Item(item_a);
+        let b = SessionId::Item(item_b);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+        runtime.note_memory(a, i32::MAX);
+        // Over the bound, so both are admitted and the sum is the one that
+        // passes `i32::MAX`.
+        runtime.note_memory(b, 2048);
+        let items = [item_a, item_b];
+        let stats = runtime.object_script_stats(&[(745, &items[..])], 0.001, 1024);
+        assert_eq!(stats.len(), 1, "the root did not answer one entry");
+        assert_eq!(
+            stats[0].memory, -2_147_481_601,
+            "the sum did not wrap the way the pin's unchecked int sum does"
+        );
     }
 
     /// The freeze lifts with `None`: the reading falls back to the epoch
