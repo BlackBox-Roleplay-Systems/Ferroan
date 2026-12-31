@@ -5001,12 +5001,18 @@ mod tests {
     /// given back only when the walk has run. That order is the whole of the fix:
     /// the pin finishes its walk at `ExperienceModule.cs` 382 before returning at
     /// 386, so a viewer told its block was stored has been told the truth only
-    /// because the scan already happened. A region that stored first and found the
-    /// bound full afterwards would answer a confirmation for a grant no walk will
-    /// ever clear — 382 is the only call that reaches the ordinary-mask branch, so
-    /// the block survives every later parcel entry. Refusing before the write means
-    /// the seventeenth viewer is told "not now" and the region holds no block it
-    /// cannot walk.
+    /// because the scan already happened. The reason FIX A first gave for that
+    /// order was wider and was wrong: that 382 is the only call reaching the
+    /// ordinary-mask branch, so a block stored without its walk survives every
+    /// later parcel entry too. 675's mask test carries no `via_agent` — it gates
+    /// only the `else if` at 682 — and 664 reads the cache 375 wrote, so a stored
+    /// block does drop the Experience out of 666's `allowed` and 677 does end the
+    /// grant on the next walk. What is left is the order and not the permanence:
+    /// 382 runs before 386 answers, and a recovery that waits on a parcel entry
+    /// waits on movement, `TriggerAvatarEnteringNewParcel` having one caller,
+    /// `LandManagementModule.cs` 550, raised only when the land under the avatar
+    /// changes. Refusing before the write means the seventeenth viewer is told
+    /// "not now" and the region holds no block it cannot walk.
     ///
     /// The three things this witnesses, in order: sixteen outstanding walks fill
     /// it; the seventeenth block is refused with a 503 and **no service write** —
@@ -5098,10 +5104,11 @@ mod tests {
             503,
             "the refusal is not one of the four ways a walk does not run (Q721's \
              review FIX A). Those four answer *after* the block was stored at 369, \
-             and a seventeenth stored against a full bound would leave a grant no \
-             walk will ever clear: 382 is the only call that reaches the \
-             ordinary-mask branch, so the block would survive the avatar's next \
-             parcel entry too. The bound is met before the write, so this answer is \
+             and a seventeenth stored against a full bound would leave its grant \
+             standing until the avatar moves: 675's mask test carries no `via_agent`, \
+             so the next parcel entry does clear it, but that entry has one caller \
+             and is raised only on movement, while the pin at 382 never answers \
+             before its walk. The bound is met before the write, so this answer is \
              Ferroan's own and not the state document the pin's queue never needs"
         );
         assert_eq!(

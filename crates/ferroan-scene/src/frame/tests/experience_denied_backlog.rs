@@ -593,9 +593,12 @@ fn every_grant_the_walk_ended_is_cleared_and_every_refused_post_is_held() {
     // `scene_permissions::end_permissions` and its `end_item_grant` writes the
     // same two words to zero under `ALL_PERMISSIONS`. The pin does both, so both
     // stay, and the defect these two are here to catch is the one the review
-    // named — a walk answered as done with a grant still standing — which the
-    // early return below produces and which reddens the held count one assertion
-    // earlier.
+    // named — a walk answered as done with a grant still standing. Nothing in
+    // `end_experience_grant` returns ahead of the clear now that this FIX took
+    // the `denial_slot_free` test out of it, so the mutation that reddens this
+    // test is putting one back: measured, that fails at the held count one
+    // assertion earlier and the run stops there at 64 against 65, before either
+    // of these two runs.
     let (first_granter, first_mask) = grant_of(&scene, 0);
     let (last_granter, last_mask) = grant_of(&scene, count - 1);
     assert_eq!(
