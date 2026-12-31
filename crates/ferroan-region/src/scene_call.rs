@@ -401,6 +401,17 @@ pub(super) fn scene_call_with_address(
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
         SceneCall::InventoryRemove(items) => queued(frame.inventory_remove_items(agent, items)),
+        SceneCall::InventoryUpdate(items) => queued(frame.inventory_update_items(agent, items)),
+        SceneCall::InventoryCopy(items) => queued(frame.inventory_copy_items(agent, items)),
+        SceneCall::InventoryLink(link) => queued(frame.inventory_link_items(agent, link)),
+        // Q929's two, admitted onto the same bounded queue as the move and the
+        // removal above and answered the same way: `queued` is `SceneAnswer::Ready`
+        // carrying `Applied`, which is what the circuit tells the viewer for a
+        // post it took. Neither raises anything back — the pin's two handlers send
+        // the client nothing — so the viewer's only witness is the item's own row
+        // and the next login's gesture list.
+        SceneCall::ActivateGestures(items) => queued(frame.activate_gestures(agent, items)),
+        SceneCall::DeactivateGestures(items) => queued(frame.deactivate_gestures(agent, items)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -592,6 +603,17 @@ pub(super) fn scene_call_with_address(
         SceneCall::ScriptReset { object_id, item_id } => {
             queued(frame.reset_script(agent, object_id, item_id))
         }
+        // Q930: the viewer's "Release Keys". `HandleForceScriptControlRelease`
+        // (`LLClientView.cs` 9614-9617) reads no field of the packet and its one
+        // subscriber is the agent's own `ScenePresence` (1372), so the arm is
+        // the frame's post and nothing else: the presence's
+        // `HandleForceReleaseControls` (6542-6576) drops every registration,
+        // sends one `ScriptControlChange` of `int.MaxValue` back, clears the
+        // take-control bit off this presence's own script grants, and stands
+        // an object sitter up while a ground sitter keeps its seat. A full
+        // inbound queue refuses the post, which at the pin is the same silence
+        // a refusal produces.
+        SceneCall::ForceScriptControlRelease => queued(frame.force_script_control_release(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -685,10 +707,21 @@ pub(super) fn scene_call_with_address(
         // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
         // names handler is the module's own method at `GroupsModule.cs` 323, so
         // its registration at 8534 is the test and there is no null to read).
+        // Q767's two group notice packets take the same routing as the four
+        // above: `HandleGroupNoticesListRequest` and `HandleGroupNoticeRequest`
+        // (`LLClientView.cs` 12135-12167 and 12169-12176) each return at their
+        // `m_GroupsModule is null` test and send nothing, so the login-scene
+        // closure answers them from the groups connector and the frame holds no
+        // group record of its own. Each arm answers with nothing if the call is
+        // reached directly, which is that same module-null shape. The row's third
+        // packet, `HandleSetGroupAcceptNotices` (12105-12115), is not routed
+        // here: P5.24c (Q759) names that handler and owns it.
         SceneCall::ActivateGroup(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
-        | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        | SceneCall::GroupTitles(_)
+        | SceneCall::GroupNoticesList(_)
+        | SceneCall::GroupNotice(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q860's (261) generic messages take the same routing: the login-scene
         // closure answers them from the profiles bridge, which is where the pin's
         // `UserProfileModule` does it too, and the frame holds no profile record
@@ -742,6 +775,36 @@ pub(super) fn scene_call_with_address(
             // `HandleGenericMessage`'s catch (`LLClientView.cs` 9008-9012): no
             // packet, no error, and the viewer's message simply goes unanswered.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::AvatarPicker { .. } => {
+            // Q920: the login-scene closure routes this call to the people-search
+            // bridge before it reaches the frame, as
+            // `UserManagementModule.HandleAvatarPickerRequest`
+            // (`UserManagementModule.cs` 240-247 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers it from the
+            // account service and the name cache and not from the scene. The frame
+            // holds no people record of its own to read, so the arm keeps the
+            // match exhaustive.
+            //
+            // Its answer is the empty list and not
+            // [`SceneReply::Missing`], and the difference is the pin's own guard
+            // rather than a preference: `GetUserData` returns
+            // `new List<UserData>()` at 278-279 when the module has no account
+            // service, and `SendAvatarPickerReply` then sends a (28) whose count
+            // byte is zero and whose length is 43 (`LLClientView.cs`
+            // 3106-3112) — a packet the viewer reads as "nobody matched", and not
+            // the absence of a packet.
+            //
+            // This arm's answer is **not** the disabled module's, and the two are
+            // easy to run together now that the gate exists. A region whose
+            // `[Modules] UserManagementModule` names no module, or carries no
+            // `[Modules]` section at all, has no subscriber for a (26) and
+            // `circuit_dispatch.rs` answers `SceneReply::Missing` ahead of this
+            // match — that is the pin's silence, TB427's shape and a value naming
+            // neither module's, and it puts no (28) on the wire. Reaching *this*
+            // arm instead means the closure was never installed, and the honest
+            // answer is the one a region with no account service gives.
+            SceneAnswer::Ready(Ok(SceneReply::AvatarPicker(Vec::new())))
         }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
@@ -923,6 +986,35 @@ pub(super) fn scene_call_with_address(
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
         }
+        // Q915's task-inventory move (P5.117): the (288)
+        // `MoveTaskInventory` for one item out of one prim's contents into the
+        // folder the viewer named. `HandleMoveTaskInventory`
+        // (`LLClientView.cs` 10643-10650) reads `AgentData.FolderID`,
+        // `InventoryData.LocalID` and `InventoryData.ItemID` and raises
+        // `OnMoveTaskItem`; `Scene.cs` 3689 wires it to
+        // `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs`
+        // 2082-2114), which resolves the prim, finds the row, puts
+        // `CanCopyObjectInventory` (`PermissionsModule.cs` 2273-2309) over it
+        // and builds the copy with `CreateAgentInventoryItemFromTask`
+        // (1950-2023). All four read the store, so this arm carries the agent
+        // the packet arrived on and the three ids and posts them, and the frame
+        // thread runs them. It carries the circuit's own admission generation
+        // beside them (Q915's design, point 1): the pin queues this handler on
+        // the receiving client's `JobEngine` (`LLClientView.cs` 786, one engine
+        // per view at 555), and the frame — which cannot see the circuit — needs
+        // that identity to tell a drag of the seated circuit from one the
+        // departing circuit still handles. The answer is not this arm's either:
+        // `MoveTaskInventoryItem`'s 2067 gives the copy to the inventory
+        // worker, whose add owes the mover an `UpdateCreateInventoryItem`
+        // (711-715) and whose completion the frame applies to run 2069's
+        // prim-side removal. Both come back on the viewer's feed, and this arm
+        // carries no reply, as Q856's request above does.
+        SceneCall::MoveTaskInventory {
+            local_id,
+            item_id,
+            folder_id,
+            generation,
+        } => queued(frame.move_task_inventory(agent, local_id, item_id, folder_id, generation)),
         // Q885's viewer profile row (P5.47d): the (169)
         // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
         // **not answer** this call, unlike Q758's four group requests and Q860's
@@ -2249,6 +2341,31 @@ mod tests {
         }
     }
 
+    /// Q930 (P5.112): the release arm is the frame's post and nothing else.
+    /// `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617) takes the
+    /// packet as `_`, and its one subscriber is the agent's own `ScenePresence`
+    /// (1372), so there is no gate, no permission and no reply for the region to
+    /// add between the circuit's post and the frame's thread. The answer is the
+    /// post's and no other: `Applied` once the frame took it, `SceneRefused`
+    /// when the inbound queue was full — which at the pin is the same silence a
+    /// refusal produces, the button simply not having worked. The behavior the
+    /// post reaches is `crates/ferroan-scene`'s, and two of its test modules
+    /// carry it: `frame/tests/controls_state.rs` over the recording's driven
+    /// rows, and `frame/tests/force_release_stand_up.rs` over the stand-up at
+    /// 6574-6575, which the recording cannot drive.
+    #[test]
+    fn the_force_script_control_release_arm_posts_the_frames_door() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let agent = uuid::Uuid::from_u128(0x930_0001);
+        assert!(
+            matches!(
+                super::scene_call(&frame, agent, super::SceneCall::ForceScriptControlRelease),
+                super::SceneAnswer::Ready(Ok(super::SceneReply::Applied))
+            ),
+            "the arm posts the frame's door and answers with the post"
+        );
+    }
+
     /// Q855 (P5.102): the removal arm carries the circuit's agent and both of
     /// the packet's id lists, in their packet order and nil among them. The same
     /// gap the move's test above names applies here and is wider: the three
@@ -2309,6 +2426,67 @@ mod tests {
         assert!(
             inbox.try_recv().is_err(),
             "one call is one job and not one per list"
+        );
+    }
+
+    /// Q929: the two gesture arms carry the circuit's agent and every block's item
+    /// id, in packet order and nil among them, and differ in the one field the job
+    /// carries. The gap the move's and the removal's tests name applies here and is
+    /// wider, because these are the only two arms whose jobs differ by a bool and a
+    /// swap of the two stays green everywhere else: the circuit's suite stops at the
+    /// `SceneCall` it posts, and the region's whole-way test sends its 317 over a
+    /// row the 316 left at two bits and asserts `Flags=2`, so it reddens on a swap
+    /// — but only because it happened to seed such a row. This test is the one that
+    /// says which arm is which without depending on a fixture's choice.
+    ///
+    /// The nil is the other half. `HandleActivateGestures` (11504-11518) raises one
+    /// event per block whatever the id, and the module's `GetItem` at 86 asks for
+    /// it and takes the null branch at 92-94, so an arm that dropped nils would post
+    /// a shorter list and the log line the pin writes would never be written.
+    #[test]
+    fn the_gesture_arms_carry_the_circuits_agent_and_every_block() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let actor = uuid::Uuid::from_u128(0x929_0001);
+        let stranger = uuid::Uuid::from_u128(0x929_0002);
+        let items = vec![
+            uuid::Uuid::from_u128(0x929_0040),
+            uuid::Uuid::nil(),
+            uuid::Uuid::from_u128(0x929_0041),
+        ];
+        for (call, active) in [
+            (
+                ferroan_client::SceneCall::ActivateGestures(items.clone()),
+                true,
+            ),
+            (
+                ferroan_client::SceneCall::DeactivateGestures(items.clone()),
+                false,
+            ),
+        ] {
+            let _answer = super::scene_call(&frame, actor, call);
+            let job = inbox.try_recv().expect("a gesture call queues a job");
+            let ferroan_scene::inventory_ops::OpJob::Gesture(job) = job else {
+                panic!("a gesture call queues a gesture job");
+            };
+            assert_eq!(
+                job.actor, actor,
+                "the circuit's agent and not another, and not {stranger}"
+            );
+            assert_eq!(
+                job.items, items,
+                "every block's item id, in packet order and nil among them: the arm filters nothing, the module's null branch does the work"
+            );
+            assert_eq!(
+                job.active, active,
+                "the arm's own bit: a 316 sets it and a 317 clears it"
+            );
+        }
+        assert!(
+            inbox.try_recv().is_err(),
+            "two calls are two jobs and not one per block"
         );
     }
 

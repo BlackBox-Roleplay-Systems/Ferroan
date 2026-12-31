@@ -190,6 +190,45 @@ pub fn parse_document(src: &[u8]) -> Result<Element, XmlError> {
     Ok(root)
 }
 
+/// How far the head of a document has been read.
+///
+/// [`parse_document`] needs a whole document and a request body arrives in
+/// pieces, so [`head`] runs this crate's own reader over what has arrived and
+/// stops at the end of the root's `methodName`. What is a comment, a
+/// declaration, a CDATA section or a child is the reader's decision here as
+/// everywhere, and a name inside one of them is not a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    /// The root's `methodName` has not been reached. What has arrived may be
+    /// the start of such a document and unfinished, or it may never carry the
+    /// name; the bytes read cannot tell those apart and neither does this. A
+    /// caller reading a body in pieces decides it against its own bound.
+    Open,
+    /// The root's first `methodName` child is read and closed, and `text` is
+    /// its content, by [`Element::text`] as [`parse_document`] reads it.
+    /// `root` comes with it because a caller dispatches on the root's name as
+    /// well: a document whose root is not the one it dispatches has no method.
+    Method { root: String, text: String },
+}
+
+/// Read a document's head: its prolog, the root element's start tag, and the
+/// root's first `methodName` child — and nothing after it.
+///
+/// Every construct that runs off the end of `src` is [`Head::Open`], and so is
+/// every shape the reader cannot continue past: a caller reading a body in
+/// pieces cannot tell an unfinished document from one that will never be
+/// finished, and telling them apart is the caller's bound to do. The reader is
+/// [`parse_document`]'s — the same [`Parser`] over the same bytes with the same
+/// rules — so a body it names here is a body it dispatches there.
+///
+/// Re-running this over a longer body is meant to be amortised, not repeated:
+/// a caller that probes at geometric sizes does O(`src`) work in all, and one
+/// that probes per byte does O(`src`²).
+pub fn head(src: &[u8]) -> Head {
+    let mut parser = Parser::new(src);
+    parser.head()
+}
+
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
@@ -280,6 +319,110 @@ impl<'a> Parser<'a> {
             }
         }
         Err(self.fail("unterminated DOCTYPE"))
+    }
+
+    /// The document's head, by [`head`]'s rules.
+    ///
+    /// [`Parser::misc`] and [`Parser::doctype`] decide what the prolog holds,
+    /// [`Parser::attribute`] what a start tag holds and [`Parser::element`]
+    /// what a child is, so the three shapes that hold a name without being one
+    /// — a comment, a CDATA section and a declaration's internal subset — are
+    /// skipped by the parse's own rules and not by a list of markers. The walk
+    /// over the root's children stops at the first one called `methodName` and
+    /// drops the rest, which is what [`Element::child`] would find first.
+    fn head(&mut self) -> Head {
+        loop {
+            // `misc` and `doctype` only skip, so an error from either is a
+            // construct whose end has not arrived.
+            if self.misc().is_err() {
+                return Head::Open;
+            }
+            if !self.starts(b"<!DOCTYPE") {
+                break;
+            }
+            if self.doctype().is_err() {
+                return Head::Open;
+            }
+        }
+        // Nothing arrived, or text where the root belongs. Both are `Open`:
+        // the first is unfinished and the second is a document this reader
+        // will not read, and the caller's bound answers either.
+        if !self.starts(b"<") {
+            return Head::Open;
+        }
+        let Some(root) = self.root_start() else {
+            return Head::Open;
+        };
+        loop {
+            self.skip_white();
+            if self.starts(b"</") {
+                // The root closed with no `methodName`. That is the pin's blank
+                // name at `BaseHttpServer.cs` 1201-1203 and the parse's answer,
+                // not a head this reads.
+                return Head::Open;
+            } else if self.starts(b"<!--") {
+                if self.skip_past(b"-->", "unterminated comment").is_err() {
+                    return Head::Open;
+                }
+            } else if self.starts(b"<![CDATA[") {
+                if self
+                    .skip_past(b"]]>", "unterminated CDATA section")
+                    .is_err()
+                {
+                    return Head::Open;
+                }
+            } else if self.starts(b"<?") {
+                if self
+                    .skip_past(b"?>", "unterminated processing instruction")
+                    .is_err()
+                {
+                    return Head::Open;
+                }
+            } else if self.starts(b"<") {
+                match self.element(1) {
+                    Ok(child) if child.name == "methodName" => {
+                        return Head::Method {
+                            root,
+                            text: child.text(),
+                        };
+                    }
+                    // Another child of the root. The parse would read it too,
+                    // and a document whose `methodName` stands behind one is
+                    // read to the end of it, under the caller's bound.
+                    Ok(_) => {}
+                    Err(_) => return Head::Open,
+                }
+            } else {
+                // The root's own text, which holds no child. `content` would
+                // have read it as the root's; the head has no use for it.
+                match self.rest().iter().position(|&b| b == b'<') {
+                    Some(at) => self.pos += at,
+                    None => return Head::Open,
+                }
+            }
+        }
+    }
+
+    /// The root element's start tag, read as [`Parser::element`] reads it and
+    /// stopping at the `>` that ends it. A self-closing root carries no child
+    /// and so no name; its name comes back all the same and the walk below
+    /// finds the document closed at once.
+    fn root_start(&mut self) -> Option<String> {
+        self.pos += 1;
+        let name = self.name().ok()?;
+        loop {
+            self.skip_white();
+            match self.src.get(self.pos) {
+                Some(b'>') => return Some(name),
+                Some(b'/') => {
+                    return (self.src.get(self.pos + 1) == Some(&b'>')).then_some(name);
+                }
+                Some(_) => {
+                    self.attribute().ok()?;
+                }
+                None => return None,
+            }
+        }
     }
 
     /// A name: everything up to whitespace, `/`, `>` or `=`.
@@ -489,5 +632,181 @@ mod tests {
         assert!(parse(deep.as_bytes()).is_err());
         let fine = "<a>".repeat(MAX_DEPTH) + &"</a>".repeat(MAX_DEPTH);
         assert!(parse(fine.as_bytes()).is_ok());
+    }
+
+    /// A document of the shape the region's mounts read: a declaration, a root
+    /// carrying an attribute, a comment before the name, a CDATA section holding
+    /// a name which is not one, another comment, the name, and parameters after
+    /// it.
+    const HEADED: &[u8] = b"<?xml version=\"1.0\"?>\
+<!-- a comment -->\
+<!DOCTYPE methodCall [ <!ELEMENT methodName ANY > ]>\
+<methodCall version=\"1\"><![CDATA[<methodName>fake</methodName>]]>\
+<!-- still not --><methodName>grid_instant_message</methodName>\
+<params><param><value><string>hello</string></value></param></params>\
+</methodCall>";
+
+    /// Where [`HEADED`]'s name ends: one past the `>` of the `</methodName>`
+    /// that stands after the CDATA section, not the one inside it.
+    fn headed_name_end() -> usize {
+        let cdata = HEADED
+            .windows(b"]]>".len())
+            .position(|w| w == b"]]>")
+            .expect("the fixture carries a CDATA section")
+            + b"]]>".len();
+        let end = b"</methodName>";
+        cdata
+            + HEADED[cdata..]
+                .windows(end.len())
+                .position(|w| w == end)
+                .expect("the fixture carries the end tag")
+            + end.len()
+    }
+
+    #[test]
+    fn head_reads_the_first_method_name() {
+        assert_eq!(
+            head(b"<methodCall><methodName>grid_instant_message</methodName>"),
+            Head::Method {
+                root: "methodCall".into(),
+                text: "grid_instant_message".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn head_walks_past_comments_cdata_and_declarations() {
+        // The name inside the CDATA section is section text and not a name, so
+        // the head reads past it to the one that stands after.
+        assert_eq!(
+            head(HEADED),
+            Head::Method {
+                root: "methodCall".into(),
+                text: "grid_instant_message".into(),
+            }
+        );
+        assert_eq!(
+            head(b"<methodCall><methodName>m</methodName>"),
+            Head::Method {
+                root: "methodCall".into(),
+                text: "m".into()
+            }
+        );
+    }
+
+    #[test]
+    fn head_takes_the_first_method_name_and_not_a_later_one() {
+        let two = b"<methodCall><methodName>one</methodName><x/><methodName>two</methodName>";
+        assert_eq!(
+            head(two),
+            Head::Method {
+                root: "methodCall".into(),
+                text: "one".into()
+            }
+        );
+    }
+
+    #[test]
+    fn head_reads_a_name_behind_another_element() {
+        let behind = b"<methodCall><a><b/><c></c></a><methodName>m</methodName>";
+        assert_eq!(
+            head(behind),
+            Head::Method {
+                root: "methodCall".into(),
+                text: "m".into()
+            }
+        );
+    }
+
+    #[test]
+    fn head_is_open_until_the_name_has_arrived() {
+        // Every strict prefix up to the end of the name is open. A prefix that
+        // named a method would send a caller reading in pieces to a dispatch
+        // the parse would then refuse; the name ends the head's work and nothing
+        // before it ends it.
+        for cut in 0..headed_name_end() {
+            assert_eq!(
+                head(&HEADED[..cut]),
+                Head::Open,
+                "prefix ending {cut}: {:?}",
+                std::str::from_utf8(&HEADED[..cut]).unwrap_or("<not utf8>")
+            );
+        }
+        assert_ne!(head(&HEADED[..headed_name_end()]), Head::Open);
+        assert_ne!(head(HEADED), Head::Open);
+    }
+
+    #[test]
+    fn head_is_open_for_shapes_that_hold_no_name() {
+        for unfinished in [
+            &b""[..],
+            b"   ",
+            b"<",
+            b"<?xml",
+            b"<?xml version=\"1.0\"",
+            b"<!-- a comment",
+            b"<!DOCTYPE methodCall",
+            b"<methodCall",
+            b"<methodCall ",
+            b"<methodCall version=\"1",
+            b"<methodCall>",
+            b"<methodCall></",
+            b"<methodCall></methodCall>",
+            b"<methodCall/>",
+            b"<methodCall><",
+            b"<methodCall><methodName",
+            b"<methodCall><methodName>m",
+            b"<methodCall><!--x--><methodName>m<",
+            b"not xml at all",
+        ] {
+            assert_eq!(head(unfinished), Head::Open, "{unfinished:?}");
+        }
+        // A root that is not a `methodCall` still reports its own name, and a
+        // caller dispatching on the root decides.
+        assert_eq!(
+            head(b"<other><methodName>m</methodName>"),
+            Head::Method {
+                root: "other".into(),
+                text: "m".into()
+            }
+        );
+    }
+
+    #[test]
+    fn head_reads_a_byte_order_mark() {
+        let mut bom = b"\xef\xbb\xbf".to_vec();
+        bom.extend_from_slice(b"<methodCall><methodName>m</methodName>");
+        assert_eq!(
+            head(&bom),
+            Head::Method {
+                root: "methodCall".into(),
+                text: "m".into()
+            }
+        );
+    }
+
+    #[test]
+    fn head_agrees_with_the_parse_on_a_complete_document() {
+        for doc in [
+            HEADED,
+            b"<methodCall><methodName></methodName></methodCall>".as_slice(),
+            b"<methodCall><methodName>  spaced  </methodName></methodCall>".as_slice(),
+            b"<methodCall><a>1</a><methodName>m&amp;b</methodName></methodCall>".as_slice(),
+            b"<a><methodName>m</methodName></a>".as_slice(),
+        ] {
+            let parsed = parse_document(doc).ok().and_then(|root| {
+                let name = root.child("methodName")?.text();
+                Some(Head::Method {
+                    root: root.name,
+                    text: name,
+                })
+            });
+            match parsed {
+                Some(expected) => {
+                    assert_eq!(head(doc), expected, "{:?}", String::from_utf8_lossy(doc))
+                }
+                None => assert_eq!(head(doc), Head::Open, "{:?}", String::from_utf8_lossy(doc)),
+            }
+        }
     }
 }

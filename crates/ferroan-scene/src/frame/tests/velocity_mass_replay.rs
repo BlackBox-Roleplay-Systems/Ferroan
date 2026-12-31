@@ -2641,10 +2641,11 @@ fn the_login_hold_is_a_child_agent_until_the_arrival_promotes_it() {
     let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
     let is_child = |frame: &TerrainFrame| -> bool {
         frame
-            .presence_rows()
+            .presence_rows(None)
             .unwrap()
             .blocking_wait()
             .unwrap()
+            .rows
             .into_iter()
             .find(|row| row.uuid == wearer)
             .unwrap_or_else(|| panic!("the frame holds no presence for {wearer}"))

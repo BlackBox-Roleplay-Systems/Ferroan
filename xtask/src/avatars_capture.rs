@@ -989,6 +989,106 @@ mod tests {
         assert!(compare_coarse(&found.coarse, &found.coarse, &[], (&[], &[]), owner, chat).is_ok());
     }
 
+    /// Q910 FIX 4: the bystander's full block reads a cache, and the recording
+    /// shows that cache moving under an avatar that never walked.
+    ///
+    /// The encoder writes `data.OffsetPosition` (`LLClientView.cs` 7529, inside
+    /// `CreateAvatarUpdateBlock` at 7507), the property returns the cached `m_pos`
+    /// and nothing else (`ScenePresence.cs` 856-858), and the cache is written by a
+    /// read of `AbsolutePosition` alone (784-790), which takes
+    /// `PhysicsActor.Position` once an actor exists (5548-5560). The physics thread
+    /// moves the actor without writing the cache (`JoltScene.cs` 3214 into
+    /// `JoltCharacter.cs` 186 at Pin10), so two full blocks of one avatar need not
+    /// carry one number.
+    ///
+    /// They do not. The owner's own block at its arrival says `25.960001` and the
+    /// block sent about it later says `26.016367`, 0.056366 m apart. The second
+    /// bot's says `27.960001` at its arrival - the 2.0 m the landing ray stacks it
+    /// at, [recorded here](../../fixtures/avatars/README.md) - and `28.131824`
+    /// 258 ms later, 0.171823 m further. Every block carries a zero velocity, so
+    /// none of the movement is a walk.
+    ///
+    /// This is the field Q910's account has to describe, and it is not a number
+    /// that rig can assert: the fixture is Pin8 `c401bceecd` on ubODE rather than
+    /// the pin Q910 stands on. The bystander expectation stays on
+    /// `fixtures/arrival-centre/exchanges.json`, the Pin10 Jolt capture.
+    ///
+    /// **What the file does not say, and where the circuit in the messages below
+    /// comes from.** `avatars.cap` carries no endpoint: a `FERROCAP1` record is
+    /// `kind`, `time_ms` and `bytes`
+    /// (`crates/ferroan-capture/src/format.rs` 53-57), and the capture patch says
+    /// of `DatagramCapture` that "The socket address is not written"
+    /// (`tools/capture/tranquillity-capture.patch` 21). So no assertion here
+    /// decodes a circuit, and the two messages below do not claim to: which
+    /// circuit took each block is
+    /// [`fixtures/avatars/README.md`](../../fixtures/avatars/README.md) 5's account
+    /// of the run, which they name. What the decode witnesses is the blocks
+    /// themselves -- their order, their numbers and their zero velocities.
+    #[test]
+    fn the_csharp_bystander_block_is_a_cache_that_moves() {
+        let records = super::super::login_capture::records(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+        )
+        .unwrap();
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let found = avatar_packets(&records, &[owner, chat]).unwrap();
+        // Each agent's blocks in recording order, the position and the velocity the
+        // 76-byte avatar block carries at `LLClientView.cs` 7527-7530.
+        type Block = ([f32; 3], [f32; 3]);
+        let mut per_agent: Vec<(Uuid, Vec<Block>)> = Vec::new();
+        for seen in &found.fulls {
+            let block = &seen.message.object_data[0];
+            let data = &block.object_data;
+            assert_eq!(data.len(), 76, "the full avatar block");
+            let float_at =
+                |from: usize| f32::from_le_bytes(data[from..from + 4].try_into().unwrap());
+            let position = [float_at(16), float_at(20), float_at(24)];
+            let velocity = [float_at(28), float_at(32), float_at(36)];
+            match per_agent
+                .iter_mut()
+                .find(|(agent, _)| *agent == block.full_id)
+            {
+                Some((_, blocks)) => blocks.push((position, velocity)),
+                None => per_agent.push((block.full_id, vec![(position, velocity)])),
+            }
+        }
+        let heights = |agent: Uuid| -> Vec<f32> {
+            per_agent
+                .iter()
+                .find(|(found_agent, _)| *found_agent == agent)
+                .map(|(_, blocks)| blocks.iter().map(|(position, _)| position[2]).collect())
+                // An agent with no block reads as an empty list, which the
+                // assertions below fail on with their own literals.
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            heights(owner),
+            [25.960001, 26.016367],
+            "the owner's own block and the one sent about it on another circuit, \
+             which circuit being fixtures/avatars/README.md 5's account of the run \
+             and not a decode: the file carries no endpoint"
+        );
+        assert_eq!(
+            heights(chat),
+            [27.960001, 27.960001, 28.131824],
+            "the second bot's block on both circuits at its arrival and the one \
+             the owner's `SendInitialData` sent later (fixtures/avatars/README.md 5; \
+             the file itself carries no endpoint)"
+        );
+        for (agent, blocks) in &per_agent {
+            for (position, velocity) in blocks {
+                assert_eq!(position[0], 128.0, "{agent}: x");
+                assert_eq!(position[1], 128.0, "{agent}: y");
+                assert_eq!(
+                    *velocity, [0.0; 3],
+                    "{agent}: no movement here is a walk, so every difference in \
+                     z is the physics thread moving the actor under the cache"
+                );
+            }
+        }
+    }
+
     /// The compare fails when a list carries the wrong `You`, a reliable
     /// header, or a Z-scaled dot off its row.
     #[test]

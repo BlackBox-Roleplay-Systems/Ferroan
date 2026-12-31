@@ -105,6 +105,7 @@ use tokio::sync::watch;
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
 mod group_bridge;
+mod group_notices;
 mod presence_bridge;
 mod scene_call;
 mod startup;
@@ -126,6 +127,24 @@ mod profile_bridge;
 // connector, the cache and the one circuit worker instead.
 mod profile_writes;
 
+// Q920 (row P6.46): the people-search bridge. The (26) `AvatarPickerRequest` is
+// `UserManagementModule.HandleAvatarPickerRequest` (240-247) and the whole of its
+// work is `GetUserData` (276-323), which reads the account service and the name
+// cache and not the frame — so like Q758's four group requests, Q860's (261)
+// reads and Q862's `requestonlinenotification` it gets its own file rather than an
+// arm in this one.
+mod avatar_picker;
+
+// Q958: the one gate over `ferroan-diag`'s process-global counter store that
+// this binary's tests hold. It is declared here and not in the library because
+// the three modules that need it — `avatar_picker`, `group_notices` and
+// `circuit_dispatch` — are declared above and only here, and a library's
+// `#[cfg(test)]` items are not compiled into the binary that depends on it. The
+// gate's own module says what it closes and why one gate and not a copy per
+// module.
+#[cfg(test)]
+mod diag_serial;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -136,7 +155,7 @@ use ferroan_region::region_restart;
 use scene_call::scene_call;
 use startup::start_region;
 #[cfg(test)]
-use startup::{serve, start_config};
+use startup::{serve, stage_listeners, start_config};
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -3115,17 +3134,19 @@ mod tests {
     /// keys on limit and action alone — so what the assertion proves is that the
     /// funnel's own `refuse` ran; the route stays the readout's own text.
     ///
-    /// `std`'s mutex and not `tokio`'s: four of the five readers are synchronous
-    /// `#[test]` bodies and cannot await a `tokio` guard. The one that is async
-    /// holds it only across synchronous statements, which is the hazard
-    /// `region_restart`'s own `hold` records and this lock avoids by keeping
-    /// every holder free of awaits under the guard.
-    static DIAG_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+    /// The mutex is not here any more (Q958): it moved to `crate::diag_serial`,
+    /// which is declared at the top of this file, because three readers outside
+    /// this module hold a delta across a call and two places reach the store's
+    /// clearer. `avatar_picker`'s two tests and `circuit_dispatch`'s one are in
+    /// modules of this binary and not of the library, and a mutex private to this
+    /// module answers nothing to them: `the_start_clears_the_readout_before_it_loads`
+    /// below could still clear the store inside one of their windows and read a
+    /// count of zero where it had already taken a figure. `crate::diag_serial`
+    /// records the rest, including why the two `avatar_picker` readers carry an
+    /// `#[allow]` for clippy's `await_holding_lock` while none of the twelve
+    /// holders here needs one.
     fn lock_diag_serial() -> std::sync::MutexGuard<'static, ()> {
-        DIAG_SERIAL
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        crate::diag_serial::hold()
     }
 
     /// The `region.info-writes` `refuse` count, read the way the crate's
@@ -5493,6 +5514,837 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The avatar-picker recording at `fixtures/avatar-picker/picker.json`, read
+    /// as JSON: sixteen user lists, the (28) the pinned sender wrote for each, and
+    /// the name-array widths beside them. These three tests read two of the cases
+    /// and the pin they were taken at; the client's own copy of this shape is a
+    /// `#[cfg(test)]` module beside the sender it tests and reads the same file
+    /// with its own eyes, as [`botprofile_recording`] says of the other.
+    fn picker_recording() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/avatar-picker/picker.json"))
+            .expect("fixtures/avatar-picker/picker.json parses")
+    }
+
+    /// One named case of [`picker_recording`], with the pin asserted first: the
+    /// bytes below are only evidence of the sender this row's header names.
+    fn picker_case(recording: &Value, name: &str) -> Value {
+        assert_eq!(
+            recording["pin"]
+                .as_str()
+                .expect("the recording names its pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is from the pin this row's header names"
+        );
+        recording["cases"]
+            .as_array()
+            .expect("the cases")
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording holds a case named {name}"))
+            .clone()
+    }
+
+    /// One user of a case, as the row the stub answers and the row the (28) must
+    /// carry. The fixture's own names and ids are invented by `PickerCases.cs` and
+    /// name nobody (`fixtures/avatar-picker/README.md`).
+    fn recorded_user(case: &Value, index: usize) -> (Uuid, String, String) {
+        let user = &case["users"][index];
+        (
+            Uuid::parse_str(user["id"].as_str().expect("the row's id")).expect("a recorded id"),
+            user["first"]
+                .as_str()
+                .expect("the row's first name")
+                .to_owned(),
+            user["last"]
+                .as_str()
+                .expect("the row's last name")
+                .to_owned(),
+        )
+    }
+
+    /// The sixteen wire bytes `UUID.ToBytes` writes for `id`, which is what the
+    /// (28)'s agent and query fields and every row's id carry
+    /// (`LLClientView.cs` 3103-3104 and 3119). [`ferroan_protocol::Writer`] is the
+    /// encoder the sender itself uses, so the same call produces both halves of
+    /// the comparison and no second opinion of the byte order enters.
+    fn wire_uuid(id: Uuid) -> [u8; 16] {
+        let mut writer = ferroan_protocol::Writer::new();
+        writer.uuid(id);
+        writer.buf.try_into().expect("a UUID is sixteen bytes")
+    }
+
+    /// The recorded (28) for a case, as the body past its message number, with the
+    /// oracle's viewer replaced by the circuit's own agent id.
+    ///
+    /// The six-byte header and the four-byte message number are stripped and the
+    /// number is checked against the type this leg reads, so what is left starts at
+    /// the agent field: offsets 0..16 and 16..32 inside it are the two ids, 32 the
+    /// count byte and 33 the first row. The recording's agent field is the id its
+    /// own harness seated, which is not this region's viewer, so the field is
+    /// substituted rather than the comparison weakened — and the recorded bytes
+    /// there are first asserted to be the recording's own viewer's, which is what
+    /// makes the substitution a substitution and not a hole. Header bytes 1-4 are
+    /// the sequence number and are not compared, as the client's own copy of this
+    /// comparison does not compare them.
+    fn picker_expected_body(case: &Value, asker: Uuid, recording: &Value) -> Vec<u8> {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+        use ferroan_protocol::packet::HEADER_SIZE;
+        let datagrams = case["datagrams"].as_array().expect("the case's datagrams");
+        assert_eq!(
+            datagrams.len(),
+            1,
+            "{}: these legs read the cases that answer with one (28); the split and \
+             the flush are the client's own tests' business",
+            case["name"].as_str().expect("the case is named")
+        );
+        // The recording carries one form per datagram and not the two the
+        // profiles recording carries, because the (28) is `Unencoded` in the
+        // template and the three-argument `SendUDPPacket` the sender calls never
+        // reaches `ZeroEncode` (`fixtures/avatar-picker/picker.json`,
+        // `template.why_plain_bytes_only`). So [`recorded_body`], which reads
+        // `plain_hex` beside the coded one, is not this fixture's shape and the
+        // header and the message number are taken off `hex` here instead.
+        let datagram = &datagrams[0];
+        let whole = recorded_hex(datagram["hex"].as_str().expect("the recorded hex"));
+        assert_eq!(
+            whole.len(),
+            datagram["len"].as_u64().expect("the recorded length") as usize,
+            "the recorded hex and the recorded length disagree"
+        );
+        let mut number = Vec::new();
+        AvatarPickerReply::ID.encode(&mut number);
+        assert_eq!(
+            whole
+                .get(HEADER_SIZE..HEADER_SIZE + number.len())
+                .expect("the recorded datagram is shorter than its own header and number"),
+            &number[..],
+            "the recording's packet number is not the one this leg reads"
+        );
+        let mut body = whole[HEADER_SIZE + number.len()..].to_vec();
+        let viewer = Uuid::parse_str(
+            recording["viewer"]
+                .as_str()
+                .expect("the recording's viewer"),
+        )
+        .expect("a recorded viewer");
+        assert_eq!(
+            body[..16],
+            wire_uuid(viewer),
+            "the recording's agent field is its own viewer's and not something else"
+        );
+        body[..16].copy_from_slice(&wire_uuid(asker));
+        body
+    }
+
+    /// One (28)'s rows as `(id, first, last)` off the **body**, read the way
+    /// `LLClientView.SendAvatarPickerReply` wrote them (3114-3135): a one-byte
+    /// count at body offset 32 — 42 in the datagram — and then per row sixteen id
+    /// bytes and two `Variable 1` name fields whose length byte counts the NUL
+    /// `Utils.StringToBytes` leaves.
+    ///
+    /// The id stays as bytes and not a `Uuid`, because the comparison these make
+    /// is against [`wire_uuid`] and a decode would put the protocol's own reader
+    /// between the two. The body must end on the last row its count named: a
+    /// trailing byte is a row the count did not name.
+    fn picker_rows(body: &[u8]) -> Vec<(Vec<u8>, String, String)> {
+        let count = usize::from(body.get(32).copied().expect("a (28) holds a count byte"));
+        let mut rows = Vec::new();
+        let mut at = 33;
+        for _ in 0..count {
+            let id = body.get(at..at + 16).expect("a row holds an id").to_vec();
+            at += 16;
+            let first = picker_name(body, &mut at);
+            let last = picker_name(body, &mut at);
+            rows.push((id, first, last));
+        }
+        assert_eq!(
+            at,
+            body.len(),
+            "the (28) ends on the row its count byte named"
+        );
+        rows
+    }
+
+    /// One `Variable 1` name field at `at`, which moves past it.
+    fn picker_name(body: &[u8], at: &mut usize) -> String {
+        let len = usize::from(
+            body.get(*at)
+                .copied()
+                .expect("a name field holds a length byte"),
+        );
+        *at += 1;
+        let field = body
+            .get(*at..*at + len)
+            .expect("the length byte names bytes the (28) holds");
+        *at += len;
+        let (terminator, text) = field
+            .split_last()
+            .expect("a StringToBytes field is never empty, the terminator included");
+        assert_eq!(
+            *terminator, 0,
+            "the field ends on the NUL StringToBytes left"
+        );
+        String::from_utf8(text.to_vec()).expect("a name field is UTF-8")
+    }
+
+    /// A (26) for `expect`'s circuit carrying `query` as its `Data.Name` byte
+    /// field, NUL-terminated the way `Utils.StringToBytes` leaves it, and
+    /// `query_id` as the id the (28) must echo.
+    ///
+    /// The packet's own `AgentData.AgentID` is the viewer's own and cannot be
+    /// another avatar's here, because the circuit's packet check drops a
+    /// `NotTrusted` message whose id is not the circuit's; what the (28) carries
+    /// is the **circuit's** agent, which is the field
+    /// [`picker_expected_body`] substitutes.
+    async fn picker_request(
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        query: &str,
+        query_id: Uuid,
+        sequence: u32,
+    ) {
+        use ferroan_protocol::msgs::AvatarPickerRequest;
+        let mut packet = AvatarPickerRequest::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.query_id = query_id;
+        packet.data.name = terminated(query);
+        send(socket, &packet, sequence).await;
+    }
+
+    /// The (28) for one query id, as the whole datagram, or nothing when the
+    /// window closes without one.
+    ///
+    /// The window is the one [`reply_pair`] gives a positive leg and the one
+    /// [`replies_heard`] gives a negative one, and the id is what picks: two
+    /// queries asked on one circuit answer with two (28)s and the circuit
+    /// retransmits a reliable packet this socket never acknowledges, so arrival
+    /// order alone cannot tell the second answer from the first one's retransmit.
+    /// The query id sits at whole-datagram offsets 26..42
+    /// (`LLClientView.cs` 3104, `QueryID.ToBytes(data, 26)`).
+    async fn picker_reply(
+        socket: &tokio::net::UdpSocket,
+        query_id: Uuid,
+        window: Duration,
+    ) -> Option<Vec<u8>> {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+        let want = wire_uuid(query_id);
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 65536];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == AvatarPickerReply::ID => {
+                        if bytes.get(26..42).is_some_and(|at| at == want.as_slice()) {
+                            return Some(bytes[..len].to_vec());
+                        }
+                    }
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        None
+    }
+
+    /// Whether any (28) reaches a socket inside `window`: the negative half of the
+    /// first test below, held to the three seconds [`replies_heard`] uses, and not
+    /// vacuous there either, because the same region answers the asker's own (26)
+    /// within ten seconds beside it.
+    async fn picker_reply_heard(socket: &tokio::net::UdpSocket, window: Duration) -> bool {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 65536];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == AvatarPickerReply::ID => return true,
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        false
+    }
+
+    /// A `[Modules]` section carrying one of the shipped standalone region's keys
+    /// and **not** `UserManagementModule`, which is `Standalone.ini` 7-33's shape:
+    /// the section present, the key absent, and the base module's own-Name default
+    /// at `UserManagementModule.cs` 97 against its `Name` at 111-114 enabling it.
+    ///
+    /// Every picker test below carries one, and the section is not decoration. An
+    /// ini with no `[Modules]` section makes `Configs["Modules"]` answer null, 97
+    /// dereferences it with no null test and throws — TB427 — which
+    /// `DotNetCorePluginLoader.cs` 169-194 catches per plugin, so `AddRegion`'s
+    /// test at 123 fails, `OnNewClient` is never subscribed (133),
+    /// `EventManager_OnNewClient` never subscribes `OnAvatarPickerRequest` (194) and
+    /// a (26) reaches a region with no subscriber and draws no (28). The key
+    /// `AuthenticationServices` is Standalone.ini 11's, quoted as the file spells
+    /// it, and nothing in Ferroan reads it; the point of the section is its heading.
+    const PICKER_MODULES: &str =
+        "[Modules]\nAuthenticationServices = \"LocalAuthenticationServicesConnector\"\n";
+
+    /// The account service Q920's (26) is answered by: one route, the rows it was
+    /// given, and every request body recorded.
+    ///
+    /// The reply is built the way the pinned server builds it.
+    /// `UserAccountServerPostHandler.GetAccounts` (`UserAccountServerPostHandler.cs`
+    /// 164-197 at Pin10) answers `result = "null"` when the query is blank or the
+    /// store holds no row and `account0`, `account1`, … each holding the account's
+    /// `ToKeyValuePairs()` when it holds some, and `GetUserAccounts` reads exactly
+    /// that shape: `UserAccountServicesConnector.cs` 171-174 skips a `result` of
+    /// `"null"` and 176-188 then walks the reply's **values** and keeps the
+    /// dictionaries. [`ferroan_region::grid::account_search`] is that walk, and
+    /// `avatar_picker.rs`'s own stub builds the same reply through
+    /// `ferroan_http::build_xml_response`; this one is the same shape over a route
+    /// the whole region posts to, and it answers every other method the way the
+    /// server answers a missing account (152-155) so the arrival's own `getaccount`
+    /// reads stay honest.
+    ///
+    /// The rows are answered whatever the query is. Matching is the store's
+    /// (`UserAccountServerPostHandler.cs` 166-168 trims and searches) and a stub
+    /// that searched would be re-implementing a leg these tests are not about; what
+    /// the query is worth here is the term the region posted, which
+    /// [`posted_field`] reads back out of the recorded body.
+    async fn account_search_stub(
+        rows: Arc<Mutex<Vec<(Uuid, String, String)>>>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, Server) {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&bodies);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let (recorded, rows) = (Arc::clone(&recorded), Arc::clone(&rows));
+                async move {
+                    recorded.lock().expect("the stub's log").push(body.clone());
+                    let fields = ferroan_http::parse_query_string(&body).expect("a form body");
+                    let mut answer = FieldMap::new();
+                    let searching = matches!(fields.get("METHOD"), Some(Field::Str(method))
+                        if method == "getaccounts");
+                    let rows = if searching {
+                        rows.lock().expect("the rows").clone()
+                    } else {
+                        Vec::new()
+                    };
+                    if rows.is_empty() {
+                        answer.insert("result".into(), Field::Str("null".into()));
+                    } else {
+                        for (index, (principal, first, last)) in rows.iter().enumerate() {
+                            let mut account = FieldMap::new();
+                            account.insert("PrincipalID".into(), Field::Str(principal.to_string()));
+                            account.insert("FirstName".into(), Field::Str(first.clone()));
+                            account.insert("LastName".into(), Field::Str(last.clone()));
+                            answer.insert(format!("account{index}"), Field::Map(account));
+                        }
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                        ferroan_http::build_xml_response(&answer)
+                            .expect("the stub answers LLSD the region reads"),
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), bodies, Server(serve))
+    }
+
+    /// The `getaccounts` posts the stub recorded, in order. The arrival's own
+    /// `getaccount` posts land in the same log and are not searches, so the log is
+    /// filtered and not counted whole.
+    fn searches(bodies: &Mutex<Vec<String>>) -> Vec<String> {
+        bodies
+            .lock()
+            .expect("the stub's log")
+            .iter()
+            .filter(|body| posted_field(body, "METHOD") == "getaccounts")
+            .cloned()
+            .collect()
+    }
+
+    /// The picker gate's whole witness in one assertion: no search posted **and** no
+    /// (28) heard.
+    ///
+    /// Split into two asserts the first to fail would hide the second's figure, and
+    /// the review's 30 December probe saw both at once against a region carrying
+    /// `[Modules] UserManagementModule=Disabled` — one account search and one packet
+    /// 28 — so a reproduction has to show both. The message carries the two observed
+    /// figures and not the bodies, because a body is a form-encoded string and the
+    /// figure is what says whether the gate held.
+    fn assert_no_picker_witness(bodies: &Mutex<Vec<String>>, heard: bool, why: &str) {
+        let posted = searches(bodies);
+        assert!(
+            posted.is_empty() && !heard,
+            "{why}. Observed {} account search(es) posted to the stub and a (28) \
+             heard on the asker's socket = {heard}",
+            posted.len()
+        );
+    }
+
+    /// One term of a posted form body, decoded. [`ferroan_http::parse_query_string`]
+    /// is the region's own parser and the one the harness's mock service reads with,
+    /// so a term read here is read the way the service read it — `+` and `%20`
+    /// alike become a space, which is what makes "the query went over raw" a claim
+    /// about the text and not about the encoding.
+    fn posted_field(body: &str, name: &str) -> String {
+        let fields = ferroan_http::parse_query_string(body).expect("the stub was posted a form");
+        match fields.get(name) {
+            Some(Field::Str(text)) => text.clone(),
+            _ => panic!("the post carried no {name} term: {body}"),
+        }
+    }
+
+    /// Q920's people search on the production route, and the door's whole: a (26)
+    /// on a seated viewer's circuit, the circuit's packet arm for
+    /// `AvatarPickerRequest::ID`, `request_avatar_picker`'s job on the circuit's one
+    /// async engine, `circuit_dispatch`'s arm for it, `avatar_picker`'s account leg,
+    /// the account service `[UserAccountService]` names, and the (28) that comes
+    /// back on the socket that asked — the recording's bytes, to the circuit that
+    /// asked and to nobody else.
+    ///
+    /// The two halves beside it cannot see this one. `avatar_picker.rs`'s tests
+    /// drive the function and their answer is the region's list, so they see neither
+    /// the packet nor the engine nor the dispatch arm nor the (28);
+    /// `circuit_avatar_picker.rs`'s compare the (28) against the recording and see
+    /// neither the region nor the account service. This is the leg the brief's door
+    /// rule asks for, and the three tests below are its three halves: the account
+    /// leg byte for byte against the recording's `one-user-ascii`, the cache leg
+    /// with the dedup the pin's `foundUsers` makes (309-319), and the guard at
+    /// 278-279 answered as the recording's `zero-users` while the cache holds an
+    /// entry that matches.
+    ///
+    /// Nothing is stored, and that is the answer to what a people search leaves
+    /// rather than an omission: `GetUserData` (276-323) reads the account service
+    /// and the name cache and writes neither, so the search leaves no row, no cache
+    /// entry and no session state, and the (28) is the whole of it.
+    #[tokio::test]
+    async fn a_26_from_a_seated_viewer_answers_the_recorded_28_to_that_circuit_alone() {
+        use ferroan_protocol::{PacketFlags, msgs::AvatarPickerReply};
+
+        let recording = picker_recording();
+        let case = picker_case(&recording, "one-user-ascii");
+        let rows: Vec<(Uuid, String, String)> =
+            (0..case["users"].as_array().expect("the case's users").len())
+                .map(|index| recorded_user(&case, index))
+                .collect();
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(rows))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // The second root in the region, who never asked and whose name the cache
+        // holds beside the asker's: `Other Resident`.
+        let bystander = harness.admit_other().await;
+        let bystander_socket = open(&harness, bystander).await;
+        movement(&bystander_socket, bystander, 2).await;
+        wait_arrival(&bystander_socket).await;
+
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        // Neither cache entry matches this query, so every row that answers came
+        // from the service and not from the cache pass at 309-319.
+        picker_request(&socket, &asker, "  ReSidEnT  ", query_id, 3).await;
+        let reply = picker_reply(&socket, query_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the (26)");
+
+        // The post: one search, the method the pin's connector spells, the
+        // region's own scope, and the query verbatim.
+        let found = searches(&bodies);
+        assert_eq!(found.len(), 1, "one (26) posted one search: {found:?}");
+        let body = &found[0];
+        assert_eq!(
+            posted_field(body, "METHOD"),
+            "getaccounts",
+            "the method `UserAccountServicesConnector.cs` 139 spells"
+        );
+        assert_eq!(
+            posted_field(body, "query"),
+            "  ReSidEnT  ",
+            "the query went over raw, neither trimmed nor lower-cased: `GetUserData` \
+             hands its argument straight to `GetUserAccounts` (287) and 142 posts it \
+             as it arrives"
+        );
+        assert_eq!(
+            posted_field(body, "ScopeID"),
+            "00000000-0000-0000-0000-000000000000",
+            "the region's own scope, which the fixture region names no `ScopeID` for \
+             and so reads as nil (config.rs 1200)"
+        );
+
+        // The (28), byte for byte against the recording.
+        let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        assert_eq!(
+            packet.flags & PacketFlags::RELIABLE,
+            PacketFlags::RELIABLE,
+            "`Helpers.MSG_RELIABLE` (3090): the pin sent it reliable"
+        );
+        assert_eq!(
+            packet.flags & PacketFlags::ZEROCODED,
+            0,
+            "the template declares the (28) `Unencoded`, and the three-argument \
+             `SendUDPPacket` the sender calls (3110) never reaches `ZeroEncode`"
+        );
+        assert!(
+            packet.extra.is_empty(),
+            "the pin wrote no extra header, and `parse_packet` reads its length byte"
+        );
+        assert_eq!(
+            packet.body,
+            picker_expected_body(&case, asker.agent_id, &recording),
+            "the (28) is not the recording's bytes for this case: the literal, the \
+             query id, the count byte and the row"
+        );
+        let (want_id, want_first, want_last) = recorded_user(&case, 0);
+        let answered = picker_rows(&packet.body);
+        assert_eq!(
+            answered.len(),
+            1,
+            "the cache's two entries match nothing, so the service's one row is the \
+             whole of the answer"
+        );
+        assert_eq!(
+            answered[0].0,
+            wire_uuid(want_id).to_vec(),
+            "the row's id is the service's"
+        );
+        assert_eq!(
+            answered[0].1, want_first,
+            "the row's first name is the service's and not the cache's"
+        );
+        assert_eq!(
+            answered[0].2, want_last,
+            "the row's last name is the service's and not the cache's"
+        );
+
+        // Nobody else heard it. The bystander was seated, moved and waited for
+        // before the request went, so its circuit has been quiet and open the whole
+        // time, and the three seconds below are the window the asker's answer took.
+        assert!(
+            !picker_reply_heard(&bystander_socket, Duration::from_secs(3)).await,
+            "the bystander heard a (28) that belonged to the viewer that asked"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// The cache leg, and the dedup that makes it the second pass rather than a
+    /// second source.
+    ///
+    /// `GetUserData` (276-323) asks the account service first and keeps the ids it
+    /// answered in `foundUsers` (300), then walks `m_userCacheByID.Values` (309)
+    /// and skips an id already in that set (313-314) before the prefix match (310).
+    /// The first phase puts the viewer's **own** id in the service's answer under a
+    /// different name and asks for a query the cache holds, so a region that ran
+    /// the two passes without the set would answer two rows and one of them would
+    /// carry the cache's names. The second phase empties the service, which the
+    /// pin reads as `result = "null"` (181) and skips (288), and asks again: the
+    /// cache is then the only source and answers alone.
+    ///
+    /// The second phase's row is asserted as one row with the cached id and the
+    /// cached names and not byte for byte against the recording, because no case
+    /// there holds a user named `Fixture Resident`. Its bytes are the sender's own
+    /// writing of a one-row list, which the client's tests bind against every case
+    /// the recording holds.
+    #[tokio::test]
+    async fn a_26_answers_the_region_s_name_cache_and_answers_a_service_row_once() {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+
+        let recording = picker_recording();
+        let first = picker_case(&recording, "one-user-ascii");
+        let second = picker_case(&recording, "zero-users");
+        let viewer = Uuid::parse_str("00000000-0000-4000-8000-000000000001")
+            .expect("the admission fixture's agent");
+        let rows = Arc::new(Mutex::new(vec![(
+            viewer,
+            "Service".to_owned(),
+            "Row".to_owned(),
+        )]));
+        let (account, bodies, _stub) = account_search_stub(Arc::clone(&rows)).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
+        )
+        .await;
+        // The seated viewer is `Fixture Resident` and the region's cache holds it
+        // by the time this returns (`circuit_dispatch.rs` 1227 caches every
+        // arrival's names), which is what the second phase reads.
+        let (asker, socket) = seated_viewer(&harness).await;
+
+        // One: the service answers the viewer's own id under a name the cache does
+        // not hold, and the query matches the cache's entry too.
+        let first_id = Uuid::parse_str(first["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        picker_request(&socket, &asker, "Fixture", first_id, 3).await;
+        let reply = picker_reply(&socket, first_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the (26)");
+        let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        let answered = picker_rows(&packet.body);
+        assert_eq!(
+            answered.len(),
+            1,
+            "the service answered the viewer's own id and the cache holds it too, so \
+             313-314 must skip the cache's row: {answered:?}"
+        );
+        assert_eq!(
+            answered[0].0,
+            wire_uuid(viewer).to_vec(),
+            "the one row is the viewer's id"
+        );
+        assert_eq!(
+            (answered[0].1.as_str(), answered[0].2.as_str()),
+            ("Service", "Row"),
+            "and the names are the service's, not the cache's `Fixture Resident`"
+        );
+        assert_eq!(
+            searches(&bodies).len(),
+            1,
+            "one search for the first (26), and the cache leg posted nothing of its own"
+        );
+
+        // Two: the service answers nothing, which 288 skips, and the cache is the
+        // only source left.
+        rows.lock().expect("the rows").clear();
+        let second_id = Uuid::parse_str(second["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        picker_request(&socket, &asker, "Fixture", second_id, 4).await;
+        let reply = picker_reply(&socket, second_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the second (26)");
+        let packet = parse_packet(&reply).expect("the second (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        assert_eq!(
+            packet.body[..32],
+            picker_expected_body(&second, asker.agent_id, &recording)[..32],
+            "the second (28) holds the recording's own query id, the circuit's agent \
+             and a zero count before its rows"
+        );
+        let answered = picker_rows(&packet.body);
+        assert_eq!(
+            answered.len(),
+            1,
+            "with the service answering null, the cache pass at 309-319 answers alone"
+        );
+        assert_eq!(
+            (
+                answered[0].0.clone(),
+                answered[0].1.as_str(),
+                answered[0].2.as_str()
+            ),
+            (wire_uuid(viewer).to_vec(), "Fixture", "Resident"),
+            "the row is the cached arrival's, id and both names as the cache holds them"
+        );
+        assert_eq!(
+            searches(&bodies).len(),
+            2,
+            "the second (26) posted its own search, and the cache leg still posted nothing"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// The guard, and the reason this test needs a route and not only a unit test:
+    /// the empty answer is only the guard's if the cache really holds a matching
+    /// entry, and only the route knows that.
+    ///
+    /// `GodAccount::plain()` writes no `[UserAccountService]` section and this test
+    /// writes none, so `RegionConfig` reads an empty URI (config.rs 1169-1170) and
+    /// the pin's guard at 278-279 has nothing to ask: it returns
+    /// `new List<UserData>()` **before either pass**, so the cache pass at
+    /// 309-319 does not run and no HTTP call is made. The seated viewer's own name
+    /// is in the cache by then and the query matches it, so a region that ran the
+    /// cache pass would answer one row and a 78-byte (28). What answers is the
+    /// recording's `zero-users`: 43 bytes, a count byte of zero, and nothing else.
+    #[tokio::test]
+    async fn a_26_with_no_account_service_answers_the_recorded_empty_28_before_the_cache() {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            // The `[Modules]` section and nothing else: a region with no account
+            // service, which is the guard's precondition, and a module that is
+            // enabled, which is the subscription's. Without the section this would
+            // be silent for the wrong reason — no subscriber rather than 278-279 —
+            // and the empty (28) below would never arrive.
+            PICKER_MODULES.to_owned(),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let reply = picker_reply(&socket, query_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the (26) with the empty list");
+        let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        assert!(
+            picker_rows(&packet.body).is_empty(),
+            "the cache holds `Fixture Resident` and the query matches it, and the \
+             guard at 278-279 returns before 309-319"
+        );
+        assert_eq!(
+            packet.body,
+            picker_expected_body(&case, asker.agent_id, &recording),
+            "the empty (28) is the recording's own past its header: the literal, the \
+             circuit's agent, the query id and the zero count byte"
+        );
+        assert_eq!(
+            reply.len(),
+            case["datagrams"][0]["len"]
+                .as_u64()
+                .expect("the recorded length") as usize,
+            "43 bytes: the pin's zero-user arm fixes the width at 3109 and the \
+             record loop at 3116-3153 never runs"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// Q920 finding 1, row P6.46: `[Modules] UserManagementModule` deciding whether
+    /// there is an answer at all.
+    ///
+    /// The review's 30 December probe ran a region carrying
+    /// `[Modules] UserManagementModule=Disabled` against a local UDP socket and saw
+    /// one account search and one (28). Neither should happen. The pin has two user
+    /// management modules and one key, and each turns itself on only when the value
+    /// equals **its own** `Name` — `UserManagementModule.cs` 97-104 against 111-114,
+    /// `HGUserManagementModule.cs` 46-60 — so a value naming neither leaves both off,
+    /// `AddRegion`'s test at 123 fails, `OnNewClient` is never subscribed (133),
+    /// `EventManager_OnNewClient` never subscribes `OnAvatarPickerRequest` (194), and
+    /// a (26) reaches a region with no subscriber. `GetUserData` (276-323) is a method
+    /// on a module that was never loaded, so nothing is posted and
+    /// `SendAvatarPickerReply` (3096-3160) is never reached.
+    ///
+    /// The silence is `SceneReply::Missing` and not the empty list, and the
+    /// difference is on the wire. `circuit_avatar_picker.rs` 289-294 answers `None`
+    /// for `Missing` and the circuit sends nothing; the frame's own fall-through arm
+    /// (`scene_call.rs` 726-755) answers an empty list, which puts a 43-byte
+    /// count-zero (28) on the wire — the shape the test above compares against the
+    /// recording's `zero-users`. An enabled module with no account service answers
+    /// that; a disabled one answers nothing.
+    ///
+    /// The account service is configured, so the gate is the only thing that can
+    /// make this silent, and the stub records every body it is posted so "no search"
+    /// is a witness and not an absence of one. The enabled half of the contrast is
+    /// the three tests above, which carry [`PICKER_MODULES`] and answer.
+    #[tokio::test]
+    async fn a_26_draws_no_reply_when_the_module_key_names_no_module() {
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(Vec::new()))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserAccountService]\nUserAccountServerURI={account}\n\
+                 [Modules]\nUserManagementModule=Disabled\n"
+            ),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+        assert_no_picker_witness(
+            &bodies,
+            heard,
+            "a region whose `[Modules]` key names no module has no subscriber for a \
+             (26): `GetUserData` (276-323) is a method on a module that was never \
+             loaded, so nothing is posted and `SendAvatarPickerReply` (3096-3160) \
+             is never reached",
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The same silence from an absent `[Modules]` **section**, which is TB427's
+    /// shape and a different reason for the same answer.
+    ///
+    /// Nini answers null for a section the file does not hold, `UserManagementModule.cs`
+    /// 97 dereferences it with no null test and `Initialise` throws, and
+    /// `DotNetCorePluginLoader.cs` 169-194 catches every exception per plugin and
+    /// moves on. So the pin's region starts — without the module, and with a log line
+    /// that says "Failed to load registered plugin" and nothing about a picker.
+    /// Ferroan does not throw and does not log the plugin's failure either; what it
+    /// reproduces is the consequence, that a (26) draws no (28).
+    ///
+    /// This is the one configuration in which the region is running, a viewer is
+    /// seated and the account service is reachable, and the people search is still
+    /// unanswered — which is why [`PICKER_MODULES`] is on the three tests above that
+    /// do answer and on no other, and why the review's probe could see a (28) at all
+    /// only by naming a module. This test carries the opposite of it: a section with
+    /// the key set to a value naming no module.
+    #[tokio::test]
+    async fn a_26_draws_no_reply_when_the_modules_section_is_absent() {
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(Vec::new()))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n"),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+        assert_no_picker_witness(
+            &bodies,
+            heard,
+            "no `[Modules]` section throws out of Initialise at 97, the loader \
+             catches it per plugin and the region starts without a subscriber, so \
+             the module never reached `m_Enabled = true` at 100",
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// Q885's registration gate, on the pin's second `Enabled = false` return:
     /// `[UserProfiles]` present with an empty `ProfileServiceURL`
     /// (`UserProfileModule.cs` 290-295) leaves the module off, `RegionLoaded`
@@ -5714,6 +6566,540 @@ mod tests {
         // sharing violation.
         drop(on);
         drop(off);
+        scratch.assert_removed();
+    }
+
+    /// One stored notice as the (59) carries it: the six columns
+    /// `ExtendedGroupNoticeData.ToGroupNoticeData()` copies and nothing else
+    /// (`GroupsExtendedData.cs` 87-98), so the three attachment columns the pin
+    /// leaves on the row have no field here either. `message` is the seventh the
+    /// list never reads and the (60) does: `GroupsService.GetGroupNotice` (897-905)
+    /// takes it out of the row's `Message` column and `CreateGroupNoticeIM` (1175)
+    /// joins it to the subject with a `|`.
+    #[derive(Clone)]
+    struct StoredNotice {
+        notice_id: Uuid,
+        timestamp: u32,
+        from_name: String,
+        subject: String,
+        message: String,
+        has_attachment: bool,
+        asset_type: u8,
+    }
+
+    /// Case 9's three rows, read out of the recording's own `out row<N>_<field>`
+    /// lines and not written beside the function. A list test that carried its
+    /// own literals would compare Ferroan with Ferroan, and case 9 is the list a
+    /// requester the store holds no membership for is still answered — the read
+    /// `GroupsModule.GroupNoticesListRequest` (1024-1039) makes whatever the
+    /// requester's relation to the group is.
+    fn recorded_notice_rows() -> Vec<StoredNotice> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut fields: std::collections::BTreeMap<(usize, &'static str), String> =
+            std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("9 ");
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some((key, value)) = line
+                .strip_prefix("out row")
+                .and_then(|rest| rest.split_once('='))
+            else {
+                continue;
+            };
+            let Some((index, field)) = key.split_once('_') else {
+                continue;
+            };
+            let Ok(index) = index.parse::<usize>() else {
+                continue;
+            };
+            // Case 10 shares the `row<N>_` prefix for its round-trip flags and
+            // belongs to a case this test does not read.
+            let field = match field {
+                "notice_id" | "timestamp" | "from_name" | "subject" | "has_attachment"
+                | "asset_type" => field,
+                _ => continue,
+            };
+            fields.insert((index, field), value.to_owned());
+        }
+        assert_eq!(fields.len(), 18, "case 9 records three rows of six fields");
+        let value = |index: usize, field: &'static str| -> String {
+            fields
+                .get(&(index, field))
+                .unwrap_or_else(|| panic!("case 9 records no {field} for row {index}"))
+                .clone()
+        };
+        (0..3)
+            .map(|index| StoredNotice {
+                notice_id: Uuid::parse_str(&value(index, "notice_id"))
+                    .unwrap_or_else(|error| panic!("case 9's row {index} notice id: {error}")),
+                timestamp: value(index, "timestamp")
+                    .parse()
+                    .unwrap_or_else(|error| panic!("case 9's row {index} stamp: {error}")),
+                from_name: value(index, "from_name"),
+                subject: value(index, "subject"),
+                // Case 9 records no message and the (59) reads none, so the rows
+                // the list test seeds carry the empty one.
+                message: String::new(),
+                has_attachment: match value(index, "has_attachment").as_str() {
+                    "1" => true,
+                    "0" => false,
+                    other => panic!("case 9's row {index} attachment flag is {other}"),
+                },
+                asset_type: value(index, "asset_type")
+                    .parse()
+                    .unwrap_or_else(|error| panic!("case 9's row {index} asset type: {error}")),
+            })
+            .collect()
+    }
+
+    /// The three attachment columns the recording's own rig carries on a row that
+    /// claims one, and the empties it writes on one that does not (`ListedNotice`,
+    /// the seeded row, `Program.cs` 2112-2123). Case 9 records that the (59)
+    /// drops these three and not their values, so the values are the rig's.
+    const RIG_ATTACHMENT_NAME: &str = "Notice Attachment One";
+    const RIG_ATTACHMENT_ITEM: Uuid = Uuid::from_u128(0x7670_0005_0000_4000_8000_0000_0000_0001);
+    const RIG_ATTACHMENT_OWNER: Uuid = Uuid::from_u128(0x7670_0001_0000_4000_8000_0000_0000_0001);
+
+    /// Store one notice, in all eleven columns of `os_groups_notices`. Every
+    /// integer column goes in as a SQL integer, because the service reads those
+    /// with `try_get::<i64>` and compares a stored flag to the text `"1"`; a
+    /// value stored as text would not read back as one.
+    ///
+    /// The four attachment columns go in because a row that claims an attachment
+    /// is *read* through them: `notice_record` (`GroupsService.cs` 1206-1212)
+    /// parses `AttachmentItemID` with the `UUID(string)` constructor, which
+    /// refuses an empty cell, and one refused row refuses the whole list. A
+    /// seeded row carrying case 9's flag without those columns would therefore
+    /// answer nothing at all, and the (58) below would wait out its ten seconds
+    /// for a reply the service never sent.
+    async fn insert_notice(pool: &sqlx::sqlite::SqlitePool, group: Uuid, notice: &StoredNotice) {
+        let (name, item, owner) = if notice.has_attachment {
+            (
+                RIG_ATTACHMENT_NAME.to_string(),
+                RIG_ATTACHMENT_ITEM.to_string(),
+                RIG_ATTACHMENT_OWNER.to_string(),
+            )
+        } else {
+            (String::new(), Uuid::nil().to_string(), String::new())
+        };
+        sqlx::query(
+            "INSERT INTO os_groups_notices \
+             (GroupID, NoticeID, TMStamp, FromName, Subject, Message, HasAttachment, \
+              AttachmentType, AttachmentName, AttachmentItemID, AttachmentOwnerID) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(group.to_string())
+        .bind(notice.notice_id.to_string())
+        .bind(i64::from(notice.timestamp))
+        .bind(&notice.from_name)
+        .bind(&notice.subject)
+        .bind(&notice.message)
+        .bind(i32::from(notice.has_attachment))
+        .bind(i32::from(notice.asset_type))
+        .bind(name)
+        .bind(item)
+        .bind(owner)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Case 9's three recorded rows under `outside`, one row of this test's own
+    /// under `east`, and the group `outside` names — case 9's requester is
+    /// outside a group that exists. The two groups hold different rows so the
+    /// two (58)s below cannot be answered with one another's.
+    async fn seed_notice_store(path: &std::path::Path, east: Uuid, outside: Uuid) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO os_groups_groups(GroupID, Name) VALUES (?, 'Outside')")
+            .bind(outside.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let recorded = recorded_notice_rows();
+        for notice in &recorded {
+            insert_notice(&pool, outside, notice).await;
+        }
+        insert_notice(
+            &pool,
+            east,
+            &StoredNotice {
+                notice_id: Uuid::from_u128(0x0e),
+                timestamp: 1767225604,
+                from_name: recorded[0].from_name.clone(),
+                subject: "East Only".to_owned(),
+                message: String::new(),
+                has_attachment: false,
+                asset_type: 0,
+            },
+        )
+        .await;
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    use ferroan_protocol::msgs::{
+        GroupNoticeRequest, GroupNoticesListReply, GroupNoticesListRequest, ImprovedInstantMessage,
+    };
+
+    /// One (58) for `group` from `viewer`, and the (59) that answers it.
+    async fn notices_list(
+        socket: &tokio::net::UdpSocket,
+        viewer: &CircuitExpect,
+        group: Uuid,
+        sequence: u32,
+    ) -> GroupNoticesListReply {
+        let mut packet = GroupNoticesListRequest::default();
+        packet.agent_data.agent_id = viewer.agent_id;
+        packet.agent_data.session_id = viewer.session_id;
+        packet.data.group_id = group;
+        send(socket, &packet, sequence).await;
+        only_packet(socket, GroupNoticesListReply::ID).await
+    }
+
+    /// Q767 end to end over the region harness: a seated viewer's (58)
+    /// `GroupNoticesListRequest` rides UDP into the region's circuit, the
+    /// circuit's packet table posts one `SceneCall::GroupNoticesList`,
+    /// `dispatch_circuits`'s login-scene closure hands it to the groups
+    /// connector the local-service config opened, the connector reads the
+    /// stored rows, and the (59) they become leaves the region on that viewer's
+    /// own socket.
+    ///
+    /// Nothing else in the row crosses that chain. The client's test drives the
+    /// same decode and the same encode against a scene that answers with rows it
+    /// was handed and reads no store, and the region's bridge tests enter
+    /// `group_notices_list` with a client they built themselves, so an arm that
+    /// posted the call without the group the packet named — or a reply built
+    /// from rows no read answered — would leave both green.
+    ///
+    /// The seated viewer holds no membership in this store, which the read below
+    /// says rather than assumes, so both (58)s are the unguarded read case 9
+    /// records: `GroupsModule.GroupNoticesListRequest` asks `GetGroupNotices`
+    /// whatever the requester's relation to the group is, and the three recorded
+    /// rows come back to a requester outside it. A gate would be a change
+    /// against the pin and is recorded instead (`docs/found/Q767.md`).
+    #[tokio::test]
+    async fn a_58_notice_list_rides_the_circuit_to_the_connector_and_back_as_a_59() {
+        let east = Uuid::from_u128(0x0a);
+        let outside = Uuid::from_u128(0x0c);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q767-wire");
+        let (groups_db, user_db) = seeded_store(&scratch, false).await;
+        seed_notice_store(&groups_db, east, outside).await;
+        let mut harness =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, false).await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so the bridge would answer Missing"
+        );
+        let (viewer, socket) = seated_viewer(&harness).await;
+        assert!(
+            harness
+                .groups
+                .memberships(viewer.agent_id)
+                .await
+                .expect("the membership read answers")
+                .is_empty(),
+            "the seated viewer holds a membership, so the list below is not case 9's read"
+        );
+
+        // The group with one stored row of this test's own first, so the three
+        // rows below cannot come from a reply that ignores the packet's group id.
+        let own = notices_list(&socket, &viewer, east, 3).await;
+        assert_eq!(own.agent_data.group_id, east);
+        assert_eq!(own.data.len(), 1, "east holds the one stored row");
+        assert_eq!(own.data[0].subject, b"East Only\0");
+
+        // Then case 9's group: the three recorded rows, in the recorded order.
+        let recorded = recorded_notice_rows();
+        let reply = notices_list(&socket, &viewer, outside, 4).await;
+        assert_eq!(
+            reply.agent_data.agent_id, viewer.agent_id,
+            "case 10 records reply_agent_id_is_the_requester=1"
+        );
+        assert_eq!(
+            reply.agent_data.group_id, outside,
+            "case 10 records reply_group_id_is_the_echo=1"
+        );
+        assert_eq!(
+            reply.data.len(),
+            recorded.len(),
+            "case 9 records rows_returned=3 and rows_are_not_truncated=1"
+        );
+        for (row, want) in reply.data.iter().zip(&recorded) {
+            assert_eq!(row.notice_id, want.notice_id);
+            assert_eq!(row.timestamp, want.timestamp);
+            // The wire's own strings carry their terminator, which case 10
+            // records as `row0_from_name_matches_string_to_bytes_256=1` over the
+            // hex it recorded and the client's test reads.
+            assert_eq!(row.from_name, format!("{}\0", want.from_name).into_bytes());
+            assert_eq!(row.subject, format!("{}\0", want.subject).into_bytes());
+            assert_eq!(row.has_attachment, want.has_attachment);
+            assert_eq!(row.asset_type, want.asset_type);
+        }
+
+        harness.finish().await.unwrap();
+        drop(harness);
+        // Both pools are closed by `finish`, so the folder goes: an open handle
+        // makes the removal a sharing violation on Windows.
+        scratch.assert_removed();
+    }
+
+    /// Case 7a's own `in` lines, as the pairs they record. The keys are named in
+    /// the order the fixture declares them and each value runs to the next, which
+    /// is what a space inside a value forbids: the recording holds
+    /// `attachment_name=Notice Attachment One` and `message=Message|still message`,
+    /// so neither a split on whitespace nor a scan for an `=` can cut them.
+    fn case_7a_inputs() -> std::collections::BTreeMap<String, String> {
+        const KEYS: &[&str] = &[
+            "agent",
+            "notice_id",
+            "dialog",
+            "has_attachment",
+            "attachment_type",
+            "attachment_name",
+            "group",
+            "subject",
+            "message",
+            "timestamp",
+        ];
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("7a ");
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("in").map(str::trim_start) else {
+                continue;
+            };
+            let mut marks: Vec<(usize, &'static str, usize)> = Vec::new();
+            for key in KEYS {
+                let needle = format!("{key}=");
+                if let Some(at) = rest.find(&needle) {
+                    marks.push((at, key, needle.len()));
+                }
+            }
+            marks.sort();
+            for (index, &(at, key, width)) in marks.iter().enumerate() {
+                let end = marks.get(index + 1).map_or(rest.len(), |next| next.0);
+                // The next key's own position is where its name starts, so the
+                // span between two keys carries the space that separates them.
+                found.insert(key.to_string(), rest[at + width..end].trim_end().to_owned());
+            }
+        }
+        assert_eq!(
+            found.len(),
+            KEYS.len(),
+            "case 7a records the notice it answers with all ten of its inputs"
+        );
+        found
+    }
+
+    /// Case 7a's recorded answer, and the file's own `env` measurement of the
+    /// dialog the pinned assembly names for it. The `env` lines sit above the
+    /// first case, so the case scan passes them by and they are read here.
+    fn recorded_answers() -> std::collections::BTreeMap<String, String> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("7a ");
+                continue;
+            }
+            let recorded = if inside {
+                line.strip_prefix("out ")
+            } else {
+                line.strip_prefix("env ")
+            };
+            if let Some((key, value)) = recorded.and_then(|rest| rest.split_once('=')) {
+                found.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        found
+    }
+
+    /// Case 7a's row, stored under the group and the notice id the recording
+    /// names, so that every `with_*` value it answers applies to the wire as it
+    /// stands and no assertion below substitutes one id for another.
+    async fn seed_case_7a_notice(path: &std::path::Path) -> (Uuid, Uuid) {
+        let inputs = case_7a_inputs();
+        let answers = recorded_answers();
+        let group = Uuid::parse_str(&inputs["group"]).expect("case 7a's group parses");
+        let notice_id = Uuid::parse_str(&inputs["notice_id"]).expect("case 7a's notice id parses");
+        // The name `insert_notice` writes for a row that claims an attachment is
+        // the one this case records, so the bucket's name bytes are the
+        // recording's and not a value this test chose.
+        assert_eq!(inputs["attachment_name"], RIG_ATTACHMENT_NAME);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .expect("the seeded groups store opens");
+        insert_notice(
+            &pool,
+            group,
+            &StoredNotice {
+                notice_id,
+                timestamp: inputs["timestamp"].parse().expect("case 7a's stamp parses"),
+                from_name: answers["with_from_agent_name"].clone(),
+                subject: inputs["subject"].clone(),
+                message: inputs["message"].clone(),
+                has_attachment: inputs["has_attachment"] == "1",
+                asset_type: inputs["attachment_type"]
+                    .parse()
+                    .expect("case 7a's asset type parses"),
+            },
+        )
+        .await;
+        ferroan_db::close_sqlx_pool(&pool).await;
+        (group, notice_id)
+    }
+
+    /// Q767's (60) end to end over the region harness: a seated viewer's
+    /// `GroupNoticeRequest` rides UDP into the region's circuit, the circuit's
+    /// packet table posts one `SceneCall::GroupNotice`, `dispatch_circuits`'s
+    /// login-scene closure hands it to the groups connector the local-service
+    /// config opened, the connector reads the stored row and the message beside
+    /// it, and the instant message `CreateGroupNoticeIM` (`GroupsModule.cs`
+    /// 1153-1207) builds leaves the region on that viewer's own circuit through
+    /// the frame's door.
+    ///
+    /// Nothing else in the row crosses that chain. The client's test drives the
+    /// same decode against a scene that only records the post and answers
+    /// `Applied`, and `group_notices.rs`'s own tests enter `notice_im` with a row
+    /// they built, so an arm that posted the packet's notice id without reading
+    /// it — or a read that answered the row and not the message beside it — would
+    /// leave both green. Every value below is the recording's: the row is stored
+    /// under the group and the notice id case 7a names, the answer is compared
+    /// with the `with_*` lines case 7a answers, and the dialog with the `env` line
+    /// that measures the assembly's own enum.
+    #[tokio::test]
+    async fn a_60_notice_request_reads_the_stored_row_and_leaves_the_message_on_the_viewers_circuit()
+     {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q767-notice-im");
+        let (groups_db, user_db) = seeded_store(&scratch, false).await;
+        let (group, notice) = seed_case_7a_notice(&groups_db).await;
+        let mut harness =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, false).await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so the bridge would answer Missing"
+        );
+        let (viewer, socket) = seated_viewer(&harness).await;
+
+        let inputs = case_7a_inputs();
+        let answers = recorded_answers();
+        let mut request = GroupNoticeRequest::default();
+        request.agent_data.agent_id = viewer.agent_id;
+        request.agent_data.session_id = viewer.session_id;
+        request.data.group_notice_id = notice;
+        send(&socket, &request, 3).await;
+        let message =
+            only_packet::<ImprovedInstantMessage>(&socket, ImprovedInstantMessage::ID).await;
+
+        // The agent block is the sender, and the sender is the group and not the
+        // viewer who asked (`GroupsModule.cs` 1172); its session is always zero
+        // (`LLClientView.cs` 1183).
+        assert_eq!(message.agent_data.agent_id, group, "with_from_agent_id");
+        assert_eq!(message.agent_data.session_id, Uuid::nil(), "1183");
+        assert_eq!(
+            message.message_block.to_agent_id, viewer.agent_id,
+            "with_to_agent_id is the requester, and the (60) fans out to nobody"
+        );
+        assert_eq!(
+            message.message_block.dialog,
+            answers["dialog_group_notice_requested"]
+                .parse::<u8>()
+                .expect("the env line measures the assembly's enum"),
+            "the (60) passes `GroupNoticeRequested` at 1148; case 7a's own \
+             `in dialog=32` is the create path's fan-out dialog, which this row \
+             does not build"
+        );
+        assert!(message.message_block.from_group, "with_from_group=1");
+        assert_eq!(message.message_block.offline, 1, "with_offline=1");
+        assert_eq!(
+            message.message_block.parent_estate_id,
+            answers["with_parent_estate_id"]
+                .parse::<u32>()
+                .expect("a recorded estate id")
+        );
+        assert_eq!(
+            message.message_block.region_id,
+            Uuid::parse_str(&answers["with_region_id"]).expect("a recorded region id"),
+            "with_region_id"
+        );
+        assert_eq!(
+            message.message_block.position.to_array(),
+            [0.0, 0.0, 0.0],
+            "with_position=0,0,0"
+        );
+        assert_eq!(
+            message.message_block.id, notice,
+            "with_im_session_id is the notice the packet named"
+        );
+        // 1173: the stored stamp, and not the second the message was built.
+        assert_eq!(
+            message.message_block.timestamp,
+            inputs["timestamp"]
+                .parse::<u32>()
+                .expect("case 7a's stamp parses"),
+            "with_timestamp is the row's own"
+        );
+        // 1175 joins the subject and the stored message with a `|` again, and the
+        // wire's text carries its terminator.
+        assert_eq!(
+            message.message_block.message,
+            format!("{}\0", answers["with_message"]).into_bytes(),
+            "with_message"
+        );
+        assert_eq!(
+            message.message_block.message,
+            format!("{}|{}\0", inputs["subject"], inputs["message"]).into_bytes(),
+            "the join at 1175, from the two halves the recording stores"
+        );
+        assert_eq!(
+            message.message_block.from_agent_name,
+            format!("{}\0", answers["with_from_agent_name"]).into_bytes(),
+            "with_from_agent_name"
+        );
+        assert_eq!(
+            message.message_block.binary_bucket,
+            recorded_hex(&answers["with_binary_bucket"]),
+            "with_binary_bucket, the whole array and not its length alone"
+        );
+        assert_eq!(
+            message.message_block.binary_bucket.len(),
+            answers["with_binary_bucket_length"]
+                .parse::<usize>()
+                .expect("a recorded length"),
+            "with_binary_bucket_length"
+        );
+
+        harness.finish().await.unwrap();
+        drop(harness);
         scratch.assert_removed();
     }
 
@@ -12380,15 +13766,19 @@ mod tests {
     /// without answers the identical `success` true reply and writes nothing
     /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
     /// reply alone cannot tell the two apart. What no test could see is that
-    /// `serve` passes the frame and not `None`: both behavioural tests build
-    /// their own admin, so replacing `terrain.clone()` with `None` in the
-    /// `admin_region` closure leaves every one of them green while a reset
-    /// silently writes no parcel.
+    /// `serve` passes the frame and not `None`: every behavioural test builds its
+    /// own admin, and Q694d's FIX 4 mount builds one through `build_admin_region`
+    /// with `&None` as its frame, because the update body reads no parcel — so
+    /// replacing `terrain.clone()` with `None` in the builder leaves all three
+    /// green while a reset silently writes no parcel.
     /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
     /// for the same reason: `serve`'s body is the subject, so the argument is
     /// asserted in it. A test that built an admin from `terrain` and drove a
     /// reset would pass with `serve`'s argument deleted, which is the mutation
-    /// this one exists to refuse.
+    /// this one exists to refuse. Q694d's FIX 4 moved the field out of
+    /// `stage_listeners`' closure into the builder that closure calls, so the
+    /// assertion reads the builder's own text and the hand-off to it off the
+    /// stage's, and both halves of the chain are pinned.
     #[test]
     fn serve_hands_the_loaded_frame_to_the_remote_admin() {
         let source = include_str!("startup.rs");
@@ -12478,12 +13868,33 @@ mod tests {
              link Q689 adds; skipping one writes no parcel, answers the throw,
              or restarts the region when the pin ends the process"
         );
-        // The region's frame is the loaded one: `frame: None` in the closure is
-        // the mutation this refuses, in the shape `serve` now carries it.
+        // The region's frame is the loaded one: `frame: None` in the builder is
+        // the mutation this refuses. Q694d's FIX 4 moved the three builders out
+        // of `stage_listeners` and into functions of their own so a test can run
+        // them, which leaves the stage with a one-line call; the field is read
+        // off the builder's own text and the hand-off to it off the stage's.
+        let open = below
+            .find("pub(crate) fn build_admin_region(")
+            .expect("the region builder");
+        let builder = &below[open..];
+        let close = builder.find("\n}\n").expect("the builder's close");
+        let squashed_builder: String = builder[..close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert_eq!(
-            squashed.matches("frame:terrain.clone()").count(),
+            squashed_builder.matches("frame:terrain.clone()").count(),
             1,
-            "the admin region closure hands the loaded frame to the region, not `None`"
+            "the region builder hands the loaded frame to the region, not `None`"
+        );
+        assert_eq!(
+            squashed
+                .matches("admin_region=||build_admin_region(config,terrain,stop_slot)")
+                .count(),
+            1,
+            "`stage_listeners` hands the frame it was given to the builder, once, \
+             for both binds; a fresh `None` there answers a reset with `success` \
+             true and writes no parcel"
         );
     }
 
@@ -12538,10 +13949,33 @@ mod tests {
             squashed_stage.contains("stop_slot:&Arc<ferroan_region::remote_admin::StopSlot>"),
             "`stage_listeners` takes the slot as a parameter"
         );
+        // The slot's destination moved with Q694d's FIX 4, which hoisted the
+        // region builder out of the stage so a test can run it: the field is read
+        // off the builder's own text and the hand-off to it off the stage's, so
+        // the two halves of the chain are still both pinned.
+        let region_at = below
+            .find("pub(crate) fn build_admin_region(")
+            .expect("the region builder");
+        let region_builder = &below[region_at..];
+        let region_close = region_builder.find("\n}\n").expect("the builder's close");
+        let squashed_region: String = region_builder[..region_close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert_eq!(
-            squashed_stage.matches("stop:Arc::clone(stop_slot)").count(),
+            squashed_region
+                .matches("stop:Arc::clone(stop_slot)")
+                .count(),
             1,
-            "the region closure hands the slot to `AdminRegion`, once, for both binds"
+            "the region builder hands the slot to `AdminRegion`, once, for both binds"
+        );
+        assert_eq!(
+            squashed_stage
+                .matches("admin_region=||build_admin_region(config,terrain,stop_slot)")
+                .count(),
+            1,
+            "`stage_listeners` hands the slot it was given to the builder; a fresh \
+             slot there installs the handle where no listener reads it"
         );
         // The install sits in the gap between the two stages that bracket it:
         // `stage_workers` yields the simulation the handle stops and
@@ -13506,6 +14940,676 @@ mod tests {
             loopback,
             "an empty policy address falls back to the region's own"
         );
+    }
+
+    /// The `fixtures/remote-admin/update-user.json` recording, read and checked
+    /// against the pin it was taken at, the way `tests/update_user.rs` reads it.
+    fn update_user_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/update-user.json"
+        );
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let value: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {path}: {error}"));
+        assert_eq!(
+            value["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "{path} is recorded at Pin10"
+        );
+        value
+    }
+
+    /// The one recorded case whose label names `needle`.
+    fn recorded_case<'a>(cases: &'a [serde_json::Value], needle: &str) -> &'a serde_json::Value {
+        let found: Vec<&serde_json::Value> = cases
+            .iter()
+            .filter(|case| case["label"].as_str().unwrap_or_default().contains(needle))
+            .collect();
+        assert_eq!(found.len(), 1, "exactly one recorded case names {needle:?}");
+        found[0]
+    }
+
+    /// Every `service_calls` line of a recorded case that begins with `prefix`,
+    /// in the order the pin made them.
+    fn recorded_calls<'a>(case: &'a serde_json::Value, prefix: &str) -> Vec<&'a str> {
+        case["service_calls"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recorded case carries no service calls"))
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|line| line.starts_with(prefix))
+            .collect()
+    }
+
+    /// The one `service_calls` line of a recorded case that begins with `prefix`.
+    fn recorded_call(case: &serde_json::Value, prefix: &str) -> String {
+        let found = recorded_calls(case, prefix);
+        assert_eq!(
+            found.len(),
+            1,
+            "exactly one recorded {prefix:?} call, got {}: {:?}",
+            found.len(),
+            found
+        );
+        found[0].to_owned()
+    }
+
+    /// The marker the oracle appends to a recorded call its connector answered
+    /// from its own cache and posted no form for.
+    const CACHED: &str = " (cached)";
+
+    /// The one recorded name lookup of a case the pin put on the wire. Case 22
+    /// asks twice and the second is a cache hit, so it carries no posted form to
+    /// compare a form against; the two counts together are FIX 2's premise read
+    /// off the fixture rather than assumed.
+    fn posted_lookup(case: &serde_json::Value) -> String {
+        let calls = recorded_calls(case, "GetUserAccount ");
+        let posted: Vec<&str> = calls
+            .iter()
+            .copied()
+            .filter(|line| !line.ends_with(CACHED))
+            .collect();
+        let cached = calls.len() - posted.len();
+        assert_eq!(posted.len(), 1, "exactly one recorded lookup posted a form");
+        assert!(cached <= 1, "a case cached more than one lookup: {calls:?}");
+        posted[0].to_owned()
+    }
+
+    /// The text of one recorded call's cell between two markers.
+    fn cell(text: &str, from: &str, to: &str, label: &str) -> String {
+        let after = text
+            .split_once(from)
+            .unwrap_or_else(|| panic!("{label}: {text:?} has no {from:?}"))
+            .1;
+        after
+            .split_once(to)
+            .unwrap_or_else(|| panic!("{label}: {text:?} has no {to:?} after {from:?}"))
+            .0
+            .to_owned()
+    }
+
+    /// The forms a stub took that came to `path` carrying `METHOD=<method>`, in
+    /// arrival order.
+    fn posted_method(
+        traffic: &StubTraffic,
+        path: &str,
+        method: &str,
+    ) -> Vec<Vec<(String, String)>> {
+        traffic
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .filter(|(came_to, _)| came_to == path)
+            .map(|(_, fields)| fields.clone())
+            .filter(|fields| {
+                fields
+                    .iter()
+                    .any(|(key, value)| key == "METHOD" && value == method)
+            })
+            .collect()
+    }
+
+    /// One posted field's value, or the empty text when the body carried no such
+    /// field.
+    fn field_of<'a>(fields: &'a [(String, String)], name: &str) -> &'a str {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("", |(_, value)| value.as_str())
+    }
+
+    /// `application/x-www-form-urlencoded`: `+` for a space and `%XX` per octet,
+    /// the encoding the pin's `SynchronousRestFormsRequester` posts.
+    fn decode_form(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (unquote_form(name), unquote_form(value))
+            })
+            .collect()
+    }
+
+    fn unquote_form(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'+' {
+                out.push(b' ');
+                index += 1;
+            } else if byte == b'%' && index + 2 < bytes.len() {
+                // Read as bytes and then as text, so an escape that is not one
+                // stands as written instead of slicing a character in half.
+                let decoded = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+                match decoded {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.extend_from_slice(&bytes[index..index + 3]);
+                        index += 3;
+                    }
+                }
+            } else {
+                out.push(byte);
+                index += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The traffic a loopback service took: every request's path and its decoded
+    /// form fields, in arrival order.
+    type StubTraffic = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+
+    /// One service on its own loopback port: every request recorded, and every
+    /// one answered with `answer`. Axum's and not a hand-written listener, for
+    /// the reason `profile_stub` above gives — the body cap, the headers and the
+    /// connection handling are then a real service's, and `tests/update_user.rs`'s
+    /// raw socket stub is the replay's and not the mount's.
+    async fn service_stub(answer: String) -> (String, StubTraffic, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let traffic: StubTraffic = Arc::new(Mutex::new(Vec::new()));
+        let serving_traffic = Arc::clone(&traffic);
+        let serving = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |path: axum::http::Uri, body: String| {
+                let traffic = Arc::clone(&serving_traffic);
+                let answer = answer.clone();
+                async move {
+                    traffic
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((path.path().to_owned(), decode_form(&body)));
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.expect("the stub serves");
+        });
+        (base, traffic, serving)
+    }
+
+    /// One service that answers a `getaccount` with `answer` **once** and every
+    /// `getaccount` after it with HTTP 503 (Q694d's FIX 1).
+    ///
+    /// The refusal is what makes a second post observable. The pin's connector
+    /// catches a failed call and hands its caller a null account
+    /// (`UserAccountServicesConnector.cs` 364–400), and so does
+    /// [`crate::grid`]'s by-name read: a non-2xx status is an `Err`, which the
+    /// update body's `_` arm at 1406–1407 turns into `avatar … does not exist`
+    /// before the password step and before the home write. A connector that
+    /// keeps its name cache across requests therefore answers the second request
+    /// from the cache and never sees the 503, while one that builds a fresh cache
+    /// per request posts again, is refused, and replies with the throw instead of
+    /// the recording's bytes.
+    ///
+    /// Every request is still recorded, so the post count this returns is the
+    /// whole traffic the service took and not only the part it answered.
+    async fn service_stub_first_then_unavailable(
+        answer: String,
+    ) -> (String, StubTraffic, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let traffic: StubTraffic = Arc::new(Mutex::new(Vec::new()));
+        let serving_traffic = Arc::clone(&traffic);
+        let served = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&served);
+        let serving = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |path: axum::http::Uri, body: String| {
+                let traffic = Arc::clone(&serving_traffic);
+                let served = Arc::clone(&counting);
+                let answer = answer.clone();
+                async move {
+                    let fields = decode_form(&body);
+                    traffic
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((path.path().to_owned(), fields.clone()));
+                    let asked = fields
+                        .iter()
+                        .any(|(key, value)| key == "METHOD" && value == "getaccount");
+                    let first = served.fetch_add(1, Ordering::SeqCst) == 0;
+                    if asked && !first {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+                            "the account service is unavailable".to_owned(),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            answer,
+                        )
+                    }
+                }
+            });
+            axum::serve(listener, app).await.expect("the stub serves");
+        });
+        (base, traffic, serving)
+    }
+
+    /// One posted `sethome` form and the recorded call it must carry: the
+    /// principal, the home, and the two fixed vectors the pin passes at 1435.
+    fn assert_sethome(fields: &[(String, String)], written: &str, want: &str) {
+        assert_eq!(
+            field_of(fields, "UserID"),
+            cell(written, "userID=", " home=", want)
+        );
+        assert_eq!(
+            field_of(fields, "RegionID"),
+            cell(written, "home=", " position=", want)
+        );
+        assert_eq!(
+            field_of(fields, "Position"),
+            format!("<{}>", cell(written, "position=(", ") lookAt=", want))
+        );
+        assert_eq!(
+            field_of(fields, "LookAt"),
+            format!("<{}>", cell(written, "lookAt=(", ") -> ", want))
+        );
+    }
+
+    /// One posted `getaccount` form and the recorded lookup it must carry: the
+    /// two name cells and the scope the pin asked under.
+    fn assert_lookup(fields: &[(String, String)], asked: &str, want: &str) {
+        let names = cell(asked, "name=", " scope=", want);
+        let (first, last) = names
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("{want}: the recorded name is not two words: {names:?}"));
+        assert_eq!(field_of(fields, "FirstName"), first);
+        assert_eq!(field_of(fields, "LastName"), last);
+        assert_eq!(
+            field_of(fields, "ScopeID"),
+            cell(asked, " scope=", " -> ", want)
+        );
+    }
+
+    /// A loopback TCP port nothing is listening on, found by binding one and
+    /// letting it go. The stage binds the ports its configuration names for real,
+    /// so a test naming a fixed one would collide with the next test in this
+    /// binary or with another lane on this machine; the window between the probe
+    /// and the bind is the only race and a lost one fails the bind loudly.
+    async fn free_port() -> u16 {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+        port
+    }
+
+    /// The UDP half of the same, for the region's circuit socket.
+    fn free_udp_port() -> u16 {
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback port");
+        let port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+        port
+    }
+
+    /// The production startup path run end to end (Q694d's FIX 4 and FIX 2).
+    ///
+    /// `tests/update_user.rs` drives `RemoteAdmin::handle` over an
+    /// `AdminServices` it builds by hand and its own test socket, and
+    /// `startup.rs`'s wiring checks read source text; neither runs what the
+    /// process runs. This one does, and it enters the region's listeners through
+    /// `stage_listeners` — the stage `serve` calls — and not through an admin
+    /// assembled beside it. That is the review's second FIX and not a
+    /// strengthening of the same check: an earlier version of this test built its
+    /// own `RemoteAdmin`, attached the services itself and bound its own
+    /// listener, so removing the production `.with_services(admin_services())`
+    /// hand-over left it passing, both recorded replies and both home writes
+    /// included. The admin is the stage's now and so is the socket, which makes
+    /// that hand-over a mutation reddens.
+    ///
+    /// A region parsed out of an ini file, the stage run over it, and the
+    /// recording's own request posted to the listener the stage bound. The four
+    /// service URIs are the four the ini names, each standing over a loopback
+    /// service that records what it was asked for, so a builder that dropped a
+    /// URI, built a client from a literal or left a field unattached reddens here
+    /// and not only in a replay: the mutation the review ran — the grid-user
+    /// client built from `""` — passes every one of those and fails here.
+    ///
+    /// Two recorded cases are posted. Case 8 asks for the position the configured
+    /// region itself holds, FIX 1's local destination, so the grid service must
+    /// receive nothing at all and the home written must be the region the ini
+    /// names. Case 22 carries a password and asks for a position only the grid
+    /// holds, so FIX 2's second name lookup is answered from the connector's cache
+    /// and the account service receives one form and not two, and FIX 3's
+    /// `SetPassword` runs through the production client, which answers the pin's
+    /// bare false over no socket and so leaves the authentication service
+    /// undialed.
+    ///
+    /// Case 22's `SetHome` is the one the grid-user service refuses in the
+    /// recording and the stub here answers every `sethome` as a success. The
+    /// reply is the pin's bytes either way — the method answers success and only
+    /// logs the refusal — and the refusal itself is the replay's, not this
+    /// mount's.
+    ///
+    /// The stage is the whole of `serve`'s listener half and no more. The caps,
+    /// the workers, the estate stage, the HTTP server, the registration and the
+    /// shutdown stay outside it and the frame thread never starts, so no module
+    /// the update body could reach is live. What the stage does do is bind the
+    /// region's HTTP listener and its UDP socket, spawn the shutdown watch and
+    /// post the two startup notifications; the run aborts the watch and releases
+    /// the rest, the presence notification going to a port nothing listens on,
+    /// whose refusal is the nonfatal branch `notify_region_presence` already
+    /// answers. The stage installs the process-global diag identity,
+    /// configuration and snapshot on the way; no other test in this binary reads
+    /// any of the three, and the limit counter beside them is keyed on the limit
+    /// and the action alone. `docs/found/Q694d.md` records the boundary.
+    #[tokio::test]
+    async fn the_configured_region_mount_runs_the_recorded_update() {
+        let recorded = update_user_fixture();
+        let cases = recorded["cases"].as_array().expect("the recorded cases");
+        let local = recorded_case(cases, "the destination the region hosts itself");
+        let remote = recorded_case(cases, "the home the grid user service refuses");
+        let local_label = "the local destination case";
+        let remote_label = "the grid's destination case";
+
+        // The scene the recording ran, and the four configuration values the ini
+        // must carry for the mount to be the recording's region: its id, the
+        // location its handle packs from, its scope and the avatar the reply
+        // names. Nothing here is a literal the fixture does not also carry.
+        let scene_region = recorded["scene"]["region_id"]
+            .as_str()
+            .expect("the scene's region id")
+            .to_owned();
+        let handle = recorded["scene"]["region_handle"]
+            .as_str()
+            .expect("the scene's handle")
+            .parse::<u64>()
+            .expect("the handle as a number");
+        let location_x = (handle >> 32) / 256;
+        let location_y = (handle & 0xffff_ff00) / 256;
+        // The two cells the inversion rests on: the recording's handle is the
+        // location's two coordinates scaled by 256 and packed, which is what
+        // `IGridService.cs` 496-498 says and `RegionConfig::handle` does.
+        assert_eq!(
+            location_x * 256,
+            handle >> 32,
+            "the handle's x cell is a whole number of regions"
+        );
+        assert_eq!(
+            location_y * 256,
+            handle & 0xffff_ff00,
+            "the handle's y cell is a whole number of regions"
+        );
+        let scope = recorded["scope_id"]
+            .as_str()
+            .expect("the recording's scope")
+            .to_owned();
+        let avatar = recorded["avatar"]["principal"]
+            .as_str()
+            .expect("the recording's avatar")
+            .to_owned();
+        let avatar_first = recorded["avatar"]["first"]
+            .as_str()
+            .expect("the recording's avatar first name")
+            .to_owned();
+        let avatar_last = recorded["avatar"]["last"]
+            .as_str()
+            .expect("the recording's avatar last name")
+            .to_owned();
+
+        // The four services, each on its own port and each answering what the
+        // recording's own connector answers: the account row, the region the grid
+        // holds at the asked position, an accepted home, and nothing dialled.
+        //
+        // The account row is answered **once**. Both recorded cases ask about the
+        // same avatar, so the second request's lookup is the pin's cache hit at
+        // `RemoteUserAccountServiceConnector.cs` 149–151 and posts nothing; a
+        // connector that rebuilt its cache per request would post again and be
+        // handed the 503 below, which the body answers `avatar Alpha Avatar does
+        // not exist` and which stops the request before its home write.
+        //
+        // The row carries the three cells the pin's own loopback server answers a
+        // seeded case with (`UpdateUserAccountRow()`,
+        // `tools/remote-admin-oracle/Program.cs` 5380-5389) and not the principal
+        // alone, for the reason its own comment at 5369-5379 gives: the cache keys
+        // on `UserAccount.Name`, which is `FirstName + " " + LastName`
+        // (`IUserAccountService.cs` 102-105) lowercased into the key
+        // (`UserAccountCache.cs` 86, 91, read back at 116), so a row with no name
+        // cells stores under a single space and every lookup misses it. The two
+        // names here are the fixture's own avatar block, the values the oracle's
+        // constants hold.
+        let (accounts_base, accounts_posts, accounts_serving) =
+            service_stub_first_then_unavailable(format!(
+                "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID><FirstName>{avatar_first}</FirstName><LastName>{avatar_last}</LastName></result></ServerResponse>"
+            ))
+            .await;
+        let grid_region = cell(
+            &recorded_call(remote, "GetRegionByPosition "),
+            "region ",
+            " HomeRegion",
+            "the recorded region",
+        );
+        let (grid_base, grid_posts, grid_serving) = service_stub(format!(
+            "<ServerResponse><result type=\"List\"><uuid>{grid_region}</uuid></result></ServerResponse>"
+        ))
+        .await;
+        let (grid_user_base, grid_user_posts, grid_user_serving) =
+            service_stub("<ServerResponse><result>Success</result></ServerResponse>".to_owned())
+                .await;
+        let (auth_base, auth_posts, auth_serving) =
+            service_stub("<ServerResponse/>".to_owned()).await;
+
+        // The four ports the stage binds for real: the dedicated listener
+        // `[RemoteAdmin]` names, the region's own HTTP listener, its UDP socket
+        // and a port nothing listens on, for the presence notification the stage
+        // posts. Each is in the ini before the ini is parsed, because the stage
+        // reads them from the configuration and not from a probe.
+        let admin_port = free_port().await;
+        let http_port = free_port().await;
+        let udp_port = free_udp_port();
+        let presence_port = free_port().await;
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port={http_port}\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI={grid_base}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{presence_port}\n\
+             [GridUserService]\nGridUserServerURI={grid_user_base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
+             [AuthenticationService]\nAuthenticationServerURI={auth_base}\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             enabled_methods=all\nbind_ip_address=127.0.0.1\nport={admin_port}\n"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.1\n\
+             InternalPort={udp_port}\nExternalHostName=update.example.test\n\
+             ScopeID={scope}\n"
+        ))
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+
+        // The configuration is the recording's region, and the handle the update
+        // body's local branch compares against is the one the recording packed.
+        assert_eq!(
+            config.name, "UpdateUserFixture",
+            "the configured region's name"
+        );
+        assert_eq!(
+            config.id.to_string(),
+            scene_region,
+            "the configured region id"
+        );
+        assert_eq!(config.scope_id.to_string(), scope, "the configured scope");
+        assert_eq!(config.handle(), handle, "the configured location's handle");
+
+        // The startup path itself. `serve` enters the region's listeners through
+        // this stage and this is the call it makes, so the admin the listener
+        // serves is the one the stage's three builders and its `.with_services`
+        // hand-over produce and not one assembled beside them, and the socket is
+        // the one the stage's own bind policy chose and bound. No
+        // `[EstateDataStore]` is configured, so the create context the stage
+        // builds carries no pool and there is nothing to close.
+        let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
+        let (shutdown, _meters, _circuit, _http_listener, metrics_listener, shared, dedicated) =
+            stage_listeners(&config, &None, &None, &stop_slot)
+                .await
+                .expect("the configured region's listener stage");
+        assert!(
+            shared.is_none(),
+            "the configured [RemoteAdmin] must take the dedicated listener's policy, \
+             not the region's own HTTP server"
+        );
+        assert!(
+            metrics_listener.is_none(),
+            "[Monitoring] Metrics is off in this ini, so the stage binds no metrics listener"
+        );
+        let (listener, service) = dedicated.expect("the dedicated listener the policy chose");
+        let bound = listener.local_addr().expect("the bound address");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        for (case, want) in [(local, local_label), (remote, remote_label)] {
+            let posted = client
+                .post(format!("http://{bound}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(
+                    case["request"]
+                        .as_str()
+                        .expect("the recorded request")
+                        .to_owned(),
+                )
+                .send()
+                .await
+                .expect("the mount answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                200,
+                "{want}: the mount carried the root to the dispatch"
+            );
+            let reply = posted.bytes().await.expect("the reply");
+            assert_eq!(
+                reply.as_ref(),
+                fixture_unhex(case["reply_hex"].as_str().expect("the recorded reply")).as_slice(),
+                "{want}: the reply is not the bytes the pin's serializer wrote"
+            );
+        }
+        serving.abort();
+        // The stage's shutdown watch, released: it selects on SIGINT and SIGTERM
+        // and would otherwise hold a signal handler for the rest of the process.
+        shutdown.abort();
+
+        // The stage ran its two startup notifications, and the grid-user one is
+        // the witness that it did: `notify_startup` posts `loggedoutregion`
+        // before the listener serves anything, so a run that had bypassed the
+        // stage and mounted an admin of its own would post none. The presence
+        // half goes to the port nothing listens on and is refused, which is the
+        // branch `notify_region_presence` answers with a log line and no error.
+        let logged_out = posted_method(&grid_user_posts, "/griduser", "loggedoutregion");
+        assert_eq!(
+            logged_out.len(),
+            1,
+            "the stage's startup notification reached the grid-user service once"
+        );
+
+        // The home write the review asks for: both cases' `sethome`, in the order
+        // they were posted, each carrying the recorded principal, home and the two
+        // vectors. Case 8's home is the region the ini names and case 22's is the
+        // one the grid holds, so a mount that homed every account on its own
+        // region — or on one a builder had left unattached — fails here. The
+        // `loggedoutregion` above is filtered out by the method name and is not
+        // one of the two.
+        let homes = posted_method(&grid_user_posts, "/griduser", "sethome");
+        assert_eq!(homes.len(), 2, "the grid-user service received both homes");
+        assert_sethome(&homes[0], &recorded_call(local, "SetHome "), local_label);
+        assert_sethome(&homes[1], &recorded_call(remote, "SetHome "), remote_label);
+
+        // FIX 1 through the production mount: the grid service is asked once, for
+        // case 22's position and nothing else. Before this round the body asked
+        // for every destination and warned past a failure.
+        let positions = posted_method(&grid_posts, "/grid", "get_region_by_position");
+        assert_eq!(
+            positions.len(),
+            1,
+            "only the destination the grid holds asks the grid service; the region \
+             hosts the other one itself"
+        );
+        let asked = recorded_call(remote, "GetRegionByPosition ");
+        assert_eq!(
+            field_of(&positions[0], "SCOPEID"),
+            cell(&asked, "scope=", " x=", "the grid lookup")
+        );
+        assert_eq!(
+            field_of(&positions[0], "X"),
+            cell(&asked, " x=", " y=", "the grid lookup")
+        );
+        assert_eq!(
+            field_of(&positions[0], "Y"),
+            cell(&asked, " y=", " -> ", "the grid lookup")
+        );
+
+        // FIX 1 through the production mount: **one** posted form for the two
+        // requests between them. Case 22 asks the same name twice and case 8
+        // asked it before, so both of case 22's lookups are the pin's cache reads
+        // at `RemoteUserAccountServiceConnector.cs` 149–151 — 2643's inside this
+        // request and 1404's across the two — and the wire carries neither. The
+        // stub answers the first `getaccount` and 503s every one after it, so a
+        // connector that kept no cache across requests is refused here and not
+        // merely counted: the second request then replies `avatar Alpha Avatar
+        // does not exist` and never reaches its home write.
+        let lookups = posted_method(&accounts_posts, "/accounts", "getaccount");
+        assert_eq!(
+            lookups.len(),
+            1,
+            "the two updates share the connector's cache and post one form between them"
+        );
+        assert_eq!(
+            recorded_calls(remote, "GetUserAccount ")
+                .iter()
+                .filter(|line| line.ends_with(CACHED))
+                .count(),
+            1,
+            "the recording's second name lookup is the cache hit FIX 2 answers"
+        );
+        assert_lookup(&lookups[0], &posted_lookup(local), local_label);
+
+        // FIX 3 through the production mount: case 22 carries a password, the
+        // configured authentication service is the one `build_admin_services`
+        // attaches, and nothing was dialled — the pin's connector's own bare
+        // false over no socket.
+        let dialled = auth_posts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            dialled.is_empty(),
+            "the authentication service was posted to: {dialled:?}"
+        );
+
+        accounts_serving.abort();
+        grid_serving.abort();
+        grid_user_serving.abort();
+        auth_serving.abort();
     }
 
     /// The binary's own wiring, driven the way `serve` drives it (Q689's
@@ -18674,9 +20778,17 @@ mod tests {
             .expect("the stub names an endpoint");
         // The worker `startup.rs` spawns, on the frame's own receiver and with a
         // client of the test's own, so the chain below is the production one and
-        // only the service's address differs.
+        // only the service's address differs. Q912's gates are the region's own
+        // defaults here: bypass on, so the link's create gate admits, no staff
+        // gate bound, and no library, so a copy takes its inventory road.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
         let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
 
         let mut harness = Harness::with_scene(
             false,
@@ -18764,6 +20876,943 @@ mod tests {
 
         worker.abort();
         harness.finish().await.unwrap();
+    }
+
+    /// One posted body as the terms the service reads: split on `&`, split each
+    /// pair on its first `=`, and [`ferroan_http::url_decode`] both halves. That
+    /// is the exact inverse of `build_query_string`, which is what
+    /// `ServerUtils.BuildQueryString`
+    /// (`Source/OpenSim.Server.Base/ServerUtils.cs` 355-414) writes, so a name
+    /// with a space in it arrives as `A+Copy` and reads back as `A Copy`, and a
+    /// key written with no value — the encoder drops the `=` for an empty one,
+    /// 397-410 — reads as a field holding the empty string and not as a field
+    /// that is absent. `inventory_ops_drive.rs`'s `form_fields` is the same
+    /// reader inside that module's own tests; this one is here because the
+    /// bodies below are compared term for term and not as text.
+    fn posted_terms(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    ferroan_http::url_decode(name),
+                    ferroan_http::url_decode(value),
+                )
+            })
+            .collect()
+    }
+
+    /// One term's value, by key. A body with no such key fails here and not
+    /// further down as a comparison against `None`.
+    fn posted_term(terms: &[(String, String)], key: &str) -> String {
+        terms
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("the body carries no {key} term: {terms:?}"))
+            .1
+            .clone()
+    }
+
+    /// The keys of one body, in the order the encoder wrote them. The write and
+    /// the add carry the pin's twenty-three terms and in that order
+    /// (`XInventoryServicesConnector.cs` 452-476), so this is the shape check
+    /// and the values below are the ones the packet decided.
+    fn posted_keys(terms: &[(String, String)]) -> Vec<&'static str> {
+        terms
+            .iter()
+            .map(|(name, _)| match name.as_str() {
+                "METHOD" => "METHOD",
+                "AssetID" => "AssetID",
+                "AssetType" => "AssetType",
+                "Name" => "Name",
+                "Owner" => "Owner",
+                "ID" => "ID",
+                "InvType" => "InvType",
+                "Folder" => "Folder",
+                "CreatorId" => "CreatorId",
+                "CreatorData" => "CreatorData",
+                "Description" => "Description",
+                "NextPermissions" => "NextPermissions",
+                "CurrentPermissions" => "CurrentPermissions",
+                "BasePermissions" => "BasePermissions",
+                "EveryOnePermissions" => "EveryOnePermissions",
+                "GroupPermissions" => "GroupPermissions",
+                "GroupID" => "GroupID",
+                "GroupOwned" => "GroupOwned",
+                "SalePrice" => "SalePrice",
+                "SaleType" => "SaleType",
+                "Flags" => "Flags",
+                "CreationDate" => "CreationDate",
+                "ExperienceID" => "ExperienceID",
+                other => panic!("the body carries a term this port does not write: {other}"),
+            })
+            .collect()
+    }
+
+    /// The twenty-three terms `AddItem` and `UpdateItem` each write, in the
+    /// pin's order: `METHOD` and then the connector's twenty-two fields,
+    /// `XInventoryServicesConnector.cs` 452-476.
+    const POSTED_WRITE_KEYS: [&str; 23] = [
+        "METHOD",
+        "AssetID",
+        "AssetType",
+        "Name",
+        "Owner",
+        "ID",
+        "InvType",
+        "Folder",
+        "CreatorId",
+        "CreatorData",
+        "Description",
+        "NextPermissions",
+        "CurrentPermissions",
+        "BasePermissions",
+        "EveryOnePermissions",
+        "GroupPermissions",
+        "GroupID",
+        "GroupOwned",
+        "SalePrice",
+        "SaleType",
+        "Flags",
+        "CreationDate",
+        "ExperienceID",
+    ];
+
+    /// One packet of `M::ID` off the viewer's socket, decoded as `M` and bounded
+    /// at twenty seconds like the worker's own deadline below. `wait_packet`
+    /// discards what it finds, and a create-update's callback id and item id are
+    /// the answer this test has to read, so this one hands the packet back.
+    async fn wait_decoded<M: Msg>(socket: &tokio::net::UdpSocket) -> M {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == M::ID {
+                    break packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {} reached the viewer within 20 s", M::NAME))
+    }
+
+    /// Q912's closing check, on the chain Q855's holds and for the reason its own
+    /// review gave: every other check stops short of one leg, and a mutation in
+    /// `inventory_ops_drive`'s `run` left all of them green with this one alone
+    /// reddening. A 266, a 269 and a 426 over one real circuit, through the
+    /// dispatch `circuit_dispatch` installs and the frame's own admission, are
+    /// spent by a **running** inventory worker as the five service calls the
+    /// pin's three handlers raise, and the two creates come back to the viewer as
+    /// the `UpdateCreateInventoryItem` (267) `CreateNewInventoryItem` 1777 outs.
+    ///
+    /// What is compared here is the chain and not every term. The pin's own call
+    /// list for each packet, and the twenty-three terms of every write against
+    /// the row the recording holds, are compared in
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// `every_recorded_update_replays`, `every_recorded_copy_replays` and
+    /// `every_recorded_link_replays`, which call `perform_update`, `perform_copy`
+    /// and `perform_link` directly against `fixtures/give/cases.json`. The legs
+    /// those cannot hold are the ones this walks: the circuit's own id gate, the
+    /// production `scene_call`, the frame's bound and its one receiver, the
+    /// worker `ferroan_region::startup` spawns from the config's inventory URI,
+    /// and the reply out of the region to the viewer's socket.
+    ///
+    /// The order is the packets'. `Scene.UpdateInventoryItem`
+    /// (`Scene.Inventory.cs` 1016-1166) reads at 1027 and writes at 1141;
+    /// `Scene.CopyInventoryItem` (1592-1645) reads at 1605 and reaches
+    /// `CreateNewInventoryItem`'s core (1745-1786), whose add is at 1775 and
+    /// whose reply is at 1777; `Scene.HandleLinkInventoryItem` (1804-1848) reaches
+    /// the same core at 1837-1842 and so makes the add and the reply with no read
+    /// at all. The viewer's three packets therefore buy five calls, in that
+    /// order, and two replies.
+    ///
+    /// Expectation source: the C# at Pin10 `7dbaf74dd6` —
+    /// `LLClientView.HandleUpdateInventoryItem` 10479-10509,
+    /// `HandleCopyInventoryItem` 10511-10523 and `HandleLinkInventoryItem`
+    /// 10429-10442; the three scene methods above; and
+    /// `XInventoryServicesConnector.UpdateItem` 448-485 for the write's terms.
+    #[tokio::test]
+    async fn the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the two shapes Q912's packets reach: the row for a `GETITEM`,
+        // which is what makes the update's read at 1027 and the copy's at 1605
+        // land, and the `RESULT True` the pin's own recording fake answers for
+        // every write, which is what 1775's add needs to reach 1777's reply. A
+        // body no branch knows falls into the same `True`, so an unexpected call
+        // is answered and recorded rather than left to fail as a parse.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let row: Arc<Mutex<Option<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let row = Arc::clone(&row);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let row = Arc::clone(&row);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let answer = if body.contains("METHOD=GETITEM") {
+                            row.lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone()
+                                .unwrap_or_else(|| {
+                                    "<ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                        .to_owned()
+                                })
+                        } else {
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned()
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs. The gates are the region's own
+        // defaults, as Q855's test takes them: bypass on, so the link's create
+        // gate at 1812 admits, no staff gate bound, and no library, so the copy
+        // takes its inventory road at 1605 and not the library's at 1601.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        // The link's second gate, 1815: `TryGetScenePresence`. A viewer the frame
+        // does not hold is refused at 1844-1847 and makes no call at all, so the
+        // seat has to be on the frame and not merely on the circuit.
+        scene_until(
+            &frame,
+            |f| f.presence(expect.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        let item = Uuid::from_u128(0x912_0301);
+        let asset = Uuid::from_u128(0x912_03a5);
+        let folder = Uuid::from_u128(0x912_03f1);
+        // The one row the stub serves, under the keys `build_item` reads
+        // (`crates/ferroan-region/src/inventory.rs` 800-829) and in the shape
+        // `get_item`'s caller reads back (218-225). Its values are chosen so the
+        // merge at 1029-1141 is the identity and so that neither rule which can
+        // make the pin send a bulk update is reachable: an object and not a
+        // landmark, so 1036-1052's two stay out, an object and not a wearable,
+        // so 1135-1139's does too, a full base mask with a creator who is the
+        // owner, so 1071's export test denies nothing, and a sale and three masks
+        // the packet below writes back unchanged, so no overwrite bit is set.
+        *row.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(format!(
+            concat!(
+                r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">"#,
+                r#"<AssetID>{asset}</AssetID><AssetType>6</AssetType>"#,
+                r#"<BasePermissions>647168</BasePermissions><CreationDate>1600000000</CreationDate>"#,
+                r#"<CreatorId>{agent}</CreatorId><CreatorData></CreatorData>"#,
+                r#"<CurrentPermissions>647168</CurrentPermissions><Description>an item</Description>"#,
+                r#"<EveryOnePermissions>0</EveryOnePermissions>"#,
+                r#"<ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><Flags>0</Flags>"#,
+                r#"<Folder>{folder}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID>"#,
+                r#"<GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{item}</ID>"#,
+                r#"<InvType>6</InvType><Name>Item</Name><NextPermissions>49152</NextPermissions>"#,
+                r#"<Owner>{agent}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType>"#,
+                r#"</item></ServerResponse>"#
+            ),
+            asset = asset,
+            agent = expect.agent_id,
+            folder = folder,
+            item = item,
+        ));
+
+        // 266: one block. Its next-owner mask is what opens 1062's door — a block
+        // with no such mask has its flags' low byte merged at 1035 and nothing
+        // else written, and no call made at all — and its transaction id is zero,
+        // so 1144's other arm is the one that could send and `sendUpdate` is
+        // false, which is why the update buys no reply.
+        let mut update = ferroan_protocol::msgs::UpdateInventoryItem::default();
+        update.agent_data.agent_id = expect.agent_id;
+        update.agent_data.session_id = expect.session_id;
+        update.inventory_data = vec![
+            ferroan_protocol::msgs::update_inventory_item::InventoryData {
+                item_id: item,
+                folder_id: folder,
+                transaction_id: Uuid::nil(),
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 49152,
+                group_owned: false,
+                inv_type: 6,
+                sale_price: 0,
+                sale_type: 0,
+                flags: 0,
+                name: b"Renamed\0".to_vec(),
+                description: b"an item\0".to_vec(),
+                creation_date: 1_600_000_000,
+                ..Default::default()
+            },
+        ];
+        send(&socket, &update, 3).await;
+
+        // 269: one block naming the same item and this circuit's own agent, so
+        // 1620's first clause is true and the copy takes the source's five masks
+        // (1628-1629) and not the reduced set 1641-1642 gives another agent's.
+        // The folder is not nil, so `AddInventoryItem` 625-650 makes no fallback
+        // lookup and the copy buys one add and no folder read.
+        let mut copy = ferroan_protocol::msgs::CopyInventoryItem::default();
+        copy.agent_data.agent_id = expect.agent_id;
+        copy.agent_data.session_id = expect.session_id;
+        copy.inventory_data = vec![ferroan_protocol::msgs::copy_inventory_item::InventoryData {
+            callback_id: 31,
+            old_agent_id: expect.agent_id,
+            old_item_id: item,
+            new_folder_id: folder,
+            new_name: b"A Copy\0".to_vec(),
+        }];
+        send(&socket, &copy, 4).await;
+
+        // 426: one block, the recording's own pair of types and a folder of its
+        // own. A link reads nothing: 1837-1842 hands the core the linked item's
+        // id as the new item's *asset* id, so the add is the only call.
+        let mut link = ferroan_protocol::msgs::LinkInventoryItem::default();
+        link.agent_data.agent_id = expect.agent_id;
+        link.agent_data.session_id = expect.session_id;
+        link.inventory_block = ferroan_protocol::msgs::link_inventory_item::InventoryBlock {
+            callback_id: 32,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            old_item_id: item,
+            type_: 24,
+            inv_type: 6,
+            name: b"Jacket\0".to_vec(),
+            description: b"an outfit piece\0".to_vec(),
+        };
+        send(&socket, &link, 5).await;
+
+        // A deadline and not a bare wait, so a worker that drops a job leaves an
+        // assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.len()
+                };
+                if seen >= 5 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent all five of the three packets' calls within 20 s");
+        // A settle, because the worker is done when the fifth body is on the wire
+        // and a sixth call would be a bug this test has to name rather than miss
+        // by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            5,
+            "the update's read and write, the copy's read and add, and the link's \
+             add, and no sixth: {bodies:?}"
+        );
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| posted_term(&posted_terms(body), "METHOD"))
+            .collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM", "GETITEM", "ADDITEM", "ADDITEM"],
+            "the pin's order: 1027 then 1141, 1605 then 1775, and 1837's add with no read \
+             before it"
+        );
+        for index in [0usize, 2] {
+            let terms = posted_terms(&bodies[index]);
+            assert_eq!(
+                posted_term(&terms, "ID"),
+                item.to_string(),
+                "the read-back at {index} names the item the packet carried"
+            );
+            assert_eq!(
+                posted_term(&terms, "PRINCIPAL"),
+                expect.agent_id.to_string(),
+                "the read-back at {index} names the circuit's agent, which is what 1027 and \
+                 1605 pass and no id in a packet can be"
+            );
+        }
+
+        let write = posted_terms(&bodies[1]);
+        assert_eq!(
+            posted_keys(&write),
+            POSTED_WRITE_KEYS,
+            "the write carries the connector's twenty-three terms in its order: {write:?}"
+        );
+        assert_eq!(posted_term(&write, "ID"), item.to_string());
+        assert_eq!(
+            posted_term(&write, "Name"),
+            "Renamed",
+            "1054's write of the name the handler read, and not the row's `Item`"
+        );
+        assert_eq!(posted_term(&write, "Description"), "an item");
+        assert_eq!(
+            posted_term(&write, "Folder"),
+            folder.to_string(),
+            "the row's own folder: 1125-1126 has the move commented out, so the folder the \
+             block named went nowhere and the write carries what the row held"
+        );
+        assert_eq!(posted_term(&write, "NextPermissions"), "49152");
+        assert_eq!(
+            posted_term(&write, "Flags"),
+            "0",
+            "1035's low-byte merge and no overwrite bit, the row's flags being zero too"
+        );
+        assert_eq!(
+            posted_term(&write, "CreationDate"),
+            "1600000000",
+            "1120-1123's zero arm not taken, so the block's own date is the one written"
+        );
+
+        // The two adds. The copy's carries the source's own asset, type and five
+        // masks (1626-1629); the link's carries the linked item's id as its
+        // asset id, the packet's two types and the pin's five masks (1839-1841).
+        // Both are stamped with the circuit's agent as owner (1753) and both are
+        // given a fresh v4 id at 1756, which is the only one of the twenty-three
+        // no packet and no row decided and which the reply below reads back.
+        let copy_add = posted_terms(&bodies[3]);
+        assert_eq!(
+            posted_keys(&copy_add),
+            POSTED_WRITE_KEYS,
+            "the copy's add carries the same twenty-three terms: {copy_add:?}"
+        );
+        assert_eq!(posted_term(&copy_add, "Name"), "A Copy");
+        assert_eq!(
+            posted_term(&copy_add, "AssetID"),
+            asset.to_string(),
+            "1627 passes the source's own asset id"
+        );
+        assert_eq!(posted_term(&copy_add, "AssetType"), "6");
+        assert_eq!(posted_term(&copy_add, "InvType"), "6");
+        assert_eq!(
+            posted_term(&copy_add, "Folder"),
+            folder.to_string(),
+            "the packet's `NewFolderID`, which 625-650 left alone"
+        );
+        assert_eq!(
+            posted_term(&copy_add, "CreatorId"),
+            expect.agent_id.to_string(),
+            "1626 passes the source's own creator, which is this agent's"
+        );
+        assert_eq!(posted_term(&copy_add, "CurrentPermissions"), "647168");
+        assert_eq!(posted_term(&copy_add, "BasePermissions"), "647168");
+        assert_eq!(posted_term(&copy_add, "NextPermissions"), "49152");
+        assert_eq!(
+            posted_term(&copy_add, "Description"),
+            "an item",
+            "1627 passes the source's own description"
+        );
+
+        let link_add = posted_terms(&bodies[4]);
+        assert_eq!(
+            posted_keys(&link_add),
+            POSTED_WRITE_KEYS,
+            "the link's add carries the same twenty-three terms: {link_add:?}"
+        );
+        assert_eq!(posted_term(&link_add, "Name"), "Jacket");
+        assert_eq!(posted_term(&link_add, "Description"), "an outfit piece");
+        assert_eq!(
+            posted_term(&link_add, "AssetID"),
+            item.to_string(),
+            "1839 passes `olditemID` as the new item's asset id, which is what makes a link \
+             a link"
+        );
+        assert_eq!(posted_term(&link_add, "AssetType"), "24");
+        assert_eq!(posted_term(&link_add, "InvType"), "6");
+        assert_eq!(
+            posted_term(&link_add, "CreatorData"),
+            "",
+            "1838's `string.Empty`, which the encoder writes as a bare key and the reader \
+             must not read as an absent field"
+        );
+        assert_eq!(
+            posted_term(&link_add, "EveryOnePermissions"),
+            "581632",
+            "1840-1841's five masks: `All` here and `All | Export` the other four"
+        );
+        assert_eq!(posted_term(&link_add, "BasePermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "CurrentPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "NextPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "GroupPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "Flags"), "0", "1839's `0`");
+        assert_eq!(
+            posted_term(&link_add, "GroupOwned"),
+            "False",
+            "1751-1771's initializer names no group, so both new items carry the pin's \
+             `false`, `0` and `0` whatever their source had"
+        );
+        assert_eq!(posted_term(&link_add, "SalePrice"), "0");
+        assert_eq!(posted_term(&link_add, "SaleType"), "0");
+
+        for (owner, name, id) in [
+            (&copy_add, "A Copy", posted_term(&copy_add, "ID")),
+            (&link_add, "Jacket", posted_term(&link_add, "ID")),
+        ] {
+            assert_eq!(
+                posted_term(owner, "Owner"),
+                expect.agent_id.to_string(),
+                "the new item's owner is 1753's `remoteClient`, the circuit's agent"
+            );
+            assert!(
+                Uuid::parse_str(&id).is_ok_and(|id| !id.is_nil()),
+                "1756's `UUID.Random()` gave the {name} a fresh id, and this one is nil: {id}"
+            );
+        }
+        assert_ne!(
+            posted_term(&copy_add, "ID"),
+            posted_term(&link_add, "ID"),
+            "two adds, two ids: 1756 is a fresh v4 per item and not a derivation"
+        );
+
+        // The two replies, which are the part of the chain no worker test holds:
+        // 1777's `SendInventoryItemCreateUpdate(item, callbackID)` over the item
+        // as the add left it, out of the region and onto the viewer's socket.
+        let first =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            first.agent_data.agent_id, expect.agent_id,
+            "the reply goes to the circuit's agent"
+        );
+        assert_eq!(first.inventory_data.len(), 1, "one item per reply");
+        assert_eq!(
+            first.inventory_data[0].callback_id, 31,
+            "the copy's own callback id, which 1777 passes and the core never stores"
+        );
+        assert_eq!(
+            first.inventory_data[0].item_id,
+            Uuid::parse_str(&posted_term(&copy_add, "ID"))
+                .expect("the add's own ID term is a uuid"),
+            "the reply carries the item the add made, read back off the wire's own term"
+        );
+        assert_eq!(
+            field_str(&first.inventory_data[0].name),
+            "A Copy",
+            "1777 outs the item as the add left it, name included"
+        );
+        assert_eq!(
+            first.inventory_data[0].folder_id, folder,
+            "and the folder 625-650 left alone"
+        );
+
+        let second =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            second.inventory_data[0].callback_id, 32,
+            "the link's own callback id, and a different one from the copy's"
+        );
+        assert_eq!(
+            second.inventory_data[0].item_id,
+            Uuid::parse_str(&posted_term(&link_add, "ID"))
+                .expect("the add's own ID term is a uuid"),
+            "the link's reply carries the item its own add made"
+        );
+        assert_eq!(field_str(&second.inventory_data[0].name), "Jacket");
+        assert_eq!(
+            second.inventory_data[0].type_, 24,
+            "1839's asset type, which is the one the viewer matches an outfit piece by"
+        );
+        assert_eq!(
+            second.inventory_data[0].asset_id, item,
+            "and the linked item's id as the asset id"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q929's closing check, holding the same chain Q855's does for a removal and
+    /// over the two packets the row adds: a 316 and then a 317 out over the
+    /// admitted agent's own UDP socket, through the circuit's arms, through the
+    /// region's posts, into the frame's bound and its one receiver, and out of the
+    /// **running** inventory worker as the requests the inventory service answers.
+    ///
+    /// What it witnesses is the pin's per-item shape and the one bit each arm
+    /// moves. `GesturesModule.ActivateGesture` (82-95) is not one call but one per
+    /// id — `GetItem(client.AgentId, gestureId)` at 86, `item.Flags |= 1` at 89,
+    /// `UpdateItem(item)` at 90 — and `DeactivateGesture` (97-110) is the same
+    /// with `&= ~(uint)1` at 104. The 316 below names two ids and only one of them
+    /// is a row the service holds, so the record reads a `GETITEM` for the first,
+    /// writes it, reads a `GETITEM` for the second and writes nothing: the module's
+    /// null branch at 92-94 logs and returns out of the method and the handler's
+    /// loop raises the next block regardless. The read and the write of one block
+    /// come before the next block's read, which is the shape this asserts.
+    ///
+    /// The 317 then clears a *different* row, one seeded with two bits set. That is
+    /// what makes the read-back load-bearing: `item.Flags &= ~(uint)1` leaves bit 0
+    /// alone, so the write carries `Flags=2`, and a worker that wrote a constant
+    /// `0` without reading the row first would post a body this test refuses.
+    ///
+    /// The service end is a stub and not `ferroan-services`'s own router: this is
+    /// the region's test and the region's boundary is the HTTP request. The bodies
+    /// are compared term for term against the twenty-two fields
+    /// `XInventoryServicesConnector.UpdateItem` (448-485) posts under
+    /// `METHOD=UPDATEITEM`, in the pin's own order, so the read-back's fields are
+    /// witnessed as going back unchanged and only `Flags` as moving. The leg past
+    /// the boundary — a row whose bit 1 is written is the row
+    /// `get_active_gestures` selects, and so the gesture the next login's reply
+    /// carries — belongs to the crate that owns the store and is witnessed there.
+    ///
+    /// Nothing goes back to the viewer, which is the pin's answer and the reason
+    /// the record is the evidence: `HandleActivateGestures` (11504-11518) and
+    /// `HandleDeactivateGestures` (11520-11532) raise events and send no packet.
+    #[tokio::test]
+    async fn a_gesture_packet_over_a_real_circuit_is_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The rows the stub holds, as the store would: an item id and its `Flags`.
+        // `gesture` starts off, so an activate is observable on it. `already_on`
+        // carries bit 1 *and* bit 0, so clearing bit 1 leaves a bit standing and
+        // the clear has to be the pin's mask and not an assignment. `absent` is in
+        // neither and reaches the module's null branch.
+        let gesture = Uuid::from_u128(0x929_0030);
+        let already_on = Uuid::from_u128(0x929_0031);
+        let absent = Uuid::from_u128(0x929_0032);
+        let rows: Arc<Mutex<Vec<(Uuid, u32)>>> =
+            Arc::new(Mutex::new(vec![(gesture, 0), (already_on, 3)]));
+        // The item's other twenty-one fields, as the stub answers them and as the
+        // update must post them back. `CreatorData` carries no character
+        // `url_encode` escapes, so the expected body below is the whole term list
+        // and not a term list with one hole in it.
+        let asset = Uuid::from_u128(0x929_0040);
+        let folder = Uuid::from_u128(0x929_0041);
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let rows = Arc::clone(&rows);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let rows = Arc::clone(&rows);
+                    let (asset, folder) = (asset, folder);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let field = |key: &str| -> String {
+                            body.split('&')
+                                .filter_map(|term| term.split_once('='))
+                                .find(|(name, _)| *name == key)
+                                .map(|(_, value)| value.to_owned())
+                                .unwrap_or_default()
+                        };
+                        let id = Uuid::parse_str(&field("ID")).unwrap_or_else(|_| Uuid::nil());
+                        match field("METHOD").as_str() {
+                            "GETITEM" => {
+                                let held = rows
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .iter()
+                                    .find(|(row, _)| *row == id)
+                                    .map(|(_, flags)| *flags);
+                                match held {
+                                    Some(flags) => (
+                                        axum::http::StatusCode::OK,
+                                        format!(
+                                            concat!(
+                                                "<?xml version=\"1.0\"?>",
+                                                "<ServerResponse><RESULT>True</RESULT>",
+                                                "<item type=\"List\">",
+                                                "<AssetID>{asset}</AssetID>",
+                                                "<AssetType>21</AssetType>",
+                                                "<ID>{id}</ID>",
+                                                "<InvType>20</InvType>",
+                                                "<Name>wave</Name>",
+                                                "<Owner>{owner}</Owner>",
+                                                "<Folder>{folder}</Folder>",
+                                                "<CreatorId>creator</CreatorId>",
+                                                "<CreatorData>home</CreatorData>",
+                                                "<Description>hello</Description>",
+                                                "<NextPermissions>16384</NextPermissions>",
+                                                "<CurrentPermissions>16384</CurrentPermissions>",
+                                                "<BasePermissions>0</BasePermissions>",
+                                                "<EveryOnePermissions>0</EveryOnePermissions>",
+                                                "<GroupPermissions>0</GroupPermissions>",
+                                                "<GroupID>00000000-0000-0000-0000-000000000000</GroupID>",
+                                                "<GroupOwned>False</GroupOwned>",
+                                                "<SalePrice>0</SalePrice>",
+                                                "<SaleType>0</SaleType>",
+                                                "<Flags>{flags}</Flags>",
+                                                "<CreationDate>2000</CreationDate>",
+                                                "<ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID>",
+                                                "</item></ServerResponse>"
+                                            ),
+                                            asset = asset,
+                                            id = id,
+                                            owner = field("PRINCIPAL"),
+                                            folder = folder,
+                                            flags = flags,
+                                        ),
+                                    ),
+                                    // `XInventoryService.GetItem` answers null for a
+                                    // row it does not hold and the connector hands
+                                    // that back at 546, which is the module's 87
+                                    // `if (item != null)` taking its else.
+                                    None => (
+                                        axum::http::StatusCode::OK,
+                                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                            .to_owned(),
+                                    ),
+                                }
+                            }
+                            "UPDATEITEM" => {
+                                let flags: u32 = field("Flags").parse().unwrap_or(0);
+                                let mut held =
+                                    rows.lock().unwrap_or_else(|poison| poison.into_inner());
+                                if let Some(row) =
+                                    held.iter_mut().find(|(row, _)| *row == id)
+                                {
+                                    row.1 = flags;
+                                }
+                                (
+                                    axum::http::StatusCode::OK,
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                        .to_owned(),
+                                )
+                            }
+                            other => (
+                                axum::http::StatusCode::OK,
+                                format!("<!-- the stub was asked for {other} -->"),
+                            ),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // Q912's four gates, at the region's own defaults. The gesture job reads
+        // none of them - it asks the service for the row, moves bit 1 over the
+        // bits the read brought and writes the whole item back - and the worker
+        // holds a set for its life whether or not this job consults one.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        // The 316. Two blocks: one the service holds and one it does not, in that
+        // order, each carrying an asset id that is not the item's — the pin reads
+        // `ItemID` and not `AssetID` (TB465), so an arm that carried the asset
+        // would ask for a row no service holds and post nothing at all.
+        let mut activate = ferroan_protocol::msgs::ActivateGestures::default();
+        activate.agent_data.agent_id = expect.agent_id;
+        activate.agent_data.session_id = expect.session_id;
+        activate.data = vec![
+            ferroan_protocol::msgs::activate_gestures::Data {
+                item_id: gesture,
+                asset_id: Uuid::from_u128(0x929_0050),
+                gesture_flags: 0,
+            },
+            ferroan_protocol::msgs::activate_gestures::Data {
+                item_id: absent,
+                asset_id: Uuid::from_u128(0x929_0051),
+                gesture_flags: 0,
+            },
+        ];
+        // The whole item the connector posts back, over the read row's own fields
+        // and the one bit the arm moves. `Owner` is the principal the stub was
+        // asked under and not a fixed id, so the assertions below witness the
+        // read-back's owner going back too.
+        let expected_write = |id: Uuid, flags: u32| {
+            format!(
+                concat!(
+                    "METHOD=UPDATEITEM&AssetID={asset}&AssetType=21&Name=wave&Owner={owner}",
+                    "&ID={id}&InvType=20&Folder={folder}&CreatorId=creator&CreatorData=home",
+                    "&Description=hello&NextPermissions=16384&CurrentPermissions=16384",
+                    "&BasePermissions=0&EveryOnePermissions=0&GroupPermissions=0",
+                    "&GroupID=00000000-0000-0000-0000-000000000000&GroupOwned=False",
+                    "&SalePrice=0&SaleType=0&Flags={flags}&CreationDate=2000",
+                    "&ExperienceID=00000000-0000-0000-0000-000000000000"
+                ),
+                asset = asset,
+                owner = expect.agent_id,
+                id = id,
+                folder = folder,
+                flags = flags,
+            )
+        };
+        send(&socket, &activate, 3).await;
+        let bodies = await_requests(&recorded, 3).await;
+        assert_eq!(
+            bodies.len(),
+            3,
+            "one read and one write for the first block, one read for the \
+             second, and no fourth: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETITEM&ID={gesture}&PRINCIPAL={}", expect.agent_id),
+            "the first block's item id, under the circuit's principal"
+        );
+        assert_eq!(
+            bodies[1],
+            expected_write(gesture, 1),
+            "the whole item back under `METHOD=UPDATEITEM`, in the connector's \
+             own field order, with bit 1 set and every other field as the read \
+             brought it — the read and the write of one block, before the next \
+             block is read"
+        );
+        assert_eq!(
+            bodies[2],
+            format!("METHOD=GETITEM&ID={absent}&PRINCIPAL={}", expect.agent_id),
+            "the second block's, in packet order, and not an asset id: an arm \
+             that carried `AssetID` would have asked for a row no service holds"
+        );
+        assert_eq!(
+            rows.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![(gesture, 1), (already_on, 3)],
+            "the bit is on the row the service holds and the other row is \
+             untouched: the second block named no row, so the module's null \
+             branch returned out of it and wrote nothing"
+        );
+
+        // The 317 over the same circuit, over the row the 316 did not name. One
+        // read, which brings back `3`, and one write of `2`: bit 1 cleared and bit
+        // 0 left standing, which is `item.Flags &= ~(uint)1` at 104 and not an
+        // assignment of zero.
+        let mut deactivate = ferroan_protocol::msgs::DeactivateGestures::default();
+        deactivate.agent_data.agent_id = expect.agent_id;
+        deactivate.agent_data.session_id = expect.session_id;
+        deactivate.data = vec![ferroan_protocol::msgs::deactivate_gestures::Data {
+            item_id: already_on,
+            gesture_flags: 0,
+        }];
+        send(&socket, &deactivate, 4).await;
+        let bodies = await_requests(&recorded, 5).await;
+        assert_eq!(bodies.len(), 5, "one read and one write more: {bodies:?}");
+        assert_eq!(
+            bodies[3],
+            format!(
+                "METHOD=GETITEM&ID={already_on}&PRINCIPAL={}",
+                expect.agent_id
+            ),
+            "the 317 reads the row back before clearing it"
+        );
+        assert_eq!(
+            bodies[4],
+            expected_write(already_on, 2),
+            "the clear, with bit 0 still set: a worker that wrote a constant `0` \
+             without reading the row first would post a body this refuses"
+        );
+        assert_eq!(
+            rows.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![(gesture, 1), (already_on, 2)],
+            "and the bit off, the row the 316 named still carrying the bit the \
+             316 wrote"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// Waits for `want` requests to reach the inventory stub and hands back the
+    /// whole record, bounded at twenty seconds as Q855's own wait is, so a worker
+    /// that drops a job leaves an assertion behind and not a test the run has to be
+    /// interrupted. The settle after the count is Q855's too: the worker is done
+    /// when the last body is on the wire, and a request that followed it would be a
+    /// bug the caller has to name rather than miss by reading the record one poll
+    /// early.
+    async fn await_requests(recorded: &Arc<Mutex<Vec<String>>>, want: usize) -> Vec<String> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen.len() >= want {
+                    break seen;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "fewer than {want} requests reached the inventory service in 20 s: {:?}",
+                recorded.lock().unwrap_or_else(|poison| poison.into_inner())
+            )
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     /// One `RezObjectRequest` off the worker's queue, bounded at twenty seconds
@@ -22105,6 +25154,847 @@ mod tests {
             "the total length and then the recording's whole text, which is under \
              the thousand-byte chunk the engine cuts at"
         );
+    }
+
+    /// One task row in a Q915 fixture part: the fields the gate at
+    /// `Scene.Inventory.cs` 2108, the builder at 1950-2023 and the removal at
+    /// 2028-2047 each read, and nothing else. `owner` is the mover, so 1964's
+    /// transfer test — which runs only when the mover does not own the row —
+    /// is not reached, and 1989's fold gate reads the *part's* owner and not
+    /// this one.
+    fn q915_task_row(
+        item_id: Uuid,
+        name: &str,
+        asset_id: Uuid,
+        owner: Uuid,
+        masks: u32,
+    ) -> ferroan_scene::InventoryItem {
+        let mut item = ferroan_scene::blank_item(0);
+        item.item_id = item_id;
+        item.asset_id = asset_id;
+        item.name = name.to_owned();
+        item.asset_type = 3;
+        item.inv_type = 7;
+        item.owner_id = owner;
+        item.base_permissions = masks;
+        item.current_permissions = masks;
+        item.next_permissions = masks;
+        item.everyone_permissions = masks;
+        item.group_permissions = masks;
+        item
+    }
+
+    /// One drain of a viewer's socket, split into the two answers a (288) owes:
+    /// the (267) `Scene.AddInventoryItem`'s client overload (`Scene.Inventory.cs`
+    /// 711-715) writes over `SendInventoryItemCreateUpdate`
+    /// (`LLClientView.cs` 2867-2918), and any alert `SendAgentAlertMessage`
+    /// sends. Reliable packets are acknowledged as `god_wire_answers`
+    /// acknowledges them, so the circuit's own reordering cannot read one ack as
+    /// another's resend.
+    async fn move_task_wire_answers(
+        socket: &tokio::net::UdpSocket,
+        window: Duration,
+    ) -> (
+        Vec<ferroan_protocol::msgs::UpdateCreateInventoryItem>,
+        Vec<ferroan_protocol::msgs::AgentAlertMessage>,
+    ) {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, PacketAck, UpdateCreateInventoryItem, packet_ack,
+        };
+        let mut creates = Vec::new();
+        let mut alerts = Vec::new();
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 4096];
+        // The ack's own sequence, kept clear of the three this test's viewer
+        // spends on the circuit code, the movement and the request, as
+        // `god_wire_answers` keeps its own clear.
+        let mut sequence = 200;
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(socket, &ack, sequence).await;
+                    }
+                    if packet.id == UpdateCreateInventoryItem::ID {
+                        creates.push(packet.decode::<UpdateCreateInventoryItem>().unwrap());
+                    } else if packet.id == AgentAlertMessage::ID {
+                        alerts.push(packet.decode::<AgentAlertMessage>().unwrap());
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        (creates, alerts)
+    }
+
+    /// The one (267) a move owes, waited for on a deadline rather than on a
+    /// sleep: the worker is a real thread and the add is a real request. An
+    /// alert on the way is a failure and not a slower answer — the owner arm of
+    /// `CanCopyObjectInventory` (2286-2287) sends nothing — so this reads them
+    /// too and says which one arrived. The recorded bodies ride into the timeout
+    /// because the two halves of the door fail differently: a body present with
+    /// no packet lost the reply on its way back, and no body at all means the
+    /// admission or the worker never ran.
+    async fn one_move_reply(
+        socket: &tokio::net::UdpSocket,
+        recorded: &Arc<Mutex<Vec<String>>>,
+    ) -> ferroan_protocol::msgs::UpdateCreateInventoryItem {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !left.is_zero(),
+                "no (267) came for the move inside 20 s; the service received {:?}",
+                move_task_bodies(recorded)
+            );
+            let (mut creates, alerts) =
+                move_task_wire_answers(socket, left.min(Duration::from_millis(250))).await;
+            assert!(
+                alerts.is_empty(),
+                "the owner arm of 2286-2287 answers no alert, and {} arrived",
+                alerts.len()
+            );
+            if let Some(create) = creates.drain(..).next() {
+                return create;
+            }
+        }
+    }
+
+    /// The bodies the service received, in arrival order.
+    fn move_task_bodies(recorded: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// One term of a query body, decoded. The body is what
+    /// `ferroan_http::build_query_string` wrote over the row's fields, and its
+    /// `url_encode` (`crates/ferroan-http/src/query.rs` 55–70) writes a space as
+    /// `+` and every other unsafe byte as three lowercase hex digits, so the
+    /// name comes back through the same crate's `url_decode` (109–146) rather
+    /// than being compared in the encoder's own spelling. A uuid's hex and
+    /// hyphens and a mask's digits encode to themselves, so the term is the one
+    /// the encoder wrote for every field but the name.
+    fn move_task_field(body: &str, key: &str) -> String {
+        body.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| ferroan_http::url_decode(value))
+            .unwrap_or_else(|| panic!("the body carries no {key}: {body}"))
+    }
+
+    /// Q915's door in the running region, walked end to end: a real
+    /// `MoveTaskInventory` (288) datagram over a real circuit, through the
+    /// dispatch `circuit_dispatch` installs, the production `scene_call` arm,
+    /// the frame's admission and a **running** inventory worker, answered by the
+    /// `ADDITEM` the service receives and by the `UpdateCreateInventoryItem`
+    /// (267) the add's reply carries — and then read back with a second (288)
+    /// over the same circuit, which is the only witness Ferroan has of what the
+    /// part holds afterwards. `ReplyTaskInventory` (290) names no row and
+    /// `Offer::Full` rides the entity feed, so nothing else on the wire says
+    /// whether the item left the prim.
+    ///
+    /// The rig is Q854's — the stub inventory service, the worker
+    /// `inventory_ops_drive::spawn` runs, `seated_viewer` — with Q856's prim,
+    /// admitted through `with_objects` and found by its uuid rather than by a
+    /// guessed local id. One setting is the point and is not a default: the
+    /// stored scene starts on bypass (`stored_scene.rs` 3353, the reading
+    /// `Scene.Permissions.BypassPermissions` answers with no module at all), and
+    /// both of the pin's two gates read it — `CanCopyObjectInventory`'s 2276
+    /// returns true at once, and `RemoveNonCopyTaskItemFromPrim`'s 2034-2036
+    /// keeps the row. On the default flag, then, every move would succeed and no
+    /// row would ever leave, which is exactly the pair of facts this test has to
+    /// tell apart. `main.rs` 948 sets the flag from the region's own config at
+    /// startup; here the test sets it the way that line does, before the viewer
+    /// seats.
+    ///
+    /// Two rows go into the part and the part is owned by the seated agent, so
+    /// the gate's owner arm answers both and no group powers are read. Each row
+    /// is moved twice. The locked row's add is the one the stub refuses, and the
+    /// row leaves anyway (2069 into 2028-2047, whose 2036 Copy test fails), so the
+    /// second finds nothing at 2098-2106 and the worker owes no second add: 714's
+    /// reply and 2069's removal both run whatever 2067 answered, and a worker
+    /// reading either as conditional on the add fails here. The copyable row
+    /// stays — 2036's Copy test holds — so the second move spends a second
+    /// `ADDITEM`, and that one is accepted, which keeps the folder assertion below
+    /// read over an add the service took as well as one it refused.
+    ///
+    /// What the two (267)s carry is the builder's direct branch (1997-1998),
+    /// which runs because the part's owner is the mover and so 1989's fold gate
+    /// is closed: the five masks are the row's own and the owner is 1975's
+    /// `destAgent`. The reply's item id is the add's, which is what ties the
+    /// (267) to the row the service was asked to store rather than to a Ferroan
+    /// round trip of it.
+    #[tokio::test]
+    async fn a_packet_288_over_a_real_circuit_is_answered_and_taken_out_of_the_prim() {
+        // The login fixture's own agent, read out of the fixture rather than
+        // written here, because it is the agent `seated_viewer` admits and the
+        // part is owned by it so the gate's owner arm (2286-2287) answers. The
+        // assertion below then holds the harness to the same figure.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login fixture parses");
+        let seated: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent is a uuid");
+        let part_uuid = Uuid::from_u128(0x915_0001);
+        let locked_item = Uuid::from_u128(0x915_0010);
+        let copyable_item = Uuid::from_u128(0x915_0011);
+        let asset_id = Uuid::from_u128(0x915_0020);
+        let folder = Uuid::from_u128(0x915_0030);
+        // `PermissionMask.Move | PermissionMask.Transfer` and the same with
+        // `PermissionMask.Copy`, the two masks the fixture's own
+        // `MoveTransfer`/`MoveTransferCopy` spell (object-buy oracle).
+        let locked_masks = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        let copyable_masks = locked_masks | ferroan_types::PERM_COPY;
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "q915 box".to_owned();
+        root.owner_id = seated;
+        root.inventory_serial = Some(1);
+        root.items = vec![
+            q915_task_row(locked_item, "locked card", asset_id, seated, locked_masks),
+            q915_task_row(
+                copyable_item,
+                "copyable card",
+                asset_id,
+                seated,
+                copyable_masks,
+            ),
+        ];
+
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                }]),
+                None,
+            )
+            .expect("the fixture prim admits"),
+        );
+        // `main.rs` 948's line over the flag the store starts on, and
+        // propagation on, which is `PermissionsModule.cs` 159's own default and
+        // what 1989 reads. Neither is a request: both write the store's flags
+        // where the frame can read them.
+        frame.set_bypass_permissions(false);
+        frame.set_propagate_permissions(true);
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It answers the `RESULT True`
+        // the pin's own recording fake answers to every request except one add:
+        // the locked row's, which it recognises by name and answers
+        // `<RESULT>False</RESULT>` to, the refusal `InventoryService.AddItem`
+        // answers at `Scene.Inventory.cs` 616. That one refusal is the leg which
+        // reddens a reply conditioned on the add, and 711-715 conditions nothing:
+        // 713 spends the `bool` and 714 sends the (267) whatever it answered, and
+        // 2069's removal runs for the same reason.
+        //
+        // `recorded` holds the adds and nothing else. A refused add sends the
+        // worker down 626-652's fallback, which reads a folder of the type and
+        // then the root folder; neither is an add, no assertion here counts them,
+        // and recording them would make every count below a race against the
+        // fallback's own two requests. `refusals` is what keeps the leg from
+        // passing vacuously.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let refusals: Arc<Mutex<usize>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let refusals = Arc::clone(&refusals);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let refusals = Arc::clone(&refusals);
+                    async move {
+                        let add = body.contains("METHOD=ADDITEM");
+                        let lookup = body.contains("METHOD=GETFOLDERFORTYPE")
+                            || body.contains("METHOD=GETROOTFOLDER");
+                        let refused = add && move_task_field(&body, "Name") == "locked card";
+                        if add {
+                            recorded
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .push(body);
+                        }
+                        if refused {
+                            *refusals.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
+                        }
+                        // The two fallback lookups answer the empty document,
+                        // the pin's own shape when the service answered no
+                        // folder (`XInventoryInConnector.cs` 280-294 and
+                        // 296-310 fill the dictionary only when one exists),
+                        // which `check_return` reads as false at 134: the
+                        // 643-652 leg that finds neither a folder of the type
+                        // nor a root, leaves the item where it was and returns
+                        // `false` to 713. A `RESULT True` naming no folder is
+                        // the different state the pin raises `KeyNotFound`
+                        // over at 198 and 187, and that is the `Err` which
+                        // ends the handler without a reply.
+                        let answer = if lookup {
+                            "<?xml version=\"1.0\"?><ServerResponse />".to_owned()
+                        } else {
+                            let result = if refused {
+                                "<RESULT>False</RESULT>"
+                            } else {
+                                "<RESULT>True</RESULT>"
+                            };
+                            format!(
+                                "<?xml version=\"1.0\"?><ServerResponse>{result}</ServerResponse>"
+                            )
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // Q912's gates ride the same worker and the task move reads none of
+        // them: the move's gate ran on the frame thread before the job was
+        // admitted. The fields hold the values this test writes the store's
+        // flags to and no staff gate or library, as the worker's own
+        // not-about-a-gate helper does.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        assert_eq!(
+            expect.agent_id, seated,
+            "the seat is the fixture's own agent, which is the part's owner"
+        );
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the admitted prim is findable by its uuid");
+
+        let mut packet = ferroan_protocol::msgs::MoveTaskInventory::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.folder_id = folder;
+        packet.inventory_data.local_id = local_id;
+
+        // The locked row first: `Scene.Inventory.cs` 2069 into 2028-2047, whose
+        // 2036 Copy test fails, so the row leaves the part.
+        //
+        // Every send below spends a sequence number of its own, 3 to 6. The
+        // circuit keeps the reliable sequences it has handled and drops a repeat
+        // before it dispatches — `LLUDPServer.cs` 1406 over the 1024-deep
+        // `PacketArchive` of `LLUDPClient.cs` 95, which is
+        // `RecentSequences::note` at `crates/ferroan-protocol/src/
+        // reliability.rs` 88-110 — so a test that re-sent one number would be
+        // testing the dedupe and not the door, and its "nothing came back"
+        // assertion would pass on a packet that never arrived.
+        packet.inventory_data.item_id = locked_item;
+        send(&socket, &packet, 3).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(bodies.len(), 1, "one add for one move: {bodies:?}");
+        let body = &bodies[0];
+        assert_eq!(move_task_field(body, "METHOD"), "ADDITEM");
+        assert_eq!(move_task_field(body, "Name"), "locked card");
+        assert_eq!(move_task_field(body, "Owner"), seated.to_string());
+        assert_eq!(move_task_field(body, "Folder"), folder.to_string());
+        assert_eq!(move_task_field(body, "AssetID"), asset_id.to_string());
+        assert_eq!(
+            move_task_field(body, "CurrentPermissions")
+                .parse::<u32>()
+                .unwrap(),
+            locked_masks,
+            "the row's own mask, the direct branch 1997-1998"
+        );
+        // 2883 reads the reply off the row the add stored, so the two ids
+        // are one id and not two Ferroan computations of it.
+        assert_eq!(
+            move_task_field(body, "ID"),
+            reply.inventory_data[0].item_id.to_string(),
+            "the (267) names the row the service was asked to store"
+        );
+        // The add above was refused, so this (267) arrived over a refusal and not
+        // over an add that happened to succeed: 713 spends the service's `bool`
+        // and 714 sends the reply whatever it answered. The counter is what keeps
+        // the leg from passing vacuously if the stub's name test ever stopped
+        // matching.
+        assert_eq!(
+            *refusals.lock().unwrap_or_else(|poison| poison.into_inner()),
+            1,
+            "the stub refused the one add it was told to refuse"
+        );
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert!(
+            reply.agent_data.sim_approved,
+            "2877: the region approves its own add"
+        );
+        assert_eq!(
+            reply.agent_data.transaction_id,
+            Uuid::nil(),
+            "714's two-argument call passes no transaction"
+        );
+        assert_eq!(reply.inventory_data.len(), 1, "one block, as C# allocates");
+        assert_eq!(reply.omitted_trailing_blocks, 0);
+        let item = &reply.inventory_data[0];
+        assert_eq!(ferroan_protocol::field_str(&item.name), "locked card");
+        assert_eq!(
+            item.folder_id, folder,
+            "2066's folder: the refused add's fallback found neither a folder of \
+             the type nor a root in this stub, so nothing was rewritten"
+        );
+        assert_eq!(item.owner_id, seated, "1975: the owner is the mover");
+        assert_eq!(item.asset_id, asset_id);
+        assert_ne!(item.item_id, Uuid::nil(), "1972: a random id");
+        assert_eq!(
+            item.owner_mask, locked_masks,
+            "the wire `OwnerMask` is `CurrentPermissions`, unchanged"
+        );
+        assert_eq!(item.type_, 3);
+        assert_eq!(item.inv_type, 7);
+        assert_eq!(item.callback_id, 0, "714 passes none");
+        assert!(!item.group_owned);
+        assert!(item.creation_date > 0, "the initializer's wall clock");
+
+        // The same packet again. The row is gone although 2067's add was refused,
+        // so 2098-2106 finds nothing, the frame owes the worker no job and the
+        // wire carries nothing. The row's absence is what witnesses 2069 running
+        // over a refusal: a worker that skipped the removal when the add was
+        // refused would find the row on this second move and spend a second add.
+        send(&socket, &packet, 4).await;
+        let (creates, alerts) = move_task_wire_answers(&socket, Duration::from_secs(2)).await;
+        assert!(
+            creates.is_empty() && alerts.is_empty(),
+            "2098-2106: a moved-out row answers nothing, and {} replies and \
+             {} alerts came",
+            creates.len(),
+            alerts.len()
+        );
+        assert_eq!(
+            move_task_bodies(&recorded).len(),
+            1,
+            "and no second add was made"
+        );
+
+        // The copyable row, moved twice: 2036's Copy test holds, so the row
+        // stays and every move spends an add.
+        packet.inventory_data.item_id = copyable_item;
+        send(&socket, &packet, 5).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        assert_eq!(
+            ferroan_protocol::field_str(&reply.inventory_data[0].name),
+            "copyable card"
+        );
+        assert_eq!(
+            reply.inventory_data[0].owner_mask, copyable_masks,
+            "the copyable row's own mask"
+        );
+        assert_eq!(
+            reply.inventory_data[0].folder_id, folder,
+            "2066's folder over an add the service accepted, so the folder is \
+             not kept by the refusal alone"
+        );
+        send(&socket, &packet, 6).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        assert_eq!(
+            ferroan_protocol::field_str(&reply.inventory_data[0].name),
+            "copyable card",
+            "the row is still in the part, so the second move finds it"
+        );
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(
+            bodies.len(),
+            3,
+            "three adds for three moves that each found a row: {bodies:?}"
+        );
+        // The two adds of a copyable row are one request twice, but for the two
+        // fields the builder stamps per item and per run: 1972's random item id
+        // and the `InventoryItemBase` initializer's wall clock.
+        let normalised = |body: &str| -> Vec<String> {
+            body.split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((key, _)) if key == "ID" || key == "CreationDate" => {
+                        format!("{key}=")
+                    }
+                    _ => pair.to_owned(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            normalised(&bodies[1]),
+            normalised(&bodies[2]),
+            "the second move of a copyable row is the first one again"
+        );
+        assert_ne!(
+            bodies[1], bodies[2],
+            "and the two ids really did differ, so the comparison above is not \
+             vacuous"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q915 FIX 4's door: the worker walked with the object-buy recording's own
+    /// zero-folder case, where the packet's folder is the zero uuid and the pin
+    /// resolved it to a folder of the type before storing. A (288) carries
+    /// `AgentData.FolderID` zero (10647), so `AddInventoryItem`'s
+    /// `!item.Folder.IsNotZero()` guard (626) is false and the add never runs
+    /// against the packet's folder: the worker asks `GetFolderForType` for the
+    /// row's type (628-635), gets the folder the recording names, writes it into
+    /// `item.Folder` at 635 and adds there. 714's reply then reads the row
+    /// *after* the add, so both destinations name the resolved folder.
+    ///
+    /// This is the comparison neither existing test makes. The scene replay
+    /// (`replay_move_task_case`) checks the *incoming* folder — `job.folder`, the
+    /// zero the packet carried — and selects only the recorded alerts, never the
+    /// (267); the fallback is the worker's and the replay does not run it. The
+    /// region test above sends an *explicit* folder, and because its stub answers
+    /// the type folder with nothing the fallback leaves an explicit folder where
+    /// it was, so its requested and resolved folders are one and a worker that
+    /// replied with the requested folder could not be told apart. The review's
+    /// own mutation — put the requested folder back onto the reply after storage —
+    /// fails the reply assertion here and still passes the test above.
+    ///
+    /// The recording is read rather than written, because FIX 4 is a comparison
+    /// against it: `fixtures/object-buy/cases.json`'s `move-task-zero-folder`
+    /// names the resolved folder twice, in the stored service item and in the
+    /// (267) it owes, and this holds the two together before driving the worker
+    /// with either.
+    #[tokio::test]
+    async fn a_zero_folder_move_stores_and_replies_the_resolved_folder() {
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/object-buy/cases.json"))
+                .expect("the object-buy recording parses");
+        let case = recording
+            .as_array()
+            .and_then(|cases| {
+                cases
+                    .iter()
+                    .find(|case| case["name"].as_str() == Some("move-task-zero-folder"))
+            })
+            .expect("the recording carries the zero-folder move-task case");
+        let stored_item = &case["scene"]["services"]["items"][0];
+        let resolved = stored_item["folder"]
+            .as_str()
+            .expect("the recording stores the resolved folder")
+            .parse::<Uuid>()
+            .expect("the recording's folder is a uuid");
+        // The reply folder is read off its own packet and held to the stored one,
+        // so the two recordings are compared apart and not assumed equal: the pin
+        // writes one folder in both, and a worker that resolved to a third would
+        // fail here before it ever reached the wire.
+        let reply_packet = case["wire"]["clients"][0]["packets"]
+            .as_array()
+            .expect("the recording's wire")
+            .iter()
+            .find(|packet| packet["kind"].as_str() == Some("create_update"))
+            .expect("the recording owes the owner a create_update");
+        assert_eq!(
+            reply_packet["item"]["folder"]
+                .as_str()
+                .expect("the recording names the reply's folder"),
+            stored_item["folder"]
+                .as_str()
+                .expect("the recording names the stored item's folder"),
+            "the recording stores and replies one folder, so one resolution is the answer"
+        );
+        let asset_type = stored_item["asset_type"].as_i64().expect("a type") as i32;
+        let inv_type = stored_item["inv_type"].as_i64().expect("an inv type") as i32;
+        let word = |field: &str| {
+            stored_item[field]
+                .as_u64()
+                .unwrap_or_else(|| panic!("a {field}")) as u32
+        };
+        let current = word("current");
+        assert_eq!(
+            asset_type, 6,
+            "the recording's row is the object type 6, the one 628's \
+             `Enum.IsDefined(typeof(FolderType), (sbyte)AssetType)` answers for and \
+             so the one whose type folder the worker asks for"
+        );
+        assert_eq!(
+            current & ferroan_types::PERM_COPY,
+            0,
+            "the recording's row carries no Copy, which is why the part empties at \
+             2036 and why 532480 is the mask the reply must carry unchanged"
+        );
+
+        // The seated agent and the part it owns, the row built off the recording's
+        // own fields. The part is owned by the seated agent, so the gate's owner
+        // arm (2286-2287) answers and no group powers are read, as in the test
+        // above.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login fixture parses");
+        let seated: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent is a uuid");
+        let part_uuid = Uuid::from_u128(0x915_0040);
+        let row_item = Uuid::from_u128(0x915_0041);
+        let asset_id = Uuid::from_u128(0x915_0042);
+
+        let mut row = ferroan_scene::blank_item(0);
+        row.item_id = row_item;
+        row.asset_id = asset_id;
+        row.name = "card-a".to_owned();
+        row.asset_type = asset_type;
+        row.inv_type = inv_type;
+        row.owner_id = seated;
+        row.base_permissions = word("base");
+        row.current_permissions = current;
+        row.next_permissions = word("next");
+        row.everyone_permissions = word("everyone");
+        row.group_permissions = word("group");
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "q915 zero box".to_owned();
+        root.owner_id = seated;
+        root.inventory_serial = Some(1);
+        root.items = vec![row];
+
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                }]),
+                None,
+            )
+            .expect("the fixture prim admits"),
+        );
+        // `main.rs` 948's line over the flag the store starts on, and propagation
+        // on, which is what 1989 reads; neither is a request, and the move's gate
+        // ran on the frame thread before the job was admitted.
+        frame.set_bypass_permissions(false);
+        frame.set_propagate_permissions(true);
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The stub answers the type folder with the folder the recording names and
+        // counts every lookup, so a worker that asked for the root instead — or
+        // that asked for no folder at all and left the item on zero — is caught by
+        // the counts and the folder below. The root answers nothing: 635 found a
+        // folder of the type, so 639's root leg has nothing to do, and a worker
+        // that reached it is counted and fails the zero-lookup assertion. The one
+        // add is accepted, as the recording's stored item shows, and its body is
+        // recorded for the folder it carries.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let typed_lookups: Arc<Mutex<usize>> = Arc::default();
+        let root_lookups: Arc<Mutex<usize>> = Arc::default();
+        let folder_answer = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>\
+             <folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID>\
+             <Type>6</Type><Version>1</Version><Name>Objects</Name>\
+             <Owner>{seated}</Owner><ID>{resolved}</ID></folder></ServerResponse>"
+        );
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let typed_lookups = Arc::clone(&typed_lookups);
+                let root_lookups = Arc::clone(&root_lookups);
+                let folder_answer = folder_answer.clone();
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let typed_lookups = Arc::clone(&typed_lookups);
+                    let root_lookups = Arc::clone(&root_lookups);
+                    let folder_answer = folder_answer.clone();
+                    async move {
+                        let answer = if body.contains("METHOD=GETFOLDERFORTYPE") {
+                            *typed_lookups
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            folder_answer
+                        } else if body.contains("METHOD=GETROOTFOLDER") {
+                            *root_lookups
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            "<?xml version=\"1.0\"?><ServerResponse />".to_owned()
+                        } else {
+                            if body.contains("METHOD=ADDITEM") {
+                                recorded
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push(body);
+                            }
+                            "<?xml version=\"1.0\"?><ServerResponse>\
+                             <RESULT>True</RESULT></ServerResponse>"
+                                .to_owned()
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        assert_eq!(
+            expect.agent_id, seated,
+            "the seat is the part's owner, which is the gate's owner arm"
+        );
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the admitted prim is findable by its uuid");
+
+        // The (288) with the zero folder the recording's packet carried, on a
+        // sequence of its own: the circuit drops a repeated reliable sequence
+        // before any arm runs, as the test above's note gives.
+        let mut packet = ferroan_protocol::msgs::MoveTaskInventory::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.folder_id = Uuid::nil();
+        packet.inventory_data.local_id = local_id;
+        packet.inventory_data.item_id = row_item;
+        send(&socket, &packet, 3).await;
+
+        let reply = one_move_reply(&socket, &recorded).await;
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(bodies.len(), 1, "one add for the one move: {bodies:?}");
+        let body = &bodies[0];
+        assert_eq!(move_task_field(body, "METHOD"), "ADDITEM");
+        assert_eq!(move_task_field(body, "Name"), "card-a");
+        // The stored destination: the folder the service was asked to put the row
+        // in is the recording's resolved folder, not the zero the packet carried.
+        assert_eq!(
+            move_task_field(body, "Folder"),
+            resolved.to_string(),
+            "626-635: the zero folder fell through to the type folder the recording \
+             names, and the add was made against that folder"
+        );
+        assert_eq!(
+            move_task_field(body, "Owner"),
+            seated.to_string(),
+            "1975: the owner is the mover"
+        );
+        assert_eq!(move_task_field(body, "AssetID"), asset_id.to_string());
+        // The type lookup ran once and the root never: 628-635 found a folder of
+        // the type, so 639's root leg had nothing to do, and a worker that asked
+        // for neither left the item on zero and failed the folder above.
+        assert_eq!(
+            *typed_lookups
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+            1,
+            "the worker asked GetFolderForType once for the zero folder"
+        );
+        assert_eq!(
+            *root_lookups
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+            0,
+            "639's root leg never ran: 635 found a folder of the type"
+        );
+        // The reply destination: the (267) names the folder the item really landed
+        // in, the resolved one and not the zero the packet carried. This is the
+        // half FIX 4 adds — the replay selects only alerts and the test above
+        // only an explicit folder, so neither reads the reply's folder against the
+        // recording, and the review's mutation passes both until this assertion.
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert!(
+            reply.agent_data.sim_approved,
+            "2877: the region approves its own add"
+        );
+        assert_eq!(
+            reply.agent_data.transaction_id,
+            Uuid::nil(),
+            "714's two-argument call passes no transaction"
+        );
+        assert_eq!(reply.inventory_data.len(), 1, "one block, as C# allocates");
+        let item = &reply.inventory_data[0];
+        assert_eq!(
+            item.folder_id, resolved,
+            "714 reads the row after the add, so the reply names the folder the \
+             item landed in — the recording's resolved folder and not the zero the \
+             packet carried"
+        );
+        assert_eq!(
+            item.item_id.to_string(),
+            move_task_field(body, "ID"),
+            "2883: the reply names the row the service was asked to store"
+        );
+        assert_eq!(
+            item.owner_mask, current,
+            "the wire OwnerMask is the row's CurrentPermissions, unchanged by the move"
+        );
+        assert_eq!(item.owner_id, seated, "1975: the owner is the mover");
+        assert_eq!(item.asset_id, asset_id);
+        assert_ne!(item.item_id, Uuid::nil(), "1972: a random id");
+
+        worker.abort();
+        harness.finish().await.unwrap();
     }
 
     /// One god-powers post through the region binary's own `scene_call`, and
@@ -26619,6 +30509,608 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             "the row carries the arrival centre and not the 25.81 seat: {text}"
         );
         harness.finish().await.unwrap();
+    }
+
+    // --- Q930: the viewer's "Release Keys" button over a real circuit ---------
+    //
+    // The three tests beside this one each stop short of the wire: the circuit's
+    // own case ends at a recording callback (`ferroan-client`'s
+    // `the_force_script_control_release_datagram_posts`, which proves the
+    // datagram posts and no more), the region's arm answers `Applied` for an
+    // agent the frame does not hold, and the fixture replay in
+    // `ferroan-scene` starts at the frame and reads the frame's own feed. All
+    // three pass if the region returns success without posting the release, and
+    // all three pass if the post lands and the effect never leaves the region.
+    //
+    // These two run the whole way: a real admitted circuit, the recorded
+    // datagram's shape on the socket, and the reply read back off that
+    // viewer's connection — and, for a seated press, the corrected avatar block
+    // `ScenePresence.cs` 3426 broadcasts read off a *second* viewer's
+    // connection.
+
+    /// The object the button is pressed over: one prim with an active sit
+    /// target a metre up and one running script row on it.
+    ///
+    /// The row's granter is the nil UUID, and that is a limit of what these two
+    /// cases can witness rather than an oversight. The frame is built before the
+    /// harness admits anyone, so there is no agent id to grant to; and a grant is
+    /// not wire-observable in any case — neither the strip at 6566-6567 nor the
+    /// stand's at 3352-3354 sends a packet, and the `EndPermissions` the engine
+    /// leg runs writes the item's two words without offering them to a viewer. So
+    /// what a circuit can carry is the two legs that do leave the region: 6562's
+    /// `ScriptControlChange` on the sender's own connection and 3426's corrected
+    /// avatar block on a second one. The strips are witnessed where they are
+    /// readable — `controls_state.rs` for 6566-6567 and the engine leg behind
+    /// 6569-6570, and `force_release_stand_up.rs` for 3352-3354.
+    const Q930_OBJECT: u128 = 0x930B_0001;
+    const Q930_SCRIPT: u128 = 0x930B_0002;
+
+    /// `SlConst.PERMISSION_TAKE_CONTROLS | PERMISSION_CONTROL_CAMERA |
+    /// PERMISSION_TRIGGER_ANIMATION` (`SlConst.cs` 218, 213 and 221): the word
+    /// `PermissionLifecycleTests.cs` 37-38's `SEAT_PERMS` arms, and the one a
+    /// seated press leaves at `PERMISSION_TRIGGER_ANIMATION` alone. It is the mask
+    /// the scene-side cases start from, not a grant these two circuits produce —
+    /// `Q930_OBJECT` above carries the reason.
+    const Q930_PERMS: i32 = 4 | 2048 | 16;
+
+    /// `AssetType.LSLText`, which `GetInventorySelf` (`LSLSystemAPI.cs`
+    /// 527-555) is the one asset type it admits. `ferroan-scene` keeps the
+    /// constant private beside the read that uses it; the value is the one
+    /// `fixtures/script-oracle/animation.txt`'s `atype lsltext 10` head line
+    /// records, and `ferroan-scene`'s own `ASSET_TYPE_LSL_TEXT`.
+    const Q930_ASSET_TYPE_LSL_TEXT: i32 = 10;
+
+    /// The frame the two cases press over.
+    fn q930_frame() -> Arc<TerrainFrame> {
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(Q930_OBJECT);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let mut script = ferroan_scene::blank_item(1);
+        script.item_id = Uuid::from_u128(Q930_SCRIPT);
+        script.inv_type = ferroan_scene::INV_TYPE_LSL;
+        script.asset_type = Q930_ASSET_TYPE_LSL_TEXT;
+        script.running = true;
+        script.perms_mask = Q930_PERMS;
+        part.items.push(script);
+        Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .expect("the frame starts"),
+        )
+    }
+
+    /// The seat group's root local id, read off the frame's stored groups: the
+    /// figure `AvatarFull.parent` carries while the viewer sits and the one
+    /// 3358 zeroes.
+    fn q930_seat_root(frame: &TerrainFrame) -> u32 {
+        frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.uuid == Uuid::from_u128(Q930_OBJECT))
+            .map(|part| part.local_id)
+            .expect("the seat is in the frame's stored groups")
+    }
+
+    /// The `ScriptControlChange` blocks a socket receives, in wire order, as
+    /// `(take_controls, controls, pass_to_agent)` — the pin's one DataBlock per
+    /// packet (`LLClientView.cs` 2951-2960). Every other packet an arrival, the
+    /// sim-stat reporter or the seat's broadcast leaves on the socket is read
+    /// and dropped, as `wait_packet` and `next_sim_stats` already do.
+    async fn q930_control_changes(socket: &tokio::net::UdpSocket) -> Vec<(bool, u32, bool)> {
+        use ferroan_protocol::msgs::ScriptControlChange;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut found = Vec::new();
+            let mut bytes = [0; 8192];
+            while found.is_empty() {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != ScriptControlChange::ID {
+                    continue;
+                }
+                let change = packet.decode::<ScriptControlChange>().unwrap();
+                for block in &change.data {
+                    found.push((block.take_controls, block.controls, block.pass_to_agent));
+                }
+            }
+            found
+        })
+        .await
+        .expect("the viewer is told the controls are released")
+    }
+
+    /// The `ParentID` of the first avatar block a socket receives for `agent`
+    /// whose `parent_id` `wanted` accepts, waiting for that block and not for
+    /// the packet: an arrival, the seat's broadcast and the stand's are all
+    /// `ObjectUpdate`s, and only one of them carries the figure. Reads are in
+    /// wire order, so a caller that waits for the seated block first and then
+    /// for the zeroed one is reading the stand and not a block the seat left
+    /// behind.
+    async fn q930_avatar_parent(
+        socket: &tokio::net::UdpSocket,
+        agent: Uuid,
+        wanted: impl Fn(u32) -> bool,
+        what: &str,
+    ) -> u32 {
+        use ferroan_protocol::msgs::ObjectUpdate;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 8192];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != ObjectUpdate::ID {
+                    continue;
+                }
+                let update = packet.decode::<ObjectUpdate>().unwrap();
+                if let Some(block) = update
+                    .object_data
+                    .iter()
+                    .find(|block| block.full_id == agent && wanted(block.parent_id))
+                {
+                    return block.parent_id;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no avatar block for {agent} that is {what}"))
+    }
+
+    /// One admitted circuit, the presser arrived, and the release datagram on
+    /// the socket. `6562`'s `SendTakeControls(int.MaxValue, false, false)` is
+    /// the reply, and it is the whole of what a standing press tells the sender:
+    /// the packet arrives on the connection that sent the datagram and on no
+    /// other, which is the claim the three narrower tests cannot make.
+    #[tokio::test]
+    async fn the_release_datagram_answers_the_viewer_that_sent_it_over_a_real_circuit() {
+        let frame = q930_frame();
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let presser = harness.admit(false, false).await;
+        let socket = open(&harness, presser).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, presser, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(
+            &frame,
+            |f| f.presence(presser.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        let mut release = ferroan_protocol::msgs::ForceScriptControlRelease::default();
+        release.agent_data.agent_id = presser.agent_id;
+        release.agent_data.session_id = presser.session_id;
+        send(&socket, &release, 3).await;
+
+        assert_eq!(
+            q930_control_changes(&socket).await,
+            vec![(false, i32::MAX as u32, false)],
+            "6562: the viewer that pressed is told every control is released, \
+             with the pin's own three arguments"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The seated press over two admitted circuits. The sitter's own connection
+    /// carries 6562's reply as above, and the observer's carries the block
+    /// `StandUp` corrects: `parent_id` the seat group's root local id while the
+    /// viewer sits, and `0` once 6574-6575 has stood it up and 3358 has cleared
+    /// `ParentID`. The observer is the second viewer, so the assertion is that
+    /// the effect left the region and reached a circuit that did not send the
+    /// datagram — 3426's broadcast going to every presence and not to the one
+    /// stood up.
+    ///
+    /// The seat is placed through `TerrainFrame::sit_request`, the frame's own
+    /// public door and the one `scene_call.rs` 521-522 calls for the viewer's
+    /// `AgentRequestSit`; the wire sit is Q198a's row and its own tests. With
+    /// `sit_active_range` at `0.0` and the target active and unclaimed,
+    /// `send_sit_response`'s explicit branch seats without a range gate, so the
+    /// avatar's arrival position is not what the sit turns on.
+    #[tokio::test]
+    async fn a_seated_press_corrects_the_avatar_update_on_an_observers_circuit() {
+        let frame = q930_frame();
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let sitter = harness.admit(false, false).await;
+        let pressed = open(&harness, sitter).await;
+        wait_packet(&pressed, RegionHandshake::ID).await;
+        movement(&pressed, sitter, 2).await;
+        wait_arrival(&pressed).await;
+        let watcher = harness.admit_other().await;
+        let watching = open(&harness, watcher).await;
+        wait_packet(&watching, RegionHandshake::ID).await;
+        movement(&watching, watcher, 2).await;
+        wait_arrival(&watching).await;
+        for agent in [sitter.agent_id, watcher.agent_id] {
+            scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        }
+
+        // The seat, and the observer's copy of it: the block carries the seat
+        // group's root local id while the viewer sits (3426 over
+        // `CreateAvatarUpdateBlock` 7537-7541). Waiting for that figure is what
+        // says the sit landed, and it is read on the observer's connection and
+        // not the sitter's, so the second circuit is already carrying avatar
+        // blocks before the press.
+        frame
+            .sit_request(
+                sitter.agent_id,
+                Uuid::from_u128(Q930_OBJECT),
+                [0.0, 0.0, 0.0],
+            )
+            .expect("the frame is running");
+        let seated = q930_avatar_parent(
+            &watching,
+            sitter.agent_id,
+            |parent| parent != 0,
+            "the seated block",
+        )
+        .await;
+        assert_eq!(
+            seated,
+            q930_seat_root(&frame),
+            "the seated block names the seat group's root"
+        );
+
+        let mut release = ferroan_protocol::msgs::ForceScriptControlRelease::default();
+        release.agent_data.agent_id = sitter.agent_id;
+        release.agent_data.session_id = sitter.session_id;
+        send(&pressed, &release, 3).await;
+
+        assert_eq!(
+            q930_control_changes(&pressed).await,
+            vec![(false, i32::MAX as u32, false)],
+            "6562 ran, so the stand below is the guard's and not an early return"
+        );
+        assert_eq!(
+            q930_avatar_parent(
+                &watching,
+                sitter.agent_id,
+                |parent| parent == 0,
+                "the stood-up block"
+            )
+            .await,
+            0,
+            "3358's ParentID = 0, broadcast to every presence at 3426"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// One production mount over the fixture's region with `requests` posted to
+    /// the listener the stage bound, in order, and the three stubs' recorded
+    /// traffic beside the replies the mount answered. The stage and every stub
+    /// are torn down before the return: a caller runs a second scenario over a
+    /// fresh mount and a fresh cache, and the traffic `Arc`s outlive the tasks
+    /// that filled them.
+    ///
+    /// The mount is the previous test's — the same `stage_listeners` stage, the
+    /// same ini over the same fixture values, the same four loopback services
+    /// and the same first-then-503 accounts stub, so a scenario's post count is
+    /// the whole traffic the account service took and not only the part it
+    /// answered. The configured region is the recording's, so a request carrying
+    /// case 8's position resolves the home from the region-info cache and posts
+    /// no grid form.
+    async fn mount_fixture_and_post(
+        accounts_row: String,
+        requests: &[String],
+    ) -> (StubTraffic, StubTraffic, StubTraffic, Vec<String>) {
+        let recorded = update_user_fixture();
+        let scene_region = recorded["scene"]["region_id"]
+            .as_str()
+            .expect("the scene's region id")
+            .to_owned();
+        let handle: u64 = recorded["scene"]["region_handle"]
+            .as_str()
+            .expect("the scene's handle")
+            .parse()
+            .expect("the handle as a number");
+        let location_x = (handle >> 32) / 256;
+        let location_y = (handle & 0xffff_ff00) / 256;
+        let scope = recorded["scope_id"]
+            .as_str()
+            .expect("the recording's scope")
+            .to_owned();
+
+        let (accounts_base, accounts_posts, accounts_serving) =
+            service_stub_first_then_unavailable(accounts_row).await;
+        let (grid_base, grid_posts, grid_serving) = service_stub(
+            "<ServerResponse><result type=\"List\"><uuid>00000000-0000-0000-0000-000000000000</uuid></result></ServerResponse>"
+                .to_owned(),
+        )
+        .await;
+        let (grid_user_base, grid_user_posts, grid_user_serving) =
+            service_stub("<ServerResponse><result>Success</result></ServerResponse>".to_owned())
+                .await;
+        let (auth_base, _auth_posts, auth_serving) =
+            service_stub("<ServerResponse/>".to_owned()).await;
+
+        let admin_port = free_port().await;
+        let http_port = free_port().await;
+        let udp_port = free_udp_port();
+        let presence_port = free_port().await;
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port={http_port}\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI={grid_base}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{presence_port}\n\
+             [GridUserService]\nGridUserServerURI={grid_user_base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
+             [AuthenticationService]\nAuthenticationServerURI={auth_base}\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             enabled_methods=all\nbind_ip_address=127.0.0.1\nport={admin_port}\n"
+        ))
+        .expect("the server ini parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.1\n\
+             InternalPort={udp_port}\nExternalHostName=update.example.test\n\
+             ScopeID={scope}\n"
+        ))
+        .expect("the regions ini parses");
+        let config = RegionConfig::from_configs(&server, &regions)
+            .expect("the region config builds from the two inis");
+        assert_eq!(
+            config.handle(),
+            handle,
+            "the configured region packs the recording's handle, which is the \
+             home's local branch"
+        );
+
+        let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
+        let (shutdown, _meters, _circuit, _http_listener, _metrics_listener, _shared, dedicated) =
+            stage_listeners(&config, &None, &None, &stop_slot)
+                .await
+                .expect("the configured region's listener stage");
+        let (listener, service) = dedicated.expect("the dedicated listener the policy chose");
+        let bound = listener.local_addr().expect("the bound address");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        let mut replies = Vec::new();
+        for request in requests {
+            let posted = client
+                .post(format!("http://{bound}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(request.clone())
+                .send()
+                .await
+                .expect("the mount answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                200,
+                "the mount carried the root to the dispatch"
+            );
+            replies.push(
+                String::from_utf8_lossy(&posted.bytes().await.expect("the reply")).into_owned(),
+            );
+        }
+
+        serving.abort();
+        // The stage's shutdown watch, released the way the previous test releases
+        // it: it selects on SIGINT and SIGTERM and would otherwise hold a signal
+        // handler for the rest of the process.
+        shutdown.abort();
+        accounts_serving.abort();
+        grid_serving.abort();
+        grid_user_serving.abort();
+        auth_serving.abort();
+
+        (accounts_posts, grid_user_posts, grid_posts, replies)
+    }
+
+    /// The review's Greek pair and an exact repeat, both through the production
+    /// mount and the connector's cross-request name cache (Q694d's third FIX).
+    ///
+    /// `UserAccountCache` keys its name half on `ToLowerInvariant` (86, 91, read
+    /// back at 116), and that mapping is the per-character one
+    /// `crates/ferroan-config/src/grid_info.rs` measures over the whole code
+    /// point range: it carries no contextual rule, so a final-position `Σ`
+    /// answers `σ` (U+03C3) where Rust's `str::to_lowercase` answers the final
+    /// sigma `ς` (U+03C2). The recording's own sigma rows in
+    /// `fixtures/grid/host-uri.txt` carry the pin's answer for exactly that
+    /// position. Under Rust's mapping the pair below keys **one** entry and the
+    /// second request answers from the cache; under the pin's it keys **two** and
+    /// the second request posts again, meets the 503 and exits at the lookup's
+    /// throw before its home write.
+    ///
+    /// * The pair — `Νίκος Avatar` cached by the first update, `ΝΊΚΟΣ Avatar`
+    ///   asked by the second — posts two forms and writes one home.
+    /// * The exact repeat hits the entry the first request stored: one form and
+    ///   both homes.
+    ///
+    /// The requests are the recording's case 8 body — the position the configured
+    /// region hosts itself, so no grid form is posted and the home is the region
+    /// the ini names — with its `user_firstname` cell re-spelled, and the success
+    /// reply is the recording's own case 8 bytes. The refusal is case 17's
+    /// recorded throw with the name the second request asked in it.
+    #[tokio::test]
+    async fn the_cache_key_mapping_separates_the_greek_pair_and_an_exact_repeat_hits() {
+        let recorded = update_user_fixture();
+        let cases = recorded["cases"].as_array().expect("the recorded cases");
+        let local = recorded_case(cases, "the destination the region hosts itself");
+        let alpha = recorded["avatar"]["first"]
+            .as_str()
+            .expect("the recording's avatar first name");
+        let last = recorded["avatar"]["last"]
+            .as_str()
+            .expect("the recording's avatar last name");
+        let avatar = recorded["avatar"]["principal"]
+            .as_str()
+            .expect("the recording's avatar")
+            .to_owned();
+
+        // The pair as the review spelled it: the two first names differ in the
+        // iota's accent and in the sigma's case, and the last name is one and the
+        // same. The body is the recording's own with its first-name cell
+        // re-spelled, so the request shape, the plugin password and the position
+        // are all the fixture's and nothing here is invented.
+        let cached_first = "Νίκος";
+        let asked_first = "ΝΊΚΟΣ";
+        let body = local["request"]
+            .as_str()
+            .expect("the recorded request")
+            .to_owned();
+        let from_cell = format!("<name>user_firstname</name><value><string>{alpha}</string>");
+        let request = |first: &str| {
+            let to_cell = format!("<name>user_firstname</name><value><string>{first}</string>");
+            let request = body.replace(&from_cell, &to_cell);
+            assert_ne!(
+                request, body,
+                "the recorded body carries the {from_cell} cell to re-spell"
+            );
+            request
+        };
+
+        // The row the accounts stub answers the first form with carries the
+        // first request's own name, so the entry the pin stores is keyed under
+        // the `ς` spelling and the pair's second key is the `σ` one beside it.
+        let accounts_row = format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID>\
+             <FirstName>{cached_first}</FirstName><LastName>{last}</LastName></result></ServerResponse>"
+        );
+        let success = fixture_unhex(local["reply_hex"].as_str().expect("the recorded reply"));
+        let refusal = fixture_unhex(
+            recorded_case(cases, "the account the name lookup does not find")["reply_hex"]
+                .as_str()
+                .expect("the recorded reply"),
+        );
+        let refusal_text = String::from_utf8(refusal).expect("the recorded refusal is text");
+        let from_name = format!("avatar {alpha} {last}");
+        // `replace` answers its input where the pattern is absent, so the swap is
+        // proved to have happened the way the request's re-spelling above is.
+        assert!(
+            refusal_text.contains(&from_name),
+            "case 17's refusal names the avatar the request asked: {refusal_text}"
+        );
+        let asked_refusal: Vec<u8> = refusal_text
+            .replace(&from_name, &format!("avatar {asked_first} {last}"))
+            .into_bytes();
+
+        // The pair: two forms, one home, and the second request answering the
+        // pin's throw for the name it asked.
+        let (accounts, grid_user, grid, pair_replies) = mount_fixture_and_post(
+            accounts_row.clone(),
+            &[request(cached_first), request(asked_first)],
+        )
+        .await;
+        let lookups = posted_method(&accounts, "/accounts", "getaccount");
+        let homes = posted_method(&grid_user, "/griduser", "sethome");
+        assert_eq!(
+            lookups.len(),
+            2,
+            "the pin's invariant key separates the pair — the cached name's final \
+             sigma is U+03C2 and the asked name's capital sigma answers U+03C3 — so \
+             the second request misses and posts again: {lookups:?}"
+        );
+        assert_eq!(
+            homes.len(),
+            1,
+            "the refused second lookup exits before its home write: {homes:?}"
+        );
+        // The two posts carry the two spellings, so the pair the mapping separates
+        // is the pair the wire saw and not one name posted twice.
+        assert_eq!(field_of(&lookups[0], "FirstName"), cached_first);
+        assert_eq!(field_of(&lookups[1], "FirstName"), asked_first);
+        assert_eq!(field_of(&lookups[0], "LastName"), last);
+        assert_eq!(field_of(&lookups[1], "LastName"), last);
+        // The one home is the first request's, and it is the recording's own local
+        // call: the region the ini names, at the position case 8 asked.
+        assert_sethome(
+            &homes[0],
+            &recorded_call(local, "SetHome "),
+            "the pair's written home",
+        );
+        assert!(
+            posted_method(&grid, "/grid", "get_region_by_position").is_empty(),
+            "the pair's positions are the configured region's own and post no grid form"
+        );
+        assert_eq!(
+            pair_replies[0].as_bytes(),
+            success.as_slice(),
+            "the first request answers the recording's success bytes"
+        );
+        assert_eq!(
+            pair_replies[1].as_bytes(),
+            asked_refusal.as_slice(),
+            "the second request answers the pin's throw for the name it asked"
+        );
+
+        // The exact repeat: the second request reads the entry the first stored,
+        // so one form carries both home writes.
+        let (accounts, grid_user, grid, repeat_replies) = mount_fixture_and_post(
+            accounts_row,
+            &[request(cached_first), request(cached_first)],
+        )
+        .await;
+        let lookups = posted_method(&accounts, "/accounts", "getaccount");
+        let homes = posted_method(&grid_user, "/griduser", "sethome");
+        assert_eq!(
+            lookups.len(),
+            1,
+            "the exact repeat hits the entry the first request stored: {lookups:?}"
+        );
+        assert_eq!(
+            homes.len(),
+            2,
+            "both home writes are reached after the one post: {homes:?}"
+        );
+        assert_sethome(
+            &homes[0],
+            &recorded_call(local, "SetHome "),
+            "the repeat's first home",
+        );
+        assert_sethome(
+            &homes[1],
+            &recorded_call(local, "SetHome "),
+            "the repeat's second home",
+        );
+        assert!(
+            posted_method(&grid, "/grid", "get_region_by_position").is_empty(),
+            "the repeat's positions are the configured region's own too"
+        );
+        assert_eq!(
+            repeat_replies[0].as_bytes(),
+            success.as_slice(),
+            "the repeat's first request answers the recording's success bytes"
+        );
+        assert_eq!(
+            repeat_replies[1].as_bytes(),
+            success.as_slice(),
+            "the repeat's second request answers from the cache and writes its home"
+        );
     }
 
     /// Q865's `ViewerEffect` row on the wire: one admitted circuit sends the

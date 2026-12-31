@@ -14,6 +14,11 @@
 //      2432 SendInventoryFolderDetails, 2497 CreateFolderDataBlock,
 //      2512 CreateItemDataBlock, 2601 CreateInventoryDescendentsPacket,
 //      2861 SendInventoryItemCreateUpdate, 12895 OutPacket)
+//     Q915 (P5.117) adds the object-contents move to the same handler table:
+//     8613 the MoveTaskInventory registration, both doasync, and
+//     10643-10650 HandleMoveTaskInventory, which reads AgentData.FolderID
+//     (10647), InventoryData.LocalID (10648) and InventoryData.ItemID (10649)
+//     and raises OnMoveTaskItem
 //   Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
 //     (799-862 ObjectBuy, 615-627 LocateSceneClientIn, 303 the OnObjectBuy
 //      subscription, 248-284 ReadConfigAndPopulate)
@@ -24,6 +29,12 @@
 //     (84-91 SendAlertToUser over SendAgentAlertMessage)
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
 //     (143-165 Initialise, 684-694 PropagatePermissions and BypassPermissions)
+//     Q915 adds the gate the move's own check runs: 2273-2309
+//     CanCopyObjectInventory, reached through the Scene.Permissions.cs
+//     1100-1112 façade, and 546-560 GroupMemberPowers, the membership read its
+//     last arm makes. 158 is the config line that decides whether either runs:
+//     `serverside_object_permissions` defaults true, so m_bypassPermissions is
+//     false in this fixture and the gate is the pin's own
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (3918-3945 SetOwner, 410 TriggerOwnerOrGroupChanged, 2033 UUID, 2907
 //      AddPart)
@@ -40,6 +51,15 @@
 //     (596-670 AddInventoryItem, 1650 CreateAsset, 1950
 //      CreateAgentInventoryItemFromTask, 2028 RemoveNonCopyTaskItemFromPrim,
 //      2236 MoveTaskInventoryItems, 2335 SendInventoryUpdate)
+//     Q915 adds the door's own three: 2082-2114 ClientMoveTaskInventoryItem,
+//     2056-2073 MoveTaskInventoryItem and 711-715 the
+//     AddInventoryItem(IClientAPI, item) overload whose 714 is the
+//     create-update reply, over 614-672 with its 626-652 folder fallback
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (3600-3611 SubscribeToClientEvents, whose 3605 reaches
+//      SubscribeToClientInventoryEvents at 3670-3690; 3689 is the
+//      OnMoveTaskItem wiring the handler's event lands on, and 3687-3688 the
+//      two sibling wires the same method installs)
 //   Source/OpenSim.Framework/PermissionsUtil.cs (67-110 the three folds),
 //     InventoryItemBase.cs (391 the wall-clock creation-date initial),
 //     TaskInventoryItem.cs (40-43 the general mask initial and the wall-clock
@@ -64,6 +84,22 @@
 // decoded packet: the handler, the money module event, the module's gates,
 // the BuySell module, the dialog module and the two service stubs are all the
 // pin's own code up to the storage boundary.
+//
+// Q915 (P5.117) adds a second operation, `move-task`, on the same world and
+// for the same reason: HandleMoveTaskInventory is registered doasync at 8613
+// too, so RunMoveTask invokes it with a real MoveTaskInventoryPacket. From the
+// event onward everything is the pin's own and nothing is stubbed — the scene
+// method at Scene.Inventory.cs 2082, the permissions gate at
+// PermissionsModule.cs 2273, the item builder at 1950, the add at 614 and the
+// removal at 2028 — so the recording carries the gate's answer, the stored
+// item, the create-update reply and the part's task items before and after,
+// which is what says whether the row left the prim. The fixture's groups
+// module answers no membership for anybody, so the gate's last two arms
+// (2302-2306) are never reached and the two stranger cases stop at 2300.
+// The attachment arm (2289-2290) is reached by no case either, and one added
+// for it would show nothing: it answers false, and so does every path past it
+// unless a membership answers at 2300, so a stranger at a worn, owner-deeded
+// part records the silence move-task-stranger-refused-ungrouped records.
 //
 // The money module is driven the way the money oracle drives it: Initialise
 // reads the resolved section — EconomyModule None turns m_enabled off exactly
@@ -171,6 +207,15 @@ public static class Program
     static readonly UUID RootFolderOwner = new("71110000-0000-4000-8000-0000000000f2");
     static readonly UUID RootFolderStranger = new("71110000-0000-4000-8000-0000000000f3");
     static readonly UUID ObjectsFolder = new("71110000-0000-4000-8000-0000000000f4");
+
+    /// <summary>
+    /// Q915 (P5.117): a task item uuid no fixture part holds, so a move can
+    /// name it and reach 2098-2106's "the inventory item could not be found"
+    /// return with a row that was never there rather than with one the move
+    /// took. The shape `FixtureUuid` gives, written out because a constant
+    /// cannot call a method the declaration order does not yet reach.
+    /// </summary>
+    static readonly UUID MissingItem = new("71110000-0000-4000-8000-0000000004ff");
 
     /// <summary>Fixture ownership dates every part and task item starts with.</summary>
     static readonly UUID FixtureCreator = new("71110000-0000-4000-8000-0000000000c1");
@@ -553,6 +598,119 @@ public static class Program
             Op("contents-buy-empty-tasks", "buy", ("agent", S("stranger")),
                 ("blocks", Arr(Block("a-root", 3, 0))))));
 
+        // ---- Q915 (P5.117): the move out of an object (288) -----------------
+
+        // The owner takes a non-copy item out. The gate's first arm answers
+        // (2286-2287: the part's group owner is the asker), the builder's fold
+        // gate stays shut because the addressed part's owner is the asker too
+        // (1989), the add runs once with the packet's folder (616), the reply
+        // is the create-update (714), and 2069 into 2034-2044 takes the row out
+        // of the part — so `scene` holds no `card-a` where `before` did.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransfer) }))),
+            Op("move-task-owner-takes-noncopy", "move-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("card-a")),
+                ("folder", S("objects")))));
+
+        // The same with Copy on the row: 2036's test fails, so the item stays
+        // in the part beside the copy the mover now holds.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("move-task-owner-takes-copyable", "move-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("card-a")),
+                ("folder", S("objects")))));
+
+        // A packet with no folder: 616's `IsNotZero` fails and 626-652 chooses
+        // one. Which of the two the stub answered is in the recording, as the
+        // stored item's folder; `originalFolder` stays zero, so 658 keeps
+        // ChangePlacement (674-688) out of it and the add is the only service
+        // call the case spends twice over.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransfer) }))),
+            Op("move-task-zero-folder", "move-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("card-a")),
+                ("folder", S("zero")))));
+
+        // The fold reads the addressed part's own owner (SceneObjectPart.cs
+        // 1540) and not the root's: a stranger-owned child inside the owner's
+        // group moves by the owner's hand, so 1989's first test is true and the
+        // permissions fold runs over a row the mover does not own. The gate
+        // still answers from the group (2286), which is why this passes at all.
+        cases.Add(Case(W(G("a", P("a-root", 120),
+                           P("a-child", 126, owner: "stranger",
+                               items: new[] { T("stranger-card", MoveTransfer) }))),
+            Op("move-task-owner-takes-child-item-folds", "move-task",
+                ("agent", S("owner")), ("part", S("a-child")),
+                ("item", S("stranger-card")), ("folder", S("objects")))));
+
+        // The same child row without Transfer: 1964-1968 turns the build away
+        // with its own message, 2063-2064 returns null and 2112-2113 is the
+        // alert the viewer receives. Nothing is stored and the row stays.
+        cases.Add(Case(W(G("a", P("a-root", 120),
+                           P("a-child", 126, owner: "stranger",
+                               items: new[]
+                                   { T("stranger-card", MoveModify) }))),
+            Op("move-task-child-item-no-transfer-alerts", "move-task",
+                ("agent", S("owner")), ("part", S("a-child")),
+                ("item", S("stranger-card")), ("folder", S("objects")))));
+
+        // The case that tells 1964's conjunction from a disjunction. The row
+        // still has no Transfer, so 1964's second test is true as it was above,
+        // but the part is the mover's own and the item takes its owner from it
+        // (`BuildItem`'s fallback), so the first test — `destAgent !=
+        // taskItem.OwnerID` — is false and `&&` answers false: no message, the
+        // build runs, and 2034-2044 takes the row out because it has no Copy.
+        // A builder that read the two clauses as `||` would alert here and store
+        // nothing, which is the one difference between this case and the one
+        // above it that the fixture can show.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("own-card", MoveModify) }))),
+            Op("move-task-owner-takes-own-item-without-transfer", "move-task",
+                ("agent", S("owner")), ("part", S("a-root")),
+                ("item", S("own-card")), ("folder", S("objects")))));
+
+        // A stranger at an ordinary part: 2286 and 2287 both fail, the part is
+        // not an attachment (2289) and its group id is zero, so 2292-2293 turn
+        // it away before the row is ever read. Silent, as 2108-2109 is.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("move-task-stranger-refused-ungrouped", "move-task",
+                ("agent", S("stranger")), ("part", S("a-root")),
+                ("item", S("card-a")), ("folder", S("objects")))));
+
+        // A stranger at a deeded part: 2292 passes this time, the row is found
+        // (2295) and 2300's membership read answers nothing, because the
+        // fixture's groups module hands back no membership data for anybody.
+        // So 2302-2306 are never reached and 2308 turns it away — with the
+        // attachment arm at 2289-2290, which no case reaches, those are the
+        // parts of 2273-2309 this fixture cannot see.
+        cases.Add(Case(W(G("a", P("d-root", 120, owner: "deed",
+                               items: new[] { T("card-a", MoveTransferCopy) }))),
+            Op("move-task-stranger-refused-deeded-no-membership", "move-task",
+                ("agent", S("stranger")), ("part", S("d-root")),
+                ("item", S("card-a")), ("folder", S("objects")))));
+
+        // The three returns that store nothing and answer nothing. A nil item
+        // id is turned away at 2085-2086 before the part is looked up; an item
+        // no part holds at 2098-2106; a local id the region has no part for at
+        // 2087-2096. Each records an unchanged world, which is what 2108's and
+        // 2112's silence looks like from outside.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("move-task-nil-item", "move-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("nil")),
+                ("folder", S("objects")))));
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("move-task-missing-item", "move-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("missing")),
+                ("folder", S("objects")))));
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("move-task-missing-part", "move-task", ("agent", S("owner")),
+                ("part", D(999_999)), ("item", S("card-a")),
+                ("folder", S("objects")))));
+
         // ---- the descendents CRC the contents reply carries ---------------
 
         // The moved items' creation dates are the wall clock, so the
@@ -767,7 +925,7 @@ public static class Program
                     ["animations"] = false,
                     ["sale_type"] = part.SaleType,
                     ["sale_price"] = part.SalePrice,
-                    ["items"] = DescribeItems(part.Items),
+                    ["items"] = DescribeItems(part.Items, part.Owner),
                 };
                 UUID? groupId = part.Group ?? (part.Owner == "deed" ? DeedId : null);
                 if (groupId is { } gid)
@@ -806,7 +964,17 @@ public static class Program
         };
     }
 
-    static JsonArray DescribeItems(List<TaskItemSpec> items)
+    /// <summary>
+    /// One row per item the part starts with. `partOwner` is the part's own
+    /// owner name and is the owner an item with none of its own gets, because
+    /// `BuildItem` falls back to `part.OwnerID`; the description has to name the
+    /// same agent or the replay builds a world the pin never built. Q915 found
+    /// this line hardcoding `"owner"`, which is right only while every item
+    /// sits on an owner-owned part: the three cases that put an item on a
+    /// stranger's child prim or on a deed's root described a world naming an
+    /// owner the pin never gave the item.
+    /// </summary>
+    static JsonArray DescribeItems(List<TaskItemSpec> items, string partOwner)
     {
         var array = new JsonArray();
         foreach (var item in items)
@@ -824,7 +992,7 @@ public static class Program
                 ["next"] = item.Next,
                 ["everyone"] = item.Everyone,
                 ["group"] = item.Group,
-                ["owner"] = item.Owner ?? "owner",
+                ["owner"] = item.Owner ?? partOwner,
                 ["creation_date"] = FixtureItemCreationDate,
             });
         }
@@ -923,6 +1091,14 @@ public static class Program
         readonly AssetServiceStub assets = new();
         readonly Dictionary<string, SceneObjectPart> partNames = new(StringComparer.Ordinal);
         readonly Dictionary<SceneObjectPart, string> ownedParts = new();
+
+        /// <summary>
+        /// Q915: the task item a move names. The world hands every task item a
+        /// fixture uuid as it builds it (`BuildItem`), so a case can name the
+        /// item and the recording carries the same uuid the services and the
+        /// reply hold.
+        /// </summary>
+        readonly Dictionary<string, UUID> itemNames = new(StringComparer.Ordinal);
         readonly Dictionary<SceneObjectGroup, string> groupNames = new();
         readonly HashSet<UUID> fixtureUuids = new();
         uint circuit = 742200;
@@ -1201,6 +1377,9 @@ public static class Program
             ts.ItemAssetId = FixtureUuid(0x500 + index);
             fixtureUuids.Add(ts.ItemUuid);
             fixtureUuids.Add(ts.ItemAssetId);
+            // Q915: a move names its item by name, so the uuid the world chose
+            // is where the case's input resolves to.
+            itemNames[ts.Name] = ts.ItemUuid;
             return new TaskInventoryItem
             {
                 ItemID = ts.ItemUuid,
@@ -1324,6 +1503,9 @@ public static class Program
                 case "buy":
                     RunBuy(input);
                     break;
+                case "move-task":
+                    RunMoveTask(input);
+                    break;
                 default:
                     throw new InvalidOperationException("unknown op " + input["op"]);
             }
@@ -1415,6 +1597,92 @@ public static class Program
                     ? part.LocalId
                     : throw new InvalidOperationException("the fixture names no part " + name)
                 : (uint)node.GetValue<double>();
+
+        /// <summary>
+        /// Q915 (P5.117): the viewer's move out of an object, through the pin's
+        /// own handler. `HandleMoveTaskInventory` (LLClientView 10643-10650) is
+        /// registered doasync at 8613 and `ProcessInPacket` would queue it on a
+        /// job engine the harness never starts, so the case invokes the private
+        /// static handler itself, exactly as `RunBuy` does for `HandleObjectBuy`.
+        ///
+        /// The handler reads three fields and raises `OnMoveTaskItem`:
+        /// `AgentData.FolderID` (10647), `InventoryData.LocalID` (10648) and
+        /// `InventoryData.ItemID` (10649). The event is the scene's own wire —
+        /// `Scene.SubscribeToClientInventoryEvents` 3689 binds it to
+        /// `ClientMoveTaskInventoryItem`, and `SubscribeToClientEvents` 3605
+        /// installed that method on both circuits when they joined — so from
+        /// the invoke onward every step is the pin's: the nil-item return
+        /// (2085-2086), the part lookup (2087), the row lookup (2098), the
+        /// permissions gate (2108), the item builder (2111 into 1950), the add
+        /// and its reply (2067 into 711-715) and the removal (2069 into 2028).
+        ///
+        /// The part is named, not numbered, so the case cannot drift from the
+        /// local id the world allocated; the item is named for the same reason.
+        /// </summary>
+        void RunMoveTask(JsonObject input)
+        {
+            UUID agentId = Agent(input);
+            LLClientView client = (LLClientView)ClientFor(agentId);
+
+            var packet = new MoveTaskInventoryPacket
+            {
+                AgentData =
+                {
+                    AgentID = agentId,
+                    SessionID = agentId == OwnerId ? OwnerSession : StrangerSession,
+                    FolderID = Folder(input["folder"]),
+                },
+                InventoryData =
+                {
+                    LocalID = Local(input["part"]),
+                    ItemID = Item(input["item"]),
+                },
+            };
+
+            var handler = typeof(LLClientView).GetMethod(
+                "HandleMoveTaskInventory", BindingFlags.NonPublic | BindingFlags.Static);
+            if (handler is null)
+                throw new InvalidOperationException("LLClientView.HandleMoveTaskInventory is missing");
+            handler.Invoke(null, new object[] { client, packet });
+        }
+
+        /// <summary>
+        /// The destination folder. A case names one of the fixture's three or
+        /// asks for the zero uuid the 288 packet can carry, which is what sends
+        /// 616's `item.Folder.IsNotZero()` false and runs the 626-652 fallback;
+        /// anything else is read as a uuid of its own.
+        /// </summary>
+        static UUID Folder(JsonNode node)
+        {
+            string name = node is null ? "objects" : node.GetValue<string>();
+            return name switch
+            {
+                "objects" => ObjectsFolder,
+                "owner_root" => RootFolderOwner,
+                "stranger_root" => RootFolderStranger,
+                "zero" => UUID.Zero,
+                _ => UUID.Parse(name),
+            };
+        }
+
+        /// <summary>
+        /// The item the move names. `"nil"` is the zero uuid 2085-2086 turns
+        /// away before the part is even looked up; [`MissingItem`] is a valid
+        /// uuid no part holds, which is 2098-2106's row; a name resolves to the
+        /// uuid the world gave that task item as it built it.
+        /// </summary>
+        UUID Item(JsonNode node)
+        {
+            string name = node.GetValue<string>();
+            return name switch
+            {
+                "nil" => UUID.Zero,
+                "missing" => MissingItem,
+                _ => itemNames.TryGetValue(name, out UUID uuid)
+                    ? uuid
+                    : throw new InvalidOperationException("the fixture names no item " + name),
+            };
+        }
 
         // ------------------------------------------------------- the snapshot
 

@@ -67,6 +67,15 @@ pub(super) enum Inbound {
         item_id: Uuid,
         running: bool,
     },
+    /// `ForceScriptControlRelease` (192), the viewer's "Release Keys" button
+    /// (Q930). The packet's own `AgentData` is carried and not read, as at the
+    /// pin, whose handler takes the packet as `_` and acts on the client's own
+    /// agent (`LLClientView.cs` 9614-9617); the body is
+    /// [`Scene::force_script_control_release`] in `scene_force_release`, which
+    /// runs `ScenePresence.HandleForceReleaseControls` (6542-6576).
+    ForceScriptControlRelease {
+        agent: Uuid,
+    },
     /// `ScriptReset` (246), the script editor's reset (Q846). As
     /// [`Self::SetScriptRunning`], the packet's `AgentData` is carried and not
     /// read; the body is [`Scene::reset_script`] in `scene_script_control`.
@@ -837,6 +846,36 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_id: u32,
     },
+    /// The viewer's `MoveTaskInventory` (288, Q915): one item out of one prim's
+    /// contents into the folder the packet named.
+    /// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) reads
+    /// `AgentData.FolderID` — 288 carries it inside `AgentData` and not in
+    /// `InventoryData`, where of the siblings only 286 carries a folder and
+    /// carries one in its own `InventoryData`, while 287 and 289 carry none —
+    /// `InventoryData.LocalID` and `InventoryData.ItemID`, and invokes
+    /// `OnMoveTaskItem`; `Scene.cs` 3689 wires that to
+    /// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114).
+    /// One post, and the answer is the inventory worker's
+    /// `UpdateCreateInventoryItem` rather than anything posted here; the only
+    /// direct reply a viewer can get is the alert 2113 sends on a refused
+    /// build. `agent` is the client the packet arrived on and the one the gate
+    /// reads its rights from and the one every service call carries, as the
+    /// pin's `remoteClient.AgentId` is.
+    ///
+    /// `generation` is the circuit's own admission generation, stamped by the
+    /// circuit before the post left it and not derived here (Q915's design,
+    /// point 1): the pin queues this handler on the *receiving* client's own
+    /// `JobEngine` (`LLClientView.cs` 786, one engine per view at 555), and a
+    /// receive loop told to stop can still handle one buffered datagram before
+    /// it polls the stop again, so the frame has to be told which circuit the
+    /// drag came from rather than infer it from the seat.
+    MoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        folder_id: Uuid,
+        generation: Uuid,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1338,6 +1377,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             item_id,
             running,
         } => scene.set_script_running(agent, object_id, item_id, running),
+        Inbound::ForceScriptControlRelease { agent } => scene.force_script_control_release(agent),
         Inbound::ScriptReset {
             agent,
             object_id,
@@ -1872,6 +1912,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::RequestTaskInventory { agent, local_id } => {
             scene.apply_request_task_inventory(agent, local_id)
         }
+        // Q915's task-inventory move: the viewer dragged one item out of one
+        // prim's contents.
+        Inbound::MoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            folder_id,
+            generation,
+        } => scene.apply_move_task_inventory(agent, local_id, item_id, folder_id, generation),
         Inbound::TerrainDecoded {
             agent,
             name,
