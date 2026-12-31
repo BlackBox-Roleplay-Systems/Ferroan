@@ -2439,7 +2439,20 @@ async fn a_bucket_with_no_claim_stores_no_attachment() {
 /// expects, which is what makes the refusal invisible to the viewer and visible in
 /// the diagnostics.
 #[tokio::test]
+// As `avatar_picker`'s two gated readers: the hold spans this body's awaits and
+// the lint denies the span.
+#[allow(clippy::await_holding_lock)]
 async fn the_post_bound_spends_eight_places_and_reports_the_ninth() {
+    // Q958's gate, held for the whole body. The store both reads below bracket is
+    // process-global, and this binary's other tests *clear* it with
+    // `ferroan_diag::reset_run` — `group_notices`' four bound tests directly and
+    // `the_start_clears_the_readout_before_it_loads` through
+    // `region_restart::prepare`. A clear landing between a snapshot and its
+    // re-read answers zero for the entry, because the metric line is simply gone
+    // and `limit_hits`' `unwrap_or(0)` turns that into zero, so `after - before`
+    // subtracts with overflow. `crate::diag_serial` says why one gate and not a
+    // copy per module.
+    let _diag = crate::diag_serial::hold();
     let sender = rig_sender();
     let region = Region::open(
         &member(&sender.to_string(), &role_send().to_string(), true),
@@ -2501,7 +2514,16 @@ async fn the_post_bound_spends_eight_places_and_reports_the_ninth() {
 /// reports the count the list held, which is what the pin's uncapped list would
 /// have walked.
 #[tokio::test]
+// As `avatar_picker`'s two gated readers: the hold spans this body's awaits and
+// the lint denies the span.
+#[allow(clippy::await_holding_lock)]
 async fn the_fan_out_bound_cuts_the_member_list_and_reports() {
+    // Q958's gate, held for the whole body, and taken before `fanout_guard` below
+    // everywhere in this file. The two answer different hazards: this one is a
+    // *clear* of the process-global store by another module's test, which a lock
+    // private to this file cannot answer, and that one is two drivers of one id
+    // inside it. `crate::diag_serial` says why one gate and not a copy per module.
+    let _diag = crate::diag_serial::hold();
     let mut sql = member(&rig_sender().to_string(), &role_send().to_string(), true);
     // One more member than the cut holds, so the list is over it. Every one of them
     // answers `AcceptNotices = 0` and holds no role, so the walk the bound leaves is
@@ -2555,7 +2577,13 @@ async fn the_fan_out_bound_cuts_the_member_list_and_reports() {
 /// A list within the cut reports nothing, which is what tells the bound above apart
 /// from a bound that always fires.
 #[tokio::test]
+// As `avatar_picker`'s two gated readers: the hold spans this body's awaits and
+// the lint denies the span.
+#[allow(clippy::await_holding_lock)]
 async fn a_list_within_the_cut_reports_nothing() {
+    // Q958's gate, held for the whole body, and taken before `fanout_guard` below
+    // as the test above takes it. See that comment for what the two answer.
+    let _diag = crate::diag_serial::hold();
     // `FAN_OUT` alone: it already holds the sender, holding
     // `SendNotices | ReceiveNotices`, so 440's test passes and six members walk —
     // one more than the cut's bound is about and five fewer than it.
@@ -3552,7 +3580,18 @@ async fn a_sender_without_send_notices_raises_nothing() {
 /// scheduler rather than the bound. A budget with none in it refuses on the same
 /// `take` the spent one does, and refuses deterministically.
 #[tokio::test]
+// As `avatar_picker`'s two gated readers: the hold spans this body's awaits and
+// the lint denies the span.
+#[allow(clippy::await_holding_lock)]
 async fn the_notice_path_spends_from_the_handle_it_was_given() {
+    // Q958's gate, held for the whole body. The hazard here is not another driver
+    // of this id — the others are in `group_chat/tests.rs`, a module of the
+    // library and so a different process — but a *clear*: this binary's
+    // `group_notices` bound tests and `the_start_clears_the_readout_before_it_loads`
+    // both reach `ferroan_diag::reset_run`, and a clear inside the span below
+    // answers zero for the entry and makes `after - before` subtract with
+    // overflow. `crate::diag_serial` says why one gate and not a copy per module.
+    let _diag = crate::diag_serial::hold();
     let sender = rig_sender();
     let region = Region::open_over(
         FAN_OUT,

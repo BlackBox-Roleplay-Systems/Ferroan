@@ -145,11 +145,11 @@ mod group_notice_send;
 
 // Q958: the one gate over `ferroan-diag`'s process-global counter store that
 // this binary's tests hold. It is declared here and not in the library because
-// the three modules that need it — `avatar_picker`, `group_notices` and
-// `circuit_dispatch` — are declared above and only here, and a library's
-// `#[cfg(test)]` items are not compiled into the binary that depends on it. The
-// gate's own module says what it closes and why one gate and not a copy per
-// module.
+// the four modules that need it — `avatar_picker`, `group_notices`,
+// `circuit_dispatch` and Q942's `group_notice_send` — are declared above and only
+// here, and a library's `#[cfg(test)]` items are not compiled into the binary
+// that depends on it. The gate's own module says what it closes and why one gate
+// and not a copy per module.
 #[cfg(test)]
 mod diag_serial;
 
