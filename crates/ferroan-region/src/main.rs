@@ -135,6 +135,16 @@ mod profile_writes;
 // arm in this one.
 mod avatar_picker;
 
+// Q958: the one gate over `ferroan-diag`'s process-global counter store that
+// this binary's tests hold. It is declared here and not in the library because
+// the three modules that need it — `avatar_picker`, `group_notices` and
+// `circuit_dispatch` — are declared above and only here, and a library's
+// `#[cfg(test)]` items are not compiled into the binary that depends on it. The
+// gate's own module says what it closes and why one gate and not a copy per
+// module.
+#[cfg(test)]
+mod diag_serial;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -3221,17 +3231,19 @@ mod tests {
     /// keys on limit and action alone — so what the assertion proves is that the
     /// funnel's own `refuse` ran; the route stays the readout's own text.
     ///
-    /// `std`'s mutex and not `tokio`'s: four of the five readers are synchronous
-    /// `#[test]` bodies and cannot await a `tokio` guard. The one that is async
-    /// holds it only across synchronous statements, which is the hazard
-    /// `region_restart`'s own `hold` records and this lock avoids by keeping
-    /// every holder free of awaits under the guard.
-    static DIAG_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+    /// The mutex is not here any more (Q958): it moved to `crate::diag_serial`,
+    /// which is declared at the top of this file, because three readers outside
+    /// this module hold a delta across a call and two places reach the store's
+    /// clearer. `avatar_picker`'s two tests and `circuit_dispatch`'s one are in
+    /// modules of this binary and not of the library, and a mutex private to this
+    /// module answers nothing to them: `the_start_clears_the_readout_before_it_loads`
+    /// below could still clear the store inside one of their windows and read a
+    /// count of zero where it had already taken a figure. `crate::diag_serial`
+    /// records the rest, including why the two `avatar_picker` readers carry an
+    /// `#[allow]` for clippy's `await_holding_lock` while none of the twelve
+    /// holders here needs one.
     fn lock_diag_serial() -> std::sync::MutexGuard<'static, ()> {
-        DIAG_SERIAL
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        crate::diag_serial::hold()
     }
 
     /// The `region.info-writes` `refuse` count, read the way the crate's

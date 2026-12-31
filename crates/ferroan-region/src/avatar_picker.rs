@@ -766,7 +766,19 @@ mod tests {
     /// the cache holds every row it was handed, so the cut takes two off and the
     /// observed value is 502 and not 501.
     #[tokio::test]
+    // The hold below spans the awaits in this body, and clippy's default-set
+    // `await_holding_lock` denies that under this workspace's `-D warnings`. The
+    // span is the point and not a way around the gate: the call being measured is
+    // async. `crate::diag_serial` says why holding through an await is safe here.
+    #[allow(clippy::await_holding_lock)]
     async fn the_row_bound_fires_reports_and_cuts_to_the_pin_s_own_page_size() {
+        // The count below is a delta over a store this binary's other tests
+        // *clear*, so the binary's one gate is held for the whole body and not
+        // only across the two reads: a clear landing between them answers zero
+        // for the entry and the `>` fails on a cut that fired. That is Q958.
+        // `crate::diag_serial` says why one gate and not a copy per module.
+        let _diag = crate::diag_serial::hold();
+
         assert_eq!(MAX_PICKER_ROWS, 500, "the limits row's bound");
 
         let service = service(&[]).await;
@@ -842,7 +854,19 @@ mod tests {
     /// second one because the counter is process-wide — see the comment at the
     /// second snapshot.
     #[tokio::test]
+    // As the test above: the hold spans this body's four awaits and the lint
+    // denies the span.
+    #[allow(clippy::await_holding_lock)]
     async fn the_account_leg_bounds_at_intake_without_moving_a_row() {
+        // Both deltas below are over a store this binary's other tests *clear*
+        // with `ferroan_diag::reset_run`, so the binary's one gate is held for
+        // the whole body: a clear landing between a snapshot and its re-read
+        // answers zero for the entry, and `after - before` then subtracts with
+        // overflow. That is Q958, and it arrived here from a change that does
+        // not touch this file. `crate::diag_serial` says why one gate and not a
+        // copy per module.
+        let _diag = crate::diag_serial::hold();
+
         let rows: Vec<(Uuid, &str, &str)> = (0..600u128)
             .map(|index| (id(index), "Resident", "Example"))
             .collect();
