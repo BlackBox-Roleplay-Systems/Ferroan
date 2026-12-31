@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod asset_transfer;
 pub mod attachment_save;
 pub mod attachments;
 pub mod avatars;
@@ -110,7 +111,9 @@ pub mod descendents;
 pub mod dialog;
 mod dialog_seats;
 mod dialog_wire;
-mod dotnet_sort;
+// Public since Q762, which made the region's `GroupMemberData` cap this engine's
+// second caller — the revisit trigger D-Q731 names.
+pub mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
@@ -193,6 +196,7 @@ mod region_start;
 pub mod remote_data;
 pub mod remote_load;
 mod rez;
+pub mod rez_script;
 mod row_cell;
 mod script_clock;
 pub mod script_compile_target;
@@ -243,7 +247,7 @@ mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use arrival::{IncomingCreate, IncomingCreateOutcome};
-pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
+pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS, PacketCategory};
 pub use buy::{
     AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
     ITEM_NO_TRANSFER, SALE_TYPE_CONTENTS, SALE_TYPE_COPY, SALE_TYPE_NOT, SALE_TYPE_ORIGINAL,

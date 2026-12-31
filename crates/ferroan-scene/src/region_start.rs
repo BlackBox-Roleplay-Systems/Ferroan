@@ -191,6 +191,12 @@ pub struct RezInventoryAnswer {
 ///   post with the start parameter — which door passes 0, and the instance
 ///   keeps it for `llGetStartParameter` (Q508's read) whatever door fills
 ///   it;
+/// - the viewer's new script (`Scene.Inventory.cs` 2732,
+///   `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`),
+///   Q897: the same `NewRez` state source and therefore no arrival change,
+///   and `PostOnRez` **false**, so no `on_rez` either — the one fact that
+///   tells it apart from the rez above, and the reason it needs a door of
+///   its own. [`NEW_SCRIPT_ARRIVAL`].
 /// - the remote load's copy (`Scene.Inventory.cs` 2849,
 ///   `CreateScriptInstance(destTaskItem, start_param, false,
 ///   DefaultScriptEngine, 1)`): the same `NewRez` state source and so no
@@ -242,6 +248,21 @@ pub(crate) const fn rez_arrival(start_parameter: i32) -> StartArrival {
         start_parameter,
     }
 }
+
+/// The viewer's new script's arrival shape (Q897, P5.103a): no arrival change
+/// and no `on_rez`, because `RezNewScript` calls
+/// `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`
+/// (`Scene.Inventory.cs` 2732) and `PostOnRez` is false there. The state source
+/// is `StateSource.NewRez` (1), the same as the agent-inventory rez's, and
+/// `ArrivalChange`'s default for it is 0 (`PhloxExecutionScheduler.cs`
+/// 619-638), so neither door posts a changed; what separates them is the post,
+/// and a script put in an object's Contents does not hear an `on_rez` the way
+/// one rezzed from an inventory folder does.
+pub(crate) const NEW_SCRIPT_ARRIVAL: StartArrival = StartArrival {
+    change: 0,
+    post_on_rez: false,
+    start_parameter: 0,
+};
 
 /// The remote load's arrival shape with the call's start parameter (Q452,
 /// moved off the one-shot rez door by Q275's third ruling): the pin's

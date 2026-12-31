@@ -34,6 +34,12 @@ static class Program
     // A second asker, never the object's owner, whom the three estate-owner rows
     // make the estate owner so that 1426's second clause has somebody to spare.
     static readonly UUID Administrator = new("00000000-0000-4000-8000-000000000007");
+    /// A UUID the graph holds no object under, so `GetGroupByPrim` (2455) answers
+    /// null for it and 2455-2457 refuses before the masks and before the clause
+    /// the Q897 rows are about. Not `UUID.Zero`: 2455's lookup is the same for
+    /// both, but a zero id is what several other arms of the module read as
+    /// "no group", and this row is about the lookup and not about that.
+    static readonly UUID UnknownObject = new("00000000-0000-4000-8000-000000000008");
     // Q930's Release Keys rows. `Region` is the region id
     // `ScenePresence.HandleRevokePermissions` (6578-6594) compares the packet's
     // `ObjectID` with at 6584, to choose between the region-wide arm
@@ -58,6 +64,9 @@ static class Program
     static readonly string OtherScriptItem = "00000000-0000-4000-8000-00000000000a";
     static readonly UUID MissingPart = new("00000000-0000-4000-8000-00000000000b");
     static readonly Vector3 Position = new(32, 40, 22);
+    /// The second prim's position, far enough from [`Position`] that neither
+    /// lookup can answer for the other.
+    static readonly Vector3 SecondPosition = new(36, 40, 22);
 
     // These property names are the INI keys written to the fixture.
     record Settings(string permissionmodules = "DefaultPermissionsModule",
@@ -66,7 +75,9 @@ static class Program
         bool force_grid_gods_only = false, bool automatic_gods = false,
         bool implicit_gods = false, bool propagate_permissions = true,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string allowed_script_editors = null)
+        string allowed_script_editors = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string allowed_script_creators = null)
     {
         public IConfigSource Config()
         {
@@ -74,15 +85,21 @@ static class Program
             var startup = config.AddConfig("Startup");
             foreach (var setting in JsonSerializer.SerializeToElement(this).EnumerateObject())
             {
-                // The one key this fixture writes to `[Permissions]` instead, so
-                // writing it here too would leave 587-588's later section to
+                // The two keys this fixture writes to `[Permissions]` instead, so
+                // writing them here too would leave 587-588's later section to
                 // answer with the same text and record nothing about the split.
-                if (setting.Name == "allowed_script_editors")
+                if (setting.Name is "allowed_script_editors" or "allowed_script_creators")
                     continue;
                 startup.Set(setting.Name, setting.Value.ToString());
             }
-            if (allowed_script_editors is not null)
-                config.AddConfig("Permissions").Set("allowed_script_editors", allowed_script_editors);
+            if (allowed_script_editors is not null || allowed_script_creators is not null)
+            {
+                var permissions = config.AddConfig("Permissions");
+                if (allowed_script_editors is not null)
+                    permissions.Set("allowed_script_editors", allowed_script_editors);
+                if (allowed_script_creators is not null)
+                    permissions.Set("allowed_script_creators", allowed_script_creators);
+            }
             return config;
         }
     }
@@ -160,6 +177,62 @@ static class Program
         new("comma-trailing", "All,"),
         // 1426's second clause, recorded so the table cannot read as "the key
         // refuses everybody" without showing the administrator it spares.
+        new("administrators-estate-owner-admin", "Administrators", OwnerIsAdmin: true),
+        new("numeric-one-estate-owner-admin", "1", OwnerIsAdmin: true),
+        new("all-estate-owner-admin", "All", OwnerIsAdmin: true),
+    ];
+
+    // One recorded text of `[Permissions] allowed_script_creators`, and the two
+    // doors `PermissionsModule` puts that field to. `CanCreateObjectInventory`
+    // (2445-2470) is the one the viewer's "New Script" runs through
+    // (`Scene.Inventory.cs` 2680, over the facade at `Scene.Permissions.cs`
+    // 1086-1098); its sibling `CanCreateUserInventory` (2478-2488) is the one the
+    // viewer's own inventory creation runs through (`Scene.Inventory.cs` 1812,
+    // `InventoryAccessModule.cs` 170, facade 1185-1197). Both read the one field
+    // (96) through the one parse (583-610), and they do not agree about an
+    // administrator: 2465 refuses one and 2484 spares one. That disagreement is
+    // `docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md`,
+    // and Q897's port reproduces it rather than repairing it, so every row records
+    // both doors' answers for the same text and the same asker.
+    //
+    // `OwnerIsAdmin` makes the asker the estate owner under `region_owner_is_god`,
+    // which is what `IsAdministrator` (619-633) answers for them at 622-623. The
+    // asker is the object's owner in every row as well, so `GetObjectPermissions`
+    // hands the mask test at 2459-2461 either every bit (943-950, the
+    // administrator arm) or the owner's own (958-959), and 2463-2467 is the only
+    // arm left that can refuse. That is the same trick the estate-owner rows above
+    // use and for the same reason: a row refused upstream of the clause proves
+    // nothing about the clause.
+    //
+    // `Bypass` is `serverside_object_permissions = false`, the module's
+    // `m_bypassPermissions` (158): 2448 returns its value before the field is read
+    // at all. It is the order the port preserves, and the reason the defect hides
+    // on a region running with bypass on.
+    record ScriptCreatorCase(string Name, string Value, bool Bypass = false, bool OwnerIsAdmin = false);
+
+    static readonly ScriptCreatorCase[] ScriptCreatorCases = [
+        // The pin's initializer (96) and the enum's other value (70-74). The
+        // parse's own grammar is measured once, in `ScriptEditorCases`, through
+        // the same function over the same two sections; these are the texts the
+        // two doors are put to, and each of the three that refuse the editors key
+        // refuses this one too.
+        new("key-absent", null),
+        new("all", "All"),
+        new("gods", "gods"),
+        new("gods-upper", "GODS"),
+        new("gods-padded", " gods "),
+        new("administrators", "Administrators"),
+        new("numeric-one", "1"),
+        new("comma-all-administrators", "All, Administrators"),
+        // Texts that parse to no value: 596-604 keeps `UserSet.All` and both
+        // doors stay open, which is what keeps the table from reading as a
+        // refusal of everything.
+        new("word-maybe", "maybe"),
+        new("empty", ""),
+        new("numeric-zero", "0"),
+        // The two knobs, each beside the text that would refuse without it.
+        new("bypass-gods", "gods", Bypass: true),
+        new("gods-estate-owner-admin", "gods", OwnerIsAdmin: true),
         new("administrators-estate-owner-admin", "Administrators", OwnerIsAdmin: true),
         new("numeric-one-estate-owner-admin", "1", OwnerIsAdmin: true),
         new("all-estate-owner-admin", "All", OwnerIsAdmin: true),
@@ -724,6 +797,7 @@ static class Program
         }
         string path = Path.GetFullPath(Path.Combine(args[1], "objects.json"));
         string scriptPath = Path.GetFullPath(Path.Combine(args[1], "script-editors.json"));
+        string creatorPath = Path.GetFullPath(Path.Combine(args[1], "script-creators.json"));
         string forceReleasePath = Path.GetFullPath(Path.Combine(args[1], "force-release.json"));
         Directory.SetCurrentDirectory(AppContext.BaseDirectory); // ScenePresenceAnimator loads data/avataranimations.xml.
         var rows = Cases.Select(input => new { input, settings = input.Settings, expected = Observe(input) }).ToArray();
@@ -737,25 +811,39 @@ static class Program
             },
             expected = ObserveScriptEditor(input)
         }).ToArray();
+        var creatorRows = ScriptCreatorCases.Select(input => new
+        {
+            input = new { name = input.Name },
+            settings = new
+            {
+                allowed_script_creators = input.Value,
+                serverside_object_permissions = !input.Bypass,
+                region_owner_is_god = input.OwnerIsAdmin
+            },
+            expected = ObserveScriptCreator(input)
+        }).ToArray();
         var forceRows = ForceReleaseCases.Select(input => new { input, settings = input.Settings, expected = ObserveForceRelease(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(new { revision = args[3], cases = rows }, options).ReplaceLineEndings("\n") + "\n";
         string scriptJson = JsonSerializer.Serialize(new { revision = args[3], cases = scriptRows }, options).ReplaceLineEndings("\n") + "\n";
+        string creatorJson = JsonSerializer.Serialize(new { revision = args[3], cases = creatorRows }, options).ReplaceLineEndings("\n") + "\n";
         string forceReleaseJson = JsonSerializer.Serialize(new { revision = args[3], cases = forceRows }, options).ReplaceLineEndings("\n") + "\n";
         int outcome = Publish(args[0], path, json, "permissions")
             | Publish(args[0], scriptPath, scriptJson, "permissions script editors")
+            | Publish(args[0], creatorPath, creatorJson, "permissions script creators")
             | Publish(args[0], forceReleasePath, forceReleaseJson, "permissions force release");
         if (outcome != 0)
             return outcome;
         Console.WriteLine($"permissions: {rows.Length} cases {args[0]} passed");
         Console.WriteLine($"permissions: {scriptRows.Length} script-editor cases {args[0]} passed");
+        Console.WriteLine($"permissions: {creatorRows.Length} script-creator cases {args[0]} passed");
         Console.WriteLine($"permissions: {forceRows.Length} force-release cases {args[0]} passed");
         return 0;
     }
 
     /// <summary>
     /// Writes one recording, or compares the fixture stored for it against a
-    /// fresh observation. Both files of a run go through here, so the two are
+    /// fresh observation. Every file of a run goes through here, so they are
     /// written and checked the same way and a mismatch names the file.
     /// </summary>
     static int Publish(string action, string path, string json, string label)
@@ -1185,6 +1273,106 @@ static class Program
             // A user the object names nowhere: 2137-2139's masks refuse them
             // whatever the key says, so the table cannot read as refusing all.
             stranger = permissions.CanEditScript(item.ItemID, root.UUID, Stranger),
+        };
+    }
+
+    /// <summary>
+    /// The Q897 recording: what the pin's own `CanCreateObjectInventory`
+    /// (2445-2470) and its sibling `CanCreateUserInventory` (2478-2488) answer
+    /// for one text of `[Permissions] allowed_script_creators`. The module here is
+    /// the one this project compiles in, `Initialise` runs
+    /// `ParseUserSetConfigSetting` (583-610) over the config the case built, and
+    /// both verdicts come from the facade at `Scene.Permissions.cs` 1086-1098 and
+    /// 1185-1197, so the table is the pin's answer and not a restatement of it.
+    ///
+    /// The scene is the smallest one that reaches 2463-2467 through 2465: an owner
+    /// present, owning a modifiable prim, and a second prim of theirs the lock
+    /// leaves without Modify. Five questions are put to the object door and each
+    /// answers a different arm -- `Agent` on the modifiable prim, which is 2680's
+    /// question and the one the clause decides; `Stranger`, whom the scene holds no
+    /// presence for and which 2450-2453 refuses whatever the key says;
+    /// [`UnknownObject`], which 2455-2457 refuses; `Agent` on the second prim,
+    /// which 2459-2461 refuses; and `Agent` on a notecard rather than an LSL item,
+    /// which is 2463's type test and the arm the clause never opens. The user door
+    /// is asked of the owner beside them, because 2484 exempts an administrator
+    /// and 2465 does not, and the pair is the disagreement the bug file records.
+    ///
+    /// The second prim carries no Move, so it is locked, and both arms of
+    /// `GetObjectPermissions` strip Modify from it: the lockmask at 953-957 for an
+    /// ordinary owner and 945-946 for an administrator. That is deliberate. The row
+    /// is about the arm *ahead* of the clause, so it has to refuse for whoever
+    /// asks, or the estate-owner rows would answer through 943-950 instead and
+    /// witness nothing about the order.
+    /// </summary>
+    static object ObserveScriptCreator(ScriptCreatorCase c)
+    {
+        var config = new Settings(
+            serverside_object_permissions: !c.Bypass,
+            region_owner_is_god: c.OwnerIsAdmin,
+            allowed_script_creators: c.Value).Config();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.EstateSettings.EstateOwner = c.OwnerIsAdmin ? Agent : LandOwner;
+        var scene = new FixtureScene(info, config);
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) =>
+            // Any asker: 654's fetch runs for a user the scene holds no presence
+            // for, which is the stranger row below, and the level 0 it answers is
+            // what keeps 652 and 656 from making anybody a grid administrator.
+            m == "GetUserAccount" ? new UserAccount { UserLevel = 0 } : throw Unexpected(m)));
+        var module = new DefaultPermissionsModule();
+        module.Initialise(config);
+        module.AddRegion(scene);
+        if (scene.RequestModuleInterface<IPermissionsModule>() != module)
+            throw new InvalidOperationException("DefaultPermissionsModule did not register");
+
+        ScenePresence presence = null;
+        var client = InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "get_AgentId" => Agent, "get_SceneAgent" => presence,
+            "IsGroupMember" => false, "GetGroupPowers" => 0ul,
+            "get_FirstName" => "Fixture", "get_LastName" => "User",
+            "get_StartPos" => Position, "get_StartFar" => 128f,
+            "RefreshGroupMembership" => null,
+            _ when m.StartsWith("add_", StringComparison.Ordinal) => null,
+            _ => throw Unexpected(m)
+        });
+        // The graph's normal presence registration is protected internal in the pin.
+        var add = typeof(SceneGraph).GetMethod("CreateAndAddChildScenePresence", BindingFlags.Instance | BindingFlags.NonPublic);
+        presence = (ScenePresence)add.Invoke(scene.SceneGraph, [client, new AvatarAppearance(), PresenceType.User]);
+
+        var group = new SceneObjectGroup(Agent, Position, PrimitiveBaseShape.CreateBox());
+        var root = group.RootPart;
+        root.BaseMask = (uint)Mask.AllEffective;
+        root.OwnerMask = (uint)(Mask.Modify | Mask.Copy | Mask.Transfer | Mask.Move);
+        group.InvalidateEffectivePerms();
+        if (!scene.AddNewSceneObject(group, false, false))
+            throw new InvalidOperationException("fixture object did not enter the graph");
+
+        // 2459-2461's answer, and the arm the clause sits behind.
+        var second = new SceneObjectGroup(Agent, SecondPosition, PrimitiveBaseShape.CreateBox());
+        var secondRoot = second.RootPart;
+        secondRoot.BaseMask = (uint)Mask.AllEffective;
+        secondRoot.OwnerMask = (uint)(Mask.Copy | Mask.Transfer);
+        second.InvalidateEffectivePerms();
+        if (!scene.AddNewSceneObject(second, false, false))
+            throw new InvalidOperationException("second fixture object did not enter the graph");
+
+        var permissions = scene.Permissions;
+        int lsl = (int)InventoryType.LSL;
+        int notecard = (int)InventoryType.Notecard;
+        return new
+        {
+            // 2680's question: an LSL item into the owned prim's inventory.
+            lsl_owner = permissions.CanCreateObjectInventory(lsl, root.UUID, Agent),
+            // 2450-2453: no presence, so the key is never read.
+            lsl_stranger = permissions.CanCreateObjectInventory(lsl, root.UUID, Stranger),
+            // 2455-2457: `GetGroupByPrim` answers null for a UUID the graph holds.
+            lsl_unknown_object = permissions.CanCreateObjectInventory(lsl, UnknownObject, Agent),
+            // 2459-2461: the mask arm, ahead of the clause at 2463.
+            lsl_no_modify_owner = permissions.CanCreateObjectInventory(lsl, secondRoot.UUID, Agent),
+            // 2463's type test: the clause opens on LSL and on nothing else.
+            notecard_owner = permissions.CanCreateObjectInventory(notecard, root.UUID, Agent),
+            // The sibling door, 2478-2488, whose 2484 exempts an administrator.
+            user_inventory_owner = permissions.CanCreateUserInventory(lsl, Agent),
         };
     }
 
