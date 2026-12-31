@@ -66,7 +66,7 @@
 //! that folder's id and not a zero, and the `Take` override at 839-867 leaves it
 //! alone because a freshly built prim has no `FromFolderID`. Nothing in this walk
 //! fetches inventory, so nothing reads that folder and the item stays numbered for
-//! the rez. [tools/take-oracle](../../../tools/take-oracle/README.md) records the
+//! the rez. [tools/take-oracle](../../../../tools/take-oracle/README.md) records the
 //! same routing from compiled C# and its `FromFolderID` gap is untouched here.
 //!
 //! # `rez-object`
