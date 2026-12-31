@@ -23376,10 +23376,29 @@ mod materials_pending_tests {
             vec![material_no(1)],
             "the admitted part names one material and the read took nothing"
         );
+        // The destructive door is the one the capability's read path reads, so the
+        // take is witnessed through `take_material_ids` and not through a second
+        // read of the non-destructive one above, which would answer the same id
+        // twice and say nothing about the take.
+        assert_eq!(
+            scene.take_material_ids(),
+            vec![material_no(1)],
+            "the door `resolve_pending` reads through answered nothing"
+        );
         assert!(
             scene.pending_material_ids().is_empty(),
             "the take is destructive, and a second read took the id a second \
              time and would resolve the same asset twice"
+        );
+        // The take clears the dedup set with the queue, so an id a later admission
+        // names again is recorded a second time and not dropped as a repeat of an
+        // id the queue no longer holds.
+        let (part, update) = rezzed(9, material_no(1));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert_eq!(
+            scene.pending_material_ids(),
+            vec![material_no(1)],
+            "the same id admitted after a take was dropped as a repeat"
         );
     }
 
