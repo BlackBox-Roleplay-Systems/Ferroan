@@ -5298,6 +5298,14 @@ mod tests {
     /// The four legs run in the order the table lists them and the four silent ones
     /// share one quiet window, so a leg that raised anything of the family reddens
     /// the window and the body assertion beside it says which.
+    ///
+    /// Q905 compares the same legs against `fixtures/profiles/writes.json`, the
+    /// recording of the pinned handlers: the five that have a counterpart are checked
+    /// on the method, the `params` members and their order and the endpoint the
+    /// recording resolved to, the three silent ones against the pin's own silence,
+    /// and the (178) and the (135) against what the pin's viewer was told. The sixth
+    /// leg has no counterpart and the block says why, with an assertion that the
+    /// recording really holds none.
     #[tokio::test]
     async fn four_profile_write_packets_travel_the_production_route_to_the_service_and_back() {
         let doomed = Uuid::from_u128(0x99);
@@ -5417,6 +5425,138 @@ mod tests {
             seen[5]["params"],
             json!({"classifiedId": doomed.to_string()}),
             "843 again, for the id the stub refuses"
+        );
+
+        // Q905: the same six legs against the recording of the pinned handlers. The
+        // ids, the classified, the pick and the note text above are this test's own,
+        // so what is compared is everything the recording holds that is not an id:
+        // the method, the `params` members and their order, the endpoint 1928-1932
+        // resolved to, and what the viewer was told. `profile_writes.rs`'s
+        // `the_recording_s_rows_are_what_the_module_posts_and_leaves` compares the
+        // bodies and the packets exactly, over the rig's ids and all twenty-seven
+        // rows; this is the production route's half of the same comparison.
+        let recording = writes_recording();
+        for (leg, name) in [
+            (0, "notes-local-success"),
+            (
+                1,
+                "classified-local-success-flushes-classifieds-and-leaves-picks",
+            ),
+            (3, "preferences-local-success"),
+            (4, "picks-local-success-empty-cache"),
+            (5, "classified-local-refused-leaves-the-cache"),
+        ] {
+            leg_matches_the_recording(
+                &seen[leg],
+                &recorded_scenario(&recording, name),
+                &format!("leg {leg}"),
+            );
+        }
+
+        // The sixth leg — the "hidden" write — has no counterpart, and the recording
+        // says why: every preference row that posted carries both flags true, so
+        // none of them reaches 1489-1494's dropped members. That is a gap in the
+        // recording and not a difference between the two; `docs/found/Q905.md` names
+        // it, and `seen[2]`'s own assertion above is the only witness for it.
+        let mut posting_preferences = 0;
+        for row in recording["scenarios"].as_array().expect("the scenarios") {
+            let Some(name) = row["name"].as_str() else {
+                continue;
+            };
+            if !name.starts_with("preferences-") {
+                continue;
+            }
+            let Some(post) = row["posts"].as_array().expect("the posts").first() else {
+                continue;
+            };
+            let body: Value = serde_json::from_str(post["body"].as_str().expect("a recorded body"))
+                .expect("the recorded body parses");
+            assert_eq!(
+                body["params"]["IMViaEmail"],
+                json!(true),
+                "{name}: the hidden leg would need a row that carries false here"
+            );
+            assert_eq!(
+                body["params"]["Visible"],
+                json!(true),
+                "{name}: likewise, so no recorded row witnesses the dropped members"
+            );
+            posting_preferences += 1;
+        }
+        assert_eq!(
+            posting_preferences, 4,
+            "the four preference rows that post; the fifth resolves to nothing"
+        );
+
+        // The quiet window above is the recording's own claim for three of these
+        // legs: `sent` empty and `packets` empty beside it.
+        for name in [
+            "notes-local-success",
+            "classified-local-success-flushes-classifieds-and-leaves-picks",
+            "preferences-local-success",
+        ] {
+            let row = recorded_scenario(&recording, name);
+            assert!(
+                row["sent"].as_array().expect("the sent list").is_empty()
+                    && row["packets"].as_array().expect("the packets").is_empty(),
+                "{name}: the pin's viewer heard nothing either, which is the window \
+                 above counting the whole family"
+            );
+        }
+
+        // The (178): 1379's null `uce` and 1383's empty dictionary, read off the
+        // recording and off this leg's own reply.
+        let picks_row = recorded_scenario(&recording, "picks-local-success-empty-cache");
+        assert_eq!(
+            picks_row["sent"].as_array().expect("the sent list"),
+            &[json!("picks_reply")],
+            "1380-1382 raises the one packet of the four that is always raised"
+        );
+        let recorded_picks = &picks_row["packets"][0];
+        assert_eq!(
+            recorded_picks["type"].as_str().expect("a type"),
+            "AvatarPicksReply",
+            "the packet this leg read"
+        );
+        assert_eq!(
+            recorded_picks["data_count"]
+                .as_u64()
+                .expect("the recorded count"),
+            reply.data.len() as u64,
+            "the empty dictionary 1383 builds, as this leg's (178) holds it"
+        );
+        assert_eq!(
+            recorded_picks["agent_id"], recorded_picks["target_id"],
+            "1382 sends to the circuit's agent and names it as the target, which \
+             `reply.agent_data` above reads off this leg's own packet"
+        );
+
+        // The (135): 847's text under 3237-3238's slash, the recording's field
+        // against the bytes this leg's viewer received.
+        let refused = recorded_scenario(&recording, "classified-local-refused-leaves-the-cache");
+        assert_eq!(
+            refused["sent"].as_array().expect("the sent list"),
+            &[json!("alert")],
+            "844-848's blue box, the one packet any of the four raises"
+        );
+        let recorded_alert = &refused["packets"][0];
+        assert_eq!(
+            recorded_alert["type"].as_str().expect("a type"),
+            "AgentAlertMessage",
+            "the packet this leg read"
+        );
+        assert_eq!(
+            recorded_alert["message_text"]
+                .as_str()
+                .expect("the recorded text"),
+            field_str(&alerts[0].alert_data.message),
+            "the slash 3237-3238 puts on 847's non-modal text, on both sides"
+        );
+        assert!(
+            !recorded_alert["modal"]
+                .as_bool()
+                .expect("the recorded flag"),
+            "847 passes false, and 836's modal is the foreign grid's alone"
         );
 
         // No stop here: the guard ends the stub when this test ends, on whichever
@@ -5608,6 +5748,72 @@ mod tests {
     fn botprofile_recording() -> Value {
         serde_json::from_str(include_str!("../../../fixtures/profiles/botprofile.json"))
             .expect("fixtures/profiles/botprofile.json parses")
+    }
+
+    /// The profile-writes recording at `fixtures/profiles/writes.json`, read as JSON
+    /// (Q905): what the pinned `UserProfileModule` handlers post for each of the four
+    /// writes, and what their viewer is told, over twenty-seven scenarios.
+    ///
+    /// The same file is read by `profile_writes.rs`'s own test, which drives all
+    /// twenty-seven rows through the handlers; this file reads it for the six legs
+    /// the production route above walks. Two readers of one fixture, as
+    /// [`botprofile_recording`] says of the client's copy.
+    fn writes_recording() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/profiles/writes.json"))
+            .expect("fixtures/profiles/writes.json parses")
+    }
+
+    /// One scenario of that recording, by name.
+    fn recorded_scenario(recording: &Value, name: &str) -> Value {
+        recording["scenarios"]
+            .as_array()
+            .expect("the scenarios")
+            .iter()
+            .find(|row| row["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording holds no {name}"))
+            .clone()
+    }
+
+    /// One posted call against the recording's row for the same call: the method, the
+    /// `params` members and their order, and the endpoint the row resolved to.
+    ///
+    /// The values are not compared. The route's viewer, target, classified, pick and
+    /// note text are this test's own and the recording's rig has its own ids, so the
+    /// two can only meet on shape — and shape is what the four handlers fix: the
+    /// members and their order at 1452-1457, 843, 1360-1361 and 1489-1494, the
+    /// method each posts at 1464, 844, 1362 and 1501, and the endpoint 1918-1934
+    /// resolves. The exact bodies are compared in `profile_writes.rs`, over the
+    /// recording's own ids.
+    fn leg_matches_the_recording(posted: &Value, row: &Value, label: &str) {
+        let posts = row["posts"].as_array().expect("the posts");
+        assert_eq!(posts.len(), 1, "{label}: one write is one post");
+        let recorded: Value =
+            serde_json::from_str(posts[0]["body"].as_str().expect("a recorded body"))
+                .expect("the recorded body parses");
+        assert_eq!(
+            posted["method"], recorded["method"],
+            "{label}: the method the handler registered"
+        );
+        let names = |body: &Value| -> Vec<String> {
+            body["params"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{label}: the params are not a map"))
+                .keys()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            names(posted),
+            names(&recorded),
+            "{label}: the members and their order"
+        );
+        assert_eq!(
+            posts[0]["endpoint"].as_str().expect("an endpoint"),
+            "local",
+            "{label}: 1928-1932's `ProfileServerUri` is the local answer for a sender \
+             the account service holds, which `IsLocalGridUser` (UserManagementModule.cs \
+             1312-1335) answers true for"
+        );
     }
 
     fn recorded_hex(text: &str) -> Vec<u8> {
