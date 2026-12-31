@@ -1639,6 +1639,104 @@ mod tests {
         );
     }
 
+    /// [`profile_bytes`]'s three shapes, over arrays the pinned assembly itself
+    /// allocated.
+    ///
+    /// Every array this door is handed comes out of `Utils.StringToBytes(str)`, the
+    /// uncapped one-argument overload, and `fixtures/region-write/cases/
+    /// stringtobytes.txt` records that function's own output at Pin10 — so the
+    /// arrays below are rows read out of the recording and not bytes written to
+    /// suit the cut. `CharterMember` (3389) is the field they stand for:
+    /// `UserProfileModule.cs` 130 turns the account service's `UserTitle` through
+    /// that overload, which `crates/ferroan-region/src/avatar_properties.rs` 680
+    /// ports as `string_to_bytes_uncapped`, and 668 and 868 turn the two literals
+    /// through it too.
+    ///
+    /// What decides is the byte read off the end and not the array's length:
+    /// `two-fifty-four` is 255 bytes — 254 letters and the terminator — and goes
+    /// through byte for byte, where `two-fifty-five` is 256 and is cut to 255.
+    /// Both are recorded rows and the one byte between them is the whole of the
+    /// boundary, which is why this door needs a probe of its own and
+    /// [`profile_text`]'s does not answer for it: a `&str` has no terminator to
+    /// read off the end, so the two doors part on the one shape.
+    ///
+    /// The readout's `observed` number is not witnessed here, and the reason is the
+    /// id's sharing rather than the shape. `ferroan-diag` logs one line per id per
+    /// minute — `take_log`'s slot — and two sibling probes on
+    /// `client.profile-text-bytes`, `a_one_argument_field_is_cut_to_the_template_and_reported`
+    /// and `the_one_argument_cut_matches_the_recorded_overload_row_by_row`, run in
+    /// this same binary inside the same minute, so whichever of the three wins the
+    /// slot is the only one whose line reaches the ring. The counters are not
+    /// throttled and are what this file can witness; that the number is the array's
+    /// whole length and not the content's is the claim
+    /// `docs/limits/client.profile-text-bytes.md` carries, and it is stated there.
+    #[test]
+    fn the_charter_member_array_is_cut_at_the_width_and_reported() {
+        let _serial = lock_bounds();
+        let id = ferroan_diag::CLIENT_PROFILE_TEXT_BYTES;
+
+        // At or under the width: the array the pin allocated is the array that goes
+        // out, and nothing reports. The last of the five is the width itself, which
+        // is the shape every real `UserTitle` has and the one Q885's 26-byte NPC
+        // literal is a smaller case of.
+        let before = limit_hits(id, "truncate");
+        for (row, input) in [
+            ("empty", ""),
+            ("ascii", "Estate Name"),
+            ("trailing-nul", "ab\0"),
+            ("utf8", "éü"),
+            ("two-fifty-four", &"x".repeat(PROFILE_TEXT_MAX - 1)),
+        ] {
+            let recorded = stringtobytes_case(row, input);
+            assert_eq!(
+                profile_bytes(&recorded),
+                recorded,
+                "{row}: the array the pin allocated goes through unchanged"
+            );
+        }
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before,
+            "an array the overload already terminated reports nothing"
+        );
+
+        // One past it. The content read off the end is the whole 255, so the cut
+        // runs, the array comes back as 254 letters under the terminator the
+        // template gives, and the report fires once.
+        let at_width = stringtobytes_case("two-fifty-four", &"x".repeat(PROFILE_TEXT_MAX - 1));
+        let over = stringtobytes_case("two-fifty-five", &"x".repeat(PROFILE_TEXT_MAX));
+        let before = limit_hits(id, "truncate");
+        let cut = profile_bytes(&over);
+        assert_eq!(cut, at_width, "cut to the width the declaration gives");
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "the cut reports once"
+        );
+
+        // The same 255 bytes with the terminator taken off the end: the content
+        // read off the end is now the whole array, so this one is cut where the row
+        // above went through, and the two together are the witness that the end and
+        // not the length decides. No producer at the pin hands this door such an
+        // array — the overload always appends the terminator, and the one Ferroan
+        // producer that can leave it off is `avatar_properties.rs` 682's
+        // middle-nibble byte, which is one byte and never reaches the cut — so the
+        // arm is defensive, and a defensive arm is worth more witnessed than left to
+        // be found by whoever first hands it something.
+        let bare = b"x".repeat(PROFILE_TEXT_MAX);
+        let before = limit_hits(id, "truncate");
+        assert_eq!(
+            profile_bytes(&bare),
+            at_width,
+            "the byte read off the end decides, not the array's length"
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "and it reports the same way"
+        );
+    }
+
     /// Yields until `condition` holds or `budget` has gone by, and says which. The
     /// crate's bound probes wait the same way, and the second form — waiting for
     /// something *not* to happen — is the one a per-request spawn would fail.

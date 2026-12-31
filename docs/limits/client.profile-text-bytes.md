@@ -15,11 +15,25 @@ same overload's output already turned into a `Byte[]` by its caller
 the NPC arm's literal). The first three go through `profile_text`; the fourth
 arrives as an array with the terminator already on it and goes through
 `profile_bytes`, which reads the content off its end, applies the same width and
-puts the terminator back, so an array of 255 bytes or fewer leaves byte for byte.
-`UserTitle` is short in every grid this has been run against and Q885's NPC
-literal is 25 bytes, so neither cut reaches a recording; both are reported under
-this id when they do, and the observed count is the array's length in bytes before
-the cut.
+puts the terminator back, so an array of 255 bytes or fewer — 254 of text under
+the terminator the overload appends — leaves byte for byte. `UserTitle` is short in
+every grid this has been run against and Q885's NPC literal is 25 bytes, so neither
+cut reaches a recording; both are reported under this id when they do, and the
+observed count is the array's length in bytes before the cut.
+
+The array side is witnessed by
+`the_charter_member_array_is_cut_at_the_width_and_reported` in
+`crates/ferroan-client/src/circuit_profiles.rs`, which drives the door with the
+recording's own rows out of `fixtures/region-write/cases/stringtobytes.txt`:
+`two-fifty-four` at 255 bytes leaves byte for byte, `two-fifty-five` at 256 is cut
+to 255, and a 255-byte array with its terminator taken off the end is cut where the
+row above was not — so the byte read off the end and not the array's length is what
+decides, and that is the one shape `profile_text` cannot be asked about, because a
+`&str` carries no terminator to read. The observed count is the one number the
+probe cannot witness, and the reason is the id's sharing rather than the shape:
+`ferroan-diag` logs one line per id per minute, two sibling probes on this id run
+in the same binary inside the same minute, and whichever of the three wins that
+slot is the only one whose line reaches the ring.
 
 Q921 added three more fields to this bound and no new one, for the reason the
 paragraph above gives: `LLClientView.SendClassifiedInfoReply`'s `Name` (4332),
