@@ -1209,11 +1209,14 @@ mod tests {
     /// on purpose. The pin's `RegionSettings.cs` 397-401 is `get { return false; }
     /// set { }`, so the property is inert: no case can move it and the recorded
     /// text reads `<FixedSun>False</FixedSun>` down all four. `SunPosition` at
-    /// 403-407 and `SunVector` at 377-381 are inert the same way. [`settings_body`]
-    /// writes all three from the struct it is given, so the four cases pass the
-    /// values the pin's own object answers — `false` and `0.0` — and the
-    /// divergence this leaves for a caller that hands over a loaded struct is
-    /// recorded in `docs/found/Q681.md`.
+    /// 403-407 is inert the same way, and [`settings_body`] writes both from the
+    /// struct it is given, so the four cases pass the values the pin's own object
+    /// answers — `false` and `0.0`. `SunVector` at 377-381 is a third inert
+    /// property but not a third element: `<Terrain>` writes six at 327-332, the
+    /// reader takes back the same three sun elements at 194-201, and neither
+    /// names `SunVector`, so it is not part of the member and no value exists
+    /// for the writer to emit. The divergence the two do leave for a caller that
+    /// hands over a loaded struct is recorded in `docs/found/Q681.md`.
     #[derive(Clone, Copy)]
     struct DistinctFlags {
         allow_damage: bool,

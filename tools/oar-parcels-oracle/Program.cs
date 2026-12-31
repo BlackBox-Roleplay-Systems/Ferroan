@@ -256,7 +256,7 @@ static class Program
         // `GroupAVSounds` as `GrpAVSnds` (250).
         //
         // `MediaLoop` differs from `ObscureMedia` in b and in c, `SeeAVs` from
-        // `AnyAVSounds` in a and in b, and `GroupAVSounds` is false in b — the
+        // `AnyAVSounds` in all three, and `GroupAVSounds` is false in b — the
         // three the review asked for. Every column differs from every other and
         // none is constant down the three, so a writer reading a neighbour's
         // field or writing a constant reddens on one of them. Two cases cannot
