@@ -505,6 +505,19 @@ fn classified_charge(row: &UserClassifiedAdd) -> u64 {
 struct Entry {
     value: ProfileCacheEntry,
     expires: Instant,
+    /// The highest admission generation this entry has been written over by, or
+    /// `0` when no fetch has settled it. A generation is handed out by
+    /// [`ProfileCache::add_waiting`] and counted by [`ProfileCache::admissions`],
+    /// and [`ProfileCache::settle_props`] refuses an answer whose generation this
+    /// one has already reached, so a fetch admitted before a later one cannot
+    /// write the older page over the newer.
+    ///
+    /// It is a property of the **key's history** and not of the value, which is
+    /// why [`ProfileCache::insert`] carries it over when a picks or classifieds
+    /// write replaces the entry: those writes do not fetch, and an entry they
+    /// rebuilt must still refuse the stale answer. It is not charged by
+    /// [`entry_charge`] and so moves no bound.
+    settled: u64,
 }
 
 /// The pin's `m_profilesCache` (`UserProfileModule.cs` 59): an expiring cache of
@@ -555,6 +568,9 @@ pub struct ProfileCache {
     entries: HashMap<Uuid, Entry>,
     text_bytes: u64,
     purge_at: Option<Instant>,
+    /// The generations [`ProfileCache::add_waiting`] has handed out, one added per
+    /// admitted ask and starting at zero, so the first admitted ask is `1`.
+    admissions: u64,
 }
 
 impl ProfileCache {
@@ -585,11 +601,18 @@ impl ProfileCache {
             return;
         }
         self.text_bytes = self.total_if_inserted(&id, charge);
+        // The admission stamp is the key's history and not the value's, so a
+        // picks or classifieds write that rebuilds the entry carries it over:
+        // those two fetch nothing, and an entry they replaced must still refuse
+        // the stale answer [`ProfileCache::settle_props`] would otherwise let in.
+        // A key that holds nothing carries `0`, which is a fresh entry's own.
+        let carried = self.entries.get(&id).map_or(0, |entry| entry.settled);
         self.entries.insert(
             id,
             Entry {
                 value,
                 expires: now + PROFILE_CACHE_EXPIRE,
+                settled: carried,
             },
         );
         if self.purge_at.is_none() {
@@ -679,19 +702,34 @@ impl ProfileCache {
     /// `RequestAvatarProperties`' 1685-1701: put the asker in the entry's
     /// `ClientsWaitingProps`, creating the entry when the key holds nothing.
     ///
-    /// `true` when the asker is now in the list and the caller must fetch, and
-    /// `false` when it is not and the caller must fetch nothing and send nothing:
-    /// 1689-1690's `Contains` test answers a second ask about an avatar already
-    /// being fetched with no packet and no request, and 1697-1701's `AddOrUpdate`
-    /// answers a key the cache refused for the same reason, since an entry that
-    /// holds nothing is never settled and no one would ever be told.
+    /// `Some(generation)` when the asker is now in the list and the caller must
+    /// fetch, carrying the generation this admission was handed, and `None` when
+    /// it is not and the caller must fetch nothing and send nothing: 1689-1690's
+    /// `Contains` test answers a second ask about an avatar already being fetched
+    /// with no packet and no request, and 1697-1701's `AddOrUpdate` answers a key
+    /// the cache refused for the same reason, since an entry that holds nothing is
+    /// never settled and no one would ever be told.
+    ///
+    /// The generation is what the caller hands back to
+    /// [`ProfileCache::settle_props`], and it stands in for the pin's lock rather
+    /// than adding a bound: `ProcessLocalRequests` (`UserProfileModule.cs` 82-94)
+    /// holds `m_asyncLocalRequestsLock` across each complete drain, so a fetch and
+    /// its 160-172 cache write are one critical section and two reads of one
+    /// avatar are never in flight beside each other. Ferroan's fetch is a future
+    /// and [`MAX_PROFILE_FETCHES`] admits several at a time, so the ordering is
+    /// restored on the **write** instead: an answer admitted before the one that
+    /// last settled an entry is refused there. Nothing is serialized, so a viewer
+    /// is never held behind a fetch that will not answer — which is what
+    /// `a_second_ask_during_the_first_fetch_fans_the_pair_out_to_the_waiting_viewer`
+    /// in `src/main.rs` requires, the second request finishing while the first
+    /// stays parked.
     ///
     /// The list is bounded by [`MAX_PROFILE_WAITERS`], which the pin's set is
     /// not, and the ninth viewer's refusal is reported under
     /// `region.avatar-profile-waiters`;
     /// [docs/limits/region.avatar-profile-waiters.md](../../../docs/limits/region.avatar-profile-waiters.md)
     /// records the divergence and the figure.
-    pub fn add_waiting(&mut self, id: Uuid, avatar: Uuid, now: Instant) -> bool {
+    pub fn add_waiting(&mut self, id: Uuid, avatar: Uuid, now: Instant) -> Option<u64> {
         self.sweep(now);
         if self.entries.contains_key(&avatar) {
             if self
@@ -702,7 +740,7 @@ impl ProfileCache {
                 // 1689-1690: the viewer is already waiting on this avatar, so no
                 // second request is pushed and the first one's packets are the
                 // only ones this ask ever raises.
-                return false;
+                return None;
             }
             if self
                 .entries
@@ -719,15 +757,16 @@ impl ProfileCache {
                     observed,
                     "avatar-properties",
                 );
-                return false;
+                return None;
             }
-            return self.rewrite(&avatar, |entry| entry.waiting.push(id));
+            self.rewrite(&avatar, |entry| entry.waiting.push(id));
+            return Some(self.next_generation());
         }
         // 1697-1700: the key held nothing, so the entry is new, the set it holds
         // is a fresh one holding this one viewer, and `AddOrUpdate` sets the
         // expiry. The cache's own caps are tested here rather than left to
         // [`ProfileCache::insert`] so that a refusal reports the same route the
-        // other inserts do and answers `false` as 1690 answers it.
+        // other inserts do and answers as 1690 answers it.
         let mut value = ProfileCacheEntry::default();
         value.waiting.push(id);
         if let Some((limit, observed)) = self.refusal(&avatar, entry_charge(&value)) {
@@ -738,10 +777,25 @@ impl ProfileCache {
                 observed,
                 "profiles",
             );
-            return false;
+            return None;
         }
         self.insert(avatar, value, now);
-        true
+        Some(self.next_generation())
+    }
+
+    /// The generation the next admitted ask carries: [`ProfileCache::admissions`]
+    /// added to one, so the first admitted ask is `1` and no admission is ever
+    /// `0`, which is a fresh [`Entry`]'s own `settled`.
+    ///
+    /// `saturating_add` because the counter is unbounded and a bound on it would
+    /// be a bound nobody reported. At `u64::MAX` — two to the sixty-fourth
+    /// admitted ask — generations stop advancing and [`ProfileCache::settle_props`]
+    /// then refuses every answer against an entry already settled at `MAX`, which
+    /// is the safe direction: a viewer hears nothing rather than hearing a page
+    /// that may be stale.
+    fn next_generation(&mut self) -> u64 {
+        self.admissions = self.admissions.saturating_add(1);
+        self.admissions
     }
 
     /// `ProcessRequest`'s 165-167: the waiting list taken out of the entry and
@@ -779,12 +833,41 @@ impl ProfileCache {
     /// five minutes the fetch took, or the cache refused the entry the waiting
     /// list went into — takes 163's `!TryGetValue` arm and a fresh entry, which
     /// is the cap-checked [`ProfileCache::insert`].
+    ///
+    /// `generation` is the admission [`ProfileCache::add_waiting`] handed this
+    /// answer's caller, and an entry already settled at or past it is **not**
+    /// written: `None` comes back, the waiting list is left where it lies, and
+    /// nothing is sent. That is the pin's lock, restored on the write. At the pin
+    /// `ProcessLocalRequests` (`UserProfileModule.cs` 82-94) holds
+    /// `m_asyncLocalRequestsLock` across each complete drain, so a fetch and its
+    /// 160-172 cache write are one critical section and the ordering the viewer
+    /// sees is the ordering the reads were admitted in. Here several fetches are
+    /// in flight at once under [`MAX_PROFILE_FETCHES`], and without this an answer
+    /// to a read started **before** an edit lands after the answer to the read
+    /// that followed it, replacing the refreshed page with the old one for the
+    /// rest of [`PROFILE_CACHE_EXPIRE`]. The asker is still answered with its own
+    /// fetched page — `avatar_properties.rs` builds the reply from `settled` and
+    /// not from the entry — so what the refusal withholds is the cache write and
+    /// the 200-215 fan-out, and the fan-out is withheld because the settle that
+    /// stamped the entry higher already raised it.
     pub fn settle_props(
         &mut self,
         avatar: Uuid,
         settled: SettledProfile,
+        generation: u64,
         now: Instant,
     ) -> Option<Vec<Uuid>> {
+        // Ahead of the take, so a refused answer leaves the waiting list standing
+        // for whoever else is on it rather than emptying a list it will not fan
+        // out over. A fresh entry's `settled` is `0` and no generation is, so the
+        // first answer to an entry always writes.
+        if self
+            .entries
+            .get(&avatar)
+            .is_some_and(|entry| entry.settled >= generation)
+        {
+            return None;
+        }
         // The list comes out through [`ProfileCache::take_waiting`], which folds
         // the removal's charge back into `text_bytes` the way
         // [`ProfileCache::clear_props`] and [`ProfileCache::rewrite`] fold every
@@ -811,9 +894,10 @@ impl ProfileCache {
             ..ProfileCacheEntry::default()
         };
         if self.entries.contains_key(&avatar) {
-            self.settle_in_place(&avatar, value, now);
+            self.settle_in_place(&avatar, value, generation, now);
         } else {
             self.insert(avatar, value, now);
+            self.set_settled(&avatar, generation);
         }
         waiting
     }
@@ -858,9 +942,16 @@ impl ProfileCache {
         true
     }
 
-    /// [`ProfileCache::settle_props`]'s in-place half: the expiry reset and the
-    /// five fields assigned over the entry the key holds.
-    fn settle_in_place(&mut self, avatar: &Uuid, value: ProfileCacheEntry, now: Instant) {
+    /// [`ProfileCache::settle_props`]'s in-place half: the expiry reset, the five
+    /// fields assigned over the entry the key holds, and the generation stamped as
+    /// the highest that has written here.
+    fn settle_in_place(
+        &mut self,
+        avatar: &Uuid,
+        value: ProfileCacheEntry,
+        generation: u64,
+        now: Instant,
+    ) {
         let Some(entry) = self.entries.get_mut(avatar) else {
             return;
         };
@@ -874,8 +965,21 @@ impl ProfileCache {
         entry.value.membership_type = value.membership_type;
         entry.value.flags = value.flags;
         entry.value.avatar_groups = value.avatar_groups;
+        entry.settled = generation;
         let after = entry_charge(&entry.value);
         self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+    }
+
+    /// Stamp the generation that wrote over an entry, for the
+    /// [`ProfileCache::settle_props`] arm that takes 163's `!TryGetValue` and
+    /// rebuilds the entry through [`ProfileCache::insert`], which carries over
+    /// whatever stamp the key held and so leaves a fresh entry at `0`. A key that
+    /// holds nothing by now — the insert was refused, or the entry expired between
+    /// the two calls — has no stamp to take and takes none.
+    fn set_settled(&mut self, avatar: &Uuid, generation: u64) {
+        if let Some(entry) = self.entries.get_mut(avatar) {
+            entry.settled = generation;
+        }
     }
 
     /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
@@ -2433,7 +2537,7 @@ mod tests {
     }
 
     /// `MAX_PROFILE_WAITERS`'s own branch, and the two refusals
-    /// [`ProfileCache::add_waiting`] answers with `false` beside it.
+    /// [`ProfileCache::add_waiting`] answers with `None` beside it.
     ///
     /// 1685-1697 puts the asker on the entry the fetch will settle and 1689-1690
     /// answers a second ask about the same avatar with nothing, so the list holds
@@ -2446,7 +2550,7 @@ mod tests {
     ///
     /// The second half is the coalescing the pin's queue buys and a per-ask future
     /// does not: once the list holds a viewer, that viewer's next ask about the
-    /// same avatar is `false` again and no second request is pushed, so the first
+    /// same avatar is `None` again and no second request is pushed, so the first
     /// ask's three packets are the only ones it ever raises.
     #[test]
     fn the_ninth_viewer_waiting_on_one_avatar_is_refused_and_the_first_is_coalesced() {
@@ -2455,21 +2559,23 @@ mod tests {
         let avatar = Uuid::from_u128(7);
         for index in 0..MAX_PROFILE_WAITERS {
             assert!(
-                cache.add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now),
+                cache
+                    .add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now)
+                    .is_some(),
                 "the {}th viewer asking about one avatar is admitted",
                 index + 1
             );
         }
         // 1689-1690: the first viewer asks again while its own fetch is in flight.
         assert!(
-            !cache.add_waiting(Uuid::from_u128(1), avatar, now),
+            cache.add_waiting(Uuid::from_u128(1), avatar, now).is_none(),
             "and a viewer already on the list is not added twice"
         );
 
         let ninth = Uuid::from_u128(MAX_PROFILE_WAITERS as u128 + 1);
         let before = limit_hits(ferroan_diag::REGION_AVATAR_PROFILE_WAITERS);
         assert!(
-            !cache.add_waiting(ninth, avatar, now),
+            cache.add_waiting(ninth, avatar, now).is_none(),
             "the ninth viewer is refused"
         );
         assert!(
@@ -2881,12 +2987,13 @@ mod tests {
         let mut cache = ProfileCache::default();
         let now = Instant::now();
         let avatar = Uuid::from_u128(7);
+        // The last admitted ask's own generation, which is what the fetch that
+        // settles for it would carry.
+        let mut generation = 0;
         for index in 0..MAX_PROFILE_WAITERS {
-            assert!(
-                cache.add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now),
-                "the {}th viewer is admitted",
-                index + 1
-            );
+            generation = cache
+                .add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now)
+                .unwrap_or_else(|| panic!("the {}th viewer is admitted", index + 1));
         }
         assert_eq!(
             cache.text_bytes,
@@ -2903,6 +3010,7 @@ mod tests {
                 flags: 0,
                 avatar_groups: None,
             },
+            generation,
             now,
         );
         assert_eq!(
@@ -2913,6 +3021,76 @@ mod tests {
         assert_eq!(
             cache.text_bytes, 0,
             "the list's charge goes with the list, as every other removal gives its back"
+        );
+    }
+
+    /// The admission generation and the refusal it buys, seen on the cache itself
+    /// and not over a socket.
+    ///
+    /// Two reads of one avatar are in flight at once, which is the one thing the
+    /// pin cannot produce: `ProcessLocalRequests` (`UserProfileModule.cs` 82-94)
+    /// holds `m_asyncLocalRequestsLock` across each complete drain, so a fetch and
+    /// its 160-172 cache write are one critical section and the ordering a viewer
+    /// sees is the ordering the reads were admitted in. Here the first read is the
+    /// one a viewer started **before** an edit and the second the one after it,
+    /// and the second settles first while the first is still parked — the order
+    /// the review names — so [`ProfileCache::settle_props`] has to refuse it.
+    ///
+    /// `a_delayed_pre_edit_response_does_not_replace_the_refreshed_page` in
+    /// `src/main.rs` witnesses the same refusal from a viewer's socket and from
+    /// the next viewer's page; this one names the mechanism beside it and costs
+    /// no harness.
+    #[test]
+    fn a_late_answer_admitted_before_the_one_that_settled_is_refused() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(7);
+        let early = cache
+            .add_waiting(Uuid::from_u128(1), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked before the edit is admitted"));
+        let late = cache
+            .add_waiting(Uuid::from_u128(2), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked after the edit is admitted"));
+        assert!(
+            late > early,
+            "the generations advance with the admissions, so the read after the edit              carries the higher one"
+        );
+
+        let answer = |flags: u32, about: &str| SettledProfile {
+            props: Some(ferroan_services::profiles::UserProfileProperties {
+                about_text: about.to_owned(),
+                ..Default::default()
+            }),
+            born: None,
+            membership_type: None,
+            flags,
+            avatar_groups: None,
+        };
+        // The post-edit answer is the one that lands first.
+        assert_eq!(
+            cache
+                .settle_props(avatar, answer(0xbb, "after"), late, now)
+                .map(|rows| rows.len()),
+            Some(2),
+            "the newer answer writes over the entry and 165's take hands both              viewers back to fan out over"
+        );
+        // The pre-edit answer lands second, and is refused whole.
+        assert_eq!(
+            cache.settle_props(avatar, answer(0xaa, "before"), early, now),
+            None,
+            "the older answer is refused: no list taken out, nothing written"
+        );
+        let entry = cache
+            .get(avatar, now)
+            .expect("the entry the newer answer wrote");
+        assert_eq!(
+            entry.props.map(|props| props.about_text),
+            Some("after".to_owned()),
+            "165's cell is the post-edit page and not the one the late read fetched"
+        );
+        assert_eq!(
+            entry.flags, 0xbb,
+            "168's cell is the post-edit page too, so the refusal is of the write              and not of one field in it"
         );
     }
 

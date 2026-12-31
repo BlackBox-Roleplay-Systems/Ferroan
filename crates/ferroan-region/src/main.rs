@@ -4360,6 +4360,93 @@ mod tests {
         (addr, held, serve, release_tx)
     }
 
+    /// The profile service whose first answer is the page a resident is about to
+    /// edit and whose later answers are the page after it.
+    ///
+    /// The first `avatar_properties_request` parks on the receiver exactly as
+    /// [`gated_profile_stub`]'s does and the two differ in what comes back: the
+    /// parked request answers with `AboutText` `pre-<tag>` once the sender fires,
+    /// and every request after it answers at once with the `about-<tag>`
+    /// [`profile_answer`] builds. The parked read is therefore the page as it
+    /// stood **before** an edit and the later ones the page as it stands after,
+    /// which is the pair [`a_delayed_pre_edit_response_does_not_replace_the_refreshed_page`]
+    /// needs and which a single-text stub cannot express.
+    ///
+    /// `held` flips the moment the first request is parked, as it does there, and
+    /// the service's own call log does not carry the parked request until the
+    /// sender fires, because that is when it is answered.
+    async fn editing_profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<std::sync::atomic::AtomicBool>,
+        tokio::task::JoinHandle<()>,
+        oneshot::Sender<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held_seen = Arc::clone(&held);
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+        let release_seen = Arc::clone(&release_rx);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                let held = Arc::clone(&held_seen);
+                let release_rx = Arc::clone(&release_seen);
+                async move {
+                    let method = serde_json::from_str::<Value>(&body)
+                        .ok()
+                        .and_then(|request| request["method"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    if method == "avatar_properties_request" {
+                        // The guard is dropped before the park so the request that
+                        // answers at once is never held behind it, as
+                        // [`gated_profile_stub`] does.
+                        let mut park = release_rx.lock().await;
+                        let parked = park.take();
+                        drop(park);
+                        if let Some(parked) = parked {
+                            held.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _ = parked.await;
+                            // The pre-edit page: [`profile_answer`]'s own answer
+                            // with the one cell the edit changes in it, so every
+                            // other field is still the asked-about avatar's and a
+                            // page carrying another avatar's text still fails.
+                            let asked = serde_json::from_str::<Value>(&body)
+                                .ok()
+                                .and_then(|request| {
+                                    request["params"]["UserId"]
+                                        .as_str()
+                                        .and_then(|text| text.parse::<Uuid>().ok())
+                                })
+                                .unwrap_or(Uuid::nil());
+                            let tag = asked.to_string();
+                            let mut answer: Value =
+                                serde_json::from_str(&profile_answer(&body, &recorded))
+                                    .expect("the answer");
+                            answer["result"]["AboutText"] = json!(format!("pre-{}", &tag[34..]));
+                            return (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                answer.to_string(),
+                            );
+                        }
+                    }
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, held, serve, release_tx)
+    }
+
     /// The membership service refusing every read: one listener answering HTTP
     /// 503 to whatever is posted to it and recording the bodies, so a leg that
     /// never asked is red rather than merely quiet.
@@ -6432,6 +6519,179 @@ mod tests {
 
         // Fire the parked fetch so the region drains, then clean up.
         let _ = release.send(());
+        profile_serve.abort();
+        account_serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// A delayed pre-edit response does not replace the page an edit refreshed.
+    ///
+    /// The review's case is a viewer who starts a read, the resident who saves an
+    /// edit and hears the refreshed page, and then the parked pre-edit response
+    /// landing over it — so the **next** viewer is answered with the old text for
+    /// the rest of `PROFILE_CACHE_EXPIRE`. The pin cannot produce that ordering:
+    /// `ProcessLocalRequests` (`UserProfileModule.cs` 82-94) holds
+    /// `m_asyncLocalRequestsLock` across each complete drain, so a fetch and its
+    /// 160-172 cache write are one critical section and no second read is ever in
+    /// flight beside one. Ferroan's fetch is a future and
+    /// [`MAX_PROFILE_FETCHES`] admits eight at a time, and the socket test
+    /// `a_second_ask_during_the_first_fetch_fans_the_pair_out_to_the_waiting_viewer`
+    /// requires the second request to finish while the first is still parked, so
+    /// the ordering is restored on the **write** instead: `ProfileCache::add_waiting`
+    /// hands each admitted ask a generation and `ProfileCache::settle_props`
+    /// refuses one an entry has already been settled past.
+    ///
+    /// The edit is represented by the service's own text changing between the two
+    /// reads and not by a (174) `AvatarPropertiesUpdate`: no test in this crate
+    /// sends a (174) — [docs/found/Q921.md](../../../docs/found/Q921.md) records
+    /// that as an open point — and the (174) route's refresh
+    /// (`avatar_properties_update`) writes through the same
+    /// `ProfileCache::settle_props` this drives. What the case turns on is the two
+    /// reads and their order, and that is what this witnesses.
+    ///
+    /// Three viewers. The first asks and parks. The second asks inside the park
+    /// and its fetch answers the post-edit page, which is what 160-172 writes and
+    /// what 200-215 fans out to the viewer that was waiting. The first's parked
+    /// read is then released and its own circuit answers the pre-edit page, which
+    /// is the witness that the delayed response really arrived and really carried
+    /// the old text — and the reason the third ask cannot pass on a fetch that
+    /// timed out and fell back to 150-151's not-available text. `resident` returns
+    /// its reply only after `settle_props` has run, so the third viewer asks after
+    /// the delayed write has landed and not beside it. The third viewer takes the
+    /// 1660-1682 cache hit.
+    #[tokio::test]
+    async fn a_delayed_pre_edit_response_does_not_replace_the_refreshed_page() {
+        use ferroan_protocol::msgs::AvatarPropertiesReply;
+
+        let (addr, held, profile_serve, release) = editing_profile_stub().await;
+        let (accounts, _, account_serve) = account_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI=http://{accounts}\n"
+            ),
+        )
+        .await;
+        let (first, first_socket) = seated_viewer(&harness).await;
+        // The second and third askers, each its own agent: the waiting list
+        // 1687-1688 dedups on the asker's id, so two asks of one agent are one
+        // asker, and `admit_other` names one fixed agent so a second call would
+        // seat the same resident twice and its second login would replace the
+        // first circuit. The third viewer's page is the whole of the assertion.
+        let second = harness.admit_other_as(20).await;
+        let second_socket = open(&harness, second).await;
+        movement(&second_socket, second, 2).await;
+        wait_arrival(&second_socket).await;
+        let third = harness.admit_other_as(24).await;
+        let third_socket = open(&harness, third).await;
+        movement(&third_socket, third, 2).await;
+        wait_arrival(&third_socket).await;
+        // The avatar asked about: a fourth id the region has never admitted, an
+        // off-grid avatar whose profile the service still answers, so the NPC arm
+        // answers nothing for it and every page below is the service's.
+        let target = Uuid::from_u128(31);
+        let tag = target.to_string()[34..].to_owned();
+
+        // The first viewer's read goes in flight and parks carrying the page as
+        // it stood before the edit.
+        properties_request(&first_socket, &first, target, 3).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !held.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first viewer's fetch reached the profile service");
+
+        // The second viewer asks inside the park, so its fetch is the one that
+        // answers, and 160-172's lock block writes the post-edit page over the
+        // entry the first viewer's admission created.
+        properties_request(&second_socket, &second, target, 3).await;
+        let (second_properties, _, second_ordered) = reply_pair(&second_socket).await;
+        assert!(
+            second_ordered,
+            "the (172) reached the second asker before the (171), which is not the \
+             pin's order — `UserProfileModule.cs` 181 sends the properties and 184 \
+             the interests"
+        );
+        let second_properties: AvatarPropertiesReply = parse_packet(&second_properties)
+            .expect("the second viewer's (171)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            field_str(&second_properties.properties_data.about_text),
+            format!("about-{tag}"),
+            "3387 over the page the service answers after the edit"
+        );
+
+        // The parked viewer hears that settle's fan-out at 200-215: the same
+        // post-edit page, and the only pair its socket has while its own fetch is
+        // parked.
+        let (fanned_properties, fanned_interests, _) = reply_pair(&first_socket).await;
+        let fanned_properties_packet =
+            parse_packet(&fanned_properties).expect("the parked viewer's fan-out (171)");
+        let fanned_interests_packet =
+            parse_packet(&fanned_interests).expect("the parked viewer's fan-out (172)");
+        let fanned_sequences = [
+            fanned_properties_packet.sequence,
+            fanned_interests_packet.sequence,
+        ];
+        let fanned_properties: AvatarPropertiesReply =
+            fanned_properties_packet.decode().expect("and it decodes");
+        assert_eq!(
+            field_str(&fanned_properties.properties_data.about_text),
+            format!("about-{tag}"),
+            "the fan-out at 200-215 carries the settle that wrote the entry, and \
+             3387 over it is the post-edit page"
+        );
+
+        // Release the parked read. Its own circuit answers only once
+        // `settle_props` has run, so the pair below is the witness that the
+        // delayed response landed — and the pre-edit text on it is the witness
+        // that what landed was the old page and not a timeout's fallback.
+        let _ = release.send(());
+        let (own_properties, _, _) =
+            reply_pair_past_resends(&first_socket, &fanned_sequences).await;
+        let own_properties: AvatarPropertiesReply = parse_packet(&own_properties)
+            .expect("the parked viewer's own (171)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            field_str(&own_properties.properties_data.about_text),
+            format!("pre-{tag}"),
+            "the delayed response really carried the pre-edit page: 3387 over the \
+             text the service answered before the edit"
+        );
+
+        // The next viewer takes the 1660-1682 cache hit and is answered with the
+        // refreshed page. This is the assertion the review names.
+        properties_request(&third_socket, &third, target, 3).await;
+        let (third_properties, _, third_ordered) = reply_pair(&third_socket).await;
+        assert!(
+            third_ordered,
+            "the (172) reached the third asker before the (171), which is not the \
+             pin's order — `UserProfileModule.cs` 1671 and 1674"
+        );
+        let third_properties: AvatarPropertiesReply = parse_packet(&third_properties)
+            .expect("the third viewer's (171)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            field_str(&third_properties.properties_data.about_text),
+            format!("about-{tag}"),
+            "3387 over the refreshed page: the delayed pre-edit response must not \
+             replace the entry 160-172 wrote, or this viewer keeps the old text \
+             for the rest of PROFILE_CACHE_EXPIRE"
+        );
+
         profile_serve.abort();
         account_serve.abort();
         harness.finish().await.unwrap();
@@ -19801,16 +20061,32 @@ mod tests {
             }
         }
 
+        /// The resident [`Harness::admit`] does not seat: one more agent, arrived
+        /// and online, under the ids this crate's other tests share.
         async fn admit_other(&self) -> CircuitExpect {
+            self.admit_other_as(20).await
+        }
+
+        /// [`admit_other`] for a resident other than the one it names, with `n` in
+        /// the agent id and `n + 1`, `n + 2` and `n + 3` in the session, the secure
+        /// session and the caps path. `admit_other_as(20)` is `admit_other`.
+        ///
+        /// The parameter is the point for a test that seats **two** of them.
+        /// `admit_other` names fixed ids, so two calls seat one agent twice, and
+        /// the second login for one session replaces the first circuit: the first
+        /// socket stays open and goes quiet, and a packet it sends earns nothing.
+        /// `a_delayed_pre_edit_response_does_not_replace_the_refreshed_page` seats
+        /// three askers and so needs three agents.
+        async fn admit_other_as(&self, n: u128) -> CircuitExpect {
             let mut body: Value = serde_json::from_str(include_str!(
                 "../../../fixtures/region-login/create-agent.request.json"
             ))
             .unwrap();
-            body["agent_id"] = json!(Uuid::from_u128(20).to_string());
-            body["session_id"] = json!(Uuid::from_u128(21).to_string());
-            body["secure_session_id"] = json!(Uuid::from_u128(22).to_string());
+            body["agent_id"] = json!(Uuid::from_u128(n).to_string());
+            body["session_id"] = json!(Uuid::from_u128(n + 1).to_string());
+            body["secure_session_id"] = json!(Uuid::from_u128(n + 2).to_string());
             body["circuit_code"] = json!("7");
-            body["caps_path"] = json!(Uuid::from_u128(23).to_string());
+            body["caps_path"] = json!(Uuid::from_u128(n + 3).to_string());
             body["first_name"] = json!("Other");
             body["last_name"] = json!("Resident");
             let session_id = body["session_id"].as_str().unwrap().to_owned();

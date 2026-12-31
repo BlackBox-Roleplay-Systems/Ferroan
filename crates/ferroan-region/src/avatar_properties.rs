@@ -264,15 +264,16 @@ async fn resident(services: Services, agent: Uuid, target: Uuid) -> SceneResult 
         return Ok(SceneReply::Missing);
     }
 
-    // 1685-1697: the entry the fetch will settle. `false` is 1687-1688's "this
-    // viewer is already waiting" and the ninth viewer's cap refusal, and both
-    // answer nothing: the pin returns at 1688 and the packets the first ask
-    // raised are the only ones this avatar's page ever gets.
-    let waiting = locked(&cache, |cache| cache.add_waiting(agent, target, now));
-    if !waiting {
+    // 1685-1697: the entry the fetch will settle, and the generation this
+    // admission was handed. `None` is 1687-1688's "this viewer is already waiting"
+    // and the ninth viewer's cap refusal, and both answer nothing: the pin returns
+    // at 1688 and the packets the first ask raised are the only ones this
+    // avatar's page ever gets.
+    let admitted = locked(&cache, |cache| cache.add_waiting(agent, target, now));
+    let Some(generation) = admitted else {
         services.fetches.fetch_sub(1, Ordering::AcqRel);
         return Ok(SceneReply::Missing);
-    }
+    };
 
     let fetched = fetch(&services, target).await;
     services.fetches.fetch_sub(1, Ordering::AcqRel);
@@ -290,6 +291,15 @@ async fn resident(services: Services, agent: Uuid, target: Uuid) -> SceneResult 
     // expired in the time the fetch took, or the cache refused the entry the id
     // went into — and 179-188 then answers the asker alone, which is what an
     // empty list here does too.
+    //
+    // `generation` is the admission this fetch was handed above, and `None` back
+    // is 160-172's lock block refusing an answer admitted before the one that
+    // last settled the entry: the pin's `m_asyncLocalRequestsLock`
+    // (`UserProfileModule.cs` 82-94) makes that impossible by holding the lock
+    // across each complete drain, and here it is the only thing that keeps a
+    // read started before an edit from replacing the page the edit refreshed. The
+    // asker is still answered below from `settled` and not from the entry, so a
+    // refusal costs the cache write and the fan-out and nothing else.
     let waiting = locked(&cache, |cache| {
         cache.settle_props(
             target,
@@ -300,6 +310,7 @@ async fn resident(services: Services, agent: Uuid, target: Uuid) -> SceneResult 
                 flags: settled.flags,
                 avatar_groups: settled.avatar_groups.clone(),
             },
+            generation,
             Instant::now(),
         )
     });
