@@ -151,13 +151,21 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's inventory-operations worker for the viewer's own inventory
-//! moves, removals, creates, folder writes and gesture toggles (Q854, P5.101;
-//! Q855, P5.102; Q911, P5.117; and Q929): one task drains the queue the frame's
-//! [`TerrainFrame::inventory_move_items`], [`TerrainFrame::inventory_remove_items`],
-//! [`TerrainFrame::inventory_create_item`],
-//! [`TerrainFrame::inventory_folder_op`] and
-//! [`TerrainFrame::activate_gestures`] admit onto, because the frame thread
-//! does no I/O (D39) and a move is two service calls per block.
+//! moves, removals, creates, folder writes, edits and gesture toggles (Q854,
+//! P5.101; Q855, P5.102; Q911, P5.117; Q912 and Q929): one task drains the
+//! queue the frame's nine doors admit onto, because the frame thread does no
+//! I/O (D39) and a move is two service calls per block.
+//!
+//! The nine are [`TerrainFrame::inventory_move_items`] and
+//! [`TerrainFrame::inventory_remove_items`], Q854's and Q855's;
+//! [`TerrainFrame::inventory_create_item`] and
+//! [`TerrainFrame::inventory_folder_op`], Q911's;
+//! [`TerrainFrame::inventory_update_items`],
+//! [`TerrainFrame::inventory_copy_items`] and
+//! [`TerrainFrame::inventory_link_items`], Q912's; and
+//! [`TerrainFrame::activate_gestures`] and
+//! [`TerrainFrame::deactivate_gestures`], Q929's. The count's own row,
+//! `docs/limits/region.inventory-op-jobs.md`, names the nine.
 //!
 //! The order and the calls are `Scene.MoveInventoryItem`
 //! (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 1685-1700 at

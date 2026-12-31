@@ -965,7 +965,7 @@ pub struct GestureJob {
 /// gesture toggle compete for the same places and no worker can be starved
 /// by another's queue.
 ///
-/// **Four of the seven carry the circuit their packet arrived on and three do
+/// **Four of the eight carry the circuit their packet arrived on and four do
 /// not, and the difference is what each one sends back** (Q911 finding 5). A job
 /// whose answer is a packet of its own — [`CreateJob`], [`UpdateJob`],
 /// [`CopyJob`] and [`LinkJob`] — holds [`OpAnswer::circuit`], stamped by the
