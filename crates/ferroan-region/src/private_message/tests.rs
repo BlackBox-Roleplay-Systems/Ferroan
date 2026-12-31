@@ -652,13 +652,15 @@ async fn a_sender_who_relogged_is_answered_on_the_circuit_that_posted() {
     drop(lane);
     run_deliveries(inbox).await;
 
-    // A probe through the frame's own request channel, which is answered in the
-    // order it was asked. The answer's send was posted before this one, so the
-    // frame has applied it by the time the probe returns and neither assertion
-    // below races the frame's loop. Without the probe the first one runs
-    // whenever the loop gets to it: on the code before the fix the misrouted
-    // packet had landed or not landed by then, and a witness that only
-    // sometimes witnesses the misrouting is not one.
+    // The await above has finished the delivery, answer included: `deliver`
+    // carries the retained feed into `answer`, which awaits it and writes the
+    // reply to the feed itself and not through the frame, so neither assertion
+    // below races anything this test posted. The probe stays for the shape the
+    // code had before that, where the reply rode the frame's send request and
+    // the frame applied it whenever its loop got to it: the first run of that
+    // reproduction, without the probe, named the absence of a reply on the
+    // posting circuit instead of its presence on the wrong one, and a witness
+    // that only sometimes witnesses the misrouting is not one.
     let _probe = frame
         .seated(Uuid::from_u128(SENDER))
         .expect("the open frame answers the probe")
