@@ -143,8 +143,10 @@ impl InventoryClient {
         }
     }
 
-    /// `None` is a null connector result (`CheckReturn` false). A transport
-    /// error is `Err`; the caller treats that as one null collection per id.
+    /// `None` is a null connector result, the one `CheckReturn` false gives at
+    /// 248-249. A transport error is `Err`, and both callers read it as the
+    /// all-null array 320-325 answers: one null slot per id, which is what the
+    /// walk goes on with and what `fetch_caps`'s empty slots are.
     pub async fn folders_content(
         &self,
         principal: Uuid,
@@ -159,7 +161,15 @@ impl InventoryClient {
             "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL={principal}&FOLDERS={folders}&COUNT={}",
             ids.len()
         );
-        let reply = self.post_raw(&body).await?;
+        // The stream decode, because `GetMultipleFoldersContent` reaches the
+        // connector through `MakeRequest(string)` (705-708) and so through the
+        // same `MakePostDicRequest` that reads at 841: a body the reader refuses
+        // throws out of 847 and is caught at 320-323, and 325 returns the
+        // all-null array 241 built. Reading it as `ParseXmlResponse(string)`
+        // answers `{}` instead, which `check_return` reads as the `CheckReturn`
+        // false at 248 — a refusal the pin never saw, because the pin's request
+        // had already been answered and its reply was merely unreadable.
+        let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
@@ -602,21 +612,24 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the move, the folder delete and the item update: the reply
-    /// is decoded as the pin's `ParseXmlResponse(string)` decodes it, so a body
-    /// the reader cannot parse answers the empty map and [`check_return`] reads
-    /// it as a refusal. See [`Decode`] for which sites that matches.
+    /// The calls whose pin site catches the reader's throw and then answers what
+    /// a refusal answers, so the reply is decoded as the pin's
+    /// `ParseXmlResponse(string)` decodes it: a body the reader cannot parse
+    /// answers the empty map and [`check_return`] reads it as a refusal. See
+    /// [`Decode`] for which sites that matches and which do not.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The six requests whose pin site catches nothing — [`move_items`],
-    /// [`delete_folders`], [`folder_for_type`], [`root_folder`], [`add_item`]
-    /// and [`update_item`] — which keep a body the reader cannot parse as a
-    /// failure instead of as a refusal. Q912 FIX 2 added the last four: each
-    /// names a connector method with no `try` in it, and each is reached from a
-    /// scene method with no `try` in it either, so the throw the pin lets escape
-    /// ends the packet rather than reading as one block's refusal.
+    /// The calls that keep a body the reader cannot parse as a failure and not as
+    /// a refusal: [`folders_content`], [`move_items`], [`delete_folders`],
+    /// [`folder_for_type`], [`root_folder`], [`add_item`] and [`update_item`].
+    /// All but the first name a connector method with no `try` in it, reached
+    /// from a scene method with no `try` in it either, so the throw the pin lets
+    /// escape ends the packet rather than reading as one block's refusal; Q912
+    /// FIX 2 added the last four. [`folders_content`] is caught at 320-323 and
+    /// its all-null array is what both its callers read an `Err` as, so the
+    /// refusal the empty map would give is not the pin's answer.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -731,6 +744,19 @@ impl InventoryClient {
 /// 628–629, `AddItem` (413–445) at 616 and 652, and `UpdateItem` (448–485) at
 /// `Scene.UpdateInventoryItem`'s (1016–1166) 1141.
 ///
+/// [`GetMultipleFoldersContent`] (239–326) joins the throwing side as of Q907 and
+/// is the one site here the connector *does* catch. It reaches the connector
+/// through `MakeRequest(string)` (705–708), so a refused body throws out of 847,
+/// is caught at 320–323, and 325 returns the all-null array 241 built — one null
+/// slot per folder the reply named nothing about, which is that array's answer
+/// and not a refusal. A swallowing read answered `{}` instead, which
+/// [`check_return`] reads as the `CheckReturn` false at 248–249: a refusal the pin
+/// never saw, because its request had been answered and only its reply was
+/// unreadable. The stock service writes such a reply on its own —
+/// `ServerUtils.BuildXmlResponse` emits a control character in an item's name as
+/// `&#x1;`, and the reader refuses a character reference to one — so the cost was
+/// a whole offer lost while the sending region had already been answered `TRUE`.
+///
 /// The distinction those four carry is not a log line. `AddItem` answering
 /// `false` falls through to 625's fallback folder and a **second** add at 652, so
 /// folding a throw into the `false` wrote an item twice where the pin wrote it
@@ -741,7 +767,7 @@ impl InventoryClient {
 /// `GetFolder` (630–648) is the other site these three handlers reach and it
 /// joins `GetItem` on the string overload: it catches at 641–645 and answers
 /// null, the same nothing its caller sends for a folder nobody holds. That is
-/// also why [`Decode::Throwing`]'s four do not make the parent read at 680 throw
+/// also why [`Decode::Throwing`]'s calls do not make the parent read at 680 throw
 /// — a failing parent read is the pin's `parent is not null` false at 684, and
 /// the alert simply has no " under " clause.
 #[derive(Clone, Copy)]
