@@ -28,9 +28,13 @@
 //!   runs is still offered.
 //!
 //! What these cases cannot witness is the worker's half — the Trash read at
-//! 1916, the add at 2067 and the (267) over it — which is
-//! `crates/ferroan-region/src/main.rs`'s live test's, and the recording both are
-//! matched against is `fixtures/object-buy/cases.json`'s `remove-task` block.
+//! 1916, the add at 2067, the (267) over it, and the three roads that end with no
+//! answer at all. The first three are `crates/ferroan-region/src/main.rs`'s live
+//! test's, and the last three are its four `NoAnswer` tests', which run a second
+//! `inventory_ops_drive::spawn` worker over a stub service answering each road and
+//! walk three deletes so that the queue given back and the row left in the part
+//! are both counted rather than asserted; the recording both are matched against
+//! is `fixtures/object-buy/cases.json`'s `remove-task` block.
 
 use super::*;
 use crate::objects::InventoryItem;

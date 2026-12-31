@@ -26272,6 +26272,603 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The three roads a Q938 delete ends down with no answer, and the C# each
+    /// one follows.
+    ///
+    /// The pin's own recording holds the first. The oracle's world for
+    /// `remove-task-no-trash-folder` carries no Trash folder, so its fake
+    /// `GetFolderForType` (`tools/object-buy-oracle/Program.cs` 2659-2666)
+    /// answers null and `Scene.RemoveTaskInventory`'s `destFolder.ID` at
+    /// `Scene.Inventory.cs` 1922 raises the `NullReferenceException` that case
+    /// records, with nothing stored and nothing owed on the wire. Ferroan's
+    /// connector folds that null into `Ok(None)` and the worker reads it as this
+    /// road.
+    ///
+    /// The other two are the same outcome folded from a read or an add that fails
+    /// instead of answering empty: `GetFolderForType`
+    /// (`XInventoryServicesConnector.cs` 190-199) and `AddItem` (413-445) each
+    /// catch nothing, `MakePostDicRequest` logs and rethrows at 847, and
+    /// `Scene.AddInventoryItem`'s 713 has no `try`, so the handler ends with no
+    /// 714 reply and no 1931 removal. The recording cannot hold those two — the
+    /// oracle's fake `AddItem` (2646-2651) stores the row and answers `true` and
+    /// cannot fail — so they are witnessed by the source above and not by a
+    /// capture, and `docs/tranquillity-bugs/`'s no-trash-folder entry files the
+    /// dereference the first one is.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum NoAnswer {
+        /// 1916 answers no folder: the empty document `check_return` reads as
+        /// false at 134, which is the null the pin's connector returns and 1922
+        /// dereferences.
+        NoTrashFolder,
+        /// 1916's read answers a `RESULT True` naming no folder, the state the pin
+        /// raises `KeyNotFoundException` over at 198 and Ferroan's reader answers
+        /// `Err` with.
+        TrashReadThrows,
+        /// 1916 answers the Trash folder and 2067's add fails on the transport,
+        /// the road `InventoryClient::post` refuses before any decode.
+        AddThrows,
+    }
+
+    /// Q938's delete worker rig, and the one knob the live test above cannot turn:
+    /// its stub answers a Trash folder and `RESULT True` to every add, so none of
+    /// the worker's three no-answer arms runs there and nothing reddens if one of
+    /// them posts the done completion instead, or if the completion it does post
+    /// leaves the job's place held.
+    ///
+    /// Everything else is that test's rig — the recording's own row, a part the
+    /// seated agent owns so 1909's `CanEditObjectInventory` answers, a real
+    /// circuit over the dispatch the region installs, and a **running**
+    /// `inventory_ops_drive::spawn` worker — with a stub whose Trash read and add
+    /// answer the failure [`NoAnswer`] names. With `hold_first` the service holds
+    /// the *first* Trash reply, so a case can put a second delete on the
+    /// circuit's one queue while the first is in flight and watch the throw
+    /// release it.
+    struct DeleteThrowRig {
+        row_item: Uuid,
+        /// The Trash folder the recording's successful delete stored its copy in,
+        /// which [`NoAnswer::AddThrows`] answers 1916 with.
+        trash: Uuid,
+        local_id: u32,
+        seated: Uuid,
+        session_id: Uuid,
+        socket: tokio::net::UdpSocket,
+        /// The Trash reads the service received, in arrival order.
+        lookups: Arc<Mutex<usize>>,
+        /// The `ADDITEM` bodies the service received, in arrival order.
+        adds: Arc<Mutex<Vec<String>>>,
+        /// Lets the one held Trash reply through, when the rig holds one.
+        release: Option<tokio::sync::oneshot::Sender<()>>,
+        worker: tokio::task::JoinHandle<()>,
+        harness: Harness,
+    }
+
+    impl DeleteThrowRig {
+        /// One 287 for the rig's row, over the rig's own circuit. It carries no
+        /// folder: 1916 reads the destination from the service and no packet
+        /// gives it one.
+        fn delete_packet(&self) -> ferroan_protocol::msgs::RemoveTaskInventory {
+            let mut packet = ferroan_protocol::msgs::RemoveTaskInventory::default();
+            packet.agent_data.agent_id = self.seated;
+            packet.agent_data.session_id = self.session_id;
+            packet.inventory_data.local_id = self.local_id;
+            packet.inventory_data.item_id = self.row_item;
+            packet
+        }
+
+        /// The `ADDITEM` bodies the service received.
+        fn adds(&self) -> Vec<String> {
+            cell_lock(&self.adds).clone()
+        }
+
+        /// Tear the rig down: the worker is aborted and the region finished, as
+        /// every other live test here does.
+        async fn finish(mut self) {
+            self.worker.abort();
+            self.harness.finish().await.unwrap();
+        }
+    }
+
+    /// A poisoned cell's value, the recovery the live tests above write out at
+    /// every read: a panic in one handler must not turn the next assertion into a
+    /// second and louder one.
+    fn cell_lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        cell.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Wait for the service to have received `expected` Trash reads, and fail with
+    /// the count it did receive when it does not. The worker is a real task and
+    /// the read is a real request, so this waits on a deadline and not on a sleep.
+    async fn wait_lookups(lookups: &Arc<Mutex<usize>>, expected: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let got = *cell_lock(lookups);
+            if got >= expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the service received {got} Trash reads and {expected} were owed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Wait for the service to have received `expected` adds. The same deadline as
+    /// [`wait_lookups`], for the one mode whose add is reached.
+    async fn wait_adds(adds: &Arc<Mutex<Vec<String>>>, expected: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let got = cell_lock(adds).len();
+            if got >= expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the service received {got} adds and {expected} were owed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The reads stay at `expected` inside a short window — the negative half of
+    /// [`wait_lookups`], for a delete that must not have reached the service yet.
+    ///
+    /// What this window cannot witness: a deferred operation posts nothing on the
+    /// wire, so there is no reply to wait for and no way to tell a job the
+    /// circuit's queue is holding from one the frame thread had not reached yet.
+    /// The deferral itself is witnessed at the frame by
+    /// `task_inventory_remove::a_second_delete_while_the_first_is_out_is_deferred_and_then_runs`,
+    /// and what the worker's own test owes is the other half — that the throw
+    /// gives the queue back, which is the second read below and not this one.
+    async fn lookups_stay(lookups: &Arc<Mutex<usize>>, expected: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+        loop {
+            let got = *cell_lock(lookups);
+            assert_eq!(
+                got, expected,
+                "the service received {got} Trash reads and {expected} were owed"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// [`DeleteThrowRig`] for one [`NoAnswer`], built off the object-buy
+    /// recording's own delete cases and holding the pin's account of the road
+    /// against them, so the rig cannot drift from what the pin did.
+    async fn delete_throw_rig(mode: NoAnswer, hold_first: bool) -> DeleteThrowRig {
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/object-buy/cases.json"))
+                .expect("the object-buy recording parses");
+        let cases = recording.as_array().expect("the recording is an array");
+        let pick = |name: &str| {
+            cases
+                .iter()
+                .find(|case| case["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the recording carries the {name} case"))
+        };
+        // The pin's own account of a delete that ends with no answer, read off
+        // the case that records it: it threw, it stored nothing, it sent nothing
+        // and it left the row where it was. The two other modes are Ferroan's
+        // folding of those same four facts out of a read or an add that fails.
+        let threw = pick("remove-task-no-trash-folder");
+        assert_eq!(
+            threw["threw"].as_str(),
+            Some("NullReferenceException"),
+            "the recording's no-trash case no longer records the pin's throw"
+        );
+        assert!(
+            threw["scene"]["services"]["items"]
+                .as_array()
+                .expect("the recording's stored items")
+                .is_empty(),
+            "the pin stored nothing past its throw"
+        );
+        assert_eq!(
+            threw["before"]["groups"], threw["scene"]["groups"],
+            "the pin's throw left the part exactly as it found it, which is the \
+             row left in place the worker owes too"
+        );
+        for client in threw["wire"]["clients"]
+            .as_array()
+            .expect("the recording's wire clients")
+        {
+            let who = client["who"].as_str().expect("a client name");
+            for field in ["packets", "updates", "props"] {
+                assert!(
+                    client[field]
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{who} names no {field}"))
+                        .is_empty(),
+                    "the pin owed {who} a {field} past its throw"
+                );
+            }
+        }
+        // The row and the Trash folder off the case that records the pin's
+        // successful delete, so the rig's part carries the pin's own `card-a` and
+        // its stub answers the folder the pin's own fake gave the copy to.
+        let landed = pick("remove-task-owner-takes-noncopy");
+        let stored_item = &landed["scene"]["services"]["items"][0];
+        let trash = stored_item["folder"]
+            .as_str()
+            .expect("the recording stores the Trash folder the delete gave the copy to")
+            .parse::<Uuid>()
+            .expect("the recording's folder is a uuid");
+        let asset_id = stored_item["asset_id"]
+            .as_str()
+            .expect("the recording's asset")
+            .parse::<Uuid>()
+            .expect("the recording's asset is a uuid");
+        let asset_type = stored_item["asset_type"].as_i64().expect("a type") as i32;
+        let inv_type = stored_item["inv_type"].as_i64().expect("an inv type") as i32;
+        let word = |field: &str| {
+            stored_item[field]
+                .as_u64()
+                .unwrap_or_else(|| panic!("a {field}")) as u32
+        };
+        let current = word("current");
+        assert_eq!(
+            current & ferroan_types::PERM_COPY,
+            0,
+            "the recording's row carries no Copy, which is the row 1931 takes out \
+             on a road that reaches it"
+        );
+
+        // The seated agent and the part it owns, as the live test above builds
+        // them: the part is owned by the seated agent, so 1909's gate answers
+        // through the group owner's arm and no group powers are read.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login fixture parses");
+        let seated: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent is a uuid");
+        let part_uuid = Uuid::from_u128(0x938_0200);
+        let row_item = Uuid::from_u128(0x938_0201);
+
+        let mut row = ferroan_scene::blank_item(0);
+        row.item_id = row_item;
+        row.asset_id = asset_id;
+        row.name = "card-a".to_owned();
+        row.asset_type = asset_type;
+        row.inv_type = inv_type;
+        row.owner_id = seated;
+        row.base_permissions = current;
+        row.current_permissions = current;
+        row.next_permissions = word("next");
+        row.everyone_permissions = word("everyone");
+        row.group_permissions = word("group");
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "q938 no-answer box".to_owned();
+        root.owner_id = seated;
+        root.inventory_serial = Some(1);
+        // 1909's gate reads Modify off the owner's effective mask and a blank
+        // part's five zeroed words answer no Modify to anybody owner included, so
+        // the part carries the words the live test above gives it.
+        root.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        root.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        root.group_mask = 0;
+        root.everyone_mask = 0;
+        root.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        root.items = vec![row];
+
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                }]),
+                None,
+            )
+            .expect("the fixture prim admits"),
+        );
+        frame.set_bypass_permissions(false);
+        frame.set_propagate_permissions(true);
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        let lookups: Arc<Mutex<usize>> = Arc::default();
+        let adds: Arc<Mutex<Vec<String>>> = Arc::default();
+        // The one reply the rig holds, and only when a case asked for it: a
+        // one-shot, so the delete the drain re-runs is answered at once.
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let held = Arc::new(Mutex::new(if hold_first { Some(held) } else { None }));
+        let trash_answer = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>\
+             <folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID>\
+             <Type>14</Type><Version>1</Version><Name>Trash</Name>\
+             <Owner>{seated}</Owner><ID>{trash}</ID></folder></ServerResponse>"
+        );
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let lookups = Arc::clone(&lookups);
+                let adds = Arc::clone(&adds);
+                let held = Arc::clone(&held);
+                let trash_answer = trash_answer.clone();
+                move |body: String| {
+                    let lookups = Arc::clone(&lookups);
+                    let adds = Arc::clone(&adds);
+                    let held = Arc::clone(&held);
+                    let trash_answer = trash_answer.clone();
+                    async move {
+                        if body.contains("METHOD=GETFOLDERFORTYPE") {
+                            *cell_lock(&lookups) += 1;
+                            // Bound before the await and not in an `if let`
+                            // scrutinee: edition 2024 keeps an `if let`'s
+                            // temporaries alive to the end of its block, so a
+                            // guard taken there would be held across the await and
+                            // the handler's future would stop being `Send`.
+                            let receiver = cell_lock(&held).take();
+                            if let Some(receiver) = receiver {
+                                let _ = receiver.await;
+                            }
+                            let answer = match mode {
+                                NoAnswer::NoTrashFolder => {
+                                    "<?xml version=\"1.0\"?><ServerResponse />".to_owned()
+                                }
+                                NoAnswer::TrashReadThrows => {
+                                    "<?xml version=\"1.0\"?><ServerResponse>\
+                                     <RESULT>True</RESULT></ServerResponse>"
+                                        .to_owned()
+                                }
+                                NoAnswer::AddThrows => trash_answer,
+                            };
+                            return (axum::http::StatusCode::OK, answer);
+                        }
+                        let is_add = body.contains("METHOD=ADDITEM");
+                        if is_add {
+                            cell_lock(&adds).push(body);
+                        }
+                        // The add failing on the transport is the one failure
+                        // `InventoryClient::post` refuses before it decodes
+                        // anything, and it is the road 847's rethrow takes.
+                        let status = if is_add && mode == NoAnswer::AddThrows {
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            axum::http::StatusCode::OK
+                        };
+                        (
+                            status,
+                            "<?xml version=\"1.0\"?><ServerResponse>\
+                             <RESULT>True</RESULT></ServerResponse>"
+                                .to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The task delete reads none of Q912's gates: its own gate ran on the
+        // frame thread before the job was admitted.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        // Not `mut`: the harness moves into the rig and `DeleteThrowRig::finish`
+        // takes itself by value, so it is the rig's own binding that carries the
+        // mutability and not this one.
+        let harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        assert_eq!(
+            expect.agent_id, seated,
+            "the seat is the part's owner, which is 1909's gate"
+        );
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the admitted prim is findable by its uuid");
+
+        DeleteThrowRig {
+            row_item,
+            trash,
+            local_id,
+            seated,
+            session_id: expect.session_id,
+            socket,
+            lookups,
+            adds,
+            release: Some(release),
+            worker,
+            harness,
+        }
+    }
+
+    /// The walk all three no-answer roads share, and three deletes deep.
+    ///
+    /// Delete one goes out and is held at the service's Trash read, so the worker
+    /// has its job and the circuit has its place. Delete two goes out behind it
+    /// and is held by the circuit's one queue. The held reply then answers the
+    /// failure [`NoAnswer`] names, and what comes back is the whole of what the
+    /// throw owes: the frame is told the job threw, the place comes back, the
+    /// queue is given back, and delete two re-runs against the row as the throw
+    /// left it — two Trash reads and not one. Delete three then goes out on the
+    /// same row and is read a third time, which is the only witness Ferroan has
+    /// that the row is still in the part: 1912-1914 answers a row the part no
+    /// longer holds with silence and no job, so a read that never comes is a row
+    /// that was taken. The live test above uses that same silence as its witness
+    /// of 1939 having run, and this is the silence's other half.
+    ///
+    /// A worker posting the done completion instead would run 1939, take the row
+    /// out, and leave delete two's re-run finding nothing at 1912: one read and
+    /// not two, and no third. A worker posting nothing at all would leave delete
+    /// two held for good, which is the same one read.
+    async fn no_answer_walks(mode: NoAnswer) {
+        let mut rig = delete_throw_rig(mode, true).await;
+        let packet = rig.delete_packet();
+
+        send(&rig.socket, &packet, 3).await;
+        wait_lookups(&rig.lookups, 1).await;
+        send(&rig.socket, &packet, 4).await;
+        lookups_stay(&rig.lookups, 1).await;
+
+        rig.release
+            .take()
+            .expect("the rig holds one reply")
+            .send(())
+            .expect("the stub is waiting on it");
+        wait_lookups(&rig.lookups, 2).await;
+
+        // The row the throw left where it was, found a third time.
+        send(&rig.socket, &packet, 5).await;
+        wait_lookups(&rig.lookups, 3).await;
+        if mode == NoAnswer::AddThrows {
+            wait_adds(&rig.adds, 3).await;
+        }
+
+        let (creates, alerts) = move_task_wire_answers(&rig.socket, Duration::from_secs(2)).await;
+        assert!(
+            creates.is_empty() && alerts.is_empty(),
+            "the handler ended before 714's reply and 1931's removal: {} \
+             create-update replies and {} alerts came",
+            creates.len(),
+            alerts.len()
+        );
+        match mode {
+            NoAnswer::AddThrows => {
+                // Three deletes, three adds, and no fallback's second one:
+                // 628-652's walk is reached only by an answer the service
+                // *refused*, and a throw leaves `add_inventory_item` at the `?`
+                // on 616's add.
+                let bodies = rig.adds();
+                assert_eq!(
+                    bodies.len(),
+                    3,
+                    "one add per delete that reached 2067: {bodies:?}"
+                );
+                for body in &bodies {
+                    assert_eq!(move_task_field(body, "METHOD"), "ADDITEM");
+                    assert_eq!(move_task_field(body, "Name"), "card-a");
+                    assert_eq!(
+                        move_task_field(body, "Folder"),
+                        rig.trash.to_string(),
+                        "2066 wrote the folder 1916 read into the row, so a worker \
+                         that stored the copy anywhere else is caught here"
+                    );
+                }
+            }
+            NoAnswer::NoTrashFolder | NoAnswer::TrashReadThrows => {
+                assert!(
+                    rig.adds().is_empty(),
+                    "the worker never reached the add at 2067: {:?}",
+                    rig.adds()
+                );
+            }
+        }
+        rig.finish().await;
+    }
+
+    /// Q938's first no-answer road through the **running** worker: the service
+    /// answers no Trash folder for 1916, the pin throws at 1922, and the worker
+    /// owes the frame the threw completion and nothing else.
+    #[tokio::test]
+    async fn a_delete_with_no_trash_folder_frees_its_place_and_releases_the_queue() {
+        no_answer_walks(NoAnswer::NoTrashFolder).await;
+    }
+
+    /// The same road with 1916's read failing instead of answering empty: the
+    /// pin's connector rethrows at 847 and the handler ends before 1922, so the
+    /// outcome is the one the recording holds and the worker owes the same threw
+    /// completion.
+    #[tokio::test]
+    async fn a_delete_whose_trash_read_fails_frees_its_place_and_releases_the_queue() {
+        no_answer_walks(NoAnswer::TrashReadThrows).await;
+    }
+
+    /// The third road: 1916 answers the Trash folder and 2067's add fails, which
+    /// at the pin is a rethrow out of 847 with no `try` at 713, so there is no
+    /// 714 reply and no 1931 removal either. The add is the one step of the three
+    /// roads that reaches the service.
+    #[tokio::test]
+    async fn a_delete_whose_add_throws_frees_its_place_and_releases_the_queue() {
+        no_answer_walks(NoAnswer::AddThrows).await;
+    }
+
+    /// Twenty deletes that each end with no answer, one at a time, and the bound
+    /// that must not fill for good.
+    ///
+    /// `region.inventory-op-jobs` is sixteen places (`frame.rs` 6719) and a place
+    /// comes back only when the job's `MoveSlot` is dropped. On these three
+    /// roads the worker drops it by posting the threw completion, whose frame arm
+    /// frees the place before it drains the queue. A completion that never came,
+    /// or one whose arm parked the job instead of freeing it, would leave the
+    /// place held and the seventeenth delete below refused at `MoveSlot::take` —
+    /// no job, no service call and no word on the wire, which is the bound full
+    /// for good on a service that stops answering that this row's review named.
+    ///
+    /// The count of Trash reads is the whole witness and nothing here reads the
+    /// diagnostics registry, so no other test's clear of it can move the count.
+    /// That count is also the witness that the row survived all twenty: every one
+    /// of them found it at 1912, and 1912 answers a row the part no longer holds
+    /// with silence and no job, so a read that never comes is a row that was
+    /// taken. Nothing here reads the frame's store, whose admitted groups are the
+    /// startup set and do not move when 1931 runs.
+    /// The `done`-instead-of-`threw` mutation reddens this test at the second
+    /// delete too, for the reason [`no_answer_walks`] gives.
+    ///
+    /// One delete at a time and not twenty at once: the circuit's own queue holds
+    /// sixteen (`TASK_MOVE_QUEUED`) and refuses past that, so a burst would trip a
+    /// different bound and report a different failure than the one under test.
+    #[tokio::test]
+    async fn twenty_deletes_that_end_with_no_answer_leave_every_place_free() {
+        let rig = delete_throw_rig(NoAnswer::NoTrashFolder, false).await;
+        let packet = rig.delete_packet();
+        // Sequence 3 is the first the circuit has not seen: `open` spends 1 and
+        // the seat spends 2, and a repeated reliable sequence is dropped before
+        // any arm runs.
+        for expected in 1..=20usize {
+            send(&rig.socket, &packet, (expected + 2) as u32).await;
+            wait_lookups(&rig.lookups, expected).await;
+        }
+
+        let (creates, alerts) = move_task_wire_answers(&rig.socket, Duration::from_secs(2)).await;
+        assert!(
+            creates.is_empty() && alerts.is_empty(),
+            "twenty throws owed nothing on the wire: {} create-update replies and \
+             {} alerts came",
+            creates.len(),
+            alerts.len()
+        );
+        assert!(
+            rig.adds().is_empty(),
+            "no add on any of the twenty: {:?}",
+            rig.adds()
+        );
+        rig.finish().await;
+    }
+
     /// One god-powers post through the region binary's own `scene_call`, and
     /// the frame's tick that carries the answer.
     async fn god_toggle(frame: &TerrainFrame, agent: Uuid, godlike: bool) {
