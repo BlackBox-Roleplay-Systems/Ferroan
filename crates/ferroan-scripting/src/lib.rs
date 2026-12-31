@@ -214,12 +214,13 @@ pub use error::Failure;
 pub use events::{
     ControlPost, DamageAdjust, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH,
     EVENT_RETAIN, EventQueue, HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost,
-    ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, ObjectTouchPart, ObjectTouchRoute,
-    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
-    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES,
-    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES,
-    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent,
-    RestoredParam, SensorEvent, SensorPost, SessionPost, TargetEvent, TargetPost,
+    ListenPost, OTHER_ANSWER_LIMIT, ObjectCollisionRoot, ObjectCollisionRoute, ObjectEvent,
+    ObjectPost, ObjectTouchPart, ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES,
+    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
+    POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES,
+    POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SensorEvent, SensorPost,
+    SessionPost, TargetEvent, TargetPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
