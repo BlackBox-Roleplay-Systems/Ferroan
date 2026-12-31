@@ -3768,10 +3768,14 @@ fn dwell_module_enabled(config: &Config) -> bool {
 /// each module that implements `IMessageTransferModule`, read by their own
 /// `Initialise` and each disabling itself when the key names the other or a
 /// third module (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
-/// 65-77). The value also lives in `hg_arrival.rs` for the arrival's transfer
-/// gate, which is narrower — it needs the grid send, not merely a registered
-/// interface — so the two are not shared.
-const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// 65-77). [`crate::offline_message`] reads this list, because the addon's
+/// `RegionLoaded` (98-110) asks the scene for the interface and stays off only
+/// when nothing registered one — the same question the lure gate above answers,
+/// and not the one `Messaging::enabled` answers, because that key asks whether
+/// *one* module is on. `hg_arrival.rs` holds its own narrower pair for the
+/// arrival's transfer gate, which needs the grid send and not merely a
+/// registered interface.
+pub(crate) const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
 /// `[Messaging] LureModule`'s selecting value for the local module:
 /// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
 /// same key with an empty default, so the two never select together.

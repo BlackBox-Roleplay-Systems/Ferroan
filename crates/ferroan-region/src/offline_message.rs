@@ -73,23 +73,39 @@
 //! not equal to its own `Name` — `"Offline Message Module V2"`, 132-135, whose
 //! `GetString` default is the empty string, so a region that says nothing selects
 //! nothing — and a local store that could not be loaded, 67-72, which logs and
-//! returns. A fourth is `RegionLoaded` 93-111 finding no `IMessageTransferModule`:
-//! that is `[Messaging] MessageTransferModule` naming another module, which leaves
-//! the transfer module's `Initialise` 70-88 returning at 79 without setting
-//! `m_Enabled`, and its `AddRegion` 90-101 then returning at 93 before 98
-//! registers the interface, so this module keeps `m_Enabled` and holds no scene,
-//! the same nothing by a different route. [`crate::config`]'s `Messaging::enabled`
-//! folds that key the same way and Q868's inbound handler reads it.
+//! returns. A fourth is `RegionLoaded` 93-111 finding no `IMessageTransferModule`,
+//! and there the pin does not stay off: `[Messaging] MessageTransferModule` naming
+//! a module other than either transfer module's own leaves
+//! `MessageTransferModule.Initialise` 70-88 returning at 79 without setting
+//! `m_Enabled` and `HGMessageTransferModule.Initialise` 65-77 doing the same at
+//! 71, so nothing registers the interface and 100 answers null. 101-108 then
+//! unsubscribes 103, clears the scenes 105 and logs at 107 that offline messages
+//! are disabled — and holds no `return`, so 109 subscribes to a field that is
+//! still null and throws. Nothing catches it: `AddRegionToModules` 486-494 calls
+//! `RegionLoaded` in a bare loop, `OpenSimBase.cs` 457 is that call and its
+//! nearest `try` is 508-525 around `RegisterRegionWithGrid` alone, and the
+//! loader's loop at `LoadRegionsPlugin.cs` 122-131 is bare too, so the region
+//! never loads its prims and never registers with the grid.
+//! [`docs/tranquillity-bugs/tb476-the-offline-module-throws-instead-of-staying-off.md`]
+//! is the entry, and the quiet `None` below is the divergence it records. The
+//! question is the scene's and not the key's, so [`crate::config`]'s
+//! `TRANSFER_MODULES` holds both names: with the key naming
+//! `HGMessageTransferModule` that module selects itself and its `AddRegion`
+//! 79-90 registers the interface at 87, so 100 finds one and this module runs.
+//! `Messaging::enabled` is narrower and meant to be — it answers whether
+//! `MessageTransferModule` itself is on, which is the question Q868's inbound
+//! handler asks of it.
 //!
 //! An empty `OfflineMessageURL` is **not** one of those four. 58-76 is the pin's
 //! local-service branch: 65 opens `new OfflineIMService(config)` in the region
 //! process, and that store reads the grid database, which a Ferroan region does
 //! not — P6.29 and P6.50 own that half
-//! (`docs/plans/PHASE6-VOICE-SEARCH-IM.md` section 3). An empty URL is therefore a
-//! fifth way here and a divergence from the pin: the module stays off and the
-//! startup warns, as [`crate::hg_arrival`] warns for the same key it reads — the
-//! two are the pin's one module and the pin's one URL, and a region that sets the
-//! module without the URL is told once by each.
+//! (`docs/plans/PHASE6-VOICE-SEARCH-IM.md` section 3). An empty URL is therefore
+//! a way the pin does not turn the module off and this does, and a divergence from
+//! the pin: the module stays off here and the startup warns, as
+//! [`crate::hg_arrival`] warns for the same key it reads — the two are the pin's
+//! one module and the pin's one URL, and a region that sets the module without
+//! the URL is told once by each.
 //!
 //! `ForwardOfflineGroupMessages` 79 is read from the same section and defaults to
 //! true, the field's own initial at 46. It gates 217-222: with it false a
@@ -188,7 +204,7 @@ use ferroan_scene::instant_message::OutboundMessage;
 use ferroan_services::offlineim::StoredMessage;
 use uuid::Uuid;
 
-use crate::config::{RegionConfigError, boolean_or};
+use crate::config::{RegionConfigError, TRANSFER_MODULES, boolean_or};
 use crate::hg_arrival::{OfflineImClient, StoreReply};
 
 /// `[Messaging] OfflineMessageModule`'s selecting value: the
@@ -196,10 +212,6 @@ use crate::hg_arrival::{OfflineImClient, StoreReply};
 /// [`crate::hg_arrival`] reads for the arrival's fetch, which is the pin's one
 /// module selecting the pin's one connector.
 pub const OFFLINE_MODULE: &str = "Offline Message Module V2";
-
-/// `[Messaging] MessageTransferModule`'s selecting value
-/// (`MessageTransferModule.cs` 77), read for the `RegionLoaded` 98-110 gate.
-const TRANSFER_MODULE: &str = "MessageTransferModule";
 
 /// `InstantMessageDialog.MessageFromAgent`: 0. The only dialog that earns a
 /// notice (227), and the one `HandleUndeliverableMessage` 196-197 answers
@@ -277,11 +289,19 @@ pub struct OfflineMessages {
 impl OfflineMessages {
     /// The module's selection gate, read off the ini keys the pin reads.
     ///
-    /// `None` is the pin's `m_Enabled` staying false: the section absent, the key
-    /// naming another module, an empty URL, or no transfer module for
-    /// `RegionLoaded` 98-110 to find. Only the empty URL warns, because it is the
-    /// one the operator can fix and the one where Ferroan and the pin part
-    /// company; the others are a region that did not ask for offline messages.
+    /// `None` is the module holding no store: the section absent, the key naming
+    /// another module, an empty URL, or no transfer module for `RegionLoaded`
+    /// 98-110 to find. Two of the four are where Ferroan and the pin part company
+    /// and only one of them warns. The empty URL is the pin's local-service
+    /// branch, 58-76, and a Ferroan region has no grid database to open there; it
+    /// warns because it is the one an operator can fix. The other is
+    /// `RegionLoaded`, which logs at 107 that offline messages are disabled and
+    /// then throws at 109 on the null field it had just found, and this returns
+    /// quietly instead — TB476,
+    /// `docs/tranquillity-bugs/tb476-the-offline-module-throws-instead-of-staying-off.md`,
+    /// is the entry — unwarned because what the pin logs there is the moment
+    /// before its crash and not a behaviour of its own. The remaining two are a
+    /// region that never asked for offline messages.
     /// A malformed `ForwardOfflineGroupMessages` stops startup, as every other
     /// boolean reader in this crate does.
     pub fn from_config(
@@ -292,13 +312,15 @@ impl OfflineMessages {
         if !messaging || config.get("Messaging", "OfflineMessageModule") != Some(OFFLINE_MODULE) {
             return Ok(None);
         }
-        // `RegionLoaded` 98-110: no `IMessageTransferModule` registered, so the
-        // module unsubscribes, clears its scenes and logs that offline messages
-        // are disabled. Ferroan builds no other transfer module, so the key is
-        // the whole of that question.
+        // `RegionLoaded` 98-110: the addon asks the scene for an
+        // `IMessageTransferModule` and stays off only when nothing registered
+        // one, which is this key naming a third module — neither of the two
+        // whose own `Initialise` selects itself on it. The pin's branch logs at
+        // 107 that offline messages are disabled and then throws at 109 on the
+        // null it had just found, TB476; the region stays up here.
         if config
             .get("Messaging", "MessageTransferModule")
-            .is_some_and(|value| value != TRANSFER_MODULE)
+            .is_some_and(|value| !TRANSFER_MODULES.contains(&value))
         {
             return Ok(None);
         }
@@ -699,11 +721,28 @@ mod tests {
     }
 
     /// `Initialise` 50-81 and `RegionLoaded` 98-110: the four ways the module is
-    /// off, and the one way it is on.
+    /// off, and the three ini shapes that leave it on.
     #[test]
     fn the_selection_gate_reads_the_pins_keys() {
         let on = OfflineMessages::from_config(&selected(""), handle()).unwrap();
         assert!(on.is_some());
+        // The transfer gate asks the scene and not the key, so both modules that
+        // register `IMessageTransferModule` leave this one on: each selects
+        // itself on this key (`MessageTransferModule.cs` 77,
+        // `HGMessageTransferModule.cs` 68) and registers at 98 and 87
+        // respectively, so 100 answers null only for a third name.
+        // `Messaging::enabled` asks the narrower question — whether
+        // `MessageTransferModule` itself is on — and is false for the second of
+        // these two, which is why this gate reads `TRANSFER_MODULES` and not it.
+        for name in ["MessageTransferModule", "HGMessageTransferModule"] {
+            let config = selected(&format!("MessageTransferModule={name}\n"));
+            assert!(
+                OfflineMessages::from_config(&config, handle())
+                    .unwrap()
+                    .is_some(),
+                "{name} registers the interface, so 98-110 keeps the module"
+            );
+        }
         for (ini, why) in [
             (
                 "[Network]\nbind_ip_address=127.0.0.1\n",
@@ -723,7 +762,7 @@ mod tests {
             ),
             (
                 "[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL=http://127.0.0.1:9\nMessageTransferModule=OtherTransferModule\n",
-                "no transfer module for RegionLoaded to find (98-110)",
+                "a third module's name, which registers no interface (98-110)",
             ),
         ] {
             let config = Config::parse(ini).unwrap();
