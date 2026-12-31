@@ -669,11 +669,7 @@ mod tests {
         group_owned: bool,
         bitmap: Vec<u8>,
     ) -> Parcel {
-        let area = 16
-            * bitmap
-                .iter()
-                .map(|byte| u32::from(byte.count_ones()))
-                .sum::<u32>() as i32;
+        let area = 16 * bitmap.iter().map(|byte| byte.count_ones()).sum::<u32>() as i32;
         Parcel {
             id: id(tail),
             local_id: i32::from_str_radix(&tail[tail.len() - 1..], 16).unwrap(),
@@ -896,10 +892,10 @@ mod tests {
                         id("a1"),
                         Uuid::nil(),
                         false,
-                        bits(128, |x, y| x >= 60 && x < 70 && y < 4),
+                        bits(128, |x, y| (60..70).contains(&x) && y < 4),
                     ),
                     bitmap: Arc::from(
-                        bits(128, |x, y| x >= 60 && x < 70 && y < 4).into_boxed_slice(),
+                        bits(128, |x, y| (60..70).contains(&x) && y < 4).into_boxed_slice(),
                     ),
                 },
             ),
@@ -1537,7 +1533,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{}: the stream ends inside the member", name))
                 .to_vec();
             out.push((name, body));
-            at += 512 + ((size as usize + 511) / 512) * 512;
+            at += 512 + (size as usize).div_ceil(512) * 512;
         }
         out
     }
@@ -1577,8 +1573,8 @@ mod tests {
         let written_first = land_data_body(&first, &options(&["save", "oar"]));
         let written_second = land_data_body(&second, &options(&["save", "oar"]));
         let expected_settings = pin_settings_text();
-        let expected_first = pin_file_text(&first_name);
-        let expected_second = pin_file_text(&second_name);
+        let expected_first = pin_file_text(first_name);
+        let expected_second = pin_file_text(second_name);
 
         let region = SaveRegion {
             id: id("681"),
