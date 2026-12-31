@@ -421,13 +421,19 @@ fn normalize_encoding_name(name: &str) -> String {
 ///
 /// `read_limited` already bounds the body at `MAX_ASSET_BODY` under
 /// `ASSET_REMOTE_BODY`, and every length this adds is a constant factor of that
-/// one: the UTF-16 code units are one `u16` per two body bytes, so the
-/// intermediate is at most `MAX_ASSET_BODY` bytes, and the text it yields is at
-/// most three quarters of that again because the widest code unit becomes the
-/// widest UTF-8 sequence's half. The declaration and the attributes are read
-/// from the text with a forward cursor and nothing but two slices is kept, so
-/// neither grows with the body and there is no recursion. The walk adds no
-/// bound of its own and no limit id.
+/// one. The UTF-16 code units are one `u16` per two body bytes, so that
+/// intermediate is at most `MAX_ASSET_BODY` bytes; the text it yields is at most
+/// three UTF-8 bytes per code unit — a BMP code point outside ASCII, an astral
+/// one being a surrogate pair and two bytes per unit — so at most three halves
+/// of the cap, and the two together five halves of it. With the body
+/// `read_limited` still holds, the peak is seven halves: 56 MiB over a 16 MiB
+/// body. Nothing else grows with the body. The declaration and the attributes
+/// are read with a forward cursor keeping two `&str` slices;
+/// [`decode_entities`] caps a reference body at sixteen characters and so
+/// replaces four or more of them — `&lt;` is the shortest that succeeds — with a
+/// single `char`, never the reverse; the
+/// content walk pushes substrings of the text and CDATA sections of it; and
+/// nothing recurses. The walk adds no bound of its own and no limit id.
 fn serializer_string(bytes: &[u8]) -> Option<String> {
     serializer_reply(bytes).text()
 }
@@ -1476,13 +1482,16 @@ mod tests {
         );
     }
 
-    /// The cap is the only bound on the decoder's input, so the two intermediates
-    /// the encoding step adds are bounded by it and not by the reply's shape: the
-    /// UTF-16 decode holds one `u16` per two body bytes, and the decoded text is
-    /// at most three quarters of that again. This is the most [`MAX_ASSET_BODY`]
-    /// allows — the closest body to the cap the shape permits — in the encoding
-    /// the sniff reads and the shape the reference reads, and the witness for the
-    /// `prlimit --as` run the lane's report records.
+    /// The cap is the only bound on the decoder's input, so the intermediates the
+    /// encoding step adds are bounded by it and not by the reply's shape: the
+    /// UTF-16 decode holds one `u16` per two body bytes, which is the body's own
+    /// length, and the decoded text is at most three UTF-8 bytes per code unit.
+    /// This body is the most [`MAX_ASSET_BODY`] allows — the closest body to the
+    /// cap the shape permits — in the encoding the sniff reads and the shape the
+    /// reference reads, and its filler is ASCII, so the two intermediates measure
+    /// 16,777,186 and 8,388,593 bytes and not the 25,165,824 the three-bytes-per-
+    /// unit worst case would. It is the witness for the `prlimit --as` run the
+    /// lane's report records.
     #[test]
     fn a_body_at_the_cap_is_read_within_the_cap() {
         const HEAD: &str = "<string>";
