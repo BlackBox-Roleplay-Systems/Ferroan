@@ -2125,6 +2125,13 @@ pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 /// build a list of consequence; a count that disagrees with the rows the file
 /// carries is refused by name instead.
 pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
+/// The entries one `live compare first-hour` scan may visit under the run roots,
+/// directories and files alike. The run roots are a directory tree this harness
+/// wrote and the scan is the comparator's own, so this sits with the other
+/// `live.` bounds and not with the bot's; past it the scan refuses instead of
+/// stopping early, because a scan that stopped would report a missing recording
+/// for one it never reached.
+pub const LIVE_FIRST_HOUR_SCAN_ENTRIES: &str = "live.first-hour-scan-entries";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
@@ -2134,9 +2141,17 @@ pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 /// counts every one of them for the file's trailer, and warns once as the list
 /// climbs past 80 percent of it.
 pub const BOT_POSE_SAMPLES: &str = "bot.pose-samples";
-/// Distinct prim UUIDs one `collect_known` drain may retain (Q830): the set is
-/// built from what the region sends, so an inbox bound on one packet does not
-/// cap it, and the drain refuses past this count rather than keep growing.
+/// Distinct prim UUIDs one drain may retain (Q830): the set is built from what
+/// the region sends, so an inbox bound on one packet does not cap it, and the
+/// drain refuses past this count rather than keep growing.
+///
+/// Two scenarios charge this one id and not two (Q922). The `edit-transform`
+/// scenarios fill it through `collect_known` over an eight-second drain, and the
+/// first-hour walk fills it through `fill_known`, the one place that file adds to
+/// the set, called from every drain it runs and for the prim a build accepts,
+/// because a build, a link or a copy that answered with a prim the region was
+/// already serving earned a PASS with no new object. One quantity, one bound: a
+/// second id for the same 100,000 prim UUIDs would only let the two drift apart.
 pub const BOT_KNOWN_PRIMS: &str = "bot.known-prims";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
@@ -2155,6 +2170,33 @@ pub const BOT_SEED_BODY: &str = "bot.seed-body";
 pub const BOT_EVENT_BODY: &str = "bot.event-body";
 pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
+/// The bytes of one Q922 first-hour expected-gap list, read back from
+/// `fixtures/first-hour/gaps.txt` before a single line of it is parsed. The
+/// list holds one line per step the walk did and the server did not answer, and
+/// the item that closes the server's door, so its size is a function of the step
+/// count and not of anything a region sends; a file past the bound is a file
+/// that is not this list, and the read stops.
+///
+/// There is no row id beside it, and the absence is deliberate: a list may name
+/// at most one line per step of the first hour because an unknown or a repeated
+/// step is refused, so the step list is the row bound and a count above it could
+/// never be reached.
+pub const BOT_FIRST_HOUR_GAPS_BYTES: &str = "bot.first-hour-gaps-bytes";
+/// The bytes of one Q922 first-hour untried list, read back from
+/// `fixtures/first-hour/untried.txt` before a single line of it is parsed. The
+/// list is the second of the pair: the gaps list holds the steps the walk did
+/// and the server did not answer, and this one holds the steps the walk does not
+/// do yet with the item that teaches them. Same shape, same bound and the same
+/// reason for having no row id beside it.
+pub const BOT_FIRST_HOUR_UNTRIED_BYTES: &str = "bot.first-hour-untried-bytes";
+/// The bytes of one Q922 first-hour recording, read back from a run directory
+/// before a single line of it is parsed. A recording is written by the bot on
+/// one leg of the harness and read by the comparator on the other, so it is
+/// outside input to the process that judges it, and the read is capped while it
+/// runs rather than after the whole file is in memory. As with
+/// [`BOT_FIRST_HOUR_GAPS_BYTES`], the step list is the row bound and no row id
+/// is needed beside it.
+pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
@@ -2857,6 +2899,16 @@ pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
 /// sink refuses rather than make the frame wait, and a message that finds the
 /// queue full is dropped with this readout.
 pub const SCRIPT_INSTANT_MESSAGE_QUEUE: &str = "script.instant-message-queue";
+/// The messages the door's offline worker may hold (Q869). A second bounded
+/// queue beside `script.instant-message-queue`, fed by the delivery thread when
+/// a recipient holds no presence here, so that a store call still waiting on the
+/// grid service does not stall delivery to a recipient seated in the region: the
+/// pin answers a local message at `MessageTransferModule.cs` 168 before it
+/// enqueues the grid send at 463, and one worker doing both in order could not.
+/// Ferroan's own bound and at the first queue's depth, since the pin's
+/// `IMXMLRPCSendWorkers` is unbounded; a message that finds this many already
+/// waiting is dropped with this readout.
+pub const SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE: &str = "script.instant-message-offline-queue";
 /// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
 /// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
 /// `string.Length`) and not bytes. Ferroan reports the truncate; the pin

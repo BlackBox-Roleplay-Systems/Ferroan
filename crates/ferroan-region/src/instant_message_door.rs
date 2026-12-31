@@ -33,21 +33,46 @@
 //!    (`LLClientView.cs` 1167-1256), and the bytes it builds are compared against the
 //!    C# server's own datagram at `fixtures/trailing/improved-instant-message.bin`.
 //! 2. **The hypergrid send** (183, `SendGridInstantMessageViaXMLRPC` 455):
-//!    **not installed.** It needs the pin's `PresenceService.GetAgents` and
-//!    `GridService.GetRegionByUUID` (489-602), and a Ferroan region has
-//!    neither. The region's own decision core, [`crate::instant_message`],
-//!    takes the presence pages and the region lookup as caller-supplied state
-//!    and answers its [`SendReport`](crate::instant_message::SendReport) from
-//!    them; that core's one production caller is the hypergrid arrival's
+//!    **not installed.** Its send needs the pin's `GridService.GetRegionByUUID`
+//!    (554) and the region-to-region transport behind it, and a Ferroan region
+//!    has neither. Its *lookup* — `PresenceService.GetAgents` at 519 — is carried
+//!    after all, by arm 3 from Q869, because that lookup is the only thing that
+//!    tells the two arms apart: a recipient it holds in a region of its own is
+//!    this arm's input and an outcome nobody knows yet, while the answers that
+//!    find no region are arm 3's. The region's own decision core,
+//!    [`crate::instant_message`], takes the presence pages and the region lookup
+//!    as caller-supplied state and answers its [`SendReport`](crate::instant_message::SendReport)
+//!    from them; that core's one production caller is the hypergrid arrival's
 //!    forward, held off by its `FORWARD_DELIVERS`. A message whose recipient is
-//!    not here is therefore counted on [`ScriptInstantMessage::undelivered`]
-//!    and dropped, and the arm is the rest of this row.
-//! 3. **The offline store** — `OfflineMessageModule.UndeliveredMessage`, which
-//!    the transfer module raises through `HandleUndeliverableMessage`
-//!    (186-205) — **is not installed**, and is not reachable until arm 2 has
-//!    decided a message undeliverable. `ferroan_services`' `OfflineImHttp` is
-//!    the Robust side of it; the region's `OfflineImClient`
-//!    ([`crate::hg_arrival`]) reads the stored set and carries no save client.
+//!    not here is therefore counted on [`ScriptInstantMessage::undelivered`], and
+//!    what happens to it next is arm 3's.
+//! 3. **The offline store** — `OfflineIMRegionModule.UndeliveredMessage` in
+//!    `Addons/OpenSim.Addons.OfflineIM`, which the transfer module raises through
+//!    `HandleUndeliverableMessage` (186-205) — **installed by Q869**
+//!    ([`crate::offline_message`]), through `install`'s `offline` argument and
+//!    [`OfflineArm`]. The pin reaches it from arm 2 alone, and on three of its
+//!    answers: the lookup at 519 finding no row with a region of its own (547),
+//!    the row naming a region the grid does not know (594-595), and the recursion
+//!    at 589 coming back to a region already tried (537-540). A recipient the
+//!    lookup *does* find and the grid does take is answered `result(true)` at 578
+//!    with no event raised, so arm 1's "no presence here" is **not** the pin's
+//!    question and Q869's first cut got it wrong by storing on it:
+//!    [`undeliverable`] asks the presence service first and stores only on the
+//!    confirmed answer. The hypergrid selection is the same question's other
+//!    half: `HGMessageTransferModule.SendInstantMessage` (125-204) decides the
+//!    recipient's grid at 173 and raises the undeliverable event at 199-200 only
+//!    after a **failed** send to a local-grid user, so even a failed send to a
+//!    foreign user produces zero stores. Arm 2 is not installed here, so under
+//!    that selection the routing outcome is unknown for every recipient and
+//!    [`undeliverable`] leaves the store, the lookup and the notice untouched
+//!    (Q869's review-fix round; [`OfflineArm::from_config`] reads which of the
+//!    two modules the ini selects). The core module `OfflineMessageModule.cs`,
+//!    which the same `[Messaging]` key selects under its own name and which
+//!    stores through a
+//!    JSON `POST /SaveMessage/` instead, is **not installed** and stays open with
+//!    the login retrieval. `ferroan_services`' `OfflineImHttp` is the Robust side
+//!    of the store; the region's `OfflineImClient` ([`crate::hg_arrival`]) reads
+//!    the stored set and now carries the save client beside it.
 //!
 //! The door does not drive [`crate::instant_message::MessageTransfer`], the
 //! region's own port of the pin's decision loop, and that is deliberate rather
@@ -89,7 +114,17 @@
 //! answers, which the sink may not: a handler that waited on one would wait on
 //! the loop that is running it.
 //!
-//! The queue is Ferroan's bound and not the pin's. The pin's module bounds
+//! A second named thread, `ferroan-offline-message`, runs arm 3 (Q869), fed by
+//! the first over a queue of its own ([`INSTANT_MESSAGE_OFFLINE_QUEUE`] deep,
+//! reported on `script.instant-message-offline-queue`). The split is the pin's
+//! order and not a preference: it answers a local message at 168 before it
+//! enqueues the grid send at 463, and one worker doing both in sequence lets a
+//! call that hangs — the presence lookup and the STORE each wait on a service
+//! with no shorter deadline than the call itself — hold up delivery to every
+//! recipient seated here. Arm 3 stays serial inside its own worker, as
+//! `HandleUndeliverableMessage` is on the pin's.
+//!
+//! Both queues are Ferroan's bounds and not the pin's. The pin's module bounds
 //! nothing, and the one queue it owns for the grid send, `IMXMLRPCSendWorkers`
 //! (58, built at 87), is an `ObjectJobEngine` over an unbounded
 //! `BlockingCollection<object>` (`ObjectJobEngine.cs` 47 and 66).
@@ -100,11 +135,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
-use ferroan_diag::{Kind, SCRIPT_INSTANT_MESSAGE_QUEUE, drop_bound};
+use ferroan_diag::{
+    Kind, SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE, SCRIPT_INSTANT_MESSAGE_QUEUE, drop_bound,
+};
 use ferroan_scene::instant_message::{
     DoorError, InstantMessageDoor, OutboundMessage, viewer_message,
 };
 use ferroan_scene::{TerrainError, TerrainFrame};
+use uuid::Uuid;
+
+use crate::config::{HG_TRANSFER_MODULE, RegionConfig, RegionConfigError};
+use crate::grid::PresenceClient;
+use crate::offline_message::{DIALOG_MESSAGE_FROM_AGENT, OfflineMessages, Store};
 
 /// The messages the door may hold for its delivery thread: the region's chat
 /// route's own depth (`crate::region_scripts::START_CHAT_QUEUE`), and
@@ -112,6 +154,14 @@ use ferroan_scene::{TerrainError, TerrainFrame};
 /// finds this many already waiting is dropped and reported on
 /// `script.instant-message-queue`.
 pub const INSTANT_MESSAGE_QUEUE: usize = 64;
+
+/// The messages the door's offline worker may hold (Q869): the frame's own
+/// depth, carried over because the two queues bound one route's two halves and
+/// not two different kinds of work. Ferroan's bound rather than the pin's — see
+/// the module doc and `docs/limits/script.instant-message-offline-queue.md`. A
+/// message that finds this many already waiting is dropped and reported on
+/// `script.instant-message-offline-queue`.
+pub const INSTANT_MESSAGE_OFFLINE_QUEUE: usize = 64;
 
 /// Why the door could not be installed.
 #[derive(Debug, thiserror::Error)]
@@ -162,10 +212,104 @@ impl InstantMessageDoor for DoorSink {
     }
 }
 
-/// The region's `llInstantMessage` route (Q847): the bounded queue the frame's
-/// door feeds and the one delivery thread that drains it.
+/// The pin's third arm as the door runs it (Q869): the store connector, the
+/// transfer module the region's ini selects, the presence connector that answers
+/// whether the pin would have stored at all, and the runtime both calls block on.
 ///
-/// [`ScriptInstantMessage::install`] spawns the thread and puts the door on the
+/// The two connectors travel together because in the pin they answer one
+/// question in one order. `SendGridInstantMessageViaXMLRPCAsync` looks the
+/// recipient up at `MessageTransferModule.cs` 519 and stores only on the
+/// `upd == null` at 544-549 that raises the undeliverable event; a recipient the
+/// presence service holds in a region of its own is arm 2's input, arm 2 is not
+/// installed here, and so the outcome is unknown and the store stays untouched.
+/// [`OfflineMessages`] on its own cannot say which of the two a message's
+/// recipient is, which is why Q869 first stored on a local seat miss alone and
+/// put an online recipient's message in the offline database.
+///
+/// [`hypergrid`](Self::hypergrid) is the same question's other half, and
+/// Q869's review-fix round added it: the ordinary module's 519 lookup answers
+/// for a region whose `[Messaging] MessageTransferModule` names the ordinary
+/// module or nothing, but `HGMessageTransferModule.SendInstantMessage` (125-204)
+/// decides the recipient's grid at 173 — `foreigner =
+/// !UserManagementModule.IsLocalGridUser(toAgentID)` — and raises the
+/// undeliverable event at 199-200 only after a **failed** send to a local-grid
+/// user. A failed send to a foreign user produces zero stores, so under that
+/// selection, with arm 2 still not installed, the routing outcome is unknown for
+/// every recipient and [`undeliverable`] leaves all three services untouched
+/// rather than spending a local offline slot on a message a home grid was still
+/// routing.
+pub struct OfflineArm {
+    store: OfflineMessages,
+    /// Whether the ini's `[Messaging] MessageTransferModule` names the pin's
+    /// `HGMessageTransferModule` (`Name`, 115-118), the second of
+    /// `TRANSFER_MODULES`. Read once at construction, as each module's own
+    /// `Initialise` reads it; `false` is the ordinary module and the absent-key
+    /// default that selects it.
+    hypergrid: bool,
+    presence: PresenceClient,
+    runtime: tokio::runtime::Handle,
+}
+
+impl OfflineArm {
+    /// The third arm from the region's configuration, or `None` when no store is
+    /// selected: [`OfflineMessages::from_config`] names the four ways that
+    /// happens, and a region that opens no store needs neither connector. The
+    /// presence connector is the one every other grid connector in
+    /// [`RegionConfig`] is built from, and a region that does store needs it,
+    /// because the pin's decision to store is its answer. The transfer module
+    /// the region runs is read off the same ini here and not in the store: which
+    /// of the two `[Messaging] MessageTransferModule` names selects is the
+    /// store's own gate, and which of them **is** is the arm's, because the
+    /// hypergrid module's `SendInstantMessage` answers the pin's question the
+    /// ordinary module's 519 lookup does not.
+    pub fn from_config(
+        config: &RegionConfig,
+        runtime: tokio::runtime::Handle,
+    ) -> Result<Option<Self>, RegionConfigError> {
+        let Some(store) = OfflineMessages::from_config(&config.server, runtime.clone())? else {
+            return Ok(None);
+        };
+        // The store's gate has answered the key names one of the two; which one
+        // it names is the arm's question, and the absent key is the ordinary
+        // module's own default (`MessageTransferModule.Initialise` 70-88).
+        let hypergrid = config
+            .server
+            .get("Messaging", "MessageTransferModule")
+            .is_some_and(|value| value == HG_TRANSFER_MODULE);
+        Ok(Some(Self::new(
+            store,
+            hypergrid,
+            PresenceClient::new(&config.presence_server_uri),
+            runtime,
+        )))
+    }
+
+    /// The arm over connectors a caller supplies, for a test that holds both
+    /// services' replies. The pin's own constructor is the two modules'
+    /// `RegionLoaded`, which find their services through the scene. `hypergrid`
+    /// is the transfer module the region runs, as [`Self::from_config`] reads it
+    /// off the ini; a test that holds both services' replies holds the ordinary
+    /// grid's, whose 519 lookup the arm answers.
+    pub fn new(
+        store: OfflineMessages,
+        hypergrid: bool,
+        presence: PresenceClient,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            store,
+            hypergrid,
+            presence,
+            runtime,
+        }
+    }
+}
+
+/// The region's `llInstantMessage` route (Q847): the bounded queue the frame's
+/// door feeds, the delivery thread that drains it, and — from Q869 — the second
+/// bounded queue and worker the third arm runs on.
+///
+/// [`ScriptInstantMessage::install`] spawns the threads and puts the door on the
 /// frame in one step, so there is no window in which the frame holds a sink
 /// whose queue does not exist.
 pub struct ScriptInstantMessage {
@@ -173,17 +317,35 @@ pub struct ScriptInstantMessage {
     /// can wake a thread that is waiting on an empty queue. The installed sink
     /// holds its own clone.
     tx: SyncSender<Queued>,
+    /// The offline worker's sending end (Q869), kept for the same reason. The
+    /// delivery thread holds its own clone and feeds it only when the region
+    /// opened a store.
+    offline_tx: SyncSender<Queued>,
     stop: Arc<AtomicBool>,
     /// `None` once [`ScriptInstantMessage::close`] has joined it.
     worker: Option<JoinHandle<()>>,
-    /// Messages the delivery thread found no presence for. The pin sends those
-    /// to the grid and, failing that, to the offline store; neither arm is
-    /// installed, so this count is the readout of what the row leaves open.
+    /// The offline worker's handle (Q869), `None` when the region opened no
+    /// store and no thread was spawned for it. `None` once
+    /// [`ScriptInstantMessage::close`] has joined it.
+    offline_worker: Option<JoinHandle<()>>,
+    /// Messages the delivery thread found no presence for, counted before either
+    /// of the pin's other two arms is asked. The pin sends those to the grid
+    /// (arm 2) and, failing that, to the offline store (arm 3); Q869 installs the
+    /// third, so from Q869 on this is the count of messages arm 1 did not deliver
+    /// and not of messages that went no further — what the store took and what it
+    /// refused are in the log beside it. Arm 2 stays open.
     undelivered: Arc<AtomicU64>,
 }
 
 impl ScriptInstantMessage {
-    /// Spawn the delivery thread and install the door on the frame.
+    /// Spawn the delivery thread, the offline worker and the door, and put the
+    /// door on the frame.
+    ///
+    /// `offline` is the pin's third arm (Q869): `None` is a region that opened no
+    /// store, and [`OfflineArm::from_config`] names the four ways that happens,
+    /// two of them where Ferroan and the pin part company — so a message no
+    /// presence holds is then counted and dropped as Q847 shipped it, and no
+    /// second thread is spawned for it.
     ///
     /// Call this once at startup, beside the chat sink's install and before
     /// logins are enabled: a script started later can call `llInstantMessage`
@@ -192,26 +354,46 @@ impl ScriptInstantMessage {
     /// scene's answer is then the pin's null-module return
     /// (`LSLSystemAPI.cs` 1684-1685), and no recipient can tell that apart
     /// from a message the grid took.
-    pub async fn install(frame: &Arc<TerrainFrame>) -> Result<Self, InstallError> {
+    pub async fn install(
+        frame: &Arc<TerrainFrame>,
+        offline: Option<OfflineArm>,
+    ) -> Result<Self, InstallError> {
         let (tx, rx) = sync_channel::<Queued>(INSTANT_MESSAGE_QUEUE);
+        let (offline_tx, offline_rx) = sync_channel::<Queued>(INSTANT_MESSAGE_OFFLINE_QUEUE);
         let stop = Arc::new(AtomicBool::new(false));
         let undelivered = Arc::new(AtomicU64::new(0));
         let weak = Arc::downgrade(frame);
+        let delivery_weak = weak.clone();
+        let armed = offline.is_some();
         let flag = Arc::clone(&stop);
         let count = Arc::clone(&undelivered);
+        let hand = offline_tx.clone();
         let worker = std::thread::Builder::new()
             .name("ferroan-instant-message".to_owned())
-            .spawn(move || deliver(rx, &weak, &flag, &count))?;
-        // A refusal on the install drops `tx` on the way out and ends the
-        // thread, which is blocked on a queue nobody else can feed.
+            .spawn(move || deliver(rx, &hand, &delivery_weak, &flag, &count, armed))?;
+        let offline_worker = match offline {
+            Some(arm) => {
+                let flag = Arc::clone(&stop);
+                Some(
+                    std::thread::Builder::new()
+                        .name("ferroan-offline-message".to_owned())
+                        .spawn(move || deliver_offline(offline_rx, &weak, &flag, arm))?,
+                )
+            }
+            None => None,
+        };
+        // A refusal on the install drops both senders on the way out and ends
+        // both threads, each of which is blocked on a queue nobody else can feed.
         frame
             .set_instant_message_door(Some(Arc::new(DoorSink { tx: tx.clone() })))?
             .wait()
             .await?;
         Ok(Self {
             tx,
+            offline_tx,
             stop,
             worker: Some(worker),
+            offline_worker,
             undelivered,
         })
     }
@@ -228,25 +410,46 @@ impl ScriptInstantMessage {
         self.worker.is_some()
     }
 
-    /// Wake the delivery thread and join it. Messages still queued are not
-    /// delivered. Closing twice does nothing, and [`Drop`] calls this.
+    /// Wake both workers and join them. Messages still queued are not delivered.
+    /// Closing twice does nothing, and [`Drop`] calls this.
     ///
-    /// The door stays on the frame. The thread's receiver dies with it, so a
+    /// The door stays on the frame. The workers' receivers die with it, so a
     /// later `llInstantMessage` finds the sink disconnected, drops the message
     /// and answers `Ok`: the scene's handler is not stopped over a shutdown
     /// already under way, and the frame itself is dropped with the region that
     /// owns both.
+    ///
+    /// A worker inside a presence lookup or a store call finishes it first, as
+    /// the join beside it already waits for; neither call has a shorter deadline
+    /// than the shutdown it is part of.
     pub fn close(&mut self) {
         let Some(worker) = self.worker.take() else {
             return;
         };
+        let offline_worker = self.offline_worker.take();
         self.stop.store(true, Ordering::Release);
-        // A full queue means the thread is busy and sees the flag after its
-        // current message; an empty one needs the wake.
-        let _ = self.tx.try_send(Queued::Stop);
+        wake(&self.tx);
+        wake(&self.offline_tx);
         if worker.join().is_err() {
             tracing::error!("ferroan-region: instant message: the delivery thread panicked");
         }
+        if let Some(worker) = offline_worker
+            && worker.join().is_err()
+        {
+            tracing::error!("ferroan-region: instant message: the offline worker panicked");
+        }
+    }
+}
+
+/// Wake one worker on the way out.
+///
+/// An empty queue takes the stop at once. A full one means the worker is still
+/// draining it and would block in `recv` once it had, with the stop lost and
+/// nothing left to send it, so the stop waits for room instead — a wait no
+/// longer than the `join` beside it, which is inside the same worker already.
+fn wake(tx: &SyncSender<Queued>) {
+    if tx.try_send(Queued::Stop).is_err() {
+        let _ = tx.send(Queued::Stop);
     }
 }
 
@@ -262,9 +465,11 @@ impl Drop for ScriptInstantMessage {
 /// frame that is gone ends the thread on its first message.
 fn deliver(
     rx: Receiver<Queued>,
+    offline_tx: &SyncSender<Queued>,
     frame: &Weak<TerrainFrame>,
     stop: &AtomicBool,
     undelivered: &AtomicU64,
+    armed: bool,
 ) {
     while let Ok(queued) = rx.recv() {
         if stop.load(Ordering::Acquire) {
@@ -276,7 +481,35 @@ fn deliver(
         let Some(frame) = frame.upgrade() else {
             return;
         };
-        deliver_one(&frame, &message, undelivered);
+        deliver_one(&frame, &message, offline_tx, undelivered, armed);
+    }
+}
+
+/// The offline worker (Q869): one seat-missed message at a time, in order, until
+/// the route closes.
+///
+/// Serial, as the pin's store path is — `HandleUndeliverableMessage`
+/// (`MessageTransferModule.cs` 186-205) runs on the worker that took the message
+/// and waits for `StoreMessage` — and on its own queue, so a store that hangs
+/// holds up other stores and no other delivery. The frame is held weakly here as
+/// it is on the delivery thread.
+fn deliver_offline(
+    rx: Receiver<Queued>,
+    frame: &Weak<TerrainFrame>,
+    stop: &AtomicBool,
+    arm: OfflineArm,
+) {
+    while let Ok(queued) = rx.recv() {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let Queued::Message(message) = queued else {
+            return;
+        };
+        let Some(frame) = frame.upgrade() else {
+            return;
+        };
+        undeliverable(&arm, &frame, &message);
     }
 }
 
@@ -284,11 +517,22 @@ fn deliver(
 /// 152-160, then `SendInstantMessage` at 168.
 ///
 /// A recipient with no presence here is the module's second and third arms'
-/// input and neither is installed, so the message is counted and dropped rather
-/// than answered as delivered. The log is at debug because in a grid with
-/// regions this one does not serve that is the common case and not a fault; the
-/// count is what a readout reads.
-fn deliver_one(frame: &TerrainFrame, message: &OutboundMessage, undelivered: &AtomicU64) {
+/// input. Arm 2 is not installed, so the message is counted and — when the region
+/// opened a store — handed to the offline worker rather than answered as
+/// delivered. The hand is a `try_send` onto the second queue and not a call
+/// ([`hand_off`]), so a store still waiting on the grid service cannot hold up
+/// this thread's next message: the pin answers a local message at 168 before it
+/// enqueues the grid send at 463, and one worker doing both in order could not.
+///
+/// The log is at debug because in a grid with regions this one does not serve
+/// that is the common case and not a fault; the count is what a readout reads.
+fn deliver_one(
+    frame: &TerrainFrame,
+    message: &OutboundMessage,
+    offline_tx: &SyncSender<Queued>,
+    undelivered: &AtomicU64,
+    armed: bool,
+) {
     let seat = frame
         .seated(message.to_agent_id)
         .and_then(|pending| pending.blocking_wait());
@@ -303,11 +547,15 @@ fn deliver_one(frame: &TerrainFrame, message: &OutboundMessage, undelivered: &At
     };
     if seat.is_none() {
         undelivered.fetch_add(1, Ordering::AcqRel);
-        tracing::debug!(
-            "ferroan-region: instant message: {} holds no presence here; the grid and offline \
-             arms are not installed",
-            message.to_agent_id
-        );
+        if armed {
+            hand_off(offline_tx, message);
+        } else {
+            tracing::debug!(
+                "ferroan-region: instant message: {} holds no presence here; the grid arm is not \
+                 installed and offline messages are not selected",
+                message.to_agent_id
+            );
+        }
         return;
     }
     let packet = viewer_message(message);
@@ -322,18 +570,268 @@ fn deliver_one(frame: &TerrainFrame, message: &OutboundMessage, undelivered: &At
     }
 }
 
+/// Hand one seat-missed message to the offline worker (Q869).
+///
+/// A full queue is a drop reported on its own bound, as the frame's sink answers
+/// a full first queue, and a disconnected one is [`ScriptInstantMessage::close`]'s
+/// doing and not a bound. Neither stops the caller, which has already counted the
+/// message and posted nothing.
+fn hand_off(offline_tx: &SyncSender<Queued>, message: &OutboundMessage) {
+    match offline_tx.try_send(Queued::Message(message.clone())) {
+        Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+        Err(TrySendError::Full(_)) => {
+            let bound = u64::try_from(INSTANT_MESSAGE_OFFLINE_QUEUE).unwrap_or(u64::MAX);
+            drop_bound(
+                SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE,
+                Kind::Hard,
+                bound,
+                bound.saturating_add(1),
+                "script instant message offline",
+            );
+        }
+    }
+}
+
+/// The pin's `FindClient` (`OfflineIMRegionModule.cs` 158-167), over the seat
+/// rows either side of the port holds for it: whether any row holds the sender
+/// and is **not** a child agent, which is the question the pin answers by walking
+/// `m_SceneList` for `presence != null && !presence.IsChildAgent` and returning
+/// that presence's `ControllingClient`, or null at 166.
+///
+/// `IsChildAgent` (`ScenePresence.cs` 1001) is the pin's one flag and
+/// `Seat::child` carries it; `IsDeleted` is read by neither side and is not
+/// read here. A frame holds one presence per agent, so its single row is the
+/// whole walk, and [`TerrainFrame::seated`] answers `Some` for a child exactly as
+/// it does for a root — `Request::Seat`
+/// (`crates/ferroan-scene/src/frame.rs` 16313-16321) builds the seat from
+/// `Body::child_agent` — so the flag is the test and not the `Some`.
+///
+/// The rows are passed rather than a seat because two callers ask this and they
+/// hold different shapes: the delivery thread has one `Seat`, and
+/// `tests/instant_message_fixtures.rs` has the recording's own per-case scene
+/// list. Both read this function and neither restates it, so the rule the pin
+/// walks cannot drift between the port and the fixture that checks it.
+pub fn finds_a_client(seats: impl IntoIterator<Item = (Uuid, bool)>, sender: Uuid) -> bool {
+    seats
+        .into_iter()
+        .any(|(agent, child)| agent == sender && !child)
+}
+
+/// The offline worker's one message, from the pin's third arm's entry point
+/// (Q869): is the recipient confirmed undeliverable, and then the store and the
+/// sender's notice.
+///
+/// The confirmation is what Q869 was missing. A local seat miss says only that no
+/// presence holds the recipient *here*; the pin reaches `HandleUndeliverableMessage`
+/// from arm 2 alone, at 544-549 where `GetAgents` answered no row with a region of
+/// its own, and a recipient it does find is sent over the grid and answered
+/// `result(true)` at 578 without the event ever being raised. Storing on the seat
+/// miss alone put an online recipient's message in the offline database and spent
+/// one of their limited slots on it. Arm 2 is not installed here, so the answer
+/// for such a recipient is an outcome nobody knows yet and the store stays
+/// untouched.
+///
+/// The hypergrid selection answers before all of this (Q869's review-fix
+/// round). `HGMessageTransferModule.SendInstantMessage` (125-204) decides the
+/// recipient's grid at 173 and raises the undeliverable event at 199-200 only
+/// after a **failed** send to a local-grid user; even a failed send to a foreign
+/// user produces zero stores. Arm 2 is not installed here, so under that
+/// selection the routing outcome is unknown for every recipient — foreign or
+/// not — and the store, the lookup and the notice are all left untouched rather
+/// than spending a local offline slot on a message a home grid was still
+/// routing. The ordinary module's behavior below is unchanged.
+///
+/// Public so a test can drive one undeliverable event through the production
+/// handler rather than rebuild the notice it should have sent; the notice's
+/// delivery target is read off the seated sender's feed in
+/// `tests/offline_message.rs`.
+pub fn undeliverable(arm: &OfflineArm, frame: &TerrainFrame, message: &OutboundMessage) {
+    // The hypergrid selection first, because the pin's HG module raises the
+    // event only after a failed send to a local-grid user (199-200) and arm 2
+    // is not installed: the routing outcome is unknown for every recipient, so
+    // nothing below runs — no gate, no lookup, no store, no notice.
+    if arm.hypergrid {
+        tracing::debug!(
+            "ferroan-region: offline message: {} holds no presence here and the region runs \
+             HGMessageTransferModule, whose 199-200 raises the offline event only after a failed \
+             send to a local-grid user; the routing outcome is unknown and nothing is stored",
+            message.to_agent_id
+        );
+        return;
+    }
+    // 208-222 first, so a dialog the module does not hold costs no lookup. The
+    // pin runs its lookup at 519 before these gates and spends one `GetAgents` on
+    // a message it then refuses at 208-215; nothing observable differs and the
+    // cost does, so the order is the port's and not the pin's.
+    if !arm.store.holds(message.dialog) {
+        tracing::debug!(
+            "ferroan-region: offline message: dialog {} is not stored",
+            message.dialog
+        );
+        return;
+    }
+    if online_elsewhere(arm, message.to_agent_id) {
+        tracing::debug!(
+            "ferroan-region: offline message: {} is online in another region, so the grid arm's \
+             outcome is unknown and nothing is stored",
+            message.to_agent_id
+        );
+        return;
+    }
+    store_undelivered(&arm.store, frame, message);
+}
+
+/// `MessageTransferModule.cs` 519-549 as one question: does the presence service
+/// hold the recipient in a region of its own?
+///
+/// `true` is the pin's `upd != null` — a row whose `RegionID` is not
+/// `UUID.Zero`, which `PresenceClient`'s row leaves nil when the field is absent
+/// or does not parse — whose message goes over the grid. `false` is the
+/// `upd == null` at 544-549 that raises
+/// the undeliverable event, and it covers every answer the pin's lookup can give
+/// but that one: a null reply (`PresenceServicesConnector.cs` 322-326), an empty
+/// array after a caught exception (328-362), a `null` or `Failure` result, and a
+/// row holding no region. [`PresenceClient::get_agents`] collapses those the same
+/// way and no differently, so the two agree on which messages are confirmed
+/// undeliverable.
+fn online_elsewhere(arm: &OfflineArm, recipient: Uuid) -> bool {
+    let users = [recipient.to_string()];
+    let Some(rows) = arm.runtime.block_on(arm.presence.get_agents(&users)) else {
+        // 322-326: the reply arrived and held nothing, which is the pin's `null`
+        // and not a lookup that failed.
+        return false;
+    };
+    rows.iter().any(|row| !row.region_id.is_nil())
+}
+
+/// The pin's third arm (Q869): `HandleUndeliverableMessage`
+/// (`MessageTransferModule.cs` 186-205) raising `OnUndeliveredMessage`, which
+/// `OfflineIMRegionModule.RegionLoaded` 109 subscribed to
+/// `UndeliveredMessage` 206-241.
+///
+/// [`undeliverable`] has answered the gates and the recipient's presence already,
+/// so this is the store and the notice and nothing before them.
+///
+/// One of the pin's answers is not carried. `HandleUndeliverableMessage` 196-199
+/// takes its callback answer from the dialog — `result(true)` for
+/// `MessageFromAgent` 0 and `result(false)` for every other one — and that
+/// callback belongs to the outbound send, whose `MessageResultNotification` is
+/// Q868's open arm; the door's sink has already answered `Ok` by the time the
+/// delivery thread runs.
+///
+/// 229's `FindClient` is carried, by [`finds_a_client`], and the trap in carrying
+/// it is worth naming where it was: [`TerrainFrame::seated`] answers `Some` for a
+/// child exactly as it does for a root, so the `Some` is not the pin's test, and
+/// a sender who is a child here took the notice until the flag was read.
+fn store_undelivered(offline: &OfflineMessages, frame: &TerrainFrame, message: &OutboundMessage) {
+    // 208-225 once more: [`undeliverable`] answered these before the lookup and
+    // the store answers them itself, so a dialog the module does not hold reaches
+    // no socket whatever the lookup said and sends no notice whatever the store
+    // would have done.
+    let store = offline.store(message);
+    let answer = match store {
+        Store::Skipped => {
+            tracing::debug!(
+                "ferroan-region: offline message: dialog {} is not stored",
+                message.dialog
+            );
+            return;
+        }
+        Store::Answered { success, reason } => {
+            // 225 answered, and the pin logs nothing here: its `StoreMessage`
+            // records the reply in the `RESULT` it hands back and its caller
+            // reads that. This is the region's own readout of the two outcomes
+            // the counter cannot tell apart, and `reason` is the bounded one
+            // `http.response-bytes` already let through.
+            if success {
+                tracing::debug!(
+                    "ferroan-region: offline message: {} holds no presence here and the store \
+                     took the message",
+                    message.to_agent_id
+                );
+            } else {
+                tracing::debug!(
+                    "ferroan-region: offline message: {} holds no presence here and the store \
+                     refused it: {reason}",
+                    message.to_agent_id
+                );
+            }
+            (success, reason)
+        }
+        // `WebUtil.cs` 1288-1292 rethrows and `DoSendIMviaXMLRPC`'s catch takes
+        // it, so the pin stores nothing, logs at 477 and sends no notice: the
+        // throw leaves `UndeliveredMessage` before 227 can run. `store` has
+        // reported the call at error level with its destination, and this return
+        // is what keeps the sender's notice suppressed.
+        Store::Failed => return,
+    };
+    // 227: the notice is the sender's alone, and only for a dialog from an agent.
+    if message.dialog != DIALOG_MESSAGE_FROM_AGENT {
+        return;
+    }
+    // 229-231: `FindClient` on the sender, and a null answer returns without
+    // sending. The store has already run, so the message is kept either way.
+    let sender = frame
+        .seated(message.from_agent_id)
+        .and_then(|pending| pending.blocking_wait());
+    let seat = match sender {
+        Ok(seat) => seat,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: offline message: the sender's seat could not be read: {error}"
+            );
+            return;
+        }
+    };
+    // 158-167 answers a client for a non-child presence and for nothing else, so
+    // a child and an absent sender are one refusal here: the pin returns at
+    // 230-231 on a null either way and says nothing, and the log names the two
+    // together because the region's readout cannot tell them apart any better
+    // than the pin does. `seated` was keyed on the sender, so the row it answers
+    // is that id's and the walk over `m_SceneList` is over the one row.
+    if !finds_a_client(
+        seat.into_iter()
+            .map(|found| (message.from_agent_id, found.child)),
+        message.from_agent_id,
+    ) {
+        tracing::debug!(
+            "ferroan-region: offline message: {} holds no non-child presence here, so the \
+             sender is not told",
+            message.from_agent_id
+        );
+        return;
+    }
+    let notice = offline.notice(message, answer.0, &answer.1);
+    let packet = viewer_message(&notice);
+    if let Err(error) = frame.send_instant_message(message.from_agent_id, Box::new(packet), None) {
+        tracing::warn!(
+            "ferroan-region: offline message: the notice for {} did not post: {error}",
+            message.from_agent_id
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Unit tests: the sink's own two answers, which the running region cannot
     // reach — a queue fills only under a burst the frame's own loop would have
     // drained, and a closed route only after the shutdown the region does not
-    // run in a test. `the_running_region_delivers_a_scripts_message` in
+    // run in a test — [`hand_off`]'s answer on the second queue (Q869), which
+    // fills the same way a parked store call fills it and reports on an id of
+    // its own, and [`finds_a_client`]'s three answers, whose child and absent
+    // rows the running region cannot seat at all, for the reason
+    // `tests/offline_message.rs` gives under "What this test cannot witness".
+    // `the_running_region_delivers_a_scripts_message` in
     // `tests/instant_message_door.rs` is the proof the row asks for.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{DoorSink, INSTANT_MESSAGE_QUEUE, Queued};
-    use ferroan_diag::SCRIPT_INSTANT_MESSAGE_QUEUE;
+    use super::{
+        DoorSink, INSTANT_MESSAGE_OFFLINE_QUEUE, INSTANT_MESSAGE_QUEUE, Queued, finds_a_client,
+        hand_off,
+    };
+    use ferroan_diag::{SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE, SCRIPT_INSTANT_MESSAGE_QUEUE};
     use ferroan_scene::instant_message::{DoorError, InstantMessageDoor, OutboundMessage};
+    use std::sync::Mutex;
     use std::sync::mpsc::sync_channel;
     use uuid::Uuid;
 
@@ -355,13 +853,32 @@ mod tests {
         }
     }
 
+    /// The readout the two drop tests measure, held across each of their windows.
+    ///
+    /// Both meters are process-global and libtest runs tests in parallel threads,
+    /// so a test that asserts a step on one of them has to be the only thing
+    /// moving it while it measures. Without this the sibling test's own drop on
+    /// `script.instant-message-queue` lands inside the second queue's window and
+    /// the assertion that the first queue did not move reads a step it did not
+    /// cause — which is exactly how this was found: the first full debug run of
+    /// the suite answered 1632 passed and this test FAILED, on the second of its
+    /// two assertions and not the first.
+    ///
+    /// The lock is enough, and that is measured rather than assumed. `DoorSink`
+    /// is built here and by [`ScriptInstantMessage::install`], and the one test in
+    /// this binary that calls `stage_environment` for real — `startup.rs` 5085 —
+    /// installs the door and sends no message through it, so the sibling is the
+    /// only other mover of the first meter and nothing else moves the second.
+    /// Poisoning is not a failure here: a test that panicked has already reported
+    /// itself, and the other one still has to run and say what it saw.
+    static DROP_READOUT: Mutex<()> = Mutex::new(());
+
     /// One bound's drop counter, the way the give drive's refusal counters are
     /// read: the counter is process-global and the tests share it, so what is
-    /// asserted is the step and not the total.
-    fn drops() -> u64 {
-        let prefix = format!(
-            "ferroan_limit_hits_total{{limit=\"{SCRIPT_INSTANT_MESSAGE_QUEUE}\",action=\"drop\"}} "
-        );
+    /// asserted is the step and not the total, and a test that asserts one takes
+    /// [`DROP_READOUT`] first.
+    fn drops(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
@@ -374,6 +891,10 @@ mod tests {
     /// (`LSLSystemAPI.cs` 1710), so the script learns nothing either way.
     #[test]
     fn a_full_queue_drops_the_message_and_reports_the_bound() {
+        // The readout is shared with the second queue's test and both measure a
+        // step on this meter, so one of them holds it at a time. See
+        // [`DROP_READOUT`].
+        let _readout = DROP_READOUT.lock().unwrap_or_else(|p| p.into_inner());
         // `_rx` holds the receiving end open for the length of the test; the
         // queue is filled through the sink's own `try_send`, the path the
         // frame's handler takes, so nothing here can block.
@@ -382,16 +903,58 @@ mod tests {
         for _ in 0..INSTANT_MESSAGE_QUEUE {
             assert!(sink.send(&message()).is_ok());
         }
-        let before = drops();
+        let before = drops(SCRIPT_INSTANT_MESSAGE_QUEUE);
         assert_eq!(
             sink.send(&message()),
             Ok(()),
             "the refusal is reported and not returned as a bound error"
         );
         assert_eq!(
-            drops(),
+            drops(SCRIPT_INSTANT_MESSAGE_QUEUE),
             before + 1,
             "the drop reports `script.instant-message-queue`"
+        );
+    }
+
+    /// [`hand_off`] on a full second queue (Q869): the message is dropped, the
+    /// bound is reported on **its own** id, and the caller is not stopped over it.
+    ///
+    /// The second queue fills the way the running region fills it. The offline
+    /// worker parks inside `undeliverable`'s store call, which has no shorter
+    /// deadline than the 30 seconds `WebUtil.cs` 297 gives the pin's own POST, so
+    /// nothing drains the queue and every hand-off after its depth finds it full —
+    /// which is what [`DoorSink::send`]'s test cannot say, that the two bounds are
+    /// separate and a readout has to tell them apart. Filling to the const and no
+    /// further also pins the const: a queue deeper than `INSTANT_MESSAGE_OFFLINE_QUEUE`
+    /// would take the last send and leave this test with no report to read.
+    #[test]
+    fn a_full_offline_queue_drops_the_message_and_reports_its_own_bound() {
+        // Held across the whole window, because the second assertion is that the
+        // *first* queue's meter did not move and a step taken by the sibling test
+        // inside this window would read as this drop having moved it. See
+        // [`DROP_READOUT`].
+        let _readout = DROP_READOUT.lock().unwrap_or_else(|p| p.into_inner());
+        // `_rx` is held open and never read, which is the parked worker: the store
+        // call inside it does not return for the length of the test.
+        let (tx, _rx) = sync_channel::<Queued>(INSTANT_MESSAGE_OFFLINE_QUEUE);
+        for _ in 0..INSTANT_MESSAGE_OFFLINE_QUEUE {
+            hand_off(&tx, &message());
+        }
+        let offline = drops(SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE);
+        let first = drops(SCRIPT_INSTANT_MESSAGE_QUEUE);
+
+        hand_off(&tx, &message());
+
+        assert_eq!(
+            drops(SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE),
+            offline + 1,
+            "the overflow reports `script.instant-message-offline-queue`"
+        );
+        assert_eq!(
+            drops(SCRIPT_INSTANT_MESSAGE_QUEUE),
+            first,
+            "and not the first queue's id: one message was dropped on one of two \
+             bounds and the readout has to name the one that dropped it"
         );
     }
 
@@ -405,5 +968,51 @@ mod tests {
         drop(rx);
         let sink = DoorSink { tx };
         assert_eq!(sink.send(&message()), Ok::<(), DoorError>(()));
+    }
+
+    /// [`finds_a_client`] over the three answers 158-167 gives, and over the two
+    /// the walk's order and its id test add.
+    ///
+    /// The child row is the one this port used to read as a client, because
+    /// `TerrainFrame::seated` answers `Some` for a child carrying `Seat::child`
+    /// and the `Some` was taken for the whole of the pin's test.
+    /// The row cannot be seated in a running region — the region's one
+    /// dialog-0 producer is the bot door, and an NPC it created holds no viewer
+    /// feed for a notice to be read off, which `tests/offline_message.rs` records
+    /// under "What this test cannot witness" — so this is where the rule is
+    /// witnessed, and the fixture test reads the same function rather than
+    /// restating it.
+    #[test]
+    fn the_notice_reaches_a_sender_holding_a_root_and_no_one_else() {
+        let sender = Uuid::from_u128(0x869_1001);
+        let other = Uuid::from_u128(0x869_1002);
+        // 160-163: a presence holding the sender's id and not a child's.
+        assert!(
+            finds_a_client([(sender, false)], sender),
+            "a root presence answers the pin's client"
+        );
+        // `IsChildAgent` is the flag and the `Some` is not: `Request::Seat`
+        // builds a child's seat the same way a root's.
+        assert!(
+            !finds_a_client([(sender, true)], sender),
+            "a child presence is no client, and the notice is withheld"
+        );
+        // 166: no presence at all answers null.
+        assert!(
+            !finds_a_client(std::iter::empty(), sender),
+            "an absent sender is no client"
+        );
+        // 160: a presence holding another agent's id is not the sender's.
+        assert!(
+            !finds_a_client([(other, false)], sender),
+            "another agent's root is not the sender's client"
+        );
+        // The walk is over `m_SceneList` and takes the first match, so a root in
+        // a later row still answers: one frame holds one row and the fixture's
+        // recording holds one per seated agent.
+        assert!(
+            finds_a_client([(other, true), (sender, false)], sender),
+            "the walk answers a root behind a child"
+        );
     }
 }
