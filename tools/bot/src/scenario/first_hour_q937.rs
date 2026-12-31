@@ -1019,7 +1019,9 @@ async fn drive_both(
 /// the region does not send the same element twice. A poll that is still in flight
 /// when the deadline reaches is **aborted** and the wait ends, because a region
 /// holding an empty queue open for its own 58 seconds must not be able to hold this
-/// step's wait open with it.
+/// step's wait open with it. A poll still in flight when the circuits answer is
+/// aborted for the same reason, so that neither way of ending the wait leaves a
+/// request of the step's running behind it.
 async fn wait_for_bulk(
     owner: &mut Session,
     chat: &mut Session,
@@ -1043,6 +1045,7 @@ async fn wait_for_bulk(
             let queue = queue.to_owned();
             tokio::spawn(async move { poll_event_queue(&http, &queue, ack).await })
         };
+        let mut answered = false;
         while Instant::now() < deadline && !poll.is_finished() {
             if drive_both(
                 owner,
@@ -1054,11 +1057,25 @@ async fn wait_for_bulk(
             )
             .await
             {
-                return heard;
+                answered = true;
+                break;
             }
         }
-        if !poll.is_finished() {
+        // One abort for every way this iteration can end, and not for the deadline's
+        // alone. Dropping a `JoinHandle` detaches its task rather than cancelling it,
+        // so a wait that returned from inside the loop would leave the request running
+        // behind the walk, and the region holds an empty queue open for its own 58
+        // seconds. Both readings are needed: the circuits answering ends the step with
+        // the answer in hand, while the deadline reaching with the poll still in flight
+        // ends the wait without reading a batch that is not coming.
+        let finished = poll.is_finished();
+        if !finished {
             poll.abort();
+        }
+        if answered {
+            return heard;
+        }
+        if !finished {
             break;
         }
         match poll.await {
@@ -1453,6 +1470,54 @@ mod tests {
             .find("owner.send(&update, true)")
             .expect("the send asserted above");
         assert!(guard < posted, "the queue is read after the edit is posted");
+    }
+
+    /// Every exit of [`super::wait_for_bulk`] sits below the abort that cancels the
+    /// poll, and positions rather than text say so.
+    ///
+    /// Dropping a `JoinHandle` detaches its task instead of cancelling it, so a
+    /// `return heard;` placed above the abort leaves the region's held
+    /// `EventQueueGet` running behind the walk -- the pin keeps an empty queue open
+    /// for its own 58 seconds. The self-review of 31 December found exactly that on
+    /// the path where a circuit answers, which is the one exit a reader would least
+    /// expect to leak because it is the step's success. This test is the fourth
+    /// source reader and the weakest kind: it cannot see whether the abort is the
+    /// right abort, only that no exit is above it.
+    #[test]
+    fn every_exit_of_the_bulk_wait_is_below_its_abort() {
+        let source = include_str!("first_hour_q937.rs");
+        let from = source
+            .find("async fn wait_for_bulk(")
+            .expect("the wait is in this file");
+        // The function's own documentation is above `from`, so the next doc comment
+        // is the item that follows it and the body ends there.
+        let to = source[from..]
+            .find("\n/// ")
+            .map_or(source.len(), |offset| from + offset);
+        let body = &source[from..to];
+        assert!(
+            body.contains("tokio::spawn"),
+            "the wait no longer spawns a poll, so there is no handle to detach"
+        );
+        let abort = body
+            .find("poll.abort()")
+            .expect("the wait aborts the poll it spawned");
+        let exits: Vec<usize> = body
+            .match_indices("return heard;")
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            !exits.is_empty(),
+            "the wait has no exit left to place below the abort, which would make \
+             this test vacuous"
+        );
+        for at in exits {
+            assert!(
+                abort < at,
+                "a `return heard;` at {at} sits above the abort at {abort} and would \
+                 detach the poll instead of cancelling it"
+            );
+        }
     }
 
     #[test]
