@@ -2778,9 +2778,7 @@ mod tests {
             .build()
             .unwrap();
         let (uri, stub, stub_task) = spawn_stub(Stub {
-            stored_reply: Some(stored_reply(&serde_json::Value::Array(
-                held_rows.clone(),
-            ))),
+            stored_reply: Some(stored_reply(&serde_json::Value::Array(held_rows.clone()))),
             ..Default::default()
         })
         .await;

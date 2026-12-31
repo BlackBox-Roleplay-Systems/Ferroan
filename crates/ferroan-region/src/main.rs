@@ -21293,10 +21293,7 @@ mod tests {
         assert_eq!(
             shirt.asset, settled_asset,
             "the returning viewer's slot {shirt_slot} carries the shirt {} at asset {}, which is the zero the departing packet carried: the admission laid the clone it took **before** the read over the settled row, and the write that named {} finished inside that read. The settled row holds {}, and the row is the record once the entry has gone",
-            shirt_item,
-            shirt.asset,
-            settled_asset,
-            settled_asset,
+            shirt_item, shirt.asset, settled_asset, settled_asset,
         );
 
         settling.await.unwrap();
