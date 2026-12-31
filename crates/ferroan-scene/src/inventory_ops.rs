@@ -708,6 +708,13 @@ pub enum OpJob {
     /// the part when it cannot be copied — runs on the frame after this job's
     /// completion, as 2069 runs it after 2067's add and not before.
     MoveTaskItem(MoveTaskItemJob),
+    /// A `RemoveTaskInventory` (287, Q938): the service half
+    /// reads the agent's Trash folder, adds the copy `MoveTaskInventoryItem`
+    /// (2056-2073) built for the remover and answers its
+    /// `UpdateCreateInventoryItem`. The prim half of 1931-1943 — the row leaving
+    /// the part and the properties reply — runs on the frame after this job's
+    /// completion, as 1939 runs it after 1922's add and not before.
+    RemoveTaskItem(RemoveTaskItemJob),
     /// An `UpdateInventoryItem` (266, Q912): the service half writes the item
     /// back and answers with one bulk element per block that asked for one.
     Update(UpdateJob),
@@ -771,6 +778,62 @@ pub struct MoveTaskItemJob {
     /// completion from a circuit that has closed — or that a re-arrival has replaced
     /// — leaves the seated circuit's queue alone, as the pin disposes the closed
     /// circuit's queue with the circuit (`JobEngine.cs` 107, 123, 221).
+    pub generation: Uuid,
+}
+
+/// One item a viewer took out of an object's contents (Q938): the Trash read, the
+/// service add and the reply it owes. The pin raises this from
+/// `LLClientView.HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641),
+/// which reads `InventoryData.ItemID` and `InventoryData.LocalID` and invokes
+/// `OnRemoveTaskItem`; `Scene.cs` 3687 wires that to `Scene.RemoveTaskInventory`
+/// (`Scene.Inventory.cs` 1899-1944), which gates it, finds the row, reads the
+/// agent's Trash folder at 1916 and calls `MoveTaskInventoryItem` (2056-2073) at
+/// 1922 — the same method 288's `ClientMoveTaskInventoryItem` calls at 2110, and
+/// so the same add, the same 714 reply and the same 2069 prim-side removal.
+///
+/// What 287 adds to 288 is the destination. 288's folder comes off the packet and
+/// travels in [`MoveTaskItemJob::folder`]; 287's is read from the service, and the
+/// pin reads it *before* the move (1916 before 1922), so this job reads it too and
+/// the row it carries is built without a folder. The pin has no null check
+/// between the two: `destFolder.ID` at 1922 throws a `NullReferenceException` for
+/// an agent the service answers no Trash folder for, which ends the handler with
+/// nothing stored and nothing replied. Ferroan's worker reads the same `Err`/none
+/// as that throw and posts the frame's threw completion, which frees
+/// the job's place and releases the circuit's queue and runs no removal — the
+/// closest honest equivalent, recorded in `docs/found/Q938.md`.
+///
+/// Everything the frame can decide it has decided: the seat, the prim, the group,
+/// `CanEditObjectInventory` (`PermissionsModule.cs` 1390-1403), the row, and the
+/// copy [`AgentTaskItem`] that `CreateAgentInventoryItemFromTask` (1950-2023)
+/// would build — a refused build answers the viewer's alert at 1927-1928 and
+/// posts no job at all, so the Trash read the pin would have made at 1916 is
+/// never made here, which is unobservable: the folder is spent only by the add.
+#[derive(Debug)]
+pub struct RemoveTaskItemJob {
+    /// The remover: the circuit's authenticated agent, which is the
+    /// `remoteClient.AgentId` the pin gives to `GetFolderForType` at 1916, to
+    /// `CreateAgentInventoryItemFromTask` at 2062 and to `AddInventoryItem` at
+    /// 2067. Never an id the packet carries.
+    pub actor: Uuid,
+    /// The part the item is leaving, by local id. The frame needs it after the
+    /// add to run 1931's re-check and the removal at 1939, and the part is a
+    /// linkset member in its own right and not necessarily the group's root.
+    pub local_id: u32,
+    /// The task item leaving the part, `InventoryData.ItemID`.
+    pub item_id: Uuid,
+    /// The copy the frame built, as `MoveTaskInventoryItem` (2062) holds it after
+    /// `CreateAgentInventoryItemFromTask` and before `agentItem.Folder` is set at
+    /// 2066. The folder is *not* here: this job reads the Trash folder and sets
+    /// it, as 2066 sets the packet's.
+    pub item: crate::buy::AgentTaskItem,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission and freed when the frame applies the completion
+    /// ([`MoveSlot`]). Not `Clone`.
+    pub slot: MoveSlot,
+    /// The admission generation of the circuit that admitted this delete, for the
+    /// reason [`MoveTaskItemJob::generation`] gives: 287 is registered on the same
+    /// per-view `JobEngine` as 288 (`LLClientView.cs` 8612 beside 8613), so the
+    /// two share one circuit's queue and one circuit's identity.
     pub generation: Uuid,
 }
 

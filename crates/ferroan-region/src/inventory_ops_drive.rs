@@ -94,7 +94,10 @@
 //     (MoveItems 487-514 and GetItem 536-561 — the two calls, the two parallel
 //      lists MoveItems sends, and the null an outage answers with; and Q855's
 //      DeleteFolders 375-378 over 385-404, whose two-argument form sends no
-//      ONLYIFTRASH, and DeleteItems 516-534)
+//      ONLYIFTRASH, and DeleteItems 516-534; and Q938's GetFolderForType
+//      190-199, the one read the task-inventory delete's worker makes and the one
+//      destination no packet carries, its CheckReturn null at 195-196 being the
+//      answer `Scene.Inventory.cs` 1922 tests nothing for)
 //   Source/OpenSim.Services.InventoryService/XInventoryService.cs
 //     (Q855's DeleteFolders 598-617 — the m_AllowDelete refusal 600-601, the
 //      trash walk's skip 608-609 and the log line commented out at 610, the
@@ -292,9 +295,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::inventory_ops::{
     CopyJob, GestureJob, LinkJob, MoveJob, MoveTaskItemJob, OpAnswer, OpDelivery, OpJob, RemoveJob,
-    UpdateJob,
+    RemoveTaskItemJob, UpdateJob,
 };
-use ferroan_scene::inventory_transfer::GiveCopy;
+use ferroan_scene::inventory_transfer::{FOLDER_TYPE_TRASH, GiveCopy};
 use ferroan_scene::landmark_asset::ASSET_LANDMARK_TYPE_CODE;
 use ferroan_services::library::{Library, LibraryItem};
 use ferroan_types::{
@@ -462,6 +465,7 @@ async fn run(
             OpJob::Move(job) => move_job(job, &frame, &inventory).await,
             OpJob::Remove(job) => remove_job(job, &inventory).await,
             OpJob::MoveTaskItem(job) => move_task_item_job(job, &frame, &inventory).await,
+            OpJob::RemoveTaskItem(job) => remove_task_item_job(job, &frame, &inventory).await,
             OpJob::Update(job) => update_job(job, &frame, &inventory).await,
             OpJob::Copy(job) => copy_job(job, &frame, &inventory, &gates).await,
             OpJob::Link(job) => link_job(job, &frame, &inventory, &gates).await,
@@ -825,6 +829,125 @@ async fn move_task_item_job(
     ) {
         tracing::error!(
             "ferroan-region: the completion of the move of task item {} out of prim {} for {} was not posted to the frame: {error}; the item stays in the part",
+            job.item_id,
+            job.local_id,
+            job.actor
+        );
+    }
+}
+
+/// One admitted task-inventory delete (Q938): the Trash read, the service add and
+/// the reply it owes, then the completion the frame applies 1931-1943 on. The gate,
+/// the two lookups and the copy are all behind this job —
+/// `ferroan_scene`'s `frame/scene_task_inventory_remove.rs` ran them on the frame
+/// thread — so what is left is `Scene.RemoveTaskInventory`'s 1916 and 1922 and
+/// nothing of its 1931 onward, which writes the store.
+///
+/// The two service calls are in the pin's order and for the pin's reason: 1916
+/// reads the destination *before* 1922 builds and moves the item, so an agent the
+/// service answers no Trash folder for never reaches the add. The pin has no null
+/// check between them — `destFolder.ID` at 1922 throws — and Ferroan's worker
+/// reads that throw as the threw completion below, which frees the job's place,
+/// releases the circuit's queue and runs no removal.
+async fn remove_task_item_job(
+    job: RemoveTaskItemJob,
+    frame: &TerrainFrame,
+    inventory: &InventoryClient,
+) {
+    // 1916: `InventoryService.GetFolderForType(remoteClient.AgentId,
+    // FolderType.Trash)`. Unlike 2067's add this read is the one the pin makes
+    // with no `try` of its own and no catch around it either way, so a transport
+    // failure and an empty answer both end the handler here; [`response_drive`]'s
+    // decline arm makes the same two reads of the same method for the same reason
+    // and records the folding of an outage in `docs/found/Q665.md`.
+    let trash = match inventory
+        .folder_for_type(job.actor, FOLDER_TYPE_TRASH)
+        .await
+    {
+        Ok(Some(folder)) => folder,
+        Ok(None) => {
+            // The service answered no Trash folder. 1922's `destFolder.ID` throws
+            // a `NullReferenceException` on it, the handler ends and the viewer is
+            // told nothing: no item is stored, no reply is sent and the row stays
+            // in the part.
+            tracing::warn!(
+                "ferroan-region: the service answered no trash folder for {}; the pin throws at Scene.Inventory.cs 1922 on a null destination, so this delete stores nothing and tells the viewer nothing",
+                job.actor
+            );
+            post_remove_task_threw(job, frame, "no trash folder");
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the trash-folder read failed for {}: {error}; the pin's connector rethrows here, so this delete stores nothing and tells the viewer nothing (docs/found/Q665.md)",
+                job.actor
+            );
+            post_remove_task_threw(job, frame, "the trash-folder read failed");
+            return;
+        }
+    };
+    // 1922 → 2066: the same row builder 288's move uses over the same C# method,
+    // with the folder the pin reads at 1916 in place of the one its packet named.
+    let mut item = moved_item(&job.item, trash.id, job.actor);
+    // 2067 → `AddInventoryItem(remoteClient, agentItem)` 711-715, the same add
+    // 288's job makes and with the same two answers: a refusal spends no `bool`
+    // and still owes the 714 reply below, and an `Err` ends the handler with no
+    // reply and no 1931 removal, because 847 rethrows and 713 catches nothing.
+    if let Err(error) = add_inventory_item(inventory, &mut item).await {
+        tracing::error!(
+            "ferroan-region: the add of task item {} deleted from prim {} for {} failed: {error}; the pin rethrows at 847 and 713 catches nothing, so this job ends and the remover is told nothing",
+            item.id,
+            job.local_id,
+            job.actor
+        );
+        post_remove_task_threw(job, frame, "the add threw");
+        return;
+    }
+    // 714: `remoteClient.SendInventoryItemCreateUpdate(item, 0)`, unconditional
+    // and over the row as the add finally placed it, so the reply names the Trash
+    // folder the item really is in and not the one 1916 read when a fallback moved
+    // it. As for 288's move, the frame resolves the recipient off the row: the
+    // remover is its owner, 2062 having handed `CreateAgentInventoryItemFromTask`
+    // the remover as `destAgent`.
+    if let Err(error) = frame.inventory_create_update(job.actor, create_update_item(&item)) {
+        tracing::error!(
+            "ferroan-region: the create-update reply for task item {} deleted for {} was not posted: {error}; the remover is not told where the item landed",
+            item.id,
+            job.actor
+        );
+    }
+    // 1931, posted after the reply on the same channel so the frame applies the
+    // two in the pin's order and not the other way about. The frame re-reads the
+    // row it finds there, as the pin re-reads it at 1931 after the add at 1922 and
+    // not when the packet arrived, so no decision rides this post.
+    if let Err(error) = frame.remove_task_item_done(
+        job.actor,
+        job.local_id,
+        job.item_id,
+        job.slot,
+        job.generation,
+    ) {
+        tracing::error!(
+            "ferroan-region: the completion of the delete of task item {} from prim {} for {} was not posted to the frame: {error}; the item stays in the part",
+            job.item_id,
+            job.local_id,
+            job.actor
+        );
+    }
+}
+
+/// The threw completion of one admitted task delete: the job's place in
+/// `region.inventory-op-jobs` given back and the circuit's deferred operations
+/// released, with no removal, because there is no completion's answer to re-read
+/// at 1931. The place is freed through this post and not by the job's own drop,
+/// as [`move_task_item_job`] does for the same reason: the viewer's deferred
+/// deletes have to be released on this road too, against the row the throw left in
+/// the part, and the place freed before the drain so the first re-run that admits
+/// takes a freed place rather than reporting a full bound.
+fn post_remove_task_threw(job: RemoveTaskItemJob, frame: &TerrainFrame, cause: &str) {
+    if let Err(error) = frame.remove_task_item_threw(job.actor, job.slot, job.generation) {
+        tracing::error!(
+            "ferroan-region: the threw-delete notice of task item {} from prim {} for {} ({cause}) was not posted to the frame: {error}; the viewer's deferred deletes are not released and the row stays in the part",
             job.item_id,
             job.local_id,
             job.actor

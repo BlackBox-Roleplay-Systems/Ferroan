@@ -876,6 +876,29 @@ pub(super) enum Inbound {
         folder_id: Uuid,
         generation: Uuid,
     },
+    /// The viewer's `RemoveTaskInventory` (287, Q938): one item out of one prim's
+    /// contents, given to the viewer's Trash.
+    /// `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641) reads
+    /// `InventoryData.ItemID` and `InventoryData.LocalID` — the whole of the one
+    /// block, and no field of `AgentData` beyond the ids the circuit checked — and
+    /// invokes `OnRemoveTaskItem`; `Scene.cs` 3687 wires that to
+    /// `Scene.RemoveTaskInventory` (`Scene.Inventory.cs` 1899-1944). One post, and
+    /// the answer is the inventory worker's `UpdateCreateInventoryItem` rather than
+    /// anything posted here; the only other thing a viewer can hear is the alert
+    /// 1927 sends on a refused build. `agent` is the client the packet arrived on
+    /// and the one the gate reads its rights from and the one every service call
+    /// carries, as the pin's `remoteClient.AgentId` is.
+    ///
+    /// `generation` is the circuit's own admission generation, for the reason
+    /// [`Self::MoveTaskInventory`] gives, and the two posts share one queue per
+    /// circuit because the pin registers the two handlers on one per-view
+    /// `JobEngine` (`LLClientView.cs` 555, 8612-8613).
+    RemoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        generation: Uuid,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1905,6 +1928,14 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             folder_id,
             generation,
         } => scene.apply_move_task_inventory(agent, local_id, item_id, folder_id, generation),
+        // Q938's task-inventory delete: the viewer took one item out of one prim's
+        // contents.
+        Inbound::RemoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            generation,
+        } => scene.apply_remove_task_inventory(agent, local_id, item_id, generation),
         Inbound::TerrainDecoded {
             agent,
             name,

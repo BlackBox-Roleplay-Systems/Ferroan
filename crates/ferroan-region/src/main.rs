@@ -25910,6 +25910,368 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q938's door in the running region, walked end to end: a real
+    /// `RemoveTaskInventory` (287) datagram over a real circuit, through the
+    /// dispatch `circuit_dispatch` installs, the production `scene_call` arm, the
+    /// frame's admission and a **running** inventory worker, answered by the
+    /// `ADDITEM` the service receives into the asker's Trash and by the
+    /// `UpdateCreateInventoryItem` (267) the add's reply carries — and then read
+    /// back with a second (287) over the same circuit, which is the only witness
+    /// Ferroan has of 1939 having run.
+    ///
+    /// It is matched against the object-buy recording's own
+    /// `remove-task-owner-takes-noncopy` case, and the Trash folder the worker is
+    /// answered with is the folder that case's stored item names. 1916 reads the
+    /// destination from the service and no packet carries it, so the two halves
+    /// agree on one uuid from the pin's side and from Ferroan's, and a worker
+    /// that stored the copy anywhere else — the asker's root, the zero folder, a
+    /// folder of the row's own type — fails the folder assertions below.
+    ///
+    /// The second (287) is what witnesses the removal: 1912 finds nothing on a
+    /// row 1939 took out, the frame owes the worker no job and the wire carries
+    /// nothing. The copyable row deleted twice at the end is the difference 1931
+    /// makes to 2069 — 2036's Copy test would leave it in the part on the move's
+    /// road, and a delete that reused the move's removal spends a second add here.
+    #[tokio::test]
+    async fn a_packet_287_over_a_real_circuit_stores_the_copy_in_trash_and_empties_the_prim() {
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/object-buy/cases.json"))
+                .expect("the object-buy recording parses");
+        let case = recording
+            .as_array()
+            .and_then(|cases| {
+                cases
+                    .iter()
+                    .find(|case| case["name"].as_str() == Some("remove-task-owner-takes-noncopy"))
+            })
+            .expect("the recording carries the non-copy delete-task case");
+        assert!(
+            case["threw"].is_null(),
+            "the pin's own handler threw instead of deleting: {}",
+            case["threw"]
+        );
+        let stored_item = &case["scene"]["services"]["items"][0];
+        let trash = stored_item["folder"]
+            .as_str()
+            .expect("the recording stores the Trash folder the delete gave the copy to")
+            .parse::<Uuid>()
+            .expect("the recording's folder is a uuid");
+        let asset_type = stored_item["asset_type"].as_i64().expect("a type") as i32;
+        let inv_type = stored_item["inv_type"].as_i64().expect("an inv type") as i32;
+        let word = |field: &str| {
+            stored_item[field]
+                .as_u64()
+                .unwrap_or_else(|| panic!("a {field}")) as u32
+        };
+        let current = word("current");
+        assert_eq!(
+            current & ferroan_types::PERM_COPY,
+            0,
+            "the recording's row carries no Copy, which is the row 2036 takes out \
+             on the move's road and 1931 takes out on this one"
+        );
+
+        // The seated agent and the part it owns, the row built off the
+        // recording's own fields. The part is owned by the seated agent, so
+        // 1909's `CanEditObjectInventory` answers through the group owner's arm
+        // and no group powers are read, as in the tests above.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login fixture parses");
+        let seated: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent is a uuid");
+        let part_uuid = Uuid::from_u128(0x938_0040);
+        let row_item = Uuid::from_u128(0x938_0041);
+        let copyable_item = Uuid::from_u128(0x938_0043);
+        let asset_id = Uuid::from_u128(0x938_0042);
+        let copyable_masks = current | ferroan_types::PERM_COPY;
+
+        let mut row = ferroan_scene::blank_item(0);
+        row.item_id = row_item;
+        row.asset_id = asset_id;
+        row.name = "card-a".to_owned();
+        row.asset_type = asset_type;
+        row.inv_type = inv_type;
+        row.owner_id = seated;
+        row.base_permissions = current;
+        row.current_permissions = current;
+        row.next_permissions = word("next");
+        row.everyone_permissions = word("everyone");
+        row.group_permissions = word("group");
+
+        let mut copyable = ferroan_scene::blank_item(0);
+        copyable.item_id = copyable_item;
+        copyable.asset_id = asset_id;
+        copyable.name = "copyable card".to_owned();
+        copyable.asset_type = asset_type;
+        copyable.inv_type = inv_type;
+        copyable.owner_id = seated;
+        copyable.base_permissions = copyable_masks;
+        copyable.current_permissions = copyable_masks;
+        copyable.next_permissions = copyable_masks;
+        copyable.everyone_permissions = copyable_masks;
+        copyable.group_permissions = copyable_masks;
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "q938 delete box".to_owned();
+        root.owner_id = seated;
+        root.inventory_serial = Some(1);
+        // 1909's gate is `CanEditObjectInventory`, which is
+        // `CanEditObjectByIDs` to the character (`PermissionsModule.cs`
+        // 1333-1346, 1390-1403): `GetObjectPermissions(userID, sog, true)` and
+        // then `perms & Modify`. `blank_part()` leaves all five permission words
+        // zero, and a zeroed part answers no Modify to anybody, owner included,
+        // so the seated agent is turned away before 1912 ever looks for the row
+        // and the worker is owed no job at all. Q915's gate is
+        // `CanCopyObjectInventory`, a different method over a different bit,
+        // which is why its box needs none of this and this one does.
+        root.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        root.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        root.group_mask = 0;
+        root.everyone_mask = 0;
+        root.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        root.items = vec![row, copyable];
+
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                }]),
+                None,
+            )
+            .expect("the fixture prim admits"),
+        );
+        // 1989's propagation flag and the stored bypass flag, neither of which is
+        // a request: the part is owned by the asker, so 1989's fold gate is shut
+        // and the direct branch copies the five masks as they are.
+        frame.set_bypass_permissions(false);
+        frame.set_propagate_permissions(true);
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The stub answers the Trash lookup with the folder the recording names
+        // and counts every lookup, so a worker that asked for a folder of the
+        // row's type instead — or that asked for none and left the item on zero —
+        // is caught by the counts and the folder below. The one add is accepted,
+        // as the recording's stored item shows, and its body is recorded.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let trash_lookups: Arc<Mutex<usize>> = Arc::default();
+        let folder_answer = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>\
+             <folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID>\
+             <Type>14</Type><Version>1</Version><Name>Trash</Name>\
+             <Owner>{seated}</Owner><ID>{trash}</ID></folder></ServerResponse>"
+        );
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let trash_lookups = Arc::clone(&trash_lookups);
+                let folder_answer = folder_answer.clone();
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let trash_lookups = Arc::clone(&trash_lookups);
+                    let folder_answer = folder_answer.clone();
+                    async move {
+                        let answer = if body.contains("METHOD=GETFOLDERFORTYPE") {
+                            *trash_lookups
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            folder_answer
+                        } else {
+                            if body.contains("METHOD=ADDITEM") {
+                                recorded
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push(body);
+                            }
+                            "<?xml version=\"1.0\"?><ServerResponse>\
+                             <RESULT>True</RESULT></ServerResponse>"
+                                .to_owned()
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        assert_eq!(
+            expect.agent_id, seated,
+            "the seat is the part's owner, which is 1909's gate"
+        );
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the admitted prim is findable by its uuid");
+
+        // The (287) on a sequence of its own: the circuit drops a repeated
+        // reliable sequence before any arm runs, as the tests above note. It
+        // carries no folder, because 1916 reads the destination and no packet
+        // gives it one.
+        let mut packet = ferroan_protocol::msgs::RemoveTaskInventory::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.inventory_data.local_id = local_id;
+        packet.inventory_data.item_id = row_item;
+        send(&socket, &packet, 3).await;
+
+        let reply = one_move_reply(&socket, &recorded).await;
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(bodies.len(), 1, "one add for the one delete: {bodies:?}");
+        let body = &bodies[0];
+        assert_eq!(move_task_field(body, "METHOD"), "ADDITEM");
+        assert_eq!(move_task_field(body, "Name"), "card-a");
+        assert_eq!(
+            move_task_field(body, "Folder"),
+            trash.to_string(),
+            "1916 read the destination from the service and 2066 wrote it into \
+             the row: the recording's Trash folder"
+        );
+        assert_eq!(
+            move_task_field(body, "Owner"),
+            seated.to_string(),
+            "1975: the owner is the remover"
+        );
+        assert_eq!(move_task_field(body, "AssetID"), asset_id.to_string());
+        assert_eq!(
+            *trash_lookups
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+            1,
+            "the worker asked GetFolderForType once, for the Trash 1916 reads"
+        );
+        // The reply the add owes whatever the add answered (713 spends no `bool`,
+        // 714 replies), over the row as the add finally placed it.
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert!(
+            reply.agent_data.sim_approved,
+            "2877: the region approves its own add"
+        );
+        assert_eq!(reply.inventory_data.len(), 1, "one block, as C# allocates");
+        let item = &reply.inventory_data[0];
+        assert_eq!(
+            item.folder_id, trash,
+            "714 reads the row after the add, so the reply names the Trash folder"
+        );
+        assert_eq!(
+            item.item_id.to_string(),
+            move_task_field(body, "ID"),
+            "2883: the reply names the row the service was asked to store"
+        );
+        assert_eq!(
+            item.owner_mask, current,
+            "the wire OwnerMask is the row's CurrentPermissions, unchanged by the \
+             delete, 1989's fold gate being shut"
+        );
+        assert_eq!(item.owner_id, seated, "1975: the owner is the remover");
+        assert_eq!(item.asset_id, asset_id);
+        // The wire's two type words are `i8` and the recording's are `i32`, so
+        // the comparison widens the wire's own field and casts nothing.
+        assert_eq!(i32::from(item.type_), asset_type);
+        assert_eq!(i32::from(item.inv_type), inv_type);
+        assert_ne!(item.item_id, Uuid::nil(), "1972: a random id");
+
+        // The same packet again. The row is gone although the add was accepted,
+        // so 1912-1914 finds nothing, the frame owes the worker no job and the
+        // wire carries nothing. Its absence is the witness that 1939 ran.
+        send(&socket, &packet, 4).await;
+        let (creates, alerts) = move_task_wire_answers(&socket, Duration::from_secs(2)).await;
+        assert!(
+            creates.is_empty() && alerts.is_empty(),
+            "1912-1914: a deleted row answers nothing, and {} replies and {} \
+             alerts came",
+            creates.len(),
+            alerts.len()
+        );
+        assert_eq!(
+            move_task_bodies(&recorded).len(),
+            1,
+            "and no second add was made"
+        );
+
+        // The copyable row, deleted twice. 2036's Copy test would leave it in
+        // the part on the move's road; 1931's re-read takes out whatever the add
+        // left, so the second delete finds nothing and the part empties either
+        // way. A delete that reused the move's removal spends a second add here.
+        packet.inventory_data.item_id = copyable_item;
+        send(&socket, &packet, 5).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        assert_eq!(
+            ferroan_protocol::field_str(&reply.inventory_data[0].name),
+            "copyable card"
+        );
+        assert_eq!(
+            reply.inventory_data[0].folder_id, trash,
+            "1916's destination, over a row 2036 would have left in the part"
+        );
+        assert_eq!(
+            reply.inventory_data[0].owner_mask, copyable_masks,
+            "the copyable row's own mask, copied as it is by 1989's shut gate"
+        );
+        send(&socket, &packet, 6).await;
+        let (creates, alerts) = move_task_wire_answers(&socket, Duration::from_secs(2)).await;
+        assert!(
+            creates.is_empty() && alerts.is_empty(),
+            "1931 took the copyable row out too, so the second delete finds \
+             nothing: {} replies and {} alerts came",
+            creates.len(),
+            alerts.len()
+        );
+        assert_eq!(
+            move_task_bodies(&recorded).len(),
+            2,
+            "two adds for two deletes that each found a row"
+        );
+        assert_eq!(
+            *trash_lookups
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+            2,
+            "one Trash read per delete, and no folder of the row's own type: 1916 \
+             asks for the Trash whatever the row is"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// One god-powers post through the region binary's own `scene_call`, and
     /// the frame's tick that carries the answer.
     async fn god_toggle(frame: &TerrainFrame, agent: Uuid, godlike: bool) {
