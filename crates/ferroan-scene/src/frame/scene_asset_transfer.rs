@@ -245,7 +245,7 @@ impl Scene {
         params: &[u8],
     ) {
         // 10225-10227. `uuid_at` zero-fills a short array rather than throwing,
-        // which the package's own constructor does (`asset_transfer.rs` 225-232)
+        // which the package's own constructor does (`asset_transfer.rs` 234-241)
         // and which sends a request whose parameters run short down the
         // **agent** road at 10315, where the zero item id is looked up in the
         // viewer's inventory and not found.
@@ -583,7 +583,7 @@ impl Scene {
             // The seat generation, read off the seat this request arrived on.
             // `None` is a request the frame holds no seat for; the circuit posts
             // a (153) with the authenticated circuit's own agent id
-            // (`crates/ferroan-client/src/circuit.rs` 8039-8061) and holds no rule
+            // (`crates/ferroan-client/src/circuit.rs` 8146-8168) and holds no rule
             // that the seat exists, so the arm is reachable -- and
             // [`Self::admit_transfer`] refuses such a claim at the door rather
             // than queueing an answer nothing can tie to a seat, which would spend
@@ -642,9 +642,9 @@ impl Scene {
     fn admit_transfer(&mut self, agent: Uuid, job: TransferJob) {
         // A (153) carries the authenticated circuit's own agent id and the circuit
         // holds no rule that the seat exists
-        // (`crates/ferroan-client/src/circuit.rs` 8039-8061), so the frame can be
+        // (`crates/ferroan-client/src/circuit.rs` 8146-8168), so the frame can be
         // asked to read for an agent it does not seat. Refusing here costs nothing
-        // on the wire -- `Scene::send` reads the same seat at `frame.rs` 21453, so
+        // on the wire -- `Scene::send` reads the same seat at `frame.rs` 21669, so
         // the answer would go nowhere either way -- and it is the only place the
         // read can be turned away without spending: `reserve_transfer` creates the
         // tally it counts in, the worker fetches the asset, and
@@ -652,7 +652,7 @@ impl Scene {
         // because a claim with no generation cannot be tied to a seat. The queue
         // slot comes back through the worker's `try_recv`; the in-flight slot does
         // not, and the only thing that removes the entry is the agent's own
-        // `Request::Remove` (`frame.rs` 15833), which for an agent that never
+        // `Request::Remove` (`frame.rs` 16040), which for an agent that never
         // seated is its disconnect. A seat-less circuit could otherwise put fetches
         // on the shared `region.transfer-jobs` queue and burn its eight
         // `transfer.inflight` slots on reads no viewer receives.
@@ -704,7 +704,7 @@ impl Scene {
     ///
     /// The entry is created here and removed again by [`Self::release_transfer`]
     /// once the viewer holds no read open, so the map holds one entry per viewer
-    /// that holds one, and a departure takes the last of them (`frame.rs` 15833,
+    /// that holds one, and a departure takes the last of them (`frame.rs` 16040,
     /// beside the group-service copy). The byte figure is **not** in this entry:
     /// it is the viewer's feed's own (`docs/limits/transfer.bytes.md`), measured
     /// by [`Self::room_for_transfer`] at the answer and given back as the
@@ -745,7 +745,7 @@ impl Scene {
     /// viewer's feed still carries of transfer answers the circuit has not
     /// taken: `AvatarPackets` charges a chunk's data as it queues the chunk and
     /// gives it back as [`ViewerFeed::take_avatar_packets`] hands it over
-    /// (`crates/ferroan-scene/src/avatars.rs` 987-1077), so a viewer who reads a
+    /// (`crates/ferroan-scene/src/avatars.rs` 1065-1190), so a viewer who reads a
     /// notecard, has it taken and reads another is charged only for the run
     /// still waiting, and an ordinary session can keep opening items. What the
     /// bound stops is one viewer filling its own feed with runs the circuit has
@@ -788,7 +788,7 @@ impl Scene {
             }
         };
         // A viewer who left while the read was in flight takes their seat and
-        // their tally with it — `frame.rs` 15806 removes the seat and 15833 the
+        // their tally with it — `frame.rs` 16013 removes the seat and 16040 the
         // tally beside the group-service copy — and nothing cancels the queued
         // read, which is what an abort leaves behind too
         // (`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`).
@@ -823,7 +823,7 @@ impl Scene {
         // produces one. The drop runs ahead of both figures and of the match, so
         // a stale answer releases no slot, is charged nothing and sends nothing.
         //
-        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21453,
+        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21669,
         // so the drop and the silence it replaces are one condition and not two:
         // an answer that would have reached nobody is the answer that is not
         // charged.

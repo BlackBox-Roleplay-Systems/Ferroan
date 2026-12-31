@@ -40,7 +40,7 @@
 //! every scene call on its own loop (D6, D39), so both reads go to the region's
 //! worker and come back through [`Scene::transfer_fetched`] the way Q375's
 //! notecard fetch does. A scene built by hand has no worker behind it
-//! (`frame.rs` 43873-43877 says why), so [`Rig::seated`] takes the receiver out
+//! (`frame.rs` 44093-44097 says why), so [`Rig::seated`] takes the receiver out
 //! and wraps it in the same [`TransferInbox`] the region's
 //! `asset_transfer_drive.rs` holds. [`Rig::answer_queued`] then stands in for the
 //! worker's loop: it takes each admitted job, answers it with what the recorded
@@ -550,7 +550,7 @@ impl Rig {
     /// attaching a viewer is the whole of what it does, and staging it by removing a
     /// seat afterwards would leave the rig's feed attached to a seat the scene no
     /// longer holds. The feed is built the way [`open_stored_viewer`] builds it at
-    /// `frame.rs` 44144-44147 and is left unattached, so a test can still read what
+    /// `frame.rs` 44364-44367 and is left unattached, so a test can still read what
     /// the frame would have put on a seat that is not there.
     fn unseated(agent: Uuid, bypass: bool) -> Self {
         let mut scene = object_scene(Vec::new(), interest());
@@ -806,9 +806,9 @@ impl Rig {
 
     /// The generation the seated viewer carries, which is what a queued read's
     /// `seat` ties it to: `Request::Attach` writes the seat and this id with it
-    /// (`frame.rs` 14102) and `Request::Remove` takes the two together (15806),
+    /// (`frame.rs` 14289) and `Request::Remove` takes the two together (16013),
     /// and `LocalIds::allocate` is a monotonic counter that never answers the same
-    /// id twice (18468-18475), so a viewer who leaves and comes back carries a
+    /// id twice (18684-18691), so a viewer who leaves and comes back carries a
     /// different one.
     fn seat(&self) -> Option<u32> {
         self.scene
@@ -2948,7 +2948,7 @@ fn the_estate_covenant_answers_with_the_source_two_parameters_and_a_nil_request(
 
 /// A departure while a read is in flight. The recording cannot stage this — its
 /// one viewer is present for every answer — so the departure is staged here the
-/// way `frame.rs` stages it: the seat at 15806 and the tally at 15833 go
+/// way `frame.rs` stages it: the seat at 16013 and the tally at 16040 go
 /// together, and the queued read is **not** cancelled, which is what an abort
 /// leaves behind too and what
 /// [`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`]
@@ -2969,14 +2969,14 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
     assert_eq!(rig.waiting(), 1, "the read is queued and not yet answered");
     assert_eq!(rig.inflight(), 1, "and it holds an in-flight slot");
 
-    // The departure, as `frame.rs` 15806 and 15833 stage it.
+    // The departure, as `frame.rs` 16013 and 16040 stage it.
     rig.scene.viewers.remove(&rig.agent);
     rig.scene.transfers.remove(&rig.agent);
 
     let seen = rig.answer_queued();
     assert!(
         seen.is_empty(),
-        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 21453 reads the \
+        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 21669 reads the \
          seat the departure took"
     );
     assert!(
@@ -3011,7 +3011,7 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
 ///
 /// The recording cannot stage this either — its one viewer is present for every
 /// answer and never leaves — so both halves are driven here through the arms the
-/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15779), which
+/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15986), which
 /// takes the seat at 15806 and the tally at 15833 together and cancels nothing the
 /// queue holds; the re-arrival is `Request::Attach` (14102), which writes a fresh
 /// seat and a fresh local id over the id the departure took.
@@ -3023,7 +3023,7 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
 /// which is how one stale answer lets a viewer hold one more read past
 /// [`TRANSFER_INFLIGHT`]; `charge_transfer_bytes` then charges the new session's
 /// 130 bytes against a figure the departure zeroed; and `Scene::send` at
-/// `frame.rs` 21453 reads the seat the answer now finds, so the abandoned asset
+/// `frame.rs` 21669 reads the seat the answer now finds, so the abandoned asset
 /// goes out to a viewer who asked for it once, in a session that has ended. None of
 /// the three is visible on the wire — the packet that goes out is a legitimate
 /// `SendAsset` — so the two figures and the feed are the whole of the witness.
@@ -3057,7 +3057,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     ));
     assert!(
         !rig.scene.transfers.contains_key(&rig.agent),
-        "and it took the tally with the seat, as `frame.rs` 15833 does, so the figure a returning \
+        "and it took the tally with the seat, as `frame.rs` 16040 does, so the figure a returning \
          viewer is charged against starts at nothing"
     );
 
@@ -3070,7 +3070,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     assert_ne!(
         left, returned,
         "and it draws a fresh generation, which is what the guard compares: `LocalIds::allocate` \
-         is monotonic (`frame.rs` 18468-18475), so a recycled id would make a stale answer \
+         is monotonic (`frame.rs` 18684-18691), so a recycled id would make a stale answer \
          indistinguishable from a current one and no figure could tell them apart"
     );
 
@@ -3132,7 +3132,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
 /// leave alone.
 ///
 /// The circuit posts a transfer request with the authenticated circuit's own agent
-/// id (`crates/ferroan-client/src/circuit.rs` 8039-8061) and holds no rule that the
+/// id (`crates/ferroan-client/src/circuit.rs` 8146-8168) and holds no rule that the
 /// seat exists, so the door is reachable with no viewer behind it. Admitting the read
 /// there spends a `transfer.inflight` slot in `reserve_transfer` — which **creates**
 /// the `transfers` entry — and a `region.transfer-jobs` slot, and has the region's
@@ -3140,7 +3140,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
 /// claim carries no generation, so `seat != seated` returns ahead of
 /// `release_transfer`. The queue slot comes back, because the drain's `try_recv`
 /// frees it, and the in-flight slot does not: nothing removes the entry until the
-/// agent's own `Request::Remove` (`frame.rs` 15833), which for an agent that never
+/// agent's own `Request::Remove` (`frame.rs` 16040), which for an agent that never
 /// seated is its disconnect. Until then the agent's eight-read allowance is spent on
 /// reads the frame never served, and `docs/limits/transfer.bytes.md`'s "the map
 /// therefore holds one entry per live viewer and no more" is false of a viewer that
@@ -3148,7 +3148,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
 ///
 /// Both bounds are hard and neither has a setting behind it, so the door refusing the
 /// read is the whole of the repair: the wire answer is silence either way, because
-/// `Scene::send` reads the same seat at `frame.rs` 21453, and what changes is that a
+/// `Scene::send` reads the same seat at `frame.rs` 21669, and what changes is that a
 /// circuit with no seat can no longer put a fetch on the shared 64-deep queue or burn
 /// one of its eight slots. The two figures are the only witness — there is no packet
 /// to compare — which is why [`Rig::unseated`] exists and why the test reads the
@@ -3174,7 +3174,7 @@ fn a_request_from_an_agent_the_frame_holds_no_seat_for_spends_no_slot() {
         !rig.scene.transfers.contains_key(&rig.agent),
         "and the map holds no entry for an agent the region does not seat, as \
          `docs/limits/transfer.bytes.md` promises. The only thing that removes one is the \
-         agent's own `Request::Remove` (`frame.rs` 15833), and for an agent that never \
+         agent's own `Request::Remove` (`frame.rs` 16040), and for an agent that never \
          seated that is its disconnect"
     );
     assert_eq!(
@@ -3188,7 +3188,7 @@ fn a_request_from_an_agent_the_frame_holds_no_seat_for_spends_no_slot() {
     assert!(
         seen.is_empty(),
         "and nothing reaches the feed, which it never could: `Scene::send` at \
-         `frame.rs` 21453 reads the seat this rig never attached"
+         `frame.rs` 21669 reads the seat this rig never attached"
     );
     assert_eq!(rig.bytes(), 0, "and no bytes are charged");
     assert_eq!(rig.inflight(), 0, "with the figure still at nothing");

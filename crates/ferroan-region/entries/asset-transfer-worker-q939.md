@@ -99,31 +99,31 @@ bytes of transfer answer the viewer's feed still carries, measured at
 the answer before the chunk loop runs.
 
 The worker is spawned once per region and only when both halves of it
-exist. `crates/ferroan-region/src/startup.rs` 2138–2189 takes the
-frame's transfer inbox (2151) and builds an asset client and an
+exist. `crates/ferroan-region/src/startup.rs` 2155–2206 takes the
+frame's transfer inbox (2168) and builds an asset client and an
 inventory client from the two configured URIs, and spawns only when
-both come back (2164–2179), because a worker holding one would answer
+both come back (2181–2196), because a worker holding one would answer
 the other's jobs with a null the viewer reads as "no such asset"; a
 missing URI leaves the queue without a worker and the frame logs its
-own line (2180–2183), and an inbox already taken is a second warning
-(2186–2188). Neither is [`region.transfer-jobs`](../../../docs/limits/region.transfer-jobs.md),
+own line (2197–2200), and an inbox already taken is a second warning
+(2203–2205). Neither is [`region.transfer-jobs`](../../../docs/limits/region.transfer-jobs.md),
 which bounds the queue only while a worker holds it open. Shutdown aborts
-the task in `startup.rs`'s two paths (3385–3391 and 3881–3886), and the
+the task in `startup.rs`'s two paths (3422–3428 and 3918–3923), and the
 [`transfer.inflight`](../../../docs/limits/transfer.inflight.md) figure is
 not released here: `release_transfer`
 (`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 732) runs on the
 frame thread, from `admit_transfer`'s three refusals (666, 686 and 697) and
 from `transfer_fetched` (837), so a worker that dies with a job in flight
 leaves the viewer's figure charged until departure, where
-`crates/ferroan-scene/src/frame.rs` 15833 removes the tally. `transfer.bytes`
+`crates/ferroan-scene/src/frame.rs` 16040 removes the tally. `transfer.bytes`
 is not in that tally and is not released here either: it is the feed's own
 figure and the feed leaves with the seat.
 
 The door in front is this crate's `scene_call.rs`, whose two arms (934
 and 944) carry the packet's four fields and the abort's two to
 `TerrainFrame::transfer_request` and `transfer_abort`
-(`crates/ferroan-scene/src/frame.rs` 8768 and 8790) and return no
-reply, as Q735's and Q856's do. The thirteen tests in
+(`crates/ferroan-scene/src/frame.rs` 8955 and 8977) and return no
+reply, as Q735's and Q856's do. The fourteen tests in
 `asset_transfer_drive.rs`'s `mod tests` (230) hold the two reads
 against one mock listener carrying both services, every request
 recorded so the read the worker ran is observable from outside it: the
@@ -136,9 +136,9 @@ and `the_worker_runs_the_read_the_job_named` drives `spawn` itself and
 reads back `METHOD=GETITEM&ID=…&PRINCIPAL=…` and `/assets/{id}` from
 the two services.
 
-The thirteenth spans the door the other twelve sit behind. They post a
-job to a channel the file owns and read the services; none of them
-reaches `frame.transfer_fetched(job, fetch)` (158), and all of them
+Two of the fourteen span the door the other twelve sit behind. They
+post a job to a channel the file owns and read the services; none of
+them reaches `frame.transfer_fetched(job, fetch)` (158), and all of them
 pass with that line disconnected.
 `a_running_region_serves_a_recorded_request_with_the_pins_own_answer`
 attaches a viewer to a running `TerrainFrame`, posts the recording's own
@@ -154,11 +154,19 @@ its number, its status, its length and its bytes. The case is
 the row needs no part staged and no permissions module subscribed; the
 mock serves both services and the row asserts the inventory endpoint
 was never asked, which is the pin's behaviour on this source. Its
-mutation is the callback disconnected, and it reddens that row alone
-while the other twelve stay green — the twelve passing with the answer
-never posted is the hole the row closes.
+mutation is the callback disconnected, and it reddens that row and the
+fourteenth below it while the other twelve stay green — the twelve
+passing with the answer never posted is the hole the two rows close.
+The fourteenth is the same door on the inventory road:
+`a_running_region_serves_a_recorded_inventory_item_with_the_pins_own_answer`
+replays the successful inventory request at
+`fixtures/xfer/observations.json` 4328, the case `transfer_agent_item`,
+through the same running region and asserts the item read and the asset
+read behind it in that order, so a viewer opening an inventory item is
+seen to receive its contents. Discard the answer of every item job before
+`frame.transfer_fetched` and that row fails alone.
 
-Three of the thirteen hold the two stores against each other, on the tree
+Three of the fourteen hold the two stores against each other, on the tree
 `library_with_the_cards` writes from the pin's own two library files:
 `the_pins_welcome_notecard_row_answers_the_inventory_miss` answers an
 inventory null with the Welcome notecard's row and the permissions its

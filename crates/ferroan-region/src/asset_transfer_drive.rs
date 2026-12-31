@@ -113,7 +113,7 @@ use crate::remote_asset::AssetClient;
 /// `region.transfer-jobs` slot; `assets` is the region's asset service client,
 /// `inventory` its inventory service client and `library` the copy of the
 /// grid's library the region loaded at startup (`fetch_caps.rs`'s
-/// `library()`, the same handle the rez worker takes at `startup.rs` 1877). The
+/// `library()`, the same handle the rez worker takes at `startup.rs` 1894). The
 /// drain ends when the frame drops its sender, as every drive's does.
 ///
 /// Both clients are needed and neither is optional: an asset job without the

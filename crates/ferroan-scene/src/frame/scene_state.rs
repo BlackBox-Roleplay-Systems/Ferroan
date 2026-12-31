@@ -1208,7 +1208,7 @@ pub(super) struct Scene {
     /// The reads one viewer holds open, `transfer.inflight`
     /// (`docs/limits/transfer.inflight.md`). The map holds one entry per viewer
     /// that holds a read, and a departure removes the last
-    /// (`frame.rs` 15815, beside the group-service copy). `transfer.bytes` is
+    /// (`frame.rs` 16040, beside the group-service copy). `transfer.bytes` is
     /// not here: it is the viewer's feed's own figure, measured against what the
     /// circuit has not taken
     /// (`docs/limits/transfer.bytes.md`).
@@ -1787,7 +1787,7 @@ impl Drop for NotecardSlot {
 /// `transfer.bytes` is **not** here. It is the bytes of transfer answer the
 /// viewer's feed still carries, charged as a chunk is queued and given back as
 /// the circuit takes it, and the queue is the only place that knows what has
-/// left (`crates/ferroan-scene/src/avatars.rs` 956-1033,
+/// left (`crates/ferroan-scene/src/avatars.rs` 1025-1195,
 /// `docs/limits/transfer.bytes.md`). A figure kept here instead would be a
 /// session total: it never comes down, so a viewer who opens 128 notecards and
 /// reads every one of them is refused the 129th, with silence, forever.
