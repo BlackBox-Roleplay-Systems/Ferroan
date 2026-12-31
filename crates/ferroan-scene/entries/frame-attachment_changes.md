@@ -34,9 +34,11 @@ answer the pin's own save queue sits beside — `AttachmentsModule.cs`
 lift a record — so a change that lifted nothing records nothing and the two
 lists cannot disagree about what the wearer did. The inventory form's
 temp-attachment arm at 936–943 holds no call and cannot hold one: its item id
-is nil, `set_attachment` refuses a nil item (645–646) and the login replay goes
-through the same refusal, so the model never holds a record whose item is nil
-and the lift answers none there.
+is nil, and no record with a nil item exists for the lift to find. The pin
+answers a zero item by removing that point's list and returning whether one
+left (`AvatarAppearance.cs` 645–646) rather than by storing one, and the login
+replay reaches that same branch, so the model never holds such a record and
+the lift answers none there.
 
 The same leg ends the record. An arrival that **reads** the rows clears
 `attachments_unread` and empties the list with it, because from there the

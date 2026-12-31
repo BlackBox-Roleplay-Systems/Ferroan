@@ -449,10 +449,12 @@ impl Scene {
             // 936–943: the lock, the appearance detach (which finds no record
             // for a nil item and answers none), the save queue behind it and
             // the presence lift. Q887's record is not here and cannot be: the
-            // lift searches by item and a nil item id matches no record,
-            // because `AppearanceAttachments::set_attachment` (`scene_detach.rs`)
-            // refuses a nil item (645–646) and the login replay goes through
-            // the same refusal, so the model never holds one. This arm
+            // lift searches by item, and no record with a nil item can exist
+            // to be found. The pin answers a zero item by removing that point's
+            // list and returning whether one left (645–646), never by storing
+            // one, and `AppearanceAttachments::set_attachment` in
+            // `scene_detach.rs` is that same branch at its 139–141, which the
+            // login replay reaches through `Self::load` alike. This arm
             // therefore records nothing, for the reason it lifts nothing, and
             // the queue behind the answer stays where the pin puts it.
             let lifted = self
