@@ -32,6 +32,9 @@
 
 //! HTTP asset GET and POST against Robust. The region keeps no asset store.
 //! Bodies are capped at 16 MiB. Failures do not include the reply.
+//!
+//! A **zero** id is answered locally, as the pin's connector answers it
+//! ([`answered_locally`] below), and no request goes out for one.
 
 use std::time::Duration;
 
@@ -40,6 +43,35 @@ use ferroan_services::{Asset, decode_asset, encode_asset};
 use uuid::Uuid;
 
 pub const MAX_ASSET_BODY: usize = 16 * 1024 * 1024;
+
+/// Whether the connector answers this id itself instead of asking the service.
+///
+/// `RegionAssetConnectorModule.Get` 367-373 at Pin10 `7dbaf74dd6`:
+///
+/// ```csharp
+/// if (asset == null)
+/// {
+///     if (id.Equals(Util.UUIDZeroString))
+///     {
+///         callBack(id, sender, null);
+///         return false;
+///     }
+/// ```
+///
+/// `Util.UUIDZeroString` is `UUID.Zero.ToString()` (`OpenSim.Framework/Util.cs`
+/// 196), the dashed lowercase form a `Uuid::nil()` prints as, so the two agree on
+/// exactly one id. The region keeps no asset cache — `asset == null` always — so
+/// this is the first thing every GET here does, on all three roads below, and the
+/// null it answers is the one each caller already has a use for: the transfer
+/// worker's `SendAssetNotFound` (status −2), and the two other roads' own
+/// not-found.
+///
+/// The id is not a bound and this is not a refusal, so nothing is reported
+/// through `ferroan_diag`: the pin logs nothing on this path either, and a
+/// zero id is a request the viewer sent, not one the region had to turn away.
+fn answered_locally(id: Uuid) -> bool {
+    id.is_nil()
+}
 
 /// A transport or size failure. The reply body is not kept.
 #[derive(Debug)]
@@ -71,6 +103,9 @@ impl AssetClient {
 
     /// Missing, empty, or undecodable assets are `Ok(None)`.
     pub async fn get(&self, id: Uuid) -> Result<Option<Asset>, AssetFailure> {
+        if answered_locally(id) {
+            return Ok(None);
+        }
         let response = self
             .http
             .get(format!("{}/assets/{id}", self.base))
@@ -98,6 +133,9 @@ impl AssetClient {
     /// an outage or an invalid document into one. [`Self::get`] keeps
     /// collapsing the empty case for the texture and bake reads.
     pub async fn get_asset(&self, id: Uuid) -> Result<Option<Vec<u8>>, AssetFailure> {
+        if answered_locally(id) {
+            return Ok(None);
+        }
         let response = self
             .http
             .get(format!("{}/assets/{id}", self.base))
@@ -135,6 +173,16 @@ impl AssetClient {
         &self,
         id: Uuid,
     ) -> Result<Option<(i8, Option<Vec<u8>>)>, AssetFailure> {
+        // The estate covenant's road (Q939). `RegionSettings.cs` 409 defaults the
+        // covenant to `UUID.Zero` and a (153) whose source is `SimEstate` names no
+        // asset of its own (`LLClientView.cs` 10212-10217), so this is the id the
+        // default region sends here for every estate request — and the pin answers
+        // it locally at `RegionAssetConnectorModule.Get` 369-373 without a fetch.
+        // A GET for it would carry the 30 s timeout below and, on the region's one
+        // transfer worker, hold every other viewer's queued read behind it.
+        if answered_locally(id) {
+            return Ok(None);
+        }
         let response = self
             .http
             .get(format!("{}/assets/{id}", self.base))
@@ -240,6 +288,8 @@ fn xml_string(bytes: &[u8]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::response::IntoResponse;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn a_serializer_string_document_yields_the_id() {
@@ -248,5 +298,83 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
         );
         assert_eq!(xml_string(document.as_bytes()), Some(id));
+    }
+
+    /// `Some(true)` is the service's null, `Some(false)` an asset and `None` a
+    /// failure: `AssetFailure` carries no `PartialEq` of its own, and the three
+    /// roads below answer with three different payload types.
+    fn is_null<T>(found: Result<Option<T>, AssetFailure>) -> Option<bool> {
+        found.ok().map(|found| found.is_none())
+    }
+
+    /// A listener that records every path asked of it and then holds the reply for
+    /// a second, the way a service that cannot answer in time does. The hold is
+    /// what makes the wait below observable rather than merely inferred.
+    async fn holding_service() -> (String, Arc<Mutex<Vec<String>>>) {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = {
+            let recorded = Arc::clone(&recorded);
+            axum::Router::new().route(
+                "/assets/{id}",
+                axum::routing::get(
+                    move |axum::extract::Path(id): axum::extract::Path<String>| {
+                        let recorded = Arc::clone(&recorded);
+                        async move {
+                            recorded.lock().unwrap().push(format!("/assets/{id}"));
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            axum::http::StatusCode::NOT_FOUND.into_response()
+                        }
+                    },
+                ),
+            )
+        };
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (base, recorded)
+    }
+
+    /// Q939's fifth finding, on all three GET roads.
+    ///
+    /// `RegionSettings.cs` 409 defaults the covenant to `UUID.Zero`, and a
+    /// (153) whose source is `SimEstate` names no asset of its own, so the estate
+    /// road hands the connector that zero (`LLClientView.cs` 10212-10217 into
+    /// `MakeAssetRequest` 13295-13301). The pin's connector **completes that
+    /// lookup locally**: `RegionAssetConnectorModule.Get` 367-373 answers a zero
+    /// id with `callBack(id, sender, null)` and returns `false` without enqueueing
+    /// a fetch, and the null is what `AssetReceived` answers with
+    /// `SendAssetNotFound` (3810-3821) — status −2, size 0, at once.
+    ///
+    /// A GET for it instead waits the 30 s this request carries, and on the
+    /// region's one transfer worker it delays every other viewer's queued read
+    /// behind it. So the observable is that no request went out at all.
+    #[tokio::test]
+    async fn the_zero_id_is_answered_locally_on_every_road_and_never_reaches_the_service() {
+        let (base, recorded) = holding_service().await;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let client = AssetClient::new(&base, http).unwrap();
+
+        let transfer = client.get_transfer_asset(Uuid::nil()).await;
+        let plain = client.get_asset(Uuid::nil()).await;
+        let collapsed = client.get(Uuid::nil()).await;
+
+        let asked = recorded.lock().unwrap().clone();
+        assert!(
+            asked.is_empty(),
+            "the connector asked the asset service for {asked:?}; the pin's \
+             RegionAssetConnectorModule.Get answers UUID.Zero locally at 369-373 \
+             and enqueues no fetch for it"
+        );
+        assert_eq!(
+            (is_null(transfer), is_null(plain), is_null(collapsed)),
+            (Some(true), Some(true), Some(true)),
+            "every road answers the service's null, which is the `SendAssetNotFound` \
+             the frame sends at status -2"
+        );
     }
 }
