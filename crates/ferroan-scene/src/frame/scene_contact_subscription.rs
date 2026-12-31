@@ -153,15 +153,26 @@ impl Scene {
     ///
     /// 5425-5429 merges the part's own word with its root's, and 5432-5437 cuts
     /// the merge by the part's kind. The kind is read off the descriptor and
-    /// not off the store: `sensor` is `VolumeDetectActive`, which is
-    /// `part.volume_detect || part.flags & PrimFlags.JointLP2P` (310-318) and
-    /// the same test `hassound`'s first conjunct takes, and `phantom` is the
-    /// group's PHANTOM bit. The pin reads its phantom test off the part's own
-    /// `m_flags`, and on a part of a physical linkset that is the root's
-    /// effective flag, because `ApplyPhysicsToParts` hands every part
-    /// `m_rootPart.GetEffectiveObjectFlags()` (`SceneObjectGroup.cs`
-    /// 3163-3178 at Pin10) — so the root's bit is the pin's runtime figure and
-    /// not a shortcut.
+    /// not off the store: `sensor` is the pin's `VolumeDetectActive` and
+    /// `phantom` is the group's PHANTOM bit.
+    ///
+    /// The pin's getter for the first (310-318) reads the JointLP2P bit and
+    /// nothing else — `primFlagVolumeDetect` is that bit, and the comment above
+    /// it records the C# calling it the wrong flag. Ferroan's `sensor` is
+    /// `prim_flags::volume_on`, which ORs in the part's `volume_detect` field
+    /// as well, and the two cannot disagree on a part the region holds: every
+    /// writer keeps them in step on the same 0x4000 — `set_volume_detect`
+    /// (574-580) writes both, the SQL row sets the bit from the saved column
+    /// and reads the field back off it (`objects.rs` 1173-1175 and 1268), and
+    /// both OAR arms do the same (`xml_read.rs` 403-407 and 429-436). It is
+    /// also the same test `hassound`'s first conjunct takes, so the descriptor
+    /// and the store agree on which half of 5439 a part earns.
+    ///
+    /// The pin reads its phantom test off the part's own `m_flags`, and on a
+    /// part of a physical linkset that is the root's effective flag, because
+    /// `ApplyPhysicsToParts` hands every part `m_rootPart.GetEffectiveObjectFlags()`
+    /// (`SceneObjectGroup.cs` 3163-3178 at Pin10) — so the root's bit is the
+    /// pin's runtime figure and not a shortcut.
     ///
     /// One call carries one root's parts, so the root's word is read once and
     /// every member merges with it. `physics_prims` builds a group's descriptors

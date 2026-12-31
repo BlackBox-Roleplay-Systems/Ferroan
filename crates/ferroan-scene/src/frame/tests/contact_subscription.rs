@@ -173,6 +173,18 @@ fn cs_part(
     part.shape.path_scale_x = 100;
     part.shape.path_scale_y = 100;
     part.volume_detect = detect;
+    if detect {
+        // The bit and the field together, as `prim_flags::set_volume_detect`
+        // (574-580) writes them and as every route the region has derives them:
+        // the SQL row at `objects.rs` 1173-1175 sets the bit from the saved
+        // column and 1268 reads the field back off that same 0x4000, and both
+        // OAR arms at `xml_read.rs` 403-407 and 429-436 do the same. A rig that
+        // set the field alone would build a part no production writer produces,
+        // and the pin's own `VolumeDetectActive` getter (`SceneObjectPart.cs`
+        // 310-318) reads the bit and nothing else, which is also what
+        // `scene_collision_raise`'s 3108 gate reads.
+        part.flags |= crate::prim_flags::VOLUME_DETECT;
+    }
     if physical {
         part.flags |= crate::prim_flags::PHYSICS;
     }
