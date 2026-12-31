@@ -94,7 +94,12 @@ impl Scene {
     /// 682's transaction is 13632's `UUID.Random()`, drawn per element, so it is
     /// drawn here and not carried by the item — the same reason the `Bulk` arm of
     /// `deliver_op_answer` draws one.
-    pub(super) fn write_placement(&self, to: Uuid, feed: &ViewerFeed, notice: &crate::placement::PlacementNotice) {
+    pub(super) fn write_placement(
+        &self,
+        to: Uuid,
+        feed: &ViewerFeed,
+        notice: &crate::placement::PlacementNotice,
+    ) {
         // 681: `cli.SendRemoveInventoryItems([item.ID])`, one id, so 13578's loop
         // runs once and the element carries one map.
         let removal = notice.remove_element(to, feed.session());

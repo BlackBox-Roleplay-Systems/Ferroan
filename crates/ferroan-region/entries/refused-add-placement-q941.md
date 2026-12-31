@@ -30,6 +30,18 @@ Q912's FIX 6 captured — see
 for why, in short, because 661 re-resolves the presence and the client where it runs
 and FIX 6 is about a reply that takes `remoteClient`.
 
+Two cases drive the take and the buy posts, because a frame with no viewer seated
+drops what it is posted and the recorded link case was the only one that reached
+661: `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply` in
+`take_drive.rs` and
+`a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply` in
+`buy_drive.rs`. Each seats the item's owner over a feed carrying a circuit's
+session, installs the sink the region installs at startup, and reads back the two
+elements and the two packets — what they witness is the road (676's owner, 13574's
+session, the order ahead of packet 267, the two folder names 683 and 685 compose)
+and not the elements' bytes, which
+[`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s own tests carry.
+
 `circuit_dispatch.rs` 1069 now builds the viewer's feed with
 [`TerrainFrame::new_feed_for`](../../../crates/ferroan-scene/src/frame.rs), which
 carries the arriving circuit's `session_id`, so the `SessionId` 13574 writes is the

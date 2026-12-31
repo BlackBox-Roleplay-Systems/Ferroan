@@ -547,20 +547,25 @@ pub struct ViewerFeed {
     /// which the packet never carries and which the frame otherwise has no
     /// handle on (Q941).
     ///
-    /// It is here and not on the job or read off the frame's viewer table at
-    /// delivery because the one writer that needs it — `ChangePlacement`'s
-    /// `SendRemoveInventoryItems` (681), whose `AgentData.SessionID` is 13574's
-    /// `SessionId` — writes from the circuit the job captured at admission
-    /// (Q912 FIX 6). Every element this feed's circuit produces is queued on the
-    /// agent's event queue by the region-installed sink and resolved by agent
-    /// id, so the session that belongs beside it is the session of the circuit
-    /// that produced it, and a viewer that reconnected in between has a feed of
-    /// its own by then.
+    /// It is here and not on the job because the one writer that needs it —
+    /// `ChangePlacement`'s `SendRemoveInventoryItems` (681), whose
+    /// `AgentData.SessionID` is 13574's `SessionId` — reads it off **this**
+    /// feed. 676 and 679 resolve the presence and the client where they run, so
+    /// `Scene::deliver_placement` looks the item owner up in the frame's
+    /// `viewers` at delivery and takes the session off the feed it finds: the
+    /// feed of the seat that holds the owner now, stamped when that seat
+    /// attached. It is therefore **not** the circuit Q912 FIX 6 captures for a
+    /// reply. FIX 6 is about 1777's `UpdateCreateInventoryItem`, which takes
+    /// `remoteClient` and never re-resolves it; `ChangePlacement` is not a reply
+    /// and takes no `remoteClient`. The two agree for one unbroken seat and part
+    /// company the moment an item moves for an owner other than the agent who
+    /// raised the packet.
     ///
     /// The nil is the seam's and the tests': [`ViewerFeed::sharing`] builds one
     /// with no circuit behind it, and the production feed is built by
     /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for), which
-    /// stamps the circuit's session. A writer that takes the session as an
+    /// stamps the circuit's session at the region's attach site
+    /// (`circuit_dispatch.rs` 1069). A writer that takes the session as an
     /// argument cannot reach this field's default by accident.
     session: Uuid,
     queue: Mutex<EntityUpdateQueue>,

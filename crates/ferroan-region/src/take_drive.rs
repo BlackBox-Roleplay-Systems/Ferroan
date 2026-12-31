@@ -941,10 +941,25 @@ mod tests {
     }
 
     fn folder_reply(folder: Uuid, owner: Uuid, type_code: i32) -> String {
+        named_folder_reply(folder, owner, type_code, "fixture")
+    }
+
+    /// [`folder_reply`] over a folder carrying a name of the caller's own.
+    ///
+    /// 680's parent read is the one place a case can tell the folder the item
+    /// landed in from the folder above it, and 683–685's sentence names both, so
+    /// the parent answers under a name of its own and not "fixture" twice
+    /// (Q941).
+    fn named_folder_reply(folder: Uuid, owner: Uuid, type_code: i32, name: &str) -> String {
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>{type_code}</Type><Version>1</Version><Name>fixture</Name><Owner>{owner}</Owner><ID>{folder}</ID></folder></ServerResponse>"#
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>{type_code}</Type><Version>1</Version><Name>{name}</Name><Owner>{owner}</Owner><ID>{folder}</ID></folder></ServerResponse>"#
         )
     }
+
+    /// The name the mock's `GETFOLDER` answer carries, so a case that reads
+    /// 686's alert can tell the folder the item landed in from the folder above
+    /// it.
+    const PARENT_NAME: &str = "Fixture root";
 
     /// One form field's value. Every pair is searched, not only the first:
     /// the requests lead with `METHOD`, so a first-pair-only read returns the
@@ -1081,6 +1096,18 @@ mod tests {
                             // worker reads nothing but the id from either reply.
                             folder_reply(services.root, principal_of(&body), 0)
                         }
+                    } else if body.contains("METHOD=GETFOLDER&") {
+                        // Q941: 680's read of the folder the fallback landed the
+                        // item in, whose name is 684–685's second clause. Before
+                        // this arm the request fell into the add branch below and
+                        // was counted as one, and its answer — a bare `RESULT`
+                        // with no `folder` map — read as no parent at all, so the
+                        // clause could not be witnessed here. The pin's own
+                        // `GetFolder` wraps the read in a `try` and answers null
+                        // on any exception (`XInventoryServicesConnector.cs`
+                        // 630–647), which is the `Err` arm `placement_notice`
+                        // documents and not this one.
+                        named_folder_reply(services.root, principal_of(&body), 0, PARENT_NAME)
                     } else {
                         let seen = services.adds.fetch_add(1, Ordering::SeqCst);
                         let first_refused = matches!(
@@ -1797,6 +1824,182 @@ mod tests {
         assert_eq!(
             item_fields(&adds[0]).get("Folder").map(String::as_str),
             Some(explicit.to_string().as_str())
+        );
+    }
+
+    /// Q941: the take's fallback tells its owner where the item landed **before**
+    /// it tells it the item exists. 661's `ChangePlacement` is inside
+    /// `AddInventoryItem`, so the pin's three messages go out ahead of
+    /// `CopyBundleToInventory`'s 632–640 reply, and this is the take road's half
+    /// of that order: 681's removal and 682's bulk update on the event-queue sink
+    /// the region installs at startup (`startup.rs` 2337), 686's alert on the
+    /// owner's own feed, and packet 267 after all three.
+    ///
+    /// What is pinned here is the road and not the bytes. The two elements'
+    /// contents are `placement.rs`'s own tests, transcribed from 13561–13586 and
+    /// 13618–13700; what only this case can say is that the take road posts them
+    /// at all, to the item's owner and not to the agent who raised the job, with
+    /// the seat's own session and not a nil, and ahead of the reply. The folder
+    /// names are the mock's service answers — the type folder's and the parent
+    /// 680 read — and the sentence over them is 683–685's.
+    #[tokio::test]
+    async fn a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply() {
+        use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, ViewerLink};
+        use std::sync::atomic::AtomicBool;
+
+        let (base, services) = mock_services(
+            MockMode::AddFails,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        // A take-copy's item owner is the taker (`plan_bundles_named`), so the
+        // deleter, the owner and the seated viewer are one agent here and 676's
+        // presence read cannot be told apart from the packet's agent. A delete of
+        // another's object is the road that moves the owner off the deleter, and
+        // no case drives that road's fallback.
+        let agent = Uuid::from_u128(1);
+        // The seat's own session: the value `circuit_dispatch.rs` 1069 hands
+        // `TerrainFrame::new_feed_for` at attach and 13574 writes at 13574. Not
+        // nil, which is the seam's default and not a circuit's.
+        let session = Uuid::from_u128(0x941);
+        let mut bundle = bundle(1);
+        let explicit = Uuid::from_u128(0x30);
+        bundle.folder = FolderSpec::Explicit(explicit);
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let feed = frame.new_feed_for(session);
+        frame
+            .attach(
+                agent,
+                ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Take".into(),
+                        last_name: "Resident".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+                    rights: DeleteRights::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The attach's own announce is not the subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+        // The barrier over the frame's one channel: every post the copy made has
+        // been applied when this answers, so what is read below is the whole
+        // delivery and not its first half.
+        frame.frames().unwrap().wait().await.unwrap();
+
+        let recorded = elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "681's removal and 682's bulk update, and no third element: {recorded:?}"
+        );
+        assert_eq!(recorded[0].0, agent, "681's element is the owner's own");
+        assert_eq!(recorded[1].0, agent, "682's element is the owner's own");
+        let (removal, bulk) = (&recorded[0].1, &recorded[1].1);
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>SessionID</key><uuid>{session}</uuid>")),
+            "13574's SessionID is the seated viewer's own and neither nil nor the item's id: {removal}"
+        );
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+
+        // The two ids the elements must carry are read back off what the service
+        // was asked, not off the notice: the fallback's folder and the item the
+        // second add stored.
+        let added = services.bodies("ADDITEM");
+        assert_eq!(
+            added.len(),
+            2,
+            "one refused add and one fallback: {added:?}"
+        );
+        let stored = uuid_field(&item_fields(&added[1]), "ID");
+        assert!(
+            bulk.contains(&format!(
+                "<key>FolderID</key><uuid>{}</uuid>",
+                Uuid::from_u128(0x11)
+            )),
+            "682's element carries the folder 658 stored the item in, which is the type folder and not the one the packet named: {bulk}"
+        );
+        assert!(
+            bulk.contains(&format!("<key>ItemID</key><uuid>{stored}</uuid>")),
+            "682's element carries the one item the second add stored: {bulk}"
+        );
+        assert!(
+            !bulk.contains(&explicit.to_string()) && !removal.contains(&explicit.to_string()),
+            "neither element names the folder the packet asked for and was refused: {removal} {bulk}"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            2,
+            "686's alert and 632's reply, and nothing else on the owner's feed"
+        );
+        let AvatarPacket::AgentAlertModal(alert, modal) = &packets[0] else {
+            panic!(
+                "686's alert is the first packet on the owner's feed, ahead of the reply: \
+                 {:?}",
+                packets
+            );
+        };
+        assert!(!modal, "686 passes `false`, as 3232's modal caller does");
+        assert_eq!(
+            alert.as_str(),
+            format!("The item was placed in folder fixture under {PARENT_NAME}").as_str(),
+            "683–685's sentence over the type folder's name and the parent 680 read"
+        );
+        assert!(
+            matches!(packets[1], AvatarPacket::CreateUpdate(_)),
+            "632's reply follows the three and is not one of them: {packets:?}"
         );
     }
 

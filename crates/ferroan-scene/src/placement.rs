@@ -43,7 +43,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `Scene.ChangePlacement`'s three viewer messages (Q941, P5.119).
+//! `Scene.ChangePlacement`'s three viewer messages (Q941, P5.120).
 //!
 //! `Scene.AddInventoryItem`'s fallback (614-672) puts an item the service
 //! refused in a folder it chose, and when the folder the packet named was not
@@ -59,10 +59,13 @@
 //! m_agentId)` (13585 and 13699), so they are queued on the agent's event
 //! queue and resolved by agent id, while `SendAgentAlertMessage` (3232-3243)
 //! ends in `OutPacket(alertPack, ThrottleOutPacketType.Task)` (12970) and rides
-//! the client's own connection. Ferroan delivers them the same two ways: the
-//! elements through the region-installed sink behind
-//! `Scene::emit_event`, the alert through the circuit the job captured at
-//! admission (Q912 FIX 6).
+//! the client's own connection. Ferroan delivers them the same two ways and to
+//! the same one viewer: the elements through the region-installed sink behind
+//! `Scene::emit_event`, the alert through that viewer's own `ViewerFeed`, which
+//! is where its session comes from too. Neither rides the circuit Q912 FIX 6
+//! captures for the reply — 676 and 679 re-resolve the presence and the client
+//! where `ChangePlacement` runs, so `frame/scene_placement.rs` reads
+//! `Scene::viewers` by the item's owner and takes the feed off it.
 //!
 //! Both writers are transcriptions of the pin's source, not recordings of it.
 //! The rig that would witness their bytes reaches `LLClientView`'s own writers
@@ -154,10 +157,14 @@ impl PlacementNotice {
     /// 681 names, as a `RemoveInventoryItem` event on `agent`'s queue.
     ///
     /// `session` is `LLClientView.SessionId` (404), written at 13574. The pin
-    /// reads it off the client the call arrived on, so the value belongs to the
-    /// circuit that raised the packet and not to the agent's seat at the moment
-    /// the element is queued; [`ViewerFeed::session`](crate::terse::ViewerFeed::session)
-    /// carries it from the circuit to here (Q941).
+    /// reads it off the client 679 resolved, so the value is the **seated
+    /// viewer's own** and not the circuit the add's packet arrived on:
+    /// `frame/scene_placement.rs` resolves `Scene::viewers` by the item's owner
+    /// at delivery and takes the feed's session off it, and that feed carries
+    /// the session of the circuit that opened the seat
+    /// (`circuit_dispatch.rs` 1069 stamps it at attach). A viewer that
+    /// reconnected before this element is written therefore carries a different
+    /// one, which is the seat's and not the packet's (Q941).
     ///
     /// 681 passes a one-element array, so the loop at 13578-13583 runs once and
     /// this writes one map. The element is `AgentData` — an array holding one
@@ -265,7 +272,10 @@ impl PlacementNotice {
         element.push_str(&integer_element("SalePrice", i64::from(item.sale_price)));
         element.push_str(&string_element("Name", &item.name));
         element.push_str(&string_element("Description", &item.description));
-        element.push_str(&integer_element("CreationDate", i64::from(item.creation_date)));
+        element.push_str(&integer_element(
+            "CreationDate",
+            i64::from(item.creation_date),
+        ));
         element.push_str(&binary_element("CRC", crc));
         element.push_str("</map>");
         element.push_str("</array>");
@@ -370,7 +380,8 @@ mod tests {
             "and neither the item's owner nor its asset id stands in for it: {element}"
         );
         assert!(
-            element.contains("<key>SessionID</key><uuid>00000000-0000-0000-0000-000000007777</uuid>"),
+            element
+                .contains("<key>SessionID</key><uuid>00000000-0000-0000-0000-000000007777</uuid>"),
             "13574's SessionID is the client's own session, beside the agent id and \
              not in place of it: {element}"
         );
@@ -400,7 +411,9 @@ mod tests {
             "13631's AgentID is the same client's own agent 13573 writes: {element}"
         );
         assert!(
-            element.contains("<key>TransactionID</key><uuid>00000000-0000-0000-0000-000000008888</uuid>"),
+            element.contains(
+                "<key>TransactionID</key><uuid>00000000-0000-0000-0000-000000008888</uuid>"
+            ),
             "13632 draws the transaction per element, so the caller hands one in and \
              the item does not carry it: {element}"
         );

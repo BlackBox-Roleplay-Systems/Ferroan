@@ -425,13 +425,12 @@ async fn contents_job(
                     // names none — so the three are all the viewer is told about
                     // an item a fallback moved, and they are posted before
                     // `buy_results` below on the frame's one channel.
-                    let notice =
-                        crate::take_drive::placement_notice(
-                            inventory,
-                            &bought_reply(&item),
-                            &folder,
-                        )
-                            .await;
+                    let notice = crate::take_drive::placement_notice(
+                        inventory,
+                        &bought_reply(&item),
+                        &folder,
+                    )
+                    .await;
                     if let Err(error) = frame.inventory_placement(notice) {
                         tracing::error!(
                             "ferroan-region: the placement of bought task item {} was not posted: {error}; the buyer is not told which folder it went to",
@@ -700,7 +699,7 @@ mod tests {
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     const FIXTURE: &str = include_str!("../../../fixtures/object-buy/cases.json");
@@ -879,6 +878,14 @@ mod tests {
         /// every `ADDITEM` answers false and nothing is stored, so the
         /// fallback chain runs to its end and the caller reads the refusal.
         refuse_items: bool,
+        /// Q941: refuse the **first** `ADDITEM` and take every later one, which
+        /// is 616's refusal followed by 658–662's fallback and the only shape in
+        /// which 661 runs. `refuse_items` cannot express it: refusing the whole
+        /// chain ends the method at 671 and the viewer is told nothing.
+        refuse_first_item: AtomicBool,
+        /// How many `ADDITEM` calls this service has answered, so the flag above
+        /// can name the first of them.
+        adds: AtomicUsize,
         /// The `GetFolderForType` answer (`Scene.AddInventoryItem` 629–635):
         /// when `Some`, the type lookup returns that folder and the item's
         /// fallback lands there; `None` answers the refusal the connector
@@ -1001,6 +1008,8 @@ mod tests {
             version,
             refuse_root,
             refuse_items,
+            refuse_first_item: AtomicBool::new(false),
+            adds: AtomicUsize::new(0),
             typed_folder: Mutex::new(None),
             recorded: Mutex::new(Vec::new()),
             assets: Mutex::new(Vec::new()),
@@ -1101,7 +1110,10 @@ mod tests {
                             result_reply(true)
                         }
                         "ADDITEM" => {
-                            if services.refuse_items {
+                            let seen = services.adds.fetch_add(1, Ordering::SeqCst);
+                            if services.refuse_items
+                                || (services.refuse_first_item.load(Ordering::SeqCst) && seen == 0)
+                            {
                                 result_reply(false)
                             } else {
                                 services
@@ -1192,6 +1204,19 @@ mod tests {
         )
     }
 
+    /// [`mock_services`] with 616's add refused and 658–662's fallback taken, the
+    /// one shape in which `Scene.AddInventoryItem` reaches 661 (Q941). The flag
+    /// is stored rather than passed because `mock_services` has fifteen callers
+    /// and none of them is about a fallback that succeeds.
+    async fn mock_services_first_add_refused(
+        root: Uuid,
+        version: i32,
+    ) -> (String, Arc<MockServices>) {
+        let (base, services) = mock_services(root, version, false, false).await;
+        services.refuse_first_item.store(true, Ordering::SeqCst);
+        (base, services)
+    }
+
     /// A frame the worker can post its replies to. No viewer is attached, so
     /// the frame resolves no recipient and drops each reply, as it does for a
     /// deleted-away owner — the take worker's tests run the same shape.
@@ -1205,7 +1230,20 @@ mod tests {
     /// behind it. The rez worker's tests attach the same way, with a login
     /// the buy's deliveries do not need.
     async fn attach_buyer(frame: &TerrainFrame, buyer: Uuid) -> Arc<ViewerFeed> {
-        let feed = frame.new_feed();
+        attach_buyer_seated(frame, buyer, Uuid::nil()).await
+    }
+
+    /// [`attach_buyer`] over a feed that carries `session`, the value
+    /// `TerrainFrame::new_feed_for` stamps at the region's attach site
+    /// (`circuit_dispatch.rs` 1069). Q941's case seats one of those because 13574
+    /// writes the session into 681's element, and a nil there is the seam's
+    /// default and not a circuit's.
+    async fn attach_buyer_seated(
+        frame: &TerrainFrame,
+        buyer: Uuid,
+        session: Uuid,
+    ) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed_for(session);
         let link = ViewerLink {
             feed: Arc::clone(&feed),
             seeds_sent: Arc::new(AtomicBool::new(false)),
@@ -3392,6 +3430,177 @@ mod tests {
                 .iter()
                 .any(|packet| matches!(packet, AvatarPacket::Descendents(_))),
             "no folder packet rode the refusal"
+        );
+    }
+
+    /// Q941: the buy's copy branch tells its buyer where the item landed
+    /// **before** it tells it the item exists. `BuySellModule.cs` 230–239 reads
+    /// `AddInventoryItem`'s answer, and 661's `ChangePlacement` is *inside* that
+    /// call, so the pin's three messages go out ahead of 232's
+    /// `SendInventoryItemCreateUpdate`. This is the buy road's half of that
+    /// order and the case above is its other half: that one refuses the whole
+    /// chain and so never reaches 661, and this one refuses only 616's add and
+    /// takes 658–662's fallback.
+    ///
+    /// What is pinned here is the road and not the bytes. The two elements'
+    /// contents are `placement.rs`'s own tests over 13561–13586 and 13618–13700,
+    /// and 683–685's parent clause is witnessed with two distinguishable folder
+    /// names by the take case, `take_drive.rs`'s
+    /// `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply`:
+    /// this mock answers every folder under one name, so the alert is read for
+    /// the folder 683 names and not for the sentence. The buyer is the item's
+    /// owner here (224), so 676's presence read and the packet's agent are one
+    /// agent and this case cannot tell them apart either.
+    #[tokio::test]
+    async fn a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply() {
+        let case = case_named("copy-buy-copies");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let handle = world["region_handle"].as_u64().expect("a region handle");
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = fx_uuid(&recorded_root["uuid"]);
+        part.name = recorded_root["name"].as_str().expect("a name").to_owned();
+        part.description = String::new();
+        part.owner_id = fx_uuid(&recorded_root["owner"]);
+        part.group_id = fx_uuid(&recorded_root["group_id"]);
+        part.last_owner_id = fx_uuid(&recorded_root["last_owner"]);
+        part.creator_id = world["creator"].as_str().expect("a creator").to_owned();
+        part.base_mask = recorded_root["base_mask"].as_u64().expect("a base mask") as u32;
+        part.owner_mask = recorded_root["owner_mask"].as_u64().expect("an owner mask") as u32;
+        part.next_owner_mask = recorded_root["next_owner_mask"]
+            .as_u64()
+            .expect("a next mask") as u32;
+        part.everyone_mask = recorded_root["everyone_mask"]
+            .as_u64()
+            .expect("an everyone mask") as u32;
+        part.group_mask = recorded_root["group_mask"].as_u64().expect("a group mask") as u32;
+        part.sale_type = 0;
+        part.sale_price = 10;
+        part.click_action = 0;
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_COPY,
+            category,
+            group: Some(group),
+            contents: None,
+        };
+
+        let root_folder_id = Uuid::from_u128(0xF3);
+        // The seat's own session, the value `circuit_dispatch.rs` 1069 stamps at
+        // attach and 13574 writes into 681's element.
+        let session = Uuid::from_u128(0x942);
+        let (base, services) = mock_services_first_add_refused(root_folder_id, 1).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        // The sink the region installs at startup (`startup.rs` 2337). Without
+        // it `Scene::emit_event` logs the drop and neither element goes anywhere,
+        // which is the shape `a_refused_copy_answers_the_inventory_alert_and_no_reply`
+        // runs in and why it sees no elements at all.
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let feed = attach_buyer_seated(&frame, buyer, session).await;
+
+        copy_job(&job, &inventory, &assets, &frame, handle).await;
+        // The barrier over the frame's one channel: every post the copy made has
+        // been applied when this answers.
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // 616's refused add, the two lookups 629 and 641 make, 658's add and
+        // 680's read of the parent the alert names. The refusal case above stops
+        // at the fourth call.
+        assert_eq!(
+            services.methods(),
+            vec![
+                "ADDITEM",
+                "GETFOLDERFORTYPE",
+                "GETROOTFOLDER",
+                "ADDITEM",
+                "GETFOLDER",
+            ],
+            "the fallback chain and 680's read of the parent"
+        );
+
+        let recorded = elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "681's removal and 682's bulk update, and no third element: {recorded:?}"
+        );
+        assert_eq!(recorded[0].0, buyer, "681's element is the buyer's own");
+        assert_eq!(recorded[1].0, buyer, "682's element is the buyer's own");
+        let (removal, bulk) = (&recorded[0].1, &recorded[1].1);
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>SessionID</key><uuid>{session}</uuid>")),
+            "13574's SessionID is the seated buyer's own and not nil: {removal}"
+        );
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+
+        let stored = fields_of(&services.of_method("ADDITEM")[1])
+            .get("ID")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !stored.is_empty() && bulk.contains(&format!("<key>ItemID</key><uuid>{stored}</uuid>")),
+            "682's element carries the one item 658's add stored: {bulk}"
+        );
+        assert!(
+            bulk.contains(&format!("<key>FolderID</key><uuid>{root_folder_id}</uuid>")),
+            "682's element carries the folder the fallback landed the item in and not 211's category: {bulk}"
+        );
+        assert!(
+            !bulk.contains(&category.to_string()) && !removal.contains(&category.to_string()),
+            "neither element names the category the packet asked for and was refused: {removal} {bulk}"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            2,
+            "686's alert and 232's reply, and nothing else on the buyer's feed"
+        );
+        let AvatarPacket::AgentAlertModal(alert, modal) = &packets[0] else {
+            panic!(
+                "686's alert is the first packet on the buyer's feed, ahead of the reply: \
+                 {:?}",
+                packets
+            );
+        };
+        assert!(!modal, "686 passes `false`, as 3232's modal caller does");
+        assert!(
+            alert.contains("fixture"),
+            "683 names the folder the fallback resolved: {alert}"
+        );
+        assert!(
+            matches!(packets[1], AvatarPacket::CreateUpdate(_)),
+            "232's reply follows the three and is not one of them: {packets:?}"
         );
     }
 

@@ -1445,12 +1445,9 @@ async fn create_new_inventory_item(
             // (Q912 FIX 5), and the frame resolves 676's presence off its own
             // `viewers` and ignores the job's captured circuit: `ChangePlacement`
             // is not one of 1777's two replies and does not take `remoteClient`.
-            let notice = crate::take_drive::placement_notice(
-                inventory,
-                &create_update_item(&item),
-                &folder,
-            )
-            .await;
+            let notice =
+                crate::take_drive::placement_notice(inventory, &create_update_item(&item), &folder)
+                    .await;
             send(OpDelivery::Placement(notice));
         }
         Ok(crate::take_drive::AddOutcome::Refused) => {
@@ -1930,7 +1927,10 @@ mod tests {
                         (
                             axum::http::StatusCode::OK,
                             injected.unwrap_or_else(|| {
-                                folder_reply_or_refusal(*lock(&mock.type_folder), DEFAULT_FOLDER_NAME)
+                                folder_reply_or_refusal(
+                                    *lock(&mock.type_folder),
+                                    DEFAULT_FOLDER_NAME,
+                                )
                             }),
                             false,
                         )
@@ -5896,9 +5896,9 @@ mod tests {
                 .iter()
                 .filter_map(|delivery| match delivery {
                     OpDelivery::Placement(notice) => Some(notice.alert()),
-                    OpDelivery::FailedToCreate => Some(
-                        ferroan_scene::inventory_ops::CREATE_FAILED_ALERT.to_owned(),
-                    ),
+                    OpDelivery::FailedToCreate => {
+                        Some(ferroan_scene::inventory_ops::CREATE_FAILED_ALERT.to_owned())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -5961,8 +5961,10 @@ mod tests {
                 "{what}: every create-update has the add that made it"
             );
             let first_paired = adds.len() - answers.len();
-            for (offset, (answer, (row, recorded))) in
-                answers.iter().zip(creates.iter().zip(&callbacks)).enumerate()
+            for (offset, (answer, (row, recorded))) in answers
+                .iter()
+                .zip(creates.iter().zip(&callbacks))
+                .enumerate()
             {
                 let &(callback_id, item) = answer;
                 assert_eq!(
