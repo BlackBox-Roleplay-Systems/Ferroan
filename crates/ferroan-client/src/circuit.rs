@@ -93,7 +93,7 @@ use crate::throttle::{
     ASSET, CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
 };
 use crate::viewer_bakes::{
-    MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
+    MAX_PENDING_WEARABLES, WEARABLES_DELAY, WornLayer, cached_texture_response, wearables_update,
 };
 use crate::world_map::{
     CircuitWorldMap, MapBlockRequestData, MapSearchAlert, NO_MATCHES_ALERT, Replies,
@@ -108,51 +108,53 @@ use ferroan_diag::{
 };
 use ferroan_protocol::msgs::{
     AbortXfer, AcceptFriendship, ActivateGestures, ActivateGroup, AgentAnimation,
-    AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause,
-    AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, AvatarInterestsReply, AvatarNotesUpdate, AvatarPickerReply,
-    AvatarPickerRequest, AvatarPropertiesReply, AvatarPropertiesRequest, AvatarPropertiesUpdate,
-    ChatFromViewer, ClassifiedDelete, ClassifiedInfoRequest, CompleteAgentMovement,
-    CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, CreateGroupReply, CreateGroupRequest,
-    CreateInventoryFolder, CreateInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship,
-    DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
-    FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
-    GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
-    GroupMembersReply, GroupMembersRequest, GroupNoticeRequest, GroupNoticesListReply,
-    GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
-    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
-    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
-    ModifyLand, MoneyBalanceRequest, MoveInventoryFolder, MoveInventoryItem, MoveTaskInventory,
-    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
-    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    PurgeInventoryDescendents, RegionHandleRequest, RegionHandshakeReply, RemoveInventoryFolder,
-    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezScript, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
-    SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
-    TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest,
-    UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
-    UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
-    avatar_properties_reply, force_object_select, group_members_reply, group_notices_list_reply,
-    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
-    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentGroupDataUpdate,
+    AgentIsNowWearing, AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit,
+    AgentThrottle, AgentUpdate, AgentWearablesRequest, AvatarInterestsReply, AvatarNotesUpdate,
+    AvatarPickerReply, AvatarPickerRequest, AvatarPropertiesReply, AvatarPropertiesRequest,
+    AvatarPropertiesUpdate, ChatFromViewer, ClassifiedDelete, ClassifiedInfoRequest,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, CopyInventoryItem,
+    CreateGroupReply, CreateGroupRequest, CreateInventoryFolder, CreateInventoryItem, DeRezObject,
+    DeactivateGestures, DeclineFriendship, DetachAttachmentIntoInv, DisableSimulator,
+    EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect,
+    ForceScriptControlRelease, FreezeUser, GenericMessage, GetScriptRunning,
+    GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
+    GroupActiveProposalsRequest, GroupMembersReply, GroupMembersRequest, GroupNoticeRequest,
+    GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest,
+    GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage,
+    KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryFolder,
+    MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
+    ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
+    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, PickDelete, PurgeInventoryDescendents, RegionHandleRequest,
+    RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezScript, RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset,
+    SendXferPacket, SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest,
+    SoundTrigger, StartPingCheck, TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest,
+    TeleportLureRequest, TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo,
+    UseCircuitCode, UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update,
+    avatar_interests_reply, avatar_properties_reply, force_object_select, group_members_reply,
+    group_notices_list_reply, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
     MAX_UNACKED, RecentSequences, ReliableWindow, SequenceCounter,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, field_to_string, split};
+use ferroan_scene::outfit_window::OutfitWindow;
+use ferroan_services::avatar::WearableLayers;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
@@ -237,6 +239,13 @@ mod circuit_profiles;
 // named here.
 #[path = "circuit_user_info.rs"]
 mod circuit_user_info;
+
+// Q917's outfit door: the `AgentIsNowWearing` (383) packet a viewer posts to say
+// what it is wearing, and the post its rows become. The same rule the comment
+// above Q758's gives: the declaration, the packet arm in the decode chain and
+// the flush that takes the held post are the whole of this file's edit.
+#[path = "circuit_now_wearing.rs"]
+mod circuit_now_wearing;
 
 // The order Q860's (178) gives the stored picks before the cut at 4389 takes its
 // twenty: the culture order the pin's runtime answered, recorded, and the
@@ -948,6 +957,14 @@ pub enum SceneCall {
     /// waits on the circuit (the latest only) and is posted again, because a
     /// viewer sends its bake once and does not resend.
     SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
+    /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row per
+    /// `WearableData` entry in packet order (`Client_OnAvatarNowWearing`, Q917).
+    /// One inbound slot, no answer. A refused post waits on the circuit and is
+    /// posted again carrying every change the viewer made while it was full and
+    /// not the newest packet alone, because a viewer sends the list once per
+    /// outfit change and does not resend; `hold_together` in
+    /// `circuit_now_wearing.rs` is the rule that keeps them apart by slot.
+    NowWearing(Vec<ferroan_scene::now_wearing::Wearing>),
     /// `ViewerEffect` (packet 17, Q865): the sender's effect blocks, in packet
     /// order, which the frame walks the presences to decide who sees.
     /// `HandleViewerEffect` (`LLClientView.cs` 9026-9048) copies each block's
@@ -5054,6 +5071,14 @@ struct State {
     return_slot: Option<crate::return_hop::ReturnSlot>,
     /// Login pose owner. Absent in tests and on a circuit the region has not armed.
     login_scene: Option<LoginScene>,
+    /// The frame thread's live outfit map (Q917 FIX 1), the same map the scene
+    /// holds and the region's `TerrainFrame` hands out. The four-second
+    /// wearables reply reads it, because the pin reads the presence's current
+    /// wearables when the delay expires (`AvatarFactoryModule.cs` 1275-1288) and
+    /// this circuit never sees the `Scene`. The default window is empty, which
+    /// is a circuit the region has not armed: the reply then sends the seated
+    /// snapshot, as it does today.
+    outfit: OutfitWindow,
     /// Whether the region has a groups module registered: the 207 deed packet
     /// is dropped without one (`LLClientView.cs` 12126-12133). False on a
     /// circuit the region has not armed, as the shipped unregistered module
@@ -5143,6 +5168,18 @@ struct State {
     /// lose the look until the next outfit change; only the newest is worth
     /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
     pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
+    /// The `AgentIsNowWearing` rows the frame has not taken yet (Q917). A viewer
+    /// sends the list once per outfit change and does not resend, so a refused
+    /// post must not lose the change until the next one — and unlike
+    /// [`Self::pending_set_appearance`], whose newest packet is the whole of the
+    /// look, this hold keeps every change made while the frame refuses, one layer
+    /// per slot and the newest packet last, through `hold_together` in
+    /// `circuit_now_wearing.rs`. So the rows are not bounded by the datagram the
+    /// packet arrived in alone: `SLOTS * 5 + 255`, the 256-slot space at the
+    /// five-item layer cap plus one datagram's worth of count-byte rows, is the
+    /// bound that module gives, and the hold refuses, truncates, drops and
+    /// delays nothing, so no limit id is tied to it.
+    pending_now_wearing: Option<(Uuid, Vec<ferroan_scene::now_wearing::Wearing>)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
     pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
@@ -5331,6 +5368,7 @@ impl State {
             hop_rx,
             return_slot,
             login_scene: None,
+            outfit: OutfitWindow::default(),
             groups_module: false,
             presence_module: true,
             caps: None,
@@ -5344,6 +5382,7 @@ impl State {
             pending_transit: None,
             pending_active_group: None,
             pending_set_appearance: None,
+            pending_now_wearing: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
@@ -6207,14 +6246,29 @@ impl State {
             .push_back(Instant::now() + WEARABLES_DELAY);
     }
 
-    /// Send the seated wearables once the four second delay has passed.
+    /// Send the wearables once the four second delay has passed.
     /// A missing snapshot, including a far hop, sends nothing.
+    ///
+    /// The list is the outfit the viewer is wearing **now**, not the one it
+    /// arrived in. `Client_OnRequestWearables` (`AvatarFactoryModule.cs`
+    /// 1275-1288) sends `sp.Appearance.Wearables` when the delay expires, and
+    /// that is the same list `Client_OnAvatarNowWearing` 1344 replaced and
+    /// `SetAppearanceAssets` 940-1002 updates in place; the frame holds it in
+    /// [`OutfitWindow`], which the region hands this circuit (Q917 FIX 1). A
+    /// circuit the region has not armed, or a viewer the frame holds no outfit
+    /// for, sends the seated snapshot: that is the pin's null-presence leg
+    /// (1286-1287) and the constructor appearance `LLLoginService.cs` 1069-1073
+    /// gives a login the avatar service answered nothing for. The serial is the
+    /// seated one, because nothing on this path writes `Appearance.Serial`.
     fn release_wearables(&mut self, now: Instant) -> Result<(), CircuitError> {
         while self.wearables_due.front().is_some_and(|due| *due <= now) {
             self.wearables_due.pop_front();
-            let Some(snapshot) = self.bake.clone() else {
+            let Some(mut snapshot) = self.bake.clone() else {
                 continue;
             };
+            if let Some(rows) = self.outfit.get(self.viewer_agent) {
+                snapshot.slots = current_slots(&rows);
+            }
             // The login list is still unbounded across slots, and the reply
             // now leaves as one datagram per split the pin makes for it. A
             // reply that does not become datagrams is refused and the circuit
@@ -9710,6 +9764,16 @@ impl State {
             if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
                 self.forward_set_appearance(expect, &appearance);
             }
+        } else if packet.id == AgentIsNowWearing::ID {
+            // `HandlerAgentIsNowWearing` (`LLClientView.cs` 9364-9380, Q917):
+            // the rows become one post, and the frame folds them into the
+            // stored outfit. The template marks this message NotTrusted, and
+            // `NeedValidateIDs` is true because its `AgentData` block carries
+            // both ids, so `valid_packet_ids` above has already checked them
+            // against this circuit.
+            if let Ok(wearing) = packet.decode::<AgentIsNowWearing>() {
+                self.forward_now_wearing(expect, &wearing);
+            }
         } else if packet.id == EconomyDataRequest::ID {
             // `HandleEconomyDataRequest` (LLClientView.cs 11432–11435) reads
             // no field: the event carries the client alone. An unregistered
@@ -10980,15 +11044,16 @@ impl State {
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
     /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
-    /// `SetAlwaysRun`, the waiting `AgentUpdate`, the waiting active-group cache
-    /// write, and last the waiting crossing state. The update stays while the
-    /// always-run is still refused, so it never applies with the old speed. An
-    /// animation post does not wait behind that always-run: a stop has to land.
-    /// Neither does the appearance, which goes before it, nor the crossing state,
-    /// which goes after the update. The region's word is not a viewer's and must
-    /// not wait on a packet, and an update carrying a stale word must not land
-    /// after the transition that supersedes it, so the two ends of the order are
-    /// the two that matter (Q511c).
+    /// `AgentIsNowWearing`, the waiting `SetAlwaysRun`, the waiting
+    /// `AgentUpdate`, the waiting active-group cache write, and last the waiting
+    /// crossing state. The update stays while the always-run is still refused, so
+    /// it never applies with the old speed. An animation post does not wait
+    /// behind that always-run: a stop has to land. Neither does the appearance,
+    /// which goes before it, nor the crossing state, which goes after the update.
+    /// The region's word is not a viewer's and must not wait on a packet, and an
+    /// update carrying a stale word must not land after the transition that
+    /// supersedes it, so the two ends of the order are the two that matter
+    /// (Q511c).
     ///
     /// The active-group write sits between the update and the crossing state
     /// because it is the (386)/(387)'s own companion and not the region's word:
@@ -11015,6 +11080,17 @@ impl State {
             && !scene(agent, SceneCall::SetAppearance(input)).refused()
         {
             self.pending_set_appearance = None;
+        }
+        // Q917: the outfit post goes behind the bake post and ahead of the
+        // always-run, on the same reasoning — a viewer sends the two packets
+        // together, the frame holds the look and the outfit in separate places,
+        // and the deferred save reads both when it fires, so neither order can
+        // lose a change. The rows are not `Copy`, so this clones for the same
+        // reason the post above does.
+        if let Some((agent, rows)) = self.pending_now_wearing.clone()
+            && !scene(agent, SceneCall::NowWearing(rows)).refused()
+        {
+            self.pending_now_wearing = None;
         }
         let mut always_run_held = false;
         if let Some((agent, always_run)) = self.always_run {
@@ -12820,6 +12896,32 @@ impl Drop for SettleOnDrop {
     }
 }
 
+/// The reply's slot list, read off the rows the frame holds (Q917 FIX 1).
+/// Slot order, then layer order, exactly as `SendWearables` sends them.
+///
+/// Every writer of those rows puts each layer through
+/// [`WearableLayers::add`] — the port of `AvatarWearable.Add`
+/// (`AvatarWearable.cs` 151-165), which drops a zero item, keeps a repeated
+/// item's first place and takes the last asset, and refuses a sixth — so a
+/// stored row read through `avatar.rs` and a fold the frame made are both
+/// already in that shape, and the rows are copied rather than folded a second
+/// time. A slot the frame holds empty sends no row, which is how "clear this
+/// slot" reaches the viewer.
+fn current_slots(rows: &[WearableLayers]) -> Vec<Vec<WornLayer>> {
+    rows.iter()
+        .map(|layers| {
+            layers
+                .items()
+                .iter()
+                .map(|item| WornLayer {
+                    item: item.item,
+                    asset: item.asset,
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn wire(payload: &Payload, sequence: u32, reliable: bool, resent: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     packet::build_raw(
@@ -13384,6 +13486,7 @@ struct CircuitInner {
     waiting_chat: Mutex<HashMap<Uuid, (RegionChat, String)>>,
     /// Login posts its landed pose here and reads that record back.
     login_scene: Mutex<Option<LoginScene>>,
+    outfit: Mutex<OutfitWindow>,
     /// Name lookups for `UUIDNameRequest`. Empty until the region installs its cache.
     names: Mutex<Option<RegionNames>>,
     /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
@@ -13814,6 +13917,7 @@ impl CircuitServer {
                 chat: Mutex::new(None),
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
+                outfit: Mutex::new(OutfitWindow::new()),
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
                 groups_module: AtomicBool::new(false),
@@ -13836,6 +13940,18 @@ impl CircuitServer {
             .login_scene
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(scene);
+    }
+
+    /// Hand this server the frame's live outfit map (Q917 FIX 1), the region's
+    /// `TerrainFrame::outfit_window`. Later serves read it for the wearables
+    /// reply; the region installs it beside [`Self::set_login_scene`], before
+    /// the first serve.
+    pub fn set_outfit_window(&self, outfit: OutfitWindow) {
+        *self
+            .inner
+            .outfit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = outfit;
     }
 
     /// Whether the region has a groups module registered.
@@ -14430,6 +14546,12 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let outfit = self
+            .inner
+            .outfit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         let scene = Arc::clone(
             &self
                 .inner
@@ -14510,6 +14632,7 @@ impl CircuitServer {
                 stop,
                 chat,
                 login_scene,
+                outfit,
                 names,
                 world_map,
                 groups_module,
@@ -14539,6 +14662,10 @@ struct ServeExtra<'a> {
     stop: Option<oneshot::Receiver<CircuitStop>>,
     chat: Option<(RegionChat, String)>,
     login_scene: Option<LoginScene>,
+    /// The frame's live outfit map (Q917 FIX 1). The default is an empty window,
+    /// which answers `None` for every agent and leaves the reply on the seated
+    /// snapshot.
+    outfit: OutfitWindow,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
     world_map: Option<WorldMap>,
     /// Whether the region has a groups module registered: the 207 deed
@@ -14607,6 +14734,7 @@ async fn serve_socket(
             stop: None,
             chat: None,
             login_scene: None,
+            outfit: OutfitWindow::default(),
             names: None,
             world_map: None,
             groups_module: false,
@@ -14665,6 +14793,7 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    state.outfit = extra.outfit;
     state.peers = extra.peers;
     state.groups_module = extra.groups_module;
     state.presence_module = extra.presence_module;
@@ -15507,6 +15636,7 @@ impl SeatedSend {
                     stop: None,
                     chat: None,
                     login_scene: None,
+                    outfit: OutfitWindow::default(),
                     names: None,
                     world_map: None,
                     groups_module: false,
@@ -15857,6 +15987,7 @@ mod tests {
                 | SceneCall::ActiveGroup(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
+                | SceneCall::NowWearing(_)
                 | SceneCall::HandshakeReply(_)
                 | SceneCall::InitialLand
                 | SceneCall::ParcelRequest(_)

@@ -106,6 +106,31 @@ pub(super) struct Scene {
     /// over the resident's stored rows.
     pub(super) pending_attachments:
         HashMap<Uuid, Option<Vec<crate::attachments::StoredAttachment>>>,
+    /// The outfit each attached viewer is wearing, as
+    /// `ScenePresence.Appearance.Wearables` holds it (Q917): the stored rows
+    /// the region posts between its attach and its arrival, folded with every
+    /// later `AgentIsNowWearing` the viewer sends. The pin keeps it on the
+    /// presence's appearance beside the look; Ferroan's look is a shared
+    /// `Arc<AvatarLook>` that `set_appearance` replaces whole and that carries
+    /// no wearable rows, so the outfit has its own entry per agent, taken with
+    /// the viewer and the presence on a departure exactly as
+    /// [`Self::pending_attachments`] is — with one exception, Q917 finding 6: a
+    /// departure that left a row write queued or in flight holds its entry until
+    /// the save worker settles that job, because the pin stores the row inside
+    /// its own close and this frame thread acknowledges the removal at once (D6).
+    /// Those are the jobs `region.appearance-saves` bounds at 64.
+    ///
+    /// It is an [`OutfitWindow`](crate::outfit_window::OutfitWindow) rather than
+    /// a `HashMap` of its own because the wearables reply is sent by the
+    /// circuit's serve task and that task never sees this `Scene`
+    /// (Q917 FIX 1): the window is the one map both threads reach, so the
+    /// circuit's reply and this thread's save queue read the same rows. One
+    /// entry per attached agent, and each entry the stored rows `avatar.rows`
+    /// bounds at 4,096 slots folded with the viewer's own lists, so no bound of
+    /// its own — a slot is a `u8` and a layer holds five items, but the stored
+    /// width the fold copies through is wider than the packet's reach
+    /// (`now_wearing::merge_now_wearing`, Q917 FIX 5).
+    pub(super) now_wearing: crate::outfit_window::OutfitWindow,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,
@@ -1429,6 +1454,12 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// How many of each agent's row writes are queued or in flight (Q917 FIX 6),
+    /// raised by [`Self::queue_save`] and lowered by the region's save worker.
+    /// The region's login reads wait on it through
+    /// [`TerrainFrame::pending_writes`](crate::TerrainFrame::pending_writes),
+    /// which hands out the same count the frame thread raises.
+    pub(super) pending_writes: crate::pending_writes::PendingWrites,
     /// Inventory item deletes bound for the region's delete worker (Q571d):
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
     /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`
@@ -2268,5 +2299,41 @@ impl FrameBridge {
             return;
         }
         let _ = reply_rx.recv();
+    }
+}
+
+impl Scene {
+    /// The frame thread's half of the departure retention (Q917 finding 6): mark
+    /// the entry with the count the hand-over raised, or take it with the viewer,
+    /// and take it again if the worker's tail settled in the gap.
+    ///
+    /// `in_flight` is the count read *before* the mark, because the read and the
+    /// mark are two locks and the worker's tail is the mirror image of this — it
+    /// lowers the count, reads it back, and only then calls `settled`. A last
+    /// settle landing between the two therefore finds no mark to take, and the
+    /// mark lands on an entry whose count has already reached zero: nothing will
+    /// ever call `settled` for that agent again, so the entry stands retained with
+    /// no write in flight until that agent logs in again and `seed` replaces it.
+    /// That is an entry the retention's own bound does not cover —
+    /// `region.appearance-saves` holds 64 jobs and the invariant is one retained
+    /// entry per queued job — so the count is read a second time once the mark is
+    /// on, and an entry whose write has already settled goes here. One whose
+    /// settle is still to come is left for `settled` to take.
+    ///
+    /// The count is a parameter and not read here because the two locks are never
+    /// apart from outside `answer`, and the interleaving this closes has to be
+    /// driven.
+    ///
+    /// The method is defined here and not beside `answer`, its only caller, for
+    /// the two reasons this file's own header gives for the split: both fields it
+    /// reads are `Scene`'s and declared here, and `frame.rs` is cited by line from
+    /// entries and guides across the tree, where an item inserted above those
+    /// lines moves every one of them. Appending to the end of this file moves
+    /// none.
+    pub(super) fn take_or_hold_departed_outfit(&self, agent: Uuid, in_flight: bool) {
+        self.now_wearing.depart(agent, in_flight);
+        if in_flight && self.pending_writes.queued(agent) == 0 {
+            self.now_wearing.depart(agent, false);
+        }
     }
 }

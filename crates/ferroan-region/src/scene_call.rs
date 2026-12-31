@@ -353,6 +353,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
+        SceneCall::NowWearing(rows) => queued(frame.now_wearing(agent, rows)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(
@@ -2031,6 +2032,10 @@ mod tests {
                 .unwrap();
             let circuit = CircuitServer::bind().await.unwrap();
             let scene_frame = Arc::clone(&frame);
+            // The frame's live outfit map, as the region's dispatch installs it
+            // (Q917 FIX 1): a real circuit here reads the same window the frame
+            // folds into.
+            circuit.set_outfit_window(frame.outfit_window());
             circuit.set_login_scene(Arc::new(move |agent, call| {
                 scene_call(&scene_frame, agent, call)
             }));

@@ -504,6 +504,11 @@ pub(super) async fn dispatch_circuits(
             }
         }
         let friendships = friendships_for_doors;
+        // The frame's live outfit map (Q917 FIX 1), so a viewer's wearables
+        // reply names the outfit its `AgentIsNowWearing` folded into and not
+        // the one it arrived in. The pin reads the presence's own list when the
+        // four second delay expires (`AvatarFactoryModule.cs` 1282-1284).
+        circuit.set_outfit_window(frame.outfit_window());
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(
@@ -1467,13 +1472,177 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
+        // Q917 FIX 6: the row writes this agent's previous session left queued,
+        // before the read of them. The pin stores the row inside the close and
+        // returns (`AvatarFactoryModule.cs` 148 into the synchronous 921 and 923),
+        // so a relog cannot read a row the session before it had not written;
+        // Ferroan hands that write to the save worker and acknowledges the removal
+        // at once, which leaves the worker inside the inventory read while this
+        // viewer is already back. The wait is here and not on the frame thread,
+        // and the count it waits on is the one the frame thread raised when it
+        // queued the job (`pending_writes`), so no service I/O reaches the frame
+        // and no second writer reaches the scene (D6).
+        // The answer says whether the deadline ran out. It does not refuse the
+        // admission — D6's own rule at `set_appearance.rs` 284 is that the login
+        // must not be refused on a service hiccup, and the pin seats the
+        // presence whatever the avatar service did (`LLLoginService.cs`
+        // 1070-1073) — but a row read after the deadline may be one the session
+        // before it had not finished writing, so everything taken from it is
+        // marked below as not having been read.
+        let mut queued_before = 0;
+        let mut settled_before = 0;
+        // Q917 FIX 6: two figures are taken around the read and the retained outfit
+        // after it, and none of the three is answered by the read itself.
+        //
+        // The retained outfit is taken **once**, below the read, and that one sample
+        // is the one the admission acts on. An earlier version took it before the
+        // read as well, and this paragraph argued the first sample was the one that
+        // saw the departing session's entry; the review's second run read the code
+        // instead of the paragraph and found the first sample was discarded either
+        // way — overwritten under `if stale` below, and unread when `stale` is false,
+        // both of its consumers being guarded by `stale`. It cost a lock on the
+        // window and a clone of every retained layer on each admission that met a
+        // queued write, which is the common case for a relogin. The question the
+        // first sample was argued to answer is the second one's together with the
+        // re-read below: the save worker settles its last job the moment the write's
+        // HTTP call returns (`appearance_save.rs`'s `run`, into `settled`) and
+        // `settled` takes a departed entry with it, so an entry still standing after
+        // a counter that moved is the stamped one (`outfit_window.rs`'s `resolve`
+        // stamps before it raises the counter), and an admission that finds none
+        // re-reads the row rather than concluding from the landing that the record
+        // is what the first read held.
+        //
+        // The count and the settle counter are both taken at the two ends of the
+        // read, and between them they say whether the row is a read of the record
+        // at all. A count above zero when the read starts is a write the service
+        // had not taken when the read was served; a count above zero when it ends
+        // is one queued inside the read's flight. Neither sees a write that
+        // **both** started and finished inside the read, because the depth stands
+        // at zero at either end — which is the review's point, and the reason the
+        // counter is sampled too. The counter is raised once by every row write the
+        // worker settles and never lowered, so a counter that moved across the read
+        // says a row was written inside it however short the gap was. A counter
+        // that did not move and a count of zero at both ends is the write having
+        // landed before the service copied the row, which the worker's own order
+        // guarantees — it raises the counter after `save`'s POST returned — so the
+        // row is the record's however long the wait above ran, and a crossing that
+        // ran out a moment before the write settled is not stale.
+        let mut retained = None;
+        if let Some(frame) = terrain.as_deref() {
+            // The wait is the bound `region.appearance-save-wait` describes and its
+            // own readout is raised inside the call. What it answers decides nothing
+            // at this site: the two figures the admission acts on are the two below,
+            // and the entry is sampled once and after the read.
+            ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
+                .await;
+            let writes = frame.pending_writes();
+            queued_before = writes.queued(agent.expect.agent_id);
+            settled_before = writes.settles(agent.expect.agent_id);
+        }
+        let (mut avatar, mut stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
             &agent.last_name,
         )
         .await;
+        let mut stale = queued_before > 0;
+        if let Some(frame) = terrain.as_deref() {
+            let writes = frame.pending_writes();
+            stale |= writes.queued(agent.expect.agent_id) > 0
+                || writes.settles(agent.expect.agent_id) != settled_before;
+        }
+        if stale && let Some(frame) = terrain.as_deref() {
+            // Q917 FIX 6: the one sample, and the one the lay-over below reads. An
+            // entry taken before the read would hold the asset leg the departing
+            // viewer's packet carried, which is the zero — `now_wearing::Wearing`
+            // has no asset field — and the write that would have named the asset
+            // (`SetAppearanceAssets` 921, ahead of the store at 923) can both start
+            // and finish inside the read, which the depth cannot see and the counter
+            // above can. Laying that clone over the reply is the review's finding:
+            // the returning presence carries the item with the zero asset. Sampled
+            // here the entry is either the stamped one or gone, and gone means the
+            // branch below reads the settled row rather than overwriting it with
+            // what the packet held.
+            retained = frame.outfit_window().retained(agent.expect.agent_id);
+        }
+        // Q917 finding 6, reading (b): the outfit the departing viewer left
+        // behind. The frame thread holds that entry while the write their
+        // departure queued is still in flight (`outfit_window.rs`'s `depart` and
+        // the save worker's `settled`), because the pin stores the row inside its
+        // own close and this region acknowledges the removal at once. A stale
+        // admission is the one that can meet it: the row read above is then one
+        // the session before it had not finished writing, and the retained entry
+        // is the only thing in the region that knows what the departing viewer
+        // wore. It is laid over that row slot by slot, so the slots the viewer
+        // changed — and the slots they took something off, which the retained
+        // entry holds nothing in — are the ones it answers and every other keeps
+        // what the service holds.
+        //
+        // A stale admission whose sample finds no entry to lay over
+        // reads the row **once more**, which is the review's other half: the write
+        // may have settled after the service copied the row, and the second read is
+        // the one that sees it land. One read and not a loop, because the bound above
+        // is already five seconds and the pin's own close writes the row
+        // synchronously — a second read is this port's repair and not its shape. An
+        // admission that is not stale reads once, as before: a count of zero at both
+        // ends *and* a counter that did not move is the write having landed, which is
+        // also what a refused or failed write leaves, so the stored row counts and
+        // the person is not held in clothes the service does not have for longer than
+        // the window.
+        if stale && retained.is_none() {
+            let (again, second) = ferroan_region::avatar::load(
+                &config.avatar_server_uri,
+                agent.expect.agent_id,
+                &agent.first_name,
+                &agent.last_name,
+            )
+            .await;
+            avatar = again;
+            stored = second;
+        }
+        let laid_over = if stale {
+            retained
+                .as_deref()
+                .map(|rows| ferroan_scene::outfit_window::lay_over(rows, &stored.wearables))
+        } else {
+            None
+        };
+        // Q917 FIX 6: the attachment rows go with the wearables. A write still
+        // in flight is the previous session's `setavatar`, and `AvatarService`
+        // deletes every stored row the written appearance does not carry
+        // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so a login that read
+        // them before it landed and wrote them back after it would take the
+        // attachments that session added. `None` is Q571g's "never read": the
+        // stored rows stand and the next save keeps them.
+        let mut stored_attachments = stored.attachments;
+        if stale {
+            stored_attachments = None;
+        }
+        // Q917 FIX 3: the baseline the viewer's first `AgentIsNowWearing` folds
+        // into. This region's own read of the row is the one that can fail, and a
+        // failure answers no rows, so the outfit is chosen here rather than posted
+        // as read: the admitted appearance the login packed when the read failed,
+        // and the constructor's own when neither answered. The pin never starts a
+        // presence with an empty list (`LLLoginService.cs` 1070-1073,
+        // `Scene.cs` 3436, `ScenePresence.cs` 1239), and an empty one takes the
+        // slots the viewer did not name down with the slot it did. A crossing that
+        // found the previous session's outfit retained answers with that instead,
+        // laid over this row slot by slot (`lay_over` above), so the slots the
+        // departing viewer changed are the slots this baseline holds.
+        let stored_wearables = laid_over.unwrap_or_else(|| {
+            ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref())
+        });
+        // Q917 FIX 3 and FIX 6: whether that baseline is a read of the row at
+        // all. A failed `getavatar` answers no rows, and a row read while a write
+        // was in flight may be one the session before it had not finished
+        // writing. In neither case does the pin's presence hold what the service
+        // holds, so the frame keeps the baseline beside the folded rows and the
+        // save a change queues takes every slot the viewer's own packets did not
+        // name from the row it reads at save time (`AvatarFactoryModule.cs`
+        // 1391-1396) rather than writing the constructor's defaults over the
+        // resident's stored pants.
+        let unreadable = stored.wearables.is_empty() || stale;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -1573,6 +1742,23 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"
                     );
+                }
+                // Q917: the outfit beside them, which the pin reads onto the
+                // presence's appearance as it is built and which every
+                // `AgentIsNowWearing` the viewer sends then folds into rather
+                // than replacing. It is posted after the attachments and before
+                // the arrival, in the same window and for the same reason, and
+                // the choice above has already been made, so a login the avatar
+                // service answered nothing for posts the constructor's layers
+                // and not an empty list. A refusal — the one failure on this
+                // path that is not a read — still leaves the viewer's first list
+                // folding into an empty set, the shape a failed `getavatar`
+                // leaves the attachment half in, and the next login posts it
+                // again.
+                if let Err(error) =
+                    frame.stored_wearables(expect.agent_id, stored_wearables, unreadable)
+                {
+                    tracing::warn!("ferroan-region: the stored outfit was not posted: {error}");
                 }
                 let events = {
                     let hop = hop.clone();

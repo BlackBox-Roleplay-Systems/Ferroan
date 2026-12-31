@@ -15409,6 +15409,10 @@ mod tests {
         }
         let circuit = CircuitServer::bind().await.unwrap();
         let scene_frame = Arc::clone(&frame);
+        // The frame's live outfit map, as the region's dispatch installs it
+        // (Q917 FIX 1): a real circuit here reads the same window the frame
+        // folds into.
+        circuit.set_outfit_window(frame.outfit_window());
         circuit.set_login_scene(Arc::new(move |agent, call| {
             scene_call(&scene_frame, agent, call)
         }));
@@ -22599,17 +22603,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let uri = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
-            Self::with_scene_and_settings(
-                false,
-                false,
-                false,
-                None,
-                Duration::from_secs(120),
-                scene,
-                GodAccount::plain(),
-                format!("[AvatarService]\nAvatarServerURI={uri}\n"),
-            )
-            .await
+            Self::with_avatar_service_uri(scene, uri).await
         }
 
         /// The avatar-service harness on an endpoint the test owns (Q887's
@@ -22650,6 +22644,39 @@ mod tests {
                 assert!(active, "the module this harness installs is active");
             }
             harness
+        }
+
+        /// The whole-walk harness (Q917 FIX 7): both service URIs an appearance
+        /// save and its asset resolution need, each naming an endpoint the test
+        /// owns, and neither the attachments gate nor a module install.
+        ///
+        /// [`Harness::with_inventory_service`] answers `[Modules]
+        /// InventoryAccessModule=BasicInventoryAccessModule` and activates the
+        /// attachments module beside it, which is the arrival walk's gate and
+        /// nothing to do with the appearance save: [`ferroan_region::appearance_save::spawn`]'s
+        /// inventory client reads no module config, and the rows it resolves are
+        /// the avatar service's `Wearable <type>:<index>` pairs and not `_ap_`
+        /// ones. Its stub also answers one fixed row for every call, so it can
+        /// neither hold a write open nor answer the item the recording names.
+        /// A test that needs both endpoints and neither gate takes them here.
+        async fn with_walk_services(
+            scene: Option<Arc<TerrainFrame>>,
+            avatar_uri: String,
+            inventory_uri: String,
+        ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!(
+                    "[AvatarService]\nAvatarServerURI={avatar_uri}\n[InventoryService]\nInventoryServerURI={inventory_uri}\n"
+                ),
+            )
+            .await
         }
 
         /// The presence-service harness (Q862): `[PresenceService]`'s
@@ -23528,12 +23555,44 @@ mod tests {
         send(socket, &message, sequence).await;
     }
 
+    /// The bound the walk whose viewer relogs across a parked row write gives the
+    /// three receives that follow its admission, and the reason [`wait_packet`]
+    /// keeps three seconds for every other caller.
+    ///
+    /// That walk's second admission waits out `WAIT_BOUND`'s five seconds for the
+    /// row write its departure left in flight, and the handshake, the arrival and
+    /// the seat are all raised behind that wait, so each of the three has to hold
+    /// the five plus the frame's own tick inside it. Fifteen leaves ten seconds of
+    /// slack and costs a walk that fails in one of them a quarter of a minute
+    /// rather than three seconds.
+    const WALK_ADMISSION: Duration = Duration::from_secs(15);
+
     async fn wait_arrival(socket: &tokio::net::UdpSocket) {
-        wait_packet(socket, AgentMovementComplete::ID).await;
+        wait_arrival_within(socket, Duration::from_secs(3)).await;
     }
 
+    /// The arrival wait on a bound the caller names, for the reason
+    /// [`wait_packet_within`] gives.
+    async fn wait_arrival_within(socket: &tokio::net::UdpSocket, bound: Duration) {
+        wait_packet_within(socket, AgentMovementComplete::ID, bound).await;
+    }
+
+    /// `wait_packet` on the three-second bound every caller but one wants.
+    ///
+    /// The one is the walk whose viewer logs out while its row write is parked
+    /// past `region.appearance-save-wait`: the arrival's own packets, and the
+    /// handshake the region sends once the circuit is open, follow that admission's
+    /// wait for the previous session's write, so a three-second bound expires
+    /// before the first datagram arrives and the walk dies in this helper instead
+    /// of at the assertion it was written to make. Widening it for every caller
+    /// would cost three hundred tests their three-second failure, so the walk names
+    /// its own bound in [`WALK_ADMISSION`] and the rest keep this one.
     async fn wait_packet(socket: &tokio::net::UdpSocket, id: MsgId) {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        wait_packet_within(socket, id, Duration::from_secs(3)).await;
+    }
+
+    async fn wait_packet_within(socket: &tokio::net::UdpSocket, id: MsgId, bound: Duration) {
+        tokio::time::timeout(bound, async {
             let mut bytes = [0; 4096];
             loop {
                 let len = socket.recv(&mut bytes).await.unwrap();
@@ -23907,12 +23966,25 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// `scene_until` on the three-second bound every caller but one wants, for the
+    /// reason [`wait_packet_within`] gives: the walk whose viewer relogs across a
+    /// parked row write waits out `region.appearance-save-wait` before its presence
+    /// exists, and the seat is raised behind that wait.
     async fn scene_until<T>(
+        frame: &TerrainFrame,
+        read: impl FnMut(&TerrainFrame) -> ferroan_scene::Pending<T>,
+        done: impl FnMut(&T) -> bool,
+    ) -> T {
+        scene_until_within(frame, read, done, Duration::from_secs(3)).await
+    }
+
+    async fn scene_until_within<T>(
         frame: &TerrainFrame,
         mut read: impl FnMut(&TerrainFrame) -> ferroan_scene::Pending<T>,
         mut done: impl FnMut(&T) -> bool,
+        bound: Duration,
     ) -> T {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(bound, async {
             loop {
                 let value = read(frame).wait().await.unwrap();
                 if done(&value) {
@@ -24690,6 +24762,1975 @@ mod tests {
             "the relogin read the row and wrote nothing"
         );
         worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The three rows the pin's own recording says `HandlerAgentIsNowWearing`
+    /// lifted for one packet (`fixtures/viewer-bakes/cases.json`,
+    /// `is_now_wearing.handler`, the case `three-rows`): slot 4 twice with two
+    /// different items and slot 5 with a zero item, and nothing naming slots 0
+    /// to 3. The rows are the recording's `heard` list rather than its
+    /// `packet_hex`, because the datagram has to carry this circuit's own
+    /// `AgentData` — `valid_packet_ids` (`circuit.rs` 9596-9609) refuses one
+    /// whose ids are not the circuit's — and the handler reads `WearableData`
+    /// alone (`circuit_now_wearing.rs`'s `forward_now_wearing`), the circuit's
+    /// agent standing in for the packet's as it does for every packet on this
+    /// chain.
+    fn recorded_three_rows() -> Vec<ferroan_protocol::msgs::agent_is_now_wearing::WearableData> {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        ))
+        .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            fixture["revision"].as_str().unwrap(),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was taken against another revision of the reference"
+        );
+        let cases = fixture["is_now_wearing"]["handler"].as_array().unwrap();
+        let case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some("three-rows"))
+            .expect("the recording carries the three-rows case");
+        case["heard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(
+                |row| ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+                    item_id: Uuid::parse_str(row["item"].as_str().unwrap()).unwrap(),
+                    wearable_type: row["type"].as_u64().unwrap() as u8,
+                },
+            )
+            .collect()
+    }
+
+    /// The outfit the login fixture's `packed_appearance` admits, slot by slot:
+    /// the list `AcceptedAgent::appearance` carries into the region and
+    /// `avatar::login_outfit` falls back to when the avatar service's read
+    /// answered nothing. Fifteen slots, the first six holding one item each.
+    fn admitted_outfit() -> Vec<Vec<Uuid>> {
+        let body: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        body["packed_appearance"]["wearables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|slot| {
+                slot.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| Uuid::parse_str(item["item"].as_str().unwrap()).unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Q917 FIX 3. A login the avatar service answered nothing for still wears
+    /// the outfit its admission carried, so the viewer's first
+    /// `AgentIsNowWearing` folds into it and not into nothing: a change of shirt
+    /// does not take the body, the skin, the hair and the eyes with it.
+    ///
+    /// The pin never starts a presence with an empty list. `Scene.cs` 3436 hands
+    /// the circuit's appearance to `CreateAndAddChildScenePresence`,
+    /// `ScenePresence.cs` 1239 assigns it to the presence, and
+    /// `Scene.GetAvatarAppearance` 3985-3990 falls back to
+    /// `new AvatarAppearance()` — whose constructor calls `SetDefaultWearables`
+    /// (`AvatarAppearance.cs` 180-185) — when the circuit carries none;
+    /// `MakeAgent` (`LLLoginService.cs` 1070-1073) does the same for a login
+    /// whose avatar service returned null. `MergeNowWearing` 1391-1396 then keeps
+    /// every slot the viewer's list did not name, which is the half of the fix
+    /// this walk witnesses; the constructor's half is `avatar.rs`'s own two
+    /// tests, held to the captured `constructor` read.
+    ///
+    /// This region's own read of the same row is a second one, and the one that
+    /// can fail: the stub here answers a reply with no `result` element, which is
+    /// `AvatarServicesConnector.GetAvatar` 116-137's three null legs — the row missing,
+    /// the service unreachable, or its answer unparseable — and `avatar::load`
+    /// logs it and keeps the constructor look with no rows. The expectation is
+    /// the C#'s, the packet's rows are the recording's and the baseline is the
+    /// captured login body; none of the three is read off this region's own
+    /// answer.
+    #[tokio::test]
+    async fn a_failed_login_read_still_wears_the_admitted_outfit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            "<ServerResponse></ServerResponse>",
+        )
+        .await;
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let mut packet = ferroan_protocol::msgs::AgentIsNowWearing::default();
+        packet.agent_data.agent_id = agent;
+        packet.agent_data.session_id = first.session_id;
+        packet.wearable_data = recorded_three_rows();
+        send(&socket, &packet, 3).await;
+
+        let admitted = admitted_outfit();
+        let baseline_shirt = admitted
+            .get(4)
+            .and_then(|slot| slot.first())
+            .copied()
+            .expect("the captured login admits an item in slot 4, the one the recording names");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let held = loop {
+            // The fold lands on the frame's own thread a tick or two after the
+            // packet, so the window is polled rather than read once. A non-empty
+            // slot is not the witness any more — the baseline this fix puts
+            // there is never empty — so the witness is the listed slot moving
+            // off what the admission carried, and the assertions below say
+            // where it moved to.
+            if let Some(rows) = frame.outfit_window().get(agent)
+                && rows.get(4).is_none_or(|layer| {
+                    !layer.items().iter().any(|worn| worn.item == baseline_shirt)
+                })
+            {
+                break rows;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the viewer's list never reached the frame's outfit in 30 s"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        assert_eq!(
+            held.len(),
+            admitted.len(),
+            "the fold merged to the width of the set it folded into, 1375-1385 keeping the wider of the two; the viewer named slot 5 and the baseline is {} slots",
+            admitted.len()
+        );
+        for slot in 0..4 {
+            let items: Vec<Uuid> = held[slot].items().iter().map(|worn| worn.item).collect();
+            assert_eq!(
+                items, admitted[slot],
+                "slot {slot} lost the outfit the admission carried, where the pin's presence keeps every slot the viewer's list did not name (1391-1396)"
+            );
+        }
+        // The listed slots are the fold's own, and they are what makes the walk
+        // the change of shirt the finding is about: slot 4 holds both items the
+        // recording named and slot 5 was cleared by the zero row.
+        assert_eq!(
+            held.get(4).map_or_else(Vec::new, |layer| layer
+                .items()
+                .iter()
+                .map(|worn| worn.item)
+                .collect::<Vec<_>>()),
+            vec![
+                Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+                Uuid::parse_str("00000000-0000-4000-8000-000000000913").unwrap(),
+            ],
+            "slot 4 holds the two items the recording named, in packet order"
+        );
+        assert!(
+            held.get(5).is_none_or(|layer| layer.items().is_empty()),
+            "the zero row cleared slot 5"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q917 FIX 6. A viewer who changes its shirt and logs out inside the
+    /// five seconds `APPEARANCE_SAVE_DELAY` gives has a row write still queued
+    /// when it is back: the next login's appearance read is ordered after it.
+    ///
+    /// The pin has no race to order, because it has no queue to fall behind.
+    /// `FlushAppearanceSaveOnClose` (`AvatarFactoryModule.cs` 129–148 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes the agent out of
+    /// `m_savequeue` with `TryRemove` (132), warns and gives up when the presence
+    /// is gone (134–141), skips a child (143–144) and otherwise calls
+    /// `SaveAppearance(new List<UUID> { agentId })` (148) **on the close's own
+    /// thread**, where 921 (`SetAppearanceAssets`) and 923
+    /// (`m_scene.AvatarService.SetAppearance`) are synchronous connector calls.
+    /// The row is stored before the close returns, so a relog's `GetAvatar`
+    /// cannot run ahead of it. Ferroan's frame thread does not block on HTTP
+    /// (D6), so that leg hands the job to the region's save worker and
+    /// acknowledges the removal at once — which leaves the worker inside the
+    /// read when the viewer is already back, and the login then answers the row
+    /// the write has not reached.
+    ///
+    /// The witness is the order the stub saw, and it is the whole of the
+    /// argument: `read read write read` is the fixed order, the previous
+    /// session's write stored before this one read, and `read read read write`
+    /// is the race, the second session's read answered before the first one's
+    /// row was written. The stub is a recording of the pinned connector's two
+    /// calls (`fixtures/avatar/connector.json`, whose `pin` this test checks):
+    /// `stored_reply` for the `getavatar` and `write_reply` for the `setavatar`,
+    /// both the capture's own bytes. The packet is the recording's
+    /// [`recorded_three_rows`], and the five seconds the release waits out are
+    /// `APPEARANCE_SAVE_DELAY`, the figure `frame.rs` carries for the pin's own
+    /// appearance-timer delay. Nothing here is read off this region's own
+    /// answer.
+    ///
+    /// Either arm of the pin's queueing can put the job there and both queue
+    /// exactly one, so the test does not depend on which: the logout inside the
+    /// window makes the close flush take `timing.save`, and a logout outside it
+    /// leaves the timer to have taken it — the flush then finds nothing pending
+    /// and queues nothing (`AvatarFactoryModule.cs` 132's `TryRemove` has
+    /// already taken the entry). The write is held either way.
+    #[tokio::test]
+    async fn the_next_login_reads_the_row_after_the_close_write_reaches_the_service() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let stored_reply = fixture["scenarios"][0]["stored_reply"]
+            .as_str()
+            .expect("the capture's first scenario carries the stored row")
+            .to_owned();
+        let write_reply = fixture["scenarios"][0]["write_reply"]
+            .as_str()
+            .expect("the capture's first scenario carries the write reply")
+            .to_owned();
+
+        // What the endpoint saw, in arrival order, and the permit that holds
+        // the one `setavatar` open until the test lets it through.
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let app = {
+            let log = Arc::clone(&log);
+            let hold = Arc::clone(&hold);
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let log = Arc::clone(&log);
+                    let hold = Arc::clone(&hold);
+                    let stored = stored_reply.clone();
+                    let accepted = write_reply.clone();
+                    async move {
+                        let method = body
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("METHOD="))
+                            .unwrap_or_default()
+                            .to_owned();
+                        match method.as_str() {
+                            "getavatar" => {
+                                log.lock().unwrap().push("read");
+                                stored
+                            }
+                            "setavatar" => {
+                                // The service stores the row when it answers,
+                                // which is `AvatarService.SetAvatar` at 923's
+                                // call; the permit is the test standing in for
+                                // a service that has not answered yet.
+                                let _permit = hold.acquire().await;
+                                log.lock().unwrap().push("write");
+                                accepted
+                            }
+                            _ => String::new(),
+                        }
+                    }
+                }),
+            )
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // The harness spawns `dispatch_circuits` itself rather than running
+        // `startup::serve`, so none of its stages ran and no worker is installed
+        // — the estate fan-out's `None` beside the seat is the same absence. This
+        // test therefore installs the one `stage_workers` installs beside a real
+        // region's logins: the inbox the scene built, over the URI the login read
+        // uses and with no inventory service, as a region whose
+        // `[InventoryService]` carries no URI runs. Without it the close's job
+        // sits in a channel nobody drains, the count the frame raised for it
+        // never falls, and this test would be waiting on a worker that does not
+        // exist. What the worker does is the region's own, so the ordering below
+        // is the ordering a region runs.
+        let _worker = ferroan_region::appearance_save::spawn(
+            frame
+                .appearance_inbox()
+                .expect("the scene built the save channel"),
+            uri.clone(),
+            None,
+            Arc::clone(&frame),
+        );
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let listed = recorded_three_rows();
+        let shirt = listed.first().expect("the recording names rows").item_id;
+        let mut packet = ferroan_protocol::msgs::AgentIsNowWearing::default();
+        packet.agent_data.agent_id = agent;
+        packet.agent_data.session_id = first.session_id;
+        packet.wearable_data = listed;
+        send(&socket, &packet, 3).await;
+        // The fold lands on the frame's own thread a tick or two after the
+        // packet, and the deadline the close flush takes is set with it. The
+        // poll is bounded well inside the five seconds so that a timeout is a
+        // fold that never arrived rather than a window that slipped.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !frame.outfit_window().get(agent).is_some_and(|rows| {
+            rows.get(4)
+                .is_some_and(|layer| layer.items().iter().any(|worn| worn.item == shirt))
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the viewer's list never reached the frame's outfit in 2 s, so no save was queued for the close to flush"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = first.session_id;
+        send(&socket, &logout, 4).await;
+        wait_packet(&socket, LogoutReply::ID).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
+
+        // The replacement admission, which `circuit_dispatch.rs` 830 holds until
+        // the previous generation's `_logout_done` has fired. The dispatch task
+        // then runs `serve_agent`, and this region's wait is the first thing it
+        // reaches — before the read below it.
+        let second = harness.admit(true, false).await;
+        // Released when this region's own login has read a third time, which is
+        // the race and means the read ran ahead, or after two seconds, which is
+        // the fixed path's login still waiting inside `WAIT_BOUND`'s five. Two
+        // leaves the handshake, the arrival and the seat a second each inside
+        // `wait_packet`'s and `scene_until`'s three.
+        let releaser = tokio::spawn({
+            let log = Arc::clone(&log);
+            async move {
+                let by_read = tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        if log.lock().unwrap().iter().filter(|e| **e == "read").count() >= 3 {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .is_ok();
+                hold.add_permits(1);
+                by_read
+            }
+        });
+
+        let socket = open(&harness, second).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, second, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        let by_read = tokio::time::timeout(Duration::from_secs(10), releaser)
+            .await
+            .expect("the releaser finished")
+            .unwrap();
+        assert!(
+            !by_read,
+            "the login read before the held write was released: the read ran ahead of the row the previous session's close had queued"
+        );
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec!["read", "read", "write", "read"],
+            "the first `read` is this region's login read, the second the save worker's read-back of the stored row, the `write` the close's job reaching the service and the last `read` the next session's; the unfixed order is read read read write, the next session's login answered before the row it was looking for had been written"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q917 FIX 6's stale leg, witnessed through `serve_agent` and not only
+    /// through the function that answers it.
+    ///
+    /// `the_next_login_reads_the_row_after_the_close_write_reaches_the_service`
+    /// above drives the real path and arranges for the held write to land inside
+    /// `WAIT_BOUND`'s five seconds, so `stale` is false there and in every other
+    /// walk in this file: the wait ends in time, the row is a read of the record,
+    /// and both halves of the leg the round carried — `stored_attachments = None`
+    /// and `|| stale` at `circuit_dispatch.rs` 1223 and 1248 — do nothing.
+    /// A leg no test can fail is a leg a deletion would not notice, and this is
+    /// the walk that notices.
+    ///
+    /// The count is raised by hand rather than by a close flush, which is the state
+    /// and not a substitute for it: `after_queued_writes` reads nothing but the
+    /// count the frame thread raises at `frame.rs` 22917 when it queues a job, and
+    /// that count is what `PendingWrites::begin` raises. The walk above is the
+    /// witness that the real path raises it and that a login waits on it; this is
+    /// the witness that a count still standing when the bound expires changes what
+    /// the login does. Nothing finishes it here, so the five seconds run out on
+    /// their own, the retained lookup finds no entry for an agent that never
+    /// arrived, and the admission reads the row a second time. That second read
+    /// is the leg's cost and the reason `stale` rather than the crossing is the
+    /// subject, and it is counted below rather than left to this comment: the
+    /// stub answers the same row every time, so without the count an admission
+    /// that dropped the re-read would pass every other assertion in the walk.
+    ///
+    /// Two things keep the assertion from passing for the wrong reason. The stub
+    /// answers the capture's own stored row, which carries two `Wearable` keys
+    /// (`fixtures/avatar/connector.json` scenario 0), so `stored.wearables` is not
+    /// empty and `unreadable` can only be true because `stale` is; and the fold's
+    /// rows are asserted non-empty beside its seed, so a login whose `getavatar`
+    /// failed — which seeds unreadable too, and for a reason this walk is not about
+    /// — cannot stand in for the one that was stale.
+    ///
+    /// What this walk does **not** witness is the other half of the leg. The
+    /// capture's stored row carries no `_ap_` row at all (`grep -c _ap_` over
+    /// `fixtures/avatar/connector.json` is 0), so `stored.attachments` is already
+    /// what the stale leg replaces it with and `stored_attachments = None` is
+    /// unobservable against this fixture. The fixtures that do carry attachment
+    /// rows are `fixtures/avatar/service.json` and `fixtures/avatar/appearance.json`,
+    /// and no walk in this file reads either.
+    #[tokio::test]
+    async fn a_login_that_waited_out_the_bound_seeds_its_baseline_unreadable() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let stored_reply = fixture["scenarios"][0]["stored_reply"]
+            .as_str()
+            .expect("the capture's first scenario carries the stored row")
+            .to_owned();
+
+        // The endpoint the login reads, answering `getavatar` with the capture's
+        // row. `setavatar` is never reached: this walk queues no save, and a write
+        // that could land would end the wait it is here to outlast.
+        //
+        // Every read is counted, and the count is this leg's only witness. The
+        // stub answers the same row every time, so an admission that read it once
+        // and an admission that read it twice are indistinguishable in every
+        // assertion below, and the second read is the one the re-read at
+        // `circuit_dispatch.rs` 1196-1206 exists to make. The two walks that hold a
+        // returning read open count their reads the same way and each asserts two,
+        // for the branch this walk is on.
+        let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = {
+            let (stored, reads) = (stored_reply.clone(), Arc::clone(&reads));
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let (stored, reads) = (stored.clone(), Arc::clone(&reads));
+                    async move {
+                        let method = body
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("METHOD="))
+                            .unwrap_or_default()
+                            .to_owned();
+                        if method != "getavatar" {
+                            return String::new();
+                        }
+                        reads
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(
+                                body.split('&')
+                                    .find_map(|pair| pair.strip_prefix("UserID="))
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                        stored
+                    }
+                }),
+            )
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        // The agent the fixture's own login carries, read before the admission
+        // rather than taken from it, because the wait is the first thing
+        // `serve_agent` reaches and the count has to stand before the POST. The
+        // assertion below is what makes reading it early honest: were the two ever
+        // to diverge this fails there rather than crossing a different agent and
+        // passing quietly.
+        let login: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        let agent: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent id is a uuid");
+        frame.pending_writes().begin(agent);
+
+        let first = harness.admit(false, false).await;
+        assert_eq!(
+            first.agent_id, agent,
+            "the admission used another agent than the one the count was raised for"
+        );
+
+        // `WAIT_BOUND`'s five seconds run inside the arrival, so this bound is the
+        // wait plus a margin and not `scene_until`'s three. A timeout here is the
+        // leg that never ran, which is the thing under test, and the message says
+        // so rather than reporting a slow frame.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while frame.outfit_window().held(agent).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the crossed login never posted its stored rows in 20 s, so the wait ran out and the arrival did not follow it"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // The re-read, counted. Two and not one because the entry the lay-over
+        // needs is not standing for an agent that never arrived, so the row the
+        // first read answered is not the row this admission can use; two and not
+        // three because the re-read runs once and not until it agrees. Without
+        // the count the stub, which answers the same row every time, cannot tell
+        // the two admissions apart, and the leg's cost is witnessed by this
+        // file's own comment rather than by a run.
+        assert_eq!(
+            reads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![agent.to_string(), agent.to_string()],
+            "a stale admission with no retained entry reads the row twice — once before it knows the wait ran out, and once after, because the outfit the lay-over needs is not standing to lay over. The two held-read walks below each count two reads for that branch, and `the_walk_a_viewer_changes_into_a_new_shirt_and_comes_back_wearing_it` counts one for the admission that is not stale: its first four calls are two logins, the worker's read-back and the write, and a region that re-read a fresh admission would put a fifth there. No walk counts the stale admission whose second sample still holds the entry, which lays over and reads once"
+        );
+
+        let outfit = frame
+            .outfit_window()
+            .held(agent)
+            .expect("the loop above broke on this entry existing");
+        assert!(
+            outfit.unreadable,
+            "the login waited out `region.appearance-save-wait`, so the rows are not a read of the record and a later save takes only the slots the viewer names over them (`outfit_window.rs` 100)"
+        );
+        assert!(
+            outfit.named.is_empty(),
+            "no packet has folded yet, so nothing is named and every slot a later save writes comes from the row (`outfit_window.rs` 87)"
+        );
+        assert!(
+            !outfit.rows.is_empty(),
+            "the fold holds the stored rows the stub answered, so `unreadable` came from the crossing and not from a read that failed"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("region.appearance-save-wait"),
+            "the crossing reported the limit the row under `docs/limits` ties to it"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q917 FIX 6, the admission's own ordering: a row write that **both starts and
+    /// finishes** inside the returning read's flight, and the returning viewer wears
+    /// the row the write landed rather than the outfit the departing packet held.
+    ///
+    /// This is the race the review names, and the two-circuit walk below cannot show
+    /// it: there the reply is answered the instant it is issued, so the gap between
+    /// "the read starts" and "the retained outfit is looked for" is too small to land
+    /// a settle in. Holding the reply opens that gap on purpose. The service copies
+    /// the row when it takes the request and the reply is slow, which is the shape
+    /// that loses: the row the admission is handed is the one the session before it
+    /// left, and by the time the reply arrives the worker has settled and `settled`
+    /// has taken the departed entry with it.
+    ///
+    /// What the admission must then do is read the row **again** and lay nothing over
+    /// it, and what it must not do is lay over the reply the clone the departing
+    /// session left standing. That clone holds the asset leg the departing viewer's
+    /// packet carried, which is the zero — `now_wearing::Wearing` has no asset field
+    /// — and the write that would have named the asset (`SetAppearanceAssets` 921,
+    /// ahead of the store at 923) finished inside the read. The depth cannot see
+    /// that write: it stands above zero when the frame raised it and at zero when the
+    /// worker lowered it, so a write that does both between two samples reads as no
+    /// write at all. The settle counter is what sees it — raised by `finish` after
+    /// the POST returned and never lowered — so a counter that moved across the read
+    /// says a row was written inside it however short the gap was (Q917 FIX 6).
+    ///
+    /// Nine seconds, every step a fact the code states. The count stands from the
+    /// first instant, so `after_queued_writes` runs its whole `WAIT_BOUND` and the
+    /// crossing is real, and the read is issued and held once that has run. The write
+    /// settles at the seventh: the row the service holds becomes the one the write
+    /// carried, the counter is raised, and the entry goes. The reply arrives at the
+    /// ninth, stale, and the entry is sampled after it and finds nothing.
+    ///
+    /// The witness is the shirt's **asset** and not only its item, which is the half
+    /// the review found this probe did not check. Both the departing packet's item and
+    /// the settled row's are the recording's own `…0911`, so an admission that laid
+    /// the departing packet's clone over the reply carries the right item at the zero asset and
+    /// an admission that read the settled row carries the same item at `…0918`. The
+    /// item alone cannot tell the two apart, which is why the assertion below names
+    /// the asset and the read count names the order.
+    ///
+    /// The count and the departure are arranged by hand, for the reason the test above
+    /// gives: `after_queued_writes` and `retained` read nothing but the count and the
+    /// entry, and the walk is the witness that the real path raises one and leaves the
+    /// other standing. What this walk witnesses is the order the admission takes its
+    /// facts in and what it does with the entry once the write has taken it, which is
+    /// the whole of the finding.
+    ///
+    /// Expectation source: the capture and the recording. The row the service holds
+    /// before the write is `fixtures/avatar/connector.json` scenario 1's own
+    /// `stored_reply`. The row it holds after is the same change as the recording
+    /// holds it — `is_now_wearing.stored`'s `a-changed-shirt` case, rebuilt by
+    /// `stored_row_after`, whose slot four is the shirt at the asset the inventory
+    /// resolved for it. The shirt is the item `a-changed-shirt` lists at slot four in
+    /// `fixtures/viewer-bakes/cases.json`. Nothing below is decoded off this region's
+    /// own answer.
+    #[tokio::test]
+    async fn a_write_that_settles_inside_the_returning_read_is_read_again_and_not_laid_over() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let stored_reply = fixture["scenarios"][1]["stored_reply"]
+            .as_str()
+            .expect("the capture's second scenario carries the stored row")
+            .to_owned();
+        // One `Wearable` key per slot, and every key appears in an open and a close
+        // tag, so the count is twice the row count. The width is read off the capture
+        // rather than assumed, because the poll below is for the last slot of it.
+        let stored_width = stored_reply.matches("_x003A_").count() / 2;
+        assert!(
+            stored_width > 1,
+            "the capture's stored row is {} slots wide, which cannot be wider than the retained entry this walk arranges",
+            stored_width
+        );
+        let last = stored_width - 1;
+
+        let recording: Value =
+            serde_json::from_str(include_str!("../../../fixtures/viewer-bakes/cases.json"))
+                .unwrap();
+        assert_eq!(
+            recording["revision"].as_str().unwrap(),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was taken against another revision of the reference"
+        );
+        let changed = recording["is_now_wearing"]["merge"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("a-changed-shirt"))
+            .expect("the recording carries the changed-shirt case");
+        let shirt_item = Uuid::parse_str(changed["listed"][0]["item"].as_str().unwrap()).unwrap();
+        let shirt_slot = changed["listed"][0]["type"].as_u64().unwrap() as usize;
+        assert_eq!(
+            shirt_slot, 4,
+            "the recording changes the shirt, which `AvatarWearable.cs` 54 puts at slot 4"
+        );
+        assert!(
+            shirt_slot < last,
+            "the retained entry this walk arranges is {} slots wide and the row the stub answers is {stored_width}, so slot {last} is the one only the row can fill",
+            shirt_slot + 1
+        );
+
+        // The row the service holds once the write has landed: the recording's own
+        // stored capture of the same case, rebuilt as the endpoint answers it. Its
+        // slot four is the shirt at the asset the inventory resolved for it, which is
+        // the leg the departing packet could not carry and the write is what names.
+        let settled_case = recording["is_now_wearing"]["stored"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("a-changed-shirt"))
+            .expect("the recording carries the stored row for the changed shirt");
+        let settled_form: Form = settled_case["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| {
+                (
+                    field["name"].as_str().expect("a field name").to_owned(),
+                    field["value"].as_str().expect("a field value").to_owned(),
+                )
+            })
+            .collect();
+        let settled_reply = stored_row_after(&settled_form);
+        let settled_shirt = settled_case["read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["type"].as_u64() == Some(u64::try_from(shirt_slot).unwrap()))
+            .expect("the recorded row carries the shirt's slot");
+        let settled_item = Uuid::parse_str(settled_shirt["item"].as_str().unwrap()).unwrap();
+        let settled_asset = Uuid::parse_str(settled_shirt["asset"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            settled_item, shirt_item,
+            "the recording's stored row carries a different item at the shirt's slot than the merge case lists, so the two captures are not of the same change"
+        );
+        assert_ne!(
+            settled_asset,
+            Uuid::nil(),
+            "the recorded asset for the shirt is the zero, so this walk could not tell the settled row from the clone laid over it"
+        );
+
+        // The reply is held and not the request: the service copies the row when it
+        // takes the request, and the permit stands in for a reply that is slow. Every
+        // read is counted, and the row is copied before the hold, so the first read
+        // carries the row the session before it left and the second carries the one
+        // the write landed. Only the first read takes a permit: a second one would
+        // hang here, the permit never coming.
+        let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let read_hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let row = Arc::new(Mutex::new(stored_reply));
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let app = {
+            let (row, reads, read_hold, first) = (
+                Arc::clone(&row),
+                Arc::clone(&reads),
+                Arc::clone(&read_hold),
+                Arc::clone(&first),
+            );
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let (row, reads, read_hold, first) = (
+                        Arc::clone(&row),
+                        Arc::clone(&reads),
+                        Arc::clone(&read_hold),
+                        Arc::clone(&first),
+                    );
+                    async move {
+                        let method = body
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("METHOD="))
+                            .unwrap_or_default()
+                            .to_owned();
+                        if method != "getavatar" {
+                            return String::new();
+                        }
+                        reads
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(
+                                body.split('&')
+                                    .find_map(|pair| pair.strip_prefix("UserID="))
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                        let copied = row
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .clone();
+                        if first.swap(false, Ordering::AcqRel) {
+                            let _permit = read_hold.acquire().await;
+                        }
+                        copied
+                    }
+                }),
+            )
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        // The agent the fixture's own login carries, read before the admission rather
+        // than taken from it, for the reason the test above gives.
+        let login: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        let agent: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent id is a uuid");
+
+        // The state the previous session left behind: a write still inside the
+        // service, and the outfit that write was writing retained for it. The shirt is
+        // at the nil asset the viewer's packet carried, which is what the retained
+        // entry holds and what the write is meant to replace.
+        frame.pending_writes().begin(agent);
+        let mut departed =
+            vec![ferroan_services::avatar::WearableLayers::default(); shirt_slot + 1];
+        departed[shirt_slot].add(ferroan_services::avatar::AppearanceItem {
+            item: shirt_item,
+            asset: Uuid::nil(),
+        });
+        frame.outfit_window().seed(agent, departed, false);
+        frame.outfit_window().depart(agent, true);
+        assert_eq!(
+            frame.outfit_window().retained(agent).map(|rows| rows.len()),
+            Some(shirt_slot + 1),
+            "the departure retained the entry, which is the state the admission below meets"
+        );
+
+        // The settle at the seventh second — after the five-second bound has run out,
+        // which is the crossing — and the reply at the ninth. `gone` records whether
+        // the entry was really taken, so the assertion below is about the walk's own
+        // timeline and not about a task that never ran.
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settling = {
+            let (frame, row, read_hold, gone, agent) = (
+                Arc::clone(&frame),
+                Arc::clone(&row),
+                Arc::clone(&read_hold),
+                Arc::clone(&gone),
+                agent,
+            );
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(7)).await;
+                // The row the service now holds, and then the two facts the worker
+                // raises together: the counter, and the entry the departure left.
+                *row.lock().unwrap_or_else(|poison| poison.into_inner()) = settled_reply;
+                frame.pending_writes().finish(agent);
+                frame.outfit_window().settled(agent, false);
+                gone.store(
+                    frame.outfit_window().retained(agent).is_none(),
+                    Ordering::Release,
+                );
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                read_hold.add_permits(1);
+            })
+        };
+
+        let second = harness.admit(false, false).await;
+        assert_eq!(
+            second.agent_id, agent,
+            "the admission used another agent than the one the departing session's state was arranged for"
+        );
+
+        // The poll is for the slot only the row can fill, so it breaks when the
+        // admission has posted its outfit and not while the departed entry still
+        // stands. The deadline is the crossing's five seconds, the two-second hold and
+        // a margin, and a timeout here is the admission never posting.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let posted = frame.outfit_window().held(agent).is_some_and(|outfit| {
+                outfit
+                    .rows
+                    .get(last)
+                    .is_some_and(|layer| !layer.items().is_empty())
+            });
+            if posted {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the returning admission never posted its outfit in 30 s, so the read it was holding did not come back, the second read did not come back, or the lay-over did not run"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let rows = frame
+            .outfit_window()
+            .held(agent)
+            .expect("the loop above broke on the frame holding the returning viewer's outfit")
+            .rows;
+        let shirt = rows
+            .get(shirt_slot)
+            .unwrap_or_else(|| panic!("the returning viewer's outfit has no slot {shirt_slot}"))
+            .items()
+            .iter()
+            .find(|worn| worn.item == shirt_item)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the returning viewer's slot {shirt_slot} does not carry the shirt {} the departing session put on, whose write settled inside this admission's read; the rows are {:?}",
+                    shirt_item,
+                    rows.iter()
+                        .map(|layer| layer.items().to_vec())
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(
+            shirt.asset, settled_asset,
+            "the returning viewer's slot {shirt_slot} carries the shirt {} at asset {}, which is the zero the departing packet carried: the admission laid the clone it took **before** the read over the settled row, and the write that named {} finished inside that read. The settled row holds {}, and the row is the record once the entry has gone",
+            shirt_item, shirt.asset, settled_asset, settled_asset,
+        );
+
+        settling.await.unwrap();
+        assert!(
+            gone.load(Ordering::Acquire),
+            "the departed entry was still standing when the reply arrived, so this walk did not land the settle inside the read and witnesses nothing about the order"
+        );
+        assert_eq!(
+            reads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![agent.to_string(), agent.to_string()],
+            "the admission read the row twice. The settle counter moved across the read, which says a row was written inside it however short the gap, and the retained entry had gone by the time the reply arrived — so the settled row is the record and the first read is not. A region that laid the pre-read clone over the reply would have read once and posted the packet's zero asset"
+        );
+        harness.finish().await.unwrap();
+    }
+    /// Q917 FIX 6's counter half, on its own: a row write that **both starts and
+    /// finishes** inside the returning read's flight, which the depth the admission
+    /// samples at the two ends of that read cannot see at all.
+    ///
+    /// The probe above arranges the write as already queued when the admission
+    /// arrives, so `queued_before` stands above zero and the depth alone marks the row
+    /// stale — the counter is not load-bearing there. Here nothing is queued at the
+    /// instant the admission samples, the write is raised and lowered inside the read,
+    /// and the only fact that survives is the settle counter. That is the fact the
+    /// review names when it says the two depths "cannot identify a write that both
+    /// starts and finishes between samples": the count is zero before the frame raises
+    /// it and zero after the worker lowers it, so a write that does both between the
+    /// samples reads as no write at all. Take the counter out of `stale` and this probe
+    /// reads the row once, posts the row the session before it left, and fails.
+    ///
+    /// Four seconds, every step a fact the code states. Nothing is queued at the first
+    /// instant, so `after_queued_writes` does not wait, the admission samples a count
+    /// of zero and issues its read at once. The row changes and the write is raised and
+    /// lowered at the second, in the worker's own order — `save`, then `finish` — and
+    /// the reply arrives at the fourth.
+    ///
+    /// Expectation source: the capture and the recording, as above. The row before the
+    /// write is `fixtures/avatar/connector.json` scenario 1's own `stored_reply`; the
+    /// row after is `is_now_wearing.stored`'s `a-changed-shirt` case rebuilt by
+    /// `stored_row_after`; the shirt is the item `a-changed-shirt` lists at slot four
+    /// in `fixtures/viewer-bakes/cases.json`. Nothing is decoded off this region's own
+    /// answer.
+    #[tokio::test]
+    async fn a_write_that_both_starts_and_finishes_inside_the_read_is_seen_by_the_counter() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let stored_reply = fixture["scenarios"][1]["stored_reply"]
+            .as_str()
+            .expect("the capture's second scenario carries the stored row")
+            .to_owned();
+        let recording: Value =
+            serde_json::from_str(include_str!("../../../fixtures/viewer-bakes/cases.json"))
+                .unwrap();
+        assert_eq!(
+            recording["revision"].as_str().unwrap(),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was taken against another revision of the reference"
+        );
+        let cases = recording["is_now_wearing"]["stored"].as_array().unwrap();
+        let settled_case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some("a-changed-shirt"))
+            .expect("the recording carries the stored row for the changed shirt");
+        let settled_form: Form = settled_case["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| {
+                (
+                    field["name"].as_str().expect("a field name").to_owned(),
+                    field["value"].as_str().expect("a field value").to_owned(),
+                )
+            })
+            .collect();
+        let settled_reply = stored_row_after(&settled_form);
+        let listed = recording["is_now_wearing"]["merge"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("a-changed-shirt"))
+            .expect("the recording carries the changed-shirt case");
+        let shirt_item = Uuid::parse_str(listed["listed"][0]["item"].as_str().unwrap()).unwrap();
+        let shirt_slot = listed["listed"][0]["type"].as_u64().unwrap() as usize;
+        let settled_shirt = settled_case["read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["type"].as_u64() == Some(u64::try_from(shirt_slot).unwrap()))
+            .expect("the recorded row carries the shirt's slot");
+        let settled_asset = Uuid::parse_str(settled_shirt["asset"].as_str().unwrap()).unwrap();
+        // One `Wearable` key per slot, and every key appears in an open and a close
+        // tag, so the count is twice the row count. The width is read off the capture
+        // rather than assumed, because the poll below is for the last slot of it.
+        let stored_width = stored_reply.matches("_x003A_").count() / 2;
+        assert!(
+            stored_width > 1,
+            "the capture's stored row is {stored_width} slots wide, which cannot carry a shirt at a slot the poll below can read"
+        );
+        let last = stored_width - 1;
+        assert!(
+            shirt_slot < last,
+            "the recording changes slot {shirt_slot} and the capture's row is {stored_width} wide, so slot {last} is the one only the row can fill"
+        );
+
+        // The reply is held and not the request, and only the first read is held: the
+        // second one is the repair and must not wait on a permit this walk never
+        // gives. Every read is counted, and the row is copied before the hold, so the
+        // first carries the row the session before it left.
+        let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let read_hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let row = Arc::new(Mutex::new(stored_reply));
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let app = {
+            let (row, reads, read_hold, first) = (
+                Arc::clone(&row),
+                Arc::clone(&reads),
+                Arc::clone(&read_hold),
+                Arc::clone(&first),
+            );
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let (row, reads, read_hold, first) = (
+                        Arc::clone(&row),
+                        Arc::clone(&reads),
+                        Arc::clone(&read_hold),
+                        Arc::clone(&first),
+                    );
+                    async move {
+                        let method = body
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("METHOD="))
+                            .unwrap_or_default()
+                            .to_owned();
+                        if method != "getavatar" {
+                            return String::new();
+                        }
+                        reads
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(
+                                body.split('&')
+                                    .find_map(|pair| pair.strip_prefix("UserID="))
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                        let copied = row
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .clone();
+                        if first.swap(false, Ordering::AcqRel) {
+                            let _permit = read_hold.acquire().await;
+                        }
+                        copied
+                    }
+                }),
+            )
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+        let login: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        let agent: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent id is a uuid");
+
+        // The write, raised and lowered inside the read in the worker's own order: the
+        // row first, as `save` does, then the counter, as `finish` does. There is no
+        // departure here and nothing is retained, so the entry `settled` would take is
+        // not arranged — the counter is the whole of what the admission has to go on.
+        let settling = {
+            let (frame, row, read_hold, agent) = (
+                Arc::clone(&frame),
+                Arc::clone(&row),
+                Arc::clone(&read_hold),
+                agent,
+            );
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                *row.lock().unwrap_or_else(|poison| poison.into_inner()) = settled_reply;
+                frame.pending_writes().begin(agent);
+                frame.pending_writes().finish(agent);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                read_hold.add_permits(1);
+            })
+        };
+
+        let second = harness.admit(false, false).await;
+        assert_eq!(
+            second.agent_id, agent,
+            "the admission used another agent than the one this walk arranged the write for"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let posted = frame.outfit_window().held(agent).is_some_and(|outfit| {
+                outfit
+                    .rows
+                    .get(last)
+                    .is_some_and(|layer| !layer.items().is_empty())
+            });
+            if posted {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the returning admission never posted its outfit in 30 s, so the read it was holding did not come back or the second read did not"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let rows = frame
+            .outfit_window()
+            .held(agent)
+            .expect("the loop above broke on the frame holding the returning viewer's outfit")
+            .rows;
+        let worn = rows
+            .get(shirt_slot)
+            .unwrap_or_else(|| panic!("the returning viewer's outfit has no slot {shirt_slot}"));
+        assert_eq!(
+            worn.items().iter().find(|item| item.item == shirt_item),
+            Some(&ferroan_services::avatar::AppearanceItem {
+                item: shirt_item,
+                asset: settled_asset,
+            }),
+            "the returning viewer's slot {shirt_slot} does not carry the shirt {} at the asset {} the write resolved inside this admission's read, so the row it posted is the one the session before it left: the depth stood at zero at both ends of the read and only the settle counter saw the write. The rows are {:?}",
+            shirt_item,
+            settled_asset,
+            rows.iter()
+                .map(|layer| layer.items().to_vec())
+                .collect::<Vec<_>>()
+        );
+
+        settling.await.unwrap();
+        assert_eq!(
+            reads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![agent.to_string(), agent.to_string()],
+            "the admission read the row twice. The settle counter moved across the read, which is the only fact that says a row was written inside it: the depth was zero when the admission sampled, before the frame raised the write, and zero again when the reply came back, after the worker had lowered it"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// One `setavatar` form as the endpoint saw it: name and value, in the order
+    /// `BuildQueryString` (`AvatarService.cs` 458-470) posted them.
+    type Form = Vec<(String, String)>;
+
+    /// The row an avatar service holds after one `setavatar`, rebuilt from the
+    /// fields that write carried.
+    ///
+    /// `AvatarService.SetAvatar` deletes every row before rewriting it
+    /// (`AvatarService.cs` 93, the deletion the pin's own 981-984 quote), so
+    /// what a `getavatar` answers after a write is exactly the write's fields
+    /// and nothing the session before it stored. The header fields are the
+    /// write's own and in the order the capture's documents use; a wearable key
+    /// is written escaped, because `ServerUtils.BuildXmlData` 451-453 puts
+    /// `XmlConvert.EncodeLocalName` on the document beside the key's own name
+    /// and `ScanXmlResponse` 473-481 decodes it on the way back — a reader
+    /// matching the raw name finds `Wearable 4:0` where the wire carries
+    /// `Wearable_x0020_4_x003A_0` and reads no outfit at all.
+    fn stored_row_after(fields: &Form) -> String {
+        let value = |name: &str| -> String {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        let escape = |name: &str| -> String {
+            let mut out = String::with_capacity(name.len());
+            for character in name.chars() {
+                match character {
+                    // The uppercase hex the captures carry:
+                    // `fixtures/avatar/connector.json`'s `partial` read-back
+                    // holds `Wearable_x0020_0_x003A_0` eight times, which is
+                    // what `XmlConvert.EncodeLocalName` writes and what
+                    // `decode_name` 432-453 reads back through
+                    // `from_str_radix(_, 16)`.
+                    ' ' => out.push_str("_x0020_"),
+                    ':' => out.push_str("_x003A_"),
+                    _ => out.push(character),
+                }
+            }
+            out
+        };
+        let mut document =
+            String::from("<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">");
+        for name in ["AvatarType", "Serial", "AvatarHeight", "VisualParams"] {
+            let text = value(name);
+            if !text.is_empty() {
+                document.push_str(&format!("<{name}>{text}</{name}>"));
+            }
+        }
+        for (key, text) in fields {
+            if key.starts_with("Wearable ") {
+                // The whole key is escaped, space and colon alike, as
+                // `BuildXmlData` 451-453 escapes the document's own name and
+                // not a suffix of it: `Wearable 4:0` becomes
+                // `Wearable_x0020_4_x003a_0`.
+                let encoded = escape(key);
+                document.push_str(&format!("<{encoded}>{text}</{encoded}>"));
+            }
+        }
+        document.push_str("</result></ServerResponse>");
+        document
+    }
+
+    /// Q917 FIX 7. The whole walk the review's ruling names, in one process and
+    /// over real circuits: the packet with a new shirt, the save after the
+    /// delay, the second viewer's appearance, the stored item and asset ids, log
+    /// out, log in, the new shirt again, and the wearables reply that names it.
+    ///
+    /// Every leg is one a region runs and none is a job built by hand. The two
+    /// packets go over the viewers' own circuits; the frame folds the outfit and
+    /// defers both timers on its own thread; the save worker is the one
+    /// `startup.rs` 1604-1626 installs, inventory client and all; and the two
+    /// services are endpoints this test owns — an avatar service that records
+    /// what it was asked, holds one write open and answers with the row it was
+    /// given, and an inventory service that answers the table the recording
+    /// holds. Every expectation is a capture's: the stored row, the write and
+    /// the read-back are `fixtures/avatar/connector.json`'s `partial` scenario,
+    /// and the look, the bake and the shirt are
+    /// `fixtures/viewer-bakes/cases.json`. Nothing here is decoded off this
+    /// region's own answer.
+    ///
+    /// Two of the three findings the ruling names turn on an assertion below,
+    /// and each is put back and re-run to witness its own:
+    ///
+    /// * FIX 1 — the wearables reply reads the circuit's seated snapshot rather
+    ///   than the outfit the frame holds now, so the last assertion names the
+    ///   constructor's shirt (`DEFAULT_SHIRT_ITEM`, `AvatarWearable.cs` 90)
+    ///   where the walk changed it.
+    /// * FIX 6 — the returning login's read is not ordered after the write the
+    ///   close queued, so that write is still parked when the read runs and "the
+    ///   new shirt again" finds the row the previous session left. The hold is
+    ///   seven seconds rather than the one this walk shipped with, and that is
+    ///   what puts the relog past `region.appearance-save-wait`'s five so the
+    ///   crossing is the one the assertion is about; the three receive bounds this
+    ///   walk names are widened for the same reason and only for this walk, since
+    ///   the arrival and the handshake both follow the admission's wait. Take the
+    ///   retention away — the departure taking the outfit with the viewer while
+    ///   its write is still in flight — and the polled assertion below is the one
+    ///   that fails: the row the service answers has no slot 4, and a resolution
+    ///   stamps nothing onto rows that do not list the item.
+    /// * FIX 6 again, and the half the review's own reproduction found. The hold
+    ///   above orders the write against the admission's **wait**; this orders it
+    ///   against the admission's **read**. The returning read's reply is delayed
+    ///   four seconds after it has copied the row, which lands the settle — the
+    ///   resolution, the stamp and the departure's release — inside the read's
+    ///   flight. The clone the admission took before that read then carries the
+    ///   nil asset the viewer's packet had, and the row it read is the one the
+    ///   session before it left, so a region that lays the first over the second
+    ///   seats the viewer in the shirt at the zero asset and the polled assertion
+    ///   below fails on the asset alone. What says the write landed is the per
+    ///   avatar settle counter (`crates/ferroan-scene/src/pending_writes.rs`),
+    ///   which moved inside the flight; a queue depth reads zero at both ends of a
+    ///   write that both started and finished inside it. The entry having gone with
+    ///   the settle, the settled row is the record and is read again — the two
+    ///   reads the assertions after the poll name.
+    ///
+    /// What the walk does not observe is the attachment half of the crossed login
+    /// (Q571g's rows, `stored_attachments = None` at `circuit_dispatch.rs`
+    /// 1139-1141): this viewer wears no attachment at any point in it, so nothing
+    /// here witnesses that half either way. No new walk was added for it, and the
+    /// round 12 self-review asked for one asserting that the arriving presence
+    /// holds no attachment rows. That assertion cannot fail on the branch, and
+    /// two green tests already say so: a `None` post and an empty post are each
+    /// asserted to wear the same nothing at
+    /// `crates/ferroan-scene/src/frame/tests/attach.rs` 2344 and 2367, because
+    /// the read-back (`crates/ferroan-scene/src/frame.rs` 16886-16912) projects
+    /// the presence and an arrival that drained either wears nothing. What the
+    /// two answers differ in is `attachments_unread`
+    /// (`crates/ferroan-scene/src/frame/inbound.rs` 1272) and the job's own
+    /// `attachments`, and neither is readable from this crate — the flag is
+    /// `pub(super)` to `ferroan-scene`, and no door answers a queued job — so a
+    /// walk that witnessed the routing would have to reach it through the
+    /// `setavatar` the crossed login's next save writes. The branch was deleted
+    /// and the whole of `ferroan-region` run instead: 324 tests in this crate's
+    /// bin home and 1640 in its library home, 0 failed, which is the review's
+    /// conclusion measured rather than argued (`docs/found/Q917.md`). The
+    /// predicate the branch reads is witnessed beside it: `unreadable` at
+    /// `circuit_dispatch.rs` 1248 is the same `stale`, and the stale walk above
+    /// asserts it, with the capture's two `Wearable` keys keeping
+    /// `stored.wearables` non-empty so that assertion can only be true because
+    /// `stale` is.
+    ///
+    /// FIX 2 does not, and that is a fact about the walk rather than an omission
+    /// from it. The hold FIX 2 fixes engages only on a post the frame **refused**;
+    /// `push_inbound` refuses on a full 256-deep inbound queue
+    /// (`region.scene-inbound`, drained whole every `FRAME_TIME`) or on a stopped
+    /// frame, and `TerrainFrame::stop` ends the frame thread for good, so no walk
+    /// over live circuits reaches the leg without first ending the walk. The
+    /// three circuit tests FIX 2's own commit added drive the real
+    /// `forward_now_wearing` and `hold_together` against a stub scene that
+    /// refuses. The same walk live on both servers is Q922's first-hour
+    /// comparison, which is the evidence still open for that half.
+    #[tokio::test]
+    async fn the_walk_a_viewer_changes_into_a_new_shirt_and_comes_back_wearing_it() {
+        use ferroan_protocol::msgs::{
+            AgentSetAppearance, AgentWearablesRequest, AgentWearablesUpdate, AvatarAppearance,
+            agent_set_appearance,
+        };
+
+        // The capture the stored row, the write and the read-back come from: the
+        // pinned connector run through a recording handler in front of the
+        // pinned Robust avatar service.
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let scenario = fixture["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("partial"))
+            .expect("the capture carries the partial scenario");
+        let stored_row = scenario["stored_reply"]
+            .as_str()
+            .expect("the scenario carries the stored row")
+            .to_owned();
+        let write_reply = scenario["write_reply"]
+            .as_str()
+            .expect("the scenario carries the write reply")
+            .to_owned();
+        // The write the capture recorded, read by field name. This walk's own
+        // change produces the same write: the same look, the same four default
+        // slots the pin's reader fills, and the same header.
+        let written_fields = scenario["write_form"]["fields"]
+            .as_array()
+            .expect("the scenario carries the write form")
+            .clone();
+        let captured = |name: &str| -> String {
+            written_fields
+                .iter()
+                .filter_map(|pair| pair.as_array())
+                .find(|pair| pair.first().and_then(Value::as_str) == Some(name))
+                .and_then(|pair| pair.get(1).and_then(Value::as_str))
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        // The recording the look, the bake and the shirt come from.
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        ))
+        .unwrap();
+        let recording: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            recording["revision"].as_str().unwrap(),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was taken against another revision of the reference"
+        );
+        // The capture's write and the recording's look are one look, so either
+        // can be the expectation and the tie is asserted rather than assumed.
+        let look = &recording["set_appearance"];
+        assert_eq!(look["visual_params"], json!([9, 8, 7]));
+        assert_eq!(captured("VisualParams"), "9,8,7");
+        assert_eq!(look["size"][2].as_f64().unwrap(), 1.95);
+        assert_eq!(captured("AvatarHeight"), "1.95");
+        let size: [f32; 3] = [
+            look["size"][0].as_f64().unwrap() as f32,
+            look["size"][1].as_f64().unwrap() as f32,
+            look["size"][2].as_f64().unwrap() as f32,
+        ];
+        let params: Vec<u8> = look["visual_params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_u64().unwrap() as u8)
+            .collect();
+        // The entry the viewer sends and the entry the broadcast carries are not
+        // the same bytes: `SendAppearance` carries `GetBakesBytes`'s output and
+        // not the posted entry, and the recording holds both.
+        let sent_entry = hex(look["incoming_hex"].as_str().unwrap());
+        let baked = hex(look["bakes_hex"].as_str().unwrap());
+        assert_ne!(sent_entry, baked, "the recording's two entries differ");
+
+        // The shirt: the item the recording's own `a-changed-shirt` case lists,
+        // at the slot it lists it at, and the asset the resolution table answers
+        // for it. The slot is asserted and not trusted, because the wearables
+        // reply names a slot too.
+        let changed = recording["is_now_wearing"]["merge"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("a-changed-shirt"))
+            .expect("the recording carries the changed-shirt case");
+        let shirt_item = Uuid::parse_str(changed["listed"][0]["item"].as_str().unwrap()).unwrap();
+        let shirt_slot = changed["listed"][0]["type"].as_u64().unwrap() as u8;
+        assert_eq!(
+            shirt_slot, 4,
+            "the recording changes the shirt, which `AvatarWearable.cs` 54 puts at slot 4"
+        );
+        let table: Vec<(Uuid, Uuid)> = recording["is_now_wearing"]["resolution"]["inventory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    Uuid::parse_str(row["item"].as_str().unwrap()).unwrap(),
+                    Uuid::parse_str(row["asset"].as_str().unwrap()).unwrap(),
+                )
+            })
+            .collect();
+        let shirt_asset = table
+            .iter()
+            .find(|(item, _)| *item == shirt_item)
+            .map(|(_, asset)| *asset)
+            .expect("the resolution table names an asset for the shirt the walk wears");
+        // The shirt is not the constructor's, and that is what makes the
+        // resolution leg run: `SetAppearanceAssets` 959-964 keeps a slot's
+        // default item as it stands and 966-970 resolves anything else through
+        // `GetItem`.
+        assert_ne!(
+            shirt_item,
+            ferroan_services::avatar::DEFAULT_ITEMS[usize::from(shirt_slot)].item,
+            "the walk's shirt is slot {shirt_slot}'s default, which the pin does not resolve"
+        );
+
+        // What the avatar service saw, in arrival order; every field of every
+        // `setavatar` it was sent; the row a `getavatar` is answered with; and
+        // the permit that holds one write open until this test lets it through.
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let who: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let writes: Arc<Mutex<Vec<Form>>> = Arc::new(Mutex::new(Vec::new()));
+        let held: Arc<Mutex<String>> = Arc::new(Mutex::new(stored_row.clone()));
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        // Q917 FIX 6: the returning read's reply is the slow one, and it is slow
+        // *after* it has copied the row. The flag is armed once, at the relog, and
+        // spent by the first read it reaches, so the read that follows a settle
+        // lands is answered at once and with the row the write stored. Four seconds
+        // puts the reply two seconds past the seven the write is held for, which is
+        // the only gap this walk needs: the settle has to land inside the read's
+        // flight and not merely before it.
+        let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let read_delay = Duration::from_secs(4);
+        let avatar_stub = {
+            let (log, who, writes, held, hold, late) = (
+                Arc::clone(&log),
+                Arc::clone(&who),
+                Arc::clone(&writes),
+                Arc::clone(&held),
+                Arc::clone(&hold),
+                Arc::clone(&late),
+            );
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let (log, who, writes, held, hold, late) = (
+                        Arc::clone(&log),
+                        Arc::clone(&who),
+                        Arc::clone(&writes),
+                        Arc::clone(&held),
+                        Arc::clone(&hold),
+                        Arc::clone(&late),
+                    );
+                    let accepted = write_reply.clone();
+                    async move {
+                        let fields: Form = ferroan_http::parse_query_string(&body)
+                            .unwrap_or_else(|error| {
+                                panic!("the form the region posted will not parse: {error}")
+                            })
+                            .into_iter()
+                            .map(|(key, value)| match value {
+                                // `BuildQueryString` 458-470 writes every value
+                                // as text, so a posted form carries no typed
+                                // field and one that arrives typed is a form
+                                // this stub was not written for.
+                                Field::Str(text) => (key, text),
+                                other => panic!("the posted form's {key} is {other:?}"),
+                            })
+                            .collect();
+                        let method = fields
+                            .iter()
+                            .find(|(key, _)| key == "METHOD")
+                            .map(|(_, value)| value.clone())
+                            .unwrap_or_default();
+                        // Which principal each call was for, so the order below
+                        // names its reads rather than counting them: this walk
+                        // admits two viewers and the save worker reads a third
+                        // time for the first of them.
+                        who.lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(
+                                fields
+                                    .iter()
+                                    .find(|(key, _)| key == "UserID")
+                                    .map(|(_, value)| value.clone())
+                                    .unwrap_or_default(),
+                            );
+                        match method.as_str() {
+                            "getavatar" => {
+                                log.lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push("read");
+                                // The service copies the row when it takes the
+                                // request and the reply is what can be slow
+                                // (`AvatarService.GetAvatar` reads, then the
+                                // connector serialises). The copy is taken here
+                                // and the sleep is after it, which is the order
+                                // that loses: the row the admission is handed is
+                                // the one the session before it left, and by the
+                                // time the reply arrives the worker has resolved
+                                // the asset and taken the departed entry with it.
+                                let copied = held
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .clone();
+                                if late.swap(false, Ordering::AcqRel) {
+                                    tokio::time::sleep(read_delay).await;
+                                }
+                                copied
+                            }
+                            "setavatar" => {
+                                log.lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push("write");
+                                writes
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push(fields.clone());
+                                // The service stores the row when it answers,
+                                // which is `AvatarService.SetAvatar`'s delete
+                                // and rewrite; the permit is this test standing
+                                // in for a service that has not answered yet.
+                                let _permit = hold.acquire().await;
+                                *held.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                                    stored_row_after(&fields);
+                                accepted
+                            }
+                            _ => String::new(),
+                        }
+                    }
+                }),
+            )
+        };
+        let inventory_stub = {
+            let table = table.clone();
+            axum::Router::new().route(
+                "/xinventory",
+                axum::routing::post(move |body: String| {
+                    let table = table.clone();
+                    async move {
+                        let fields: ferroan_http::FieldMap =
+                            ferroan_http::parse_query_string(&body).unwrap_or_else(|error| {
+                                panic!("the form the save worker posted will not parse: {error}")
+                            });
+                        let text = |name: &str| match fields.get(name) {
+                            Some(Field::Str(value)) => value.clone(),
+                            _ => String::new(),
+                        };
+                        match text("METHOD").as_str() {
+                            // A null answer here is the pin's "user {0} has no
+                            // inventory, appearance isn't going to work" (944),
+                            // which skips the resolution whole and leaves the
+                            // viewer's shirt at the nil asset it sent. Every
+                            // principal is therefore rooted, and the item below
+                            // is the case 966-970 resolves.
+                            "GETROOTFOLDER" => {
+                                let principal = text("PRINCIPAL");
+                                let reply = format!(
+                                    concat!(
+                                        "<?xml version=\"1.0\"?><ServerResponse>",
+                                        "<RESULT>True</RESULT>",
+                                        "<folder type=\"List\"><ID>00000000-0000-0000-0000-000000000001</ID>",
+                                        "<Owner>{principal}</Owner><Name>root</Name>",
+                                        "<Type>0</Type><Version>1</Version></folder>",
+                                        "</ServerResponse>"
+                                    ),
+                                    principal = principal
+                                );
+                                (axum::http::StatusCode::OK, reply)
+                            }
+                            "GETITEM" => {
+                                let asked = Uuid::parse_str(&text("ID")).unwrap_or_default();
+                                let principal = text("PRINCIPAL");
+                                match table.iter().find(|(item, _)| *item == asked) {
+                                    // `EncodeItem` 736-738 answers a
+                                    // dictionary and 443-449 writes one as an
+                                    // element carrying `type="List"`.
+                                    Some((item, asset)) => {
+                                        let reply = format!(
+                                            concat!(
+                                                "<?xml version=\"1.0\"?><ServerResponse>",
+                                                "<RESULT>True</RESULT>",
+                                                "<item type=\"List\"><ID>{item}</ID>",
+                                                "<AssetID>{asset}</AssetID><AssetType>6</AssetType>",
+                                                "<InvType>6</InvType><Name>the worn shirt</Name>",
+                                                "<Owner>{principal}</Owner></item>",
+                                                "</ServerResponse>"
+                                            ),
+                                            item = item,
+                                            asset = asset,
+                                            principal = principal
+                                        );
+                                        (axum::http::StatusCode::OK, reply)
+                                    }
+                                    // A refusal is the connector's null at
+                                    // 536-560, which `resolve_assets` keeps the
+                                    // slot's stored wearable for (974-991).
+                                    None => (
+                                        axum::http::StatusCode::OK,
+                                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                            .to_owned(),
+                                    ),
+                                }
+                            }
+                            _ => (axum::http::StatusCode::OK, String::new()),
+                        }
+                    }
+                }),
+            )
+        };
+        let avatar_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let avatar_uri = format!("http://{}", avatar_listener.local_addr().unwrap());
+        let avatar_server =
+            tokio::spawn(async move { axum::serve(avatar_listener, avatar_stub).await.unwrap() });
+        let inventory_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inventory_uri = format!("http://{}", inventory_listener.local_addr().unwrap());
+        let inventory_server = tokio::spawn(async move {
+            axum::serve(inventory_listener, inventory_stub)
+                .await
+                .unwrap()
+        });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // The harness spawns `dispatch_circuits` itself rather than running
+        // `startup::serve`, so none of its stages ran and no worker is installed.
+        // This test installs the one `stage_workers` installs beside a real
+        // region's logins, inventory client and all: `startup.rs` 1604-1626
+        // spawns the worker with the client only when the region has an inventory
+        // service URI, and without one `resolve_assets` never runs, the shirt
+        // stays at the nil asset the viewer sent, and "the stored item and asset
+        // ids" below would be witnessed by a region that cannot resolve anything.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("the HTTP client built");
+        let _worker = ferroan_region::appearance_save::spawn(
+            frame
+                .appearance_inbox()
+                .expect("the scene built the save channel"),
+            avatar_uri.clone(),
+            Some(
+                ferroan_region::inventory::InventoryClient::new(&inventory_uri, http)
+                    .expect("the region's inventory service is this test's own endpoint"),
+            ),
+            Arc::clone(&frame),
+        );
+        let mut harness =
+            Harness::with_walk_services(Some(Arc::clone(&frame)), avatar_uri, inventory_uri).await;
+
+        // The viewer who changes, and the viewer who watches.
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        let other = harness.admit_other().await;
+        let watcher_agent = other.agent_id;
+        let watcher = open(&harness, other).await;
+        wait_packet(&watcher, RegionHandshake::ID).await;
+        movement(&watcher, other, 2).await;
+        wait_arrival(&watcher).await;
+        scene_until(
+            &frame,
+            |f| f.presence(other.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        // The shirt, over the viewer's own circuit.
+        let mut wearing = ferroan_protocol::msgs::AgentIsNowWearing::default();
+        wearing.agent_data.agent_id = agent;
+        wearing.agent_data.session_id = first.session_id;
+        wearing.wearable_data = vec![ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+            item_id: shirt_item,
+            wearable_type: shirt_slot,
+        }];
+        send(&socket, &wearing, 3).await;
+        // And the bake, whose posted entry is the recording's and whose answer
+        // the second viewer is shown is the recording's `GetBakesBytes`.
+        let mut changed = AgentSetAppearance::default();
+        changed.agent_data.agent_id = agent;
+        changed.agent_data.session_id = first.session_id;
+        changed.agent_data.serial_num = 1;
+        changed.agent_data.size = size.into();
+        changed.object_data.texture_entry = sent_entry;
+        changed.visual_param = params
+            .iter()
+            .map(|param_value| agent_set_appearance::VisualParam {
+                param_value: *param_value,
+            })
+            .collect();
+        send(&socket, &changed, 4).await;
+
+        // The second viewer's appearance and the save the delay queued land on
+        // the frame's own two timers — `APPEARANCE_SEND_DELAY` two seconds and
+        // `APPEARANCE_SAVE_DELAY` five (`frame.rs` 1875 and 1879) — and neither
+        // at an instant a test can name, so one bounded poll watches for the two
+        // together and drains the watcher's socket while it waits. The watcher
+        // holds the arrival's own announcement of this viewer beside them, which
+        // carries the constructor's bake and not the recorded one, so the match
+        // is on the entry and the sender and not on the first packet to arrive.
+        let mut appearances: Vec<AvatarAppearance> = Vec::new();
+        let mut pairs: Option<Form> = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(40);
+        let mut bytes = vec![0u8; 65536];
+        while pairs.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the save the delay queued never reached the avatar service; {} `AvatarAppearance` reached the second viewer in the meantime",
+                appearances.len()
+            );
+            loop {
+                let received =
+                    tokio::time::timeout(Duration::from_millis(20), watcher.recv(&mut bytes)).await;
+                let Ok(Ok(len)) = received else { break };
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == AvatarAppearance::ID {
+                    appearances.push(packet.decode::<AvatarAppearance>().unwrap());
+                }
+            }
+            pairs = writes
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .last()
+                .cloned();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let pairs = pairs.expect("the loop above leaves with one");
+
+        let seen = appearances
+            .iter()
+            .find(|packet| {
+                packet.sender.id == agent && packet.object_data.texture_entry == baked
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the second viewer never saw the change: {} `AvatarAppearance` reached it and none carried the {}-byte recorded bake from {agent}",
+                    appearances.len(),
+                    baked.len()
+                )
+            });
+        assert_eq!(
+            seen.visual_param
+                .iter()
+                .map(|param| param.param_value)
+                .collect::<Vec<u8>>(),
+            params,
+            "the broadcast carries the look's own visual parameters"
+        );
+
+        // The stored item and asset ids: the write the delay queued carries the
+        // shirt resolved to the asset the inventory table names for it, and the
+        // four default slots the pin's reader fills keep the pairs the capture's
+        // own write carried. `AvatarService.SetAvatar` deletes every row before
+        // rewriting it, so the row is exactly these fields.
+        let field = |name: &str| -> Option<String> {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        let worn = |slot: u8| -> Option<String> { field(&format!("Wearable {slot}:0")) };
+        for slot in 0..4u8 {
+            assert_eq!(
+                worn(slot),
+                Some(captured(&format!("Wearable {slot}:0"))),
+                "the write altered the default slot {slot}, which `MergeNowWearing` 1391-1396 keeps as the agent already has it; the fields written were {pairs:?}"
+            );
+        }
+        assert_eq!(
+            worn(shirt_slot).as_deref(),
+            Some(format!("{shirt_item}:{shirt_asset}").as_str()),
+            "the write did not carry the shirt resolved to the asset the inventory table names for it; the fields written were {pairs:?}"
+        );
+        assert_eq!(
+            field("AvatarHeight").as_deref(),
+            Some(captured("AvatarHeight").as_str()),
+            "the write did not carry the look's own height; the fields written were {pairs:?}"
+        );
+        assert_eq!(
+            field("VisualParams").as_deref(),
+            Some(captured("VisualParams").as_str()),
+            "the write did not carry the look's own visual parameters; the fields written were {pairs:?}"
+        );
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec!["read", "read", "read", "write"],
+            "the two admissions' reads and the save worker's read-back of the stored row, then the write the delay queued; the worker reads before it writes because `save()` replaces only the visual parameters and the height and keeps the row it read"
+        );
+        assert_eq!(
+            who.lock().unwrap().clone(),
+            vec![
+                agent.to_string(),
+                watcher_agent.to_string(),
+                agent.to_string(),
+                agent.to_string(),
+            ],
+            "the changing viewer's login read, the watcher's login read against the same endpoint for a different principal, the save worker's read-back of the row it is about to write, and the write itself"
+        );
+
+        // The viewer logs out while that write is still parked, which is the
+        // shape the pin's own close has no race with:
+        // `FlushAppearanceSaveOnClose` (129-148) writes the row on the close's
+        // own thread before it returns.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = first.session_id;
+        send(&socket, &logout, 5).await;
+        wait_packet(&socket, LogoutReply::ID).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
+
+        // The replacement, whose admission `circuit_dispatch.rs` 830 holds until
+        // the previous generation's `_logout_done` has fired, and whose first
+        // statement in `serve_agent` is the wait for the close's write. The
+        // departure left that write queued or in flight, so the frame still holds
+        // the departing viewer's outfit (Q917 finding 6), the wait runs its whole
+        // five seconds and the handshake, the arrival and the seat are all raised
+        // behind it — which is why the three receives below are this walk's own
+        // and [`WALK_ADMISSION`] wide rather than the helpers' three.
+        //
+        // The write is let through seven seconds after the admission and not the
+        // one this walk shipped with. One second lands the write *inside* the
+        // wait, which wakes it with the count at zero, answers `crossed` false and
+        // reads the row the service now holds — the write's own, shirt and resolved
+        // asset and all — so the assertion below would pass in a region with no
+        // retention at all. Seven lands it after the wait has run out, which is the
+        // crossing: the service still answers the row the session before it left,
+        // the row that has no slot 4, and the only thing that puts the shirt back
+        // is the entry the departure left standing.
+        // Q917 FIX 6: the returning read's reply is armed slow here and nowhere
+        // else. Arming it before the admission and not after the read is issued is
+        // what makes the two facts land in the order the finding is about — the
+        // service copies the old row, the write settles two seconds later, and the
+        // reply carrying the old row arrives after the settle.
+        late.store(true, Ordering::Release);
+        let second = harness.admit(true, false).await;
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            hold.add_permits(1);
+        });
+        let socket = open(&harness, second).await;
+        wait_packet_within(&socket, RegionHandshake::ID, WALK_ADMISSION).await;
+        movement(&socket, second, 2).await;
+        wait_arrival_within(&socket, WALK_ADMISSION).await;
+        scene_until_within(
+            &frame,
+            |f| f.presence(agent).unwrap(),
+            Option::is_some,
+            WALK_ADMISSION,
+        )
+        .await;
+        releaser.await.unwrap();
+
+        // The new shirt again: the outfit the returning viewer arrives in is the
+        // row the previous session's close stored, laid slot by slot over the row
+        // the login read, and it carries the shirt with the asset the save
+        // resolved. A region whose departure took the outfit with the viewer has
+        // nothing to lay over, and its login read answers the row the session
+        // before it left, which has no slot 4 at all.
+        //
+        // The poll is for the asset and not only for the slot, because the two
+        // land at different instants: the seed lays the retained entry over the
+        // read row as the admission runs, and the retained slot still carries the
+        // nil asset the viewer sent, while the asset the save resolved is stamped
+        // onto whatever entry the window holds when the worker's write returns —
+        // two seconds after the seed, once the hold above lets it through. Waiting
+        // for the seat is therefore not waiting for the shirt to be resolved.
+        // The loop's exit is the assertion. It leaves only when slot `shirt_slot`
+        // holds the shirt at the asset the save stored and the inventory resolved,
+        // and the deadline is what a region with nothing to lay over runs into.
+        let deadline = std::time::Instant::now() + WALK_ADMISSION;
+        loop {
+            let rows = frame
+                .outfit_window()
+                .get(agent)
+                .expect("the frame holds the returning viewer's outfit");
+            let wearing = rows.get(usize::from(shirt_slot)).is_some_and(|layer| {
+                layer
+                    .items()
+                    .iter()
+                    .any(|worn| worn.item == shirt_item && worn.asset == shirt_asset)
+            });
+            assert!(
+                wearing || std::time::Instant::now() < deadline,
+                "the returning viewer's slot {} is {:?}, not the shirt {}:{} the save stored and the inventory resolved",
+                shirt_slot,
+                rows.iter()
+                    .map(|layer| layer.items().to_vec())
+                    .collect::<Vec<_>>(),
+                shirt_item,
+                shirt_asset
+            );
+            if wearing {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Q917 FIX 6: the returning admission read the row **twice**, and the second
+        // read is the one that carries the shirt at the resolved asset. The first
+        // read copied the row while the write was still parked and its reply was
+        // held four seconds, so by the time it arrived the worker had resolved the
+        // asset, stamped it and taken the departed entry with it. The entry the
+        // admission cloned before that read is therefore older than the write, and
+        // the row it read is older still; what says so is the settle counter, which
+        // moved inside the read's flight however short the gap was — a queue depth
+        // reads zero both before a write is queued and after it has been written
+        // and cannot tell the two apart. With the entry gone the settled row is the
+        // record, so nothing is laid over it and the row is read again.
+        //
+        // The six calls below carry two principals, and five of the six are the
+        // changing viewer's own: its login read, the save worker's read-back and
+        // write, and the returning admission's first read and its second. The
+        // watcher's login read against the same endpoint is the other one, and it
+        // is the *second* of the six and not the last. The first vector — which
+        // records the method and not the caller — therefore shows five reads and
+        // one write in the order they happened, and the second shows who made
+        // each one.
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec!["read", "read", "read", "write", "read", "read"],
+            "the returning admission did not read the settled row a second time after the write landed inside its first read; the extra read is what puts the resolved asset on the presence, and a region that lays its pre-read clone over the row seats the viewer in the shirt the inventory had not yet named"
+        );
+        assert_eq!(
+            who.lock().unwrap().clone(),
+            vec![
+                agent.to_string(),
+                watcher_agent.to_string(),
+                agent.to_string(),
+                agent.to_string(),
+                agent.to_string(),
+                agent.to_string(),
+            ],
+            "the six calls above, each for the principal that made it: the changing viewer's login read, then the watcher's login read, then the save worker's read-back and its write, then the returning admission's two reads — five of the six the changing viewer's own, and the watcher's the second"
+        );
+
+        // And the wearables reply that names it. `WEARABLES_DELAY` is four
+        // seconds (`Client_OnRequestWearables`, `AvatarFactoryModule.cs`
+        // 1275-1288), and `only_packet`'s ten bound the reply has to leave in.
+        let mut request = AgentWearablesRequest::default();
+        request.agent_data.agent_id = agent;
+        request.agent_data.session_id = second.session_id;
+        send(&socket, &request, 3).await;
+        let reply = only_packet::<AgentWearablesUpdate>(&socket, AgentWearablesUpdate::ID).await;
+        let named: Vec<(u8, Uuid, Uuid)> = reply
+            .wearable_data
+            .iter()
+            .map(|row| (row.wearable_type, row.item_id, row.asset_id))
+            .collect();
+        assert!(
+            named
+                .iter()
+                .any(|(kind, item, _)| *kind == shirt_slot && *item == shirt_item),
+            "the wearables reply did not name the shirt the returning viewer is wearing; it named {named:?}"
+        );
+
+        avatar_server.abort();
+        inventory_server.abort();
         harness.finish().await.unwrap();
     }
 

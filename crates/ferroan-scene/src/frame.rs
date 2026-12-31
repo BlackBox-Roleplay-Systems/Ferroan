@@ -6145,6 +6145,28 @@ pub(crate) enum Request {
         agent: Uuid,
         velocity: [f32; 3],
     },
+    /// The stored wearable rows one attached viewer's outfit starts from (Q917),
+    /// posted by the region between its attach and its arrival, from the avatar
+    /// service's `Wearable <type>:<index>` rows. The pin holds those rows on
+    /// `ScenePresence.Appearance.Wearables` from the presence's construction, so
+    /// an `AgentIsNowWearing` that arrives before the viewer has listed anything
+    /// still folds into the stored outfit rather than replacing it. An entry for
+    /// an agent that never arrives is taken with its departure, as
+    /// [`Request::StoredAttachments`]'s is. No answer.
+    ///
+    /// `unreadable` says these rows are not a read of the stored record (Q917
+    /// FIX 3): the login `getavatar` failed and the rows are the admitted
+    /// appearance or the constructor's own, or the read waited out
+    /// `region.appearance-save-wait` and may be one the previous session's write
+    /// has not reached. The window then keeps them as a baseline beside the
+    /// folded rows, and the save a change queues carries both, so the row the
+    /// worker reads at save time protects every slot the viewer's own list did
+    /// not name (`AvatarFactoryModule.cs` 1391-1396).
+    StoredWearables {
+        agent: Uuid,
+        rows: Vec<ferroan_services::avatar::WearableLayers>,
+        unreadable: bool,
+    },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
     /// `7dbaf74dd6`), the estate half of the live model replaced in place.
@@ -7075,6 +7097,18 @@ pub struct TerrainFrame {
     /// this at attach, toggle and departure. [`Self::live_god_flags`] hands it
     /// out.
     live_god_flags: LiveGodFlags,
+    /// The live outfit map the region's circuits read for the wearables reply
+    /// (Q917 FIX 1). The frame thread's scene holds the same map, so the reply
+    /// and the save queue read one set of rows. [`Self::outfit_window`] hands it
+    /// out.
+    outfit_window: crate::outfit_window::OutfitWindow,
+    /// How many appearance row writes per agent are queued or in flight (Q917
+    /// FIX 6). The frame thread's scene raises this count as it puts a job on the
+    /// save queue and the region's save worker lowers it once the row is written.
+    /// [`Self::pending_writes`] hands out the same count, so the login that reads
+    /// the stored row waits for the previous session's write and not for a copy
+    /// of the count.
+    pending_writes: crate::pending_writes::PendingWrites,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
@@ -9275,6 +9309,37 @@ impl TerrainFrame {
         rows: Option<Vec<crate::attachments::StoredAttachment>>,
     ) -> Result<(), TerrainError> {
         self.request(Request::StoredAttachments { agent, rows })
+    }
+
+    /// The stored wearable rows one viewer's outfit starts from, posted between
+    /// this viewer's [`TerrainFrame::attach`] and its [`TerrainFrame::arrive`]
+    /// (Q917), from the avatar service's `Wearable <type>:<index>` rows. The
+    /// pin reads those rows onto the presence's appearance as it is built, so
+    /// the first `AgentIsNowWearing` the viewer sends folds into the stored
+    /// outfit instead of replacing it. A second post for the agent replaces the
+    /// first, as the pin holds one appearance per presence, and a frame that has
+    /// stopped refuses it.
+    ///
+    /// `unreadable` is Q917 FIX 3's and FIX 6's: `true` says these rows are not
+    /// a read of the stored record, whether because the login `getavatar` failed
+    /// and the rows are the admitted appearance or the constructor's own, or
+    /// because the read waited out `region.appearance-save-wait` and the row may
+    /// be one the previous session's write has not reached. The window keeps the
+    /// baseline beside the folded rows and the save a change queues carries both,
+    /// so a row the worker reads at save time protects every slot the viewer's
+    /// own list did not name rather than having the constructor's defaults
+    /// written over the resident's stored ones.
+    pub fn stored_wearables(
+        &self,
+        agent: Uuid,
+        rows: Vec<ferroan_services::avatar::WearableLayers>,
+        unreadable: bool,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::StoredWearables {
+            agent,
+            rows,
+            unreadable,
+        })
     }
 
     /// The stored `_ap_` rows the presence this agent's arrival built holds,
@@ -12907,6 +12972,17 @@ impl TerrainFrame {
         self.push(Inbound::Appearance { agent, input })
     }
 
+    /// One forwarded `AgentIsNowWearing` (`Client_OnAvatarNowWearing`, Q917):
+    /// the rows the viewer says it is wearing, in packet order. A missing viewer
+    /// is left alone, as C# logs and skips. One inbound slot, no answer.
+    pub fn now_wearing(
+        &self,
+        agent: Uuid,
+        rows: Vec<crate::now_wearing::Wearing>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::NowWearing { agent, rows })
+    }
+
     /// `RegionInfo.RegionLocX` and `RegionLocY`, in region units, for the
     /// `SimStats` region block. A fresh frame reports 0 and 0.
     pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
@@ -15052,7 +15128,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1072, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1650, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -17057,6 +17133,32 @@ fn answer(
             // with the viewer and the presence beside it, so the map holds one
             // entry per attached agent that has not arrived.
             scene.pending_attachments.remove(&agent);
+            // Q917: a departure takes the viewer's outfit with it — except while
+            // the write their departure left in flight is still queued or running.
+            // The pin has no race here: `FlushAppearanceSaveOnClose`
+            // (`AvatarFactoryModule.cs` 129-148) writes the row on the close's
+            // own thread before it returns, so at the pin nobody can come back to
+            // the old clothes. This frame thread does no HTTP (D6), so the removal
+            // is acknowledged at once and the save worker writes the row after it;
+            // the entry that goes before the row is stored is the only thing in
+            // the region that still knows what the departing viewer wore, and a
+            // re-login inside `region.appearance-save-wait`'s five seconds has
+            // neither the service's row nor this one to fall back on. That is the
+            // crossing `circuit_dispatch.rs` discloses to the fold and lays the
+            // retained rows over the row it reads anyway.
+            //
+            // So the entry stays for the duration of the write and goes when the
+            // worker has settled the agent's last job — written, refused or failed
+            // alike, because the worker's tail runs on every one of them
+            // (`appearance_save.rs`). With no write in flight it goes at once, as
+            // it always did, and the guarantee a re-login starts from the stored
+            // rows still holds for every agent but this window: an entry stands
+            // retained exactly while an agent has a job on the save queue, and
+            // those are the jobs `region.appearance-saves` bounds at 64. The
+            // guarantee is withdrawn for that window and for no longer.
+            // The count is read here and re-read inside the method, because the
+            // mark and the worker's tail are two locks (Q917 finding 6).
+            scene.take_or_hold_departed_outfit(agent, scene.pending_writes.queued(agent) > 0);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
             // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
@@ -17985,6 +18087,19 @@ fn answer(
                 avatar.pose.velocity = velocity;
                 avatar.body.set_step_velocity(velocity);
             }
+        }
+        Request::StoredWearables {
+            agent,
+            rows,
+            unreadable,
+        } => {
+            // Q917: the region posts the stored wearable rows between the
+            // viewer's attach and its arrival, and unlike `_ap_` they are read
+            // from here on rather than drained once — every `AgentIsNowWearing`
+            // folds into them, and the deferred save writes them back. One
+            // posted for an agent that never arrives leaves with its departure,
+            // which takes the viewer and the presence beside it.
+            scene.now_wearing.seed(agent, rows, unreadable);
         }
         Request::SwapEstate {
             estate,
@@ -23394,6 +23509,52 @@ impl Scene {
         }
     }
 
+    /// `Client_OnAvatarNowWearing` (`AvatarFactoryModule.cs` 1311-1349, Q917):
+    /// fold the outfit a viewer's `AgentIsNowWearing` lists into the outfit its
+    /// presence holds, and queue the deferred row write when anything moved.
+    ///
+    /// The pin sends nothing here. Its comment at 1345-1346 is that the
+    /// iswearing triggers a fresh set of visual-parameter and baked texture
+    /// changes and the appearance goes out when those complete through
+    /// `AgentSetAppearance`, whose own 2 s send [`Self::set_appearance`] already
+    /// queues; a list that arrives with no bake behind it therefore reaches the
+    /// stored row and not the other viewers until the viewer sends its bake.
+    /// The fold itself is [`crate::now_wearing::merge_now_wearing`], and a list
+    /// naming the items already stored reports no change and queues nothing
+    /// (1333). The merged set is stored whether or not the write is queued, as
+    /// the pin's assignment at 1344 runs before `QueueAppearanceSave`'s child
+    /// guard.
+    ///
+    /// The null-presence leg (1314-1318) is the viewer test
+    /// [`Self::set_appearance`] carries: the pin reads the outfit off the
+    /// presence, and Ferroan holds it beside the viewer link.
+    fn now_wearing(&mut self, agent: Uuid, rows: Vec<crate::now_wearing::Wearing>, now: Instant) {
+        if !self.viewers.contains_key(&agent) {
+            // `Client_OnAvatarNowWearing`: no presence, log and skip.
+            tracing::warn!("now_wearing: no viewer for {agent}");
+            return;
+        }
+        let changed = self.now_wearing.fold(agent, &rows);
+        if !changed {
+            return;
+        }
+        let child = self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child());
+        if child {
+            // `QueueAppearanceSave`'s child guard (390-395), which the pin logs
+            // and Ferroan stays quiet about, as
+            // [`Self::set_appearance`]'s queue-time guard is.
+            return;
+        }
+        let timing = self.appearance.entry(agent).or_insert(AppearanceTiming {
+            send: None,
+            save: None,
+        });
+        timing.save = Some(now + APPEARANCE_SAVE_DELAY);
+    }
+
     /// The update timer's appearance half (`HandleAppearanceUpdateTimer`, 830):
     /// fire every due broadcast, then every due row write. An entry leaves when
     /// both its instants have fired. The frame ticks faster than C#'s 500 ms
@@ -23957,16 +24118,46 @@ impl Scene {
             .get(&agent)
             .map(|avatar| avatar.attachment_changes.snapshot())
             .unwrap_or_default();
+        // Q917 FIX 3: the outfit the viewer's last `AgentIsNowWearing` folded
+        // into, which is what the worker writes through `SetAppearanceAssets`,
+        // the slots those packets listed, and whether the rows are a read of
+        // the record at all. An agent with no entry carries none, and the
+        // worker writes the stored rows back untouched; every viewer who
+        // arrived has one, because the region posts the stored rows between
+        // the attach and the arrival (`circuit_dispatch.rs` 1356-1360), so an
+        // `AgentSetAppearance`-only change carries the seeded outfit like any
+        // other. The three are read together, under one lock inside the
+        // window, so a fold landing between them cannot pair one session's
+        // rows with another's listings.
+        let outfit = self.now_wearing.held(agent);
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),
             height: look.height,
             attachments,
             changes,
+            wearables: outfit
+                .as_ref()
+                .map(|held| held.rows.clone())
+                .unwrap_or_default(),
+            named: outfit
+                .as_ref()
+                .map(|held| held.named.clone())
+                .unwrap_or_default(),
+            unreadable: outfit.as_ref().is_some_and(|held| held.unreadable),
         };
+        // Q917 FIX 6: raised before the send and not after. The worker can take
+        // the job and write the row while this thread is still between the two
+        // lines, and a `finish` for an agent nothing has raised yet would be lost
+        // — the raise would then stand for a write that was never queued, and the
+        // next login for this agent would wait out its bound on it. Both failure
+        // arms lower it again: a refused or dropped job is not in flight, and the
+        // pin's own queue holds nothing for either.
+        self.pending_writes.begin(agent);
         match tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                self.pending_writes.finish(agent);
                 refuse(
                     REGION_APPEARANCE_SAVES,
                     Kind::Hard,
@@ -23976,6 +24167,7 @@ impl Scene {
                 );
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                self.pending_writes.finish(agent);
                 // No save worker holds the receiver: the region has no avatar
                 // service URI. That is not the queue bound and no queue depth
                 // was measured, so the job is dropped with its own line
@@ -45338,6 +45530,7 @@ mod tests {
             presences: HashMap::new(),
             viewers: HashMap::new(),
             pending_attachments: HashMap::new(),
+            now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -45475,6 +45668,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            pending_writes: crate::pending_writes::PendingWrites::new(),
             delete_tx: None,
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
@@ -70842,6 +71036,7 @@ mod tests {
             presences: HashMap::new(),
             viewers: HashMap::new(),
             pending_attachments: HashMap::new(),
+            now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -70986,6 +71181,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            pending_writes: crate::pending_writes::PendingWrites::new(),
             delete_tx: None,
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
@@ -97838,6 +98034,435 @@ mod tests {
         assert_eq!(job.agent, root);
         assert_eq!(job.visual_params, vec![9, 8, 7]);
         assert_eq!(job.height, 1.95);
+    }
+
+    /// One worn layer, as the stored rows and the merged set hold it: a zero
+    /// asset is `Uuid::nil()`, which is what a listed item the slot does not
+    /// know carries until the save resolves it.
+    fn worn_layer(pairs: &[(u128, u128)]) -> ferroan_services::avatar::WearableLayers {
+        let mut layer = ferroan_services::avatar::WearableLayers::default();
+        for (item, asset) in pairs {
+            layer.add(ferroan_services::avatar::AppearanceItem {
+                item: Uuid::from_u128(*item),
+                asset: Uuid::from_u128(*asset),
+            });
+        }
+        layer
+    }
+
+    /// The outfit the frame holds for `agent`, read back the way a circuit reads
+    /// it: the window is the scene's own map, not a copy of it (Q917 FIX 1), so
+    /// a test that reads it here is reading what the wearables reply sends.
+    fn held_outfit(scene: &Scene, agent: Uuid) -> Vec<ferroan_services::avatar::WearableLayers> {
+        scene
+            .now_wearing
+            .get(agent)
+            .expect("the frame holds an outfit for the agent")
+    }
+
+    /// `AgentIsNowWearing` through the frame's own door (Q917): the rows the
+    /// circuit forwards fold into the outfit the login seeded, the merged set is
+    /// held for the next list, the save deadline is armed and **no send is** —
+    /// the pin's comment at 1345-1346 is that the iswearing sends nothing and
+    /// the new appearance goes out with the viewer's next `AgentSetAppearance` —
+    /// and the job the save deadline fires carries the merged outfit beside the
+    /// look the viewer link holds, which is what the region's worker resolves
+    /// through the inventory and writes. A second viewer sits where a root's
+    /// watcher sits in the broadcast test and its feed is read past the send
+    /// deadline, so a frame that queued a send for the iswearing fails here
+    /// rather than passing vacuously.
+    #[test]
+    fn a_frame_now_wearing_folds_the_outfit_and_carries_it_to_the_save_worker() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(79);
+        let watcher = Uuid::from_u128(80);
+        let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
+        // The stored outfit: a body row, three empty slots and an empty shirt
+        // slot, the shape a viewer that has just put on a new shirt leaves.
+        let seeded = vec![
+            worn_layer(&[(1, 11)]),
+            ferroan_services::avatar::WearableLayers::default(),
+            ferroan_services::avatar::WearableLayers::default(),
+            ferroan_services::avatar::WearableLayers::default(),
+            ferroan_services::avatar::WearableLayers::default(),
+        ];
+        assert!(answer(
+            Request::StoredWearables {
+                agent: root,
+                rows: seeded.clone(),
+                unreadable: false,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+
+        let t0 = Instant::now();
+        scene.now_wearing(
+            root,
+            vec![crate::now_wearing::Wearing {
+                item: Uuid::from_u128(4),
+                slot: 4,
+            }],
+            t0,
+        );
+        assert_eq!(
+            held_outfit(&scene, root),
+            vec![
+                worn_layer(&[(1, 11)]),
+                ferroan_services::avatar::WearableLayers::default(),
+                ferroan_services::avatar::WearableLayers::default(),
+                ferroan_services::avatar::WearableLayers::default(),
+                worn_layer(&[(4, 0)]),
+            ],
+            "the merged outfit is held for the next list"
+        );
+
+        // The save deadline is armed and the send deadline is not.
+        let timing = scene.appearance.get(&root).expect("the save deadline");
+        assert_eq!(timing.save, Some(t0 + APPEARANCE_SAVE_DELAY));
+        assert_eq!(timing.send, None, "an iswearing sends nothing");
+
+        // Nothing reaches the other viewer, not even past the send deadline.
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&watcher_feed, root).is_empty(),
+            "an iswearing broadcasts nothing"
+        );
+
+        // The row write: the job the save deadline fires carries the outfit and
+        // the look the viewer link holds.
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        let job = save_rx.try_recv().expect("the save deadline fired the job");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![1, 2, 3]);
+        assert_eq!(job.height, 1.9);
+        assert_eq!(
+            job.wearables,
+            held_outfit(&scene, root),
+            "the job carries the merged outfit"
+        );
+    }
+
+    /// A list naming what the outfit already holds changes nothing: no timing
+    /// entry is made, nothing reaches the save inbox, and the held set stands —
+    /// `Client_OnAvatarNowWearing`'s `if (!changed) return` (1333), which
+    /// `SameItemIds` (1412) answers off item ids and counts alone. A child agent
+    /// then folds a changed list into its held outfit and arms no save: the
+    /// assignment at 1344 runs before `QueueAppearanceSave`'s child guard
+    /// (390-395), so the outfit is kept and the write is not.
+    #[test]
+    fn an_unchanged_list_queues_nothing_and_a_child_folds_without_saving() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(81);
+        let watcher = Uuid::from_u128(82);
+        seated_root(&mut scene, root, watcher);
+        let stored = vec![worn_layer(&[(1, 11), (2, 22)])];
+        assert!(answer(
+            Request::StoredWearables {
+                agent: root,
+                rows: stored.clone(),
+                unreadable: false,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+
+        let t0 = Instant::now();
+        scene.now_wearing(
+            root,
+            vec![
+                crate::now_wearing::Wearing {
+                    item: Uuid::from_u128(1),
+                    slot: 0,
+                },
+                crate::now_wearing::Wearing {
+                    item: Uuid::from_u128(2),
+                    slot: 0,
+                },
+            ],
+            t0,
+        );
+        assert!(
+            scene.appearance.is_empty(),
+            "a list that changes nothing arms no deadline"
+        );
+        assert_eq!(scene.now_wearing.get(root), Some(stored));
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(save_rx.try_recv().is_err(), "nothing was queued");
+
+        // The same viewer, now a child: the fold still happens and still holds,
+        // and no save deadline is armed.
+        scene.presences.get_mut(&root).unwrap().body.set_child(true);
+        let t1 = t0 + Duration::from_secs(1);
+        scene.now_wearing(
+            root,
+            vec![crate::now_wearing::Wearing {
+                item: Uuid::from_u128(3),
+                slot: 1,
+            }],
+            t1,
+        );
+        assert_eq!(
+            held_outfit(&scene, root)[1].items()[0].item,
+            Uuid::from_u128(3),
+            "a child's fold is kept"
+        );
+        assert!(scene.appearance.is_empty(), "a child arms no save deadline");
+        scene.appearance_due(t1 + APPEARANCE_SAVE_DELAY);
+        assert!(save_rx.try_recv().is_err(), "a child queues no save");
+    }
+
+    /// `FlushAppearanceSaveOnClose` (132) with an outfit pending (Q917): the
+    /// departure makes the write now, ahead of its deadline, and the job it
+    /// makes carries the outfit the fold produced — the flush reads the rows
+    /// before the departure takes them, which is the order the pin's
+    /// `OnRemovePresence` hook exists for.
+    ///
+    /// And the entry does not go with the agent (finding 6, reading (b)). The pin
+    /// stores the row inside its own close, so at the pin nobody can come back to
+    /// the old clothes; this frame thread acknowledges the removal at once and
+    /// hands the write to the worker (D6), and the count it raised before the
+    /// hand-over is what the departure reads. One means the entry stands, retained,
+    /// until the save worker settles that agent's last job — and a second viewer
+    /// arriving inside `region.appearance-save-wait` starts from it laid over the
+    /// row the service answers, which is the row the session before it left.
+    #[test]
+    fn a_departure_holds_the_outfit_until_its_write_is_settled() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(83);
+        let watcher = Uuid::from_u128(84);
+        seated_root(&mut scene, root, watcher);
+        assert!(answer(
+            Request::StoredWearables {
+                agent: root,
+                rows: vec![worn_layer(&[(1, 11)])],
+                unreadable: false,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        scene.now_wearing(
+            root,
+            vec![crate::now_wearing::Wearing {
+                item: Uuid::from_u128(5),
+                slot: 5,
+            }],
+            Instant::now(),
+        );
+
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let job = save_rx
+            .try_recv()
+            .expect("the departure flushed the pending write");
+        assert_eq!(job.agent, root);
+        assert_eq!(
+            job.wearables[5].items(),
+            &[ferroan_services::avatar::AppearanceItem {
+                item: Uuid::from_u128(5),
+                asset: Uuid::nil(),
+            }],
+            "the flushed write carries the outfit"
+        );
+        assert_eq!(
+            scene.pending_writes.queued(root),
+            1,
+            "the hand-over raised the count before it sent, so the departure reads one"
+        );
+        assert_eq!(
+            scene.now_wearing.retained(root),
+            Some(job.wearables.clone()),
+            "the departure held the outfit the write is carrying"
+        );
+
+        // The worker's own tail, in its own order: the count goes down first, and
+        // the entry goes when that was its last job.
+        scene.pending_writes.finish(root);
+        scene
+            .now_wearing
+            .settled(root, scene.pending_writes.queued(root) > 0);
+        assert!(
+            scene.now_wearing.is_empty(),
+            "the settled write took the entry"
+        );
+    }
+
+    /// The other half of the departure rule (Q917 finding 6): with no row write
+    /// queued or in flight the entry goes at once, as it did before the retention
+    /// existed. A viewer who only arrived — seeded, never changed — leaves nothing
+    /// behind, and the next login starts from the stored rows the region posts
+    /// again.
+    #[test]
+    fn a_departure_with_no_write_in_flight_takes_the_outfit_at_once() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(87);
+        let watcher = Uuid::from_u128(88);
+        seated_root(&mut scene, root, watcher);
+        assert!(answer(
+            Request::StoredWearables {
+                agent: root,
+                rows: vec![worn_layer(&[(1, 11)])],
+                unreadable: false,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert_eq!(scene.pending_writes.queued(root), 0, "nothing was queued");
+
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            scene.now_wearing.is_empty(),
+            "with no write in flight the departure took the entry at once"
+        );
+    }
+
+    /// Q917 finding 6's own interleaving, which no walk reaches: the worker's tail
+    /// settles the agent's last job *before* the frame thread marks the entry, so
+    /// `settled` finds no mark to take and the mark lands on an entry whose count
+    /// has already reached zero. Nothing calls `settled` for that agent again, so
+    /// the entry stands retained with no write in flight — outside the bound the
+    /// retention is measured by (`region.appearance-saves` holds 64 jobs and the
+    /// invariant is one retained entry per queued job) — and reclaimed only when
+    /// that agent logs in again and `seed` replaces it. The frame thread reads the
+    /// count before the mark and re-reads it after, and the second `depart` is what
+    /// takes an entry whose write settled in the gap.
+    #[test]
+    fn a_settle_that_lands_before_the_mark_does_not_strand_the_entry() {
+        let scene = bare_scene();
+        let root = Uuid::from_u128(91);
+        scene
+            .now_wearing
+            .seed(root, vec![worn_layer(&[(1, 11)])], false);
+
+        // The hand-over raised the count, and this is the frame thread's read of it.
+        scene.pending_writes.begin(root);
+        let in_flight = scene.pending_writes.queued(root) > 0;
+        assert!(
+            in_flight,
+            "the hand-over raised the count the departure reads"
+        );
+
+        // The worker's tail lands in the gap: the count goes to zero, and
+        // `settled` reads it and finds no mark to take.
+        scene.pending_writes.finish(root);
+        scene
+            .now_wearing
+            .settled(root, scene.pending_writes.queued(root) > 0);
+        assert!(
+            scene.now_wearing.retained(root).is_none(),
+            "nothing took the entry, because it was not marked when the settle ran"
+        );
+
+        // And now the frame thread's half, holding the count it read before the gap.
+        scene.take_or_hold_departed_outfit(root, in_flight);
+        assert!(
+            scene.now_wearing.is_empty(),
+            "the entry whose write settled in the gap goes with the departure and is not left marked with no write in flight"
+        );
+    }
+
+    /// `Client_OnAvatarNowWearing`'s null-presence leg (1314-1318, Q917): a list
+    /// for an agent the frame holds no viewer for folds into nothing, is kept for
+    /// nobody and arms nothing. The pin reads the outfit off
+    /// `m_scene.GetScenePresence(client.AgentId)`, which answers null for an
+    /// agent that left, one that never arrived, and one another region holds, and
+    /// returns before the merge; Ferroan holds the outfit beside the viewer link,
+    /// so the same leg is a test of `self.viewers`. It has to be a test and not
+    /// only a guard: a list kept for a stranger would be folded into by the next
+    /// arrival under that id, and the id is a viewer's, so the stranger is a
+    /// departing agent's.
+    #[test]
+    fn a_list_for_no_viewer_folds_into_nothing() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(85);
+        let watcher = Uuid::from_u128(86);
+        seated_root(&mut scene, root, watcher);
+        let stranger = Uuid::from_u128(87);
+        assert!(scene.now_wearing.is_empty(), "nothing is held to start");
+
+        scene.now_wearing(
+            stranger,
+            vec![crate::now_wearing::Wearing {
+                item: Uuid::from_u128(6),
+                slot: 4,
+            }],
+            Instant::now(),
+        );
+        assert!(
+            scene.now_wearing.is_empty(),
+            "a list for no viewer is kept for nobody"
+        );
+        assert!(scene.appearance.is_empty(), "and it arms no write");
+        scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY);
+        assert!(save_rx.try_recv().is_err(), "and it queues no save");
+
+        // The viewer that is there still folds, and folds from an empty held set,
+        // so the merged set grows to the listed slot rather than to the stored
+        // one's width.
+        scene.now_wearing(
+            root,
+            vec![crate::now_wearing::Wearing {
+                item: Uuid::from_u128(6),
+                slot: 4,
+            }],
+            Instant::now(),
+        );
+        let held = held_outfit(&scene, root);
+        assert_eq!(held.len(), 5, "the set grew to the slot");
+        assert_eq!(
+            held[4].items()[0].item,
+            Uuid::from_u128(6),
+            "the viewer's own list still folds"
+        );
     }
 
     /// `FlushAppearanceSaveOnClose` (132), raised by `Request::Remove` while
