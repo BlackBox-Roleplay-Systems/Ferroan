@@ -9182,14 +9182,14 @@ impl StoredScene {
     /// Repoint one task-inventory item at a new asset and carry the two other
     /// words the pin writes on the same row in the same call (Q896, P5.104a).
     ///
-    /// `Scene.CapsUpdateTaskInventoryScriptAsset` (`Scene.Inventory.cs` 885–960
+    /// `Scene.CapsUpdateTaskInventoryScriptAsset` (`Scene.Inventory.cs` 885–965
     /// at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) mutates the item
     /// three times before it writes it once: `item.ScriptRunning =
-    /// isScriptRunning` (911), `item.Flags =
-    /// ScriptCompileTargets.ApplySaveTarget(...)` (912), and then
+    /// isScriptRunning` (915), `item.Flags =
+    /// ScriptCompileTargets.ApplySaveTarget(...)` (918), and then
     /// `item.AssetID = asset.FullID; item.ExperienceID = experience;
     /// group.UpdateInventoryItem(item); group.InvalidateEffectivePerms();`
-    /// (929–932). The three are one write here because the pin's own first two
+    /// (946–949). The three are one write here because the pin's own first two
     /// land on an in-memory row nothing else reads between them and the third:
     /// `UpdateInventoryItem` is the only call that persists, and splitting the
     /// mutator would let a caller persist one half of a save.
@@ -9197,14 +9197,27 @@ impl StoredScene {
     /// `flags` is what the caller computed with
     /// [`crate::script_compile_target`]'s `apply_save_target`, as
     /// [`Self::set_item_running`] is the whole of the pin's `SetItemRunningFlag`
-    /// (999–1008) and not of a save's. The three guards are the same three this
-    /// file's other item writes keep, in their order: the part the scene does
-    /// not hold or holds hidden, the item the part does not carry, and — for the
-    /// asset word only — a row already standing at the value asked for, which
-    /// stamps nothing. `None` is any of those, and the pin's null item writes
-    /// nothing either (917–921 refuses before it touches the row).
+    /// (`PhloxEngine.cs` 1000–1008) and not of a save's. The guards here are two
+    /// and not that call's three: the part the scene does not hold or holds
+    /// hidden — the pin's is 897–899, and a hidden part is the store's own
+    /// reading of one the region has let go, as [`Self::set_item_running`]
+    /// records — and the item the part does not carry (904–913, which logs and
+    /// answers nothing). `None` is either of those, and the pin's null item
+    /// writes nothing either (905–913 refuses before it touches the row).
     ///
-    /// The group's `InvalidateEffectivePerms` (932) has no counterpart here:
+    /// There is no third guard here, and the one beside this function is not one
+    /// this call may take: `SetItemRunningFlag` tests
+    /// `item.ScriptRunning == running` and returns (`PhloxEngine.cs` 1004), so
+    /// an act that finds the flag where it wants it stamps nothing. A save's
+    /// write assigns the asset and the experience and calls
+    /// `UpdateInventoryItem` and `InvalidateEffectivePerms` with no changed test
+    /// above them (946–949), and the notecard arm's does the same (853–856). A
+    /// guard that skipped the stamp would leave a region that saved an item onto
+    /// the asset it already held unmarked where the pin persisted it. This doc
+    /// claimed the third guard until the review of 31 December named it, and the
+    /// code is the side that matches the pin: the claim goes and the code stays.
+    ///
+    /// The group's `InvalidateEffectivePerms` (949) has no counterpart here:
     /// Ferroan recomputes an object's effective permissions per request through
     /// [`crate::ActionPermissions`] and keeps no cached aggregate to invalidate,
     /// as [`Self::set_item_running`] records for the same pin call's neighbour.
