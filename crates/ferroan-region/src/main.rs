@@ -7293,6 +7293,21 @@ mod tests {
     /// (350-358) needs the power for a role that is neither nil nor the owner's.
     const Q760_INVITE_ROLE: &str = "00000000-0000-0000-0000-000000000040";
 
+    /// The agent `fixtures/group-memberships/seed.sql` already stores in East,
+    /// holding East's owners role. It is the invitee the service's second refusal
+    /// answers: `RetrieveMember` (92-93) finds the membership row and
+    /// `AddAgentToGroupInvite` (`GroupsService.cs` 566-572) returns the pin's
+    /// `false` before 1425 can store one. The seed stores no `os_groups_bans` row
+    /// at all, so the refusal is that one and not the ban's, which answers first.
+    const Q760_EAST_MEMBER: &str = "00000000-0000-0000-0000-000000000002";
+
+    /// A group the seed stores no row for, so 1415-1420's `GetGroupRecord` answers
+    /// none and 1416-1419 returns before 1423 mints an invite. The seed stores
+    /// East and West and nothing else. If it ever grew a row for this one the test
+    /// that names it would find two stored invites and fail, rather than pass for
+    /// the wrong reason.
+    const Q760_NO_RECORD: &str = "00000000-0000-0000-0000-00000000000c";
+
     /// The two rows the seat needs to invite: the role, and the membership in it
     /// `rules::powers_of` (170-186) reads. 258 is `Invite` and `AssignMember` and
     /// nothing else, so no other ability is witnessed as held.
@@ -7312,6 +7327,14 @@ mod tests {
 
     fn q760_invite_role() -> Uuid {
         Uuid::parse_str(Q760_INVITE_ROLE).expect("the role the rows store")
+    }
+
+    fn q760_east_member() -> Uuid {
+        Uuid::parse_str(Q760_EAST_MEMBER).expect("the agent the seed stores in East")
+    }
+
+    fn q760_no_record() -> Uuid {
+        Uuid::parse_str(Q760_NO_RECORD).expect("the group the seed stores no row for")
     }
 
     /// Writes `rows` over the groups store at `database`, over a pool closed
@@ -7859,6 +7882,254 @@ mod tests {
         assert!(
             !stored_member(&groups_db, Q760_EAST, &invitee).await,
             "375 let a stranger accept an invite that was not theirs"
+        );
+
+        rig.finish().await;
+    }
+
+    /// Case 13b over the wire: a (349) naming a group the store holds no record
+    /// for. 1415-1420's `GetGroupRecord` answers none, 1416-1419 logs at debug and
+    /// returns the pin's `false` before 1423 mints an invite, so 1425 is never
+    /// reached and 1428's message is never built. The fixture records
+    /// `connector_calls=GetGroupRecord` alone, with `invite_store_calls=0` and
+    /// `local_messages=0`.
+    ///
+    /// A request dropped on the way and one refused at the group read leave the
+    /// same empty store, so the leg that keeps this from passing vacuously is the
+    /// second (349): the same inviter, the same invitee and the group the seed does
+    /// hold. Its stored row is what proves the circuit reached the service, and the
+    /// store holding one row and not two is the witness that the first request
+    /// stored nothing.
+    #[tokio::test]
+    async fn a_349_a_group_the_store_holds_no_record_stores_no_row() {
+        let rig = invite_rig().await;
+
+        // 1415-1420: no row for this group, so 1416-1419's `return false`.
+        send_invite(
+            &rig.inviter_socket,
+            rig.inviter,
+            q760_no_record(),
+            &[(rig.invitee.agent_id, q760_invite_role())],
+            3,
+        )
+        .await;
+        // The leg above the refusal's silence: 1425 stores this one.
+        send_invite(
+            &rig.inviter_socket,
+            rig.inviter,
+            q760_east(),
+            &[(rig.invitee.agent_id, q760_invite_role())],
+            4,
+        )
+        .await;
+        let invitation =
+            only_packet::<ImprovedInstantMessage>(&rig.invitee_socket, ImprovedInstantMessage::ID)
+                .await;
+        assert_eq!(
+            invitation.message_block.to_agent_id, rig.invitee.agent_id,
+            "the invitation the seated invitee was sent is the one the second \
+             request earned"
+        );
+
+        let invites = stored_invites(&rig.groups_db).await;
+        assert_eq!(
+            invites.len(),
+            1,
+            "the request naming a group with no record stored a row beside the one \
+             naming East: {invites:?}"
+        );
+        assert_eq!(
+            invites[0].1, Q760_EAST,
+            "the row the store holds names the group it has a record of"
+        );
+        assert!(
+            messages_heard(&rig.inviter_socket, Duration::from_secs(2))
+                .await
+                .is_empty(),
+            "the row closes on no reply packet"
+        );
+
+        rig.finish().await;
+    }
+
+    /// Case 13c over the wire: a (349) whose invitee the store already holds.
+    /// 1425's `AddAgentToGroupInvite` reaches the service's second refusal —
+    /// `RetrieveMember` (92-93) answers the membership `seed.sql` stores and
+    /// `GroupsService.cs` 566-572 returns the pin's `false` — so 1426 answers and
+    /// no row is stored and 1428's message is never built. The fixture records
+    /// `invite_row_stored=0` and `local_messages=0` against
+    /// `connector_calls=GetGroupRecord,AddAgentToGroupInvite`.
+    ///
+    /// The invitee is the agent the seed already stores in East, so the refusal is
+    /// the store's own and not one the test arranges. That agent has no presence on
+    /// this region, so 1451's `OutgoingInstantMessage` would find no root client
+    /// for it and the pin's `local_messages=0` is not audible here; the stored row
+    /// is the witness. The second (349) names the seated invitee instead, and the
+    /// two leave one row naming that invitee: the refused request stored nothing,
+    /// and the circuit was live enough to refuse it.
+    #[tokio::test]
+    async fn a_349_an_existing_member_is_refused_and_the_next_invite_still_stores() {
+        let rig = invite_rig().await;
+
+        send_invite(
+            &rig.inviter_socket,
+            rig.inviter,
+            q760_east(),
+            &[(q760_east_member(), q760_invite_role())],
+            3,
+        )
+        .await;
+        send_invite(
+            &rig.inviter_socket,
+            rig.inviter,
+            q760_east(),
+            &[(rig.invitee.agent_id, q760_invite_role())],
+            4,
+        )
+        .await;
+        only_packet::<ImprovedInstantMessage>(&rig.invitee_socket, ImprovedInstantMessage::ID)
+            .await;
+
+        let invites = stored_invites(&rig.groups_db).await;
+        assert_eq!(
+            invites.len(),
+            1,
+            "the service's existing-member refusal stored a row: {invites:?}"
+        );
+        assert_eq!(
+            invites[0].3,
+            rig.invitee.agent_id.to_string(),
+            "the row the store holds names an invitee other than the one the \
+             request it earned named"
+        );
+        assert!(
+            messages_heard(&rig.inviter_socket, Duration::from_secs(2))
+                .await
+                .is_empty(),
+            "the row closes on no reply packet"
+        );
+
+        rig.finish().await;
+    }
+
+    /// Case 13d over the wire: one (349) carrying two blocks, where the service
+    /// refuses the second. `group_invite`'s loop runs 1415, 1425 and 1428-1451
+    /// once per block in the packet's own order, and the pin's `false` from 1426 is
+    /// not an exception, so the loop reaches the end of the list; the fixture
+    /// records `invite_row_stored=1`, `stored_row_is_for_the_first_invitee=1`,
+    /// `messages_to_first=1`, `messages_to_second=0`,
+    /// `reply_datagrams_to_the_inviter=0` and `alerts_to_the_inviter=0`.
+    ///
+    /// The pin's rig refuses the second store by injection; here the second block
+    /// names the agent the seed already stores in East and the service's own
+    /// existing-member refusal answers it, which is the same `false` by the
+    /// service's own rule and not by the test's. The first block is the seated
+    /// invitee, so the message 1428 builds is audible.
+    ///
+    /// What this shape cannot witness is that the second block was attempted at
+    /// all: the local connector keeps no call log, and the refused invitee has no
+    /// presence for a message to be heard on. The row it would have stored is the
+    /// whole of the evidence, and the loop's own order is the module's, not the
+    /// test's.
+    #[tokio::test]
+    async fn a_349_with_two_blocks_stores_the_first_and_refuses_the_second() {
+        let rig = invite_rig().await;
+
+        send_invite(
+            &rig.inviter_socket,
+            rig.inviter,
+            q760_east(),
+            &[
+                (rig.invitee.agent_id, q760_invite_role()),
+                (q760_east_member(), q760_invite_role()),
+            ],
+            3,
+        )
+        .await;
+        let invitation =
+            only_packet::<ImprovedInstantMessage>(&rig.invitee_socket, ImprovedInstantMessage::ID)
+                .await;
+
+        let invites = stored_invites(&rig.groups_db).await;
+        assert_eq!(
+            invites.len(),
+            1,
+            "the refused second block stored a row beside the first: {invites:?}"
+        );
+        assert_eq!(
+            invites[0].3,
+            rig.invitee.agent_id.to_string(),
+            "the row the store holds is not for the first invitee"
+        );
+        assert_eq!(
+            invites[0].1, Q760_EAST,
+            "the loop left the group the packet named"
+        );
+
+        // The test socket never acks, so the circuit resends the reliable packets
+        // it has already sent; what the request must not leave is text of its own.
+        let invited = String::from_utf8_lossy(&invitation.message_block.message).to_string();
+        let heard = messages_heard(&rig.invitee_socket, Duration::from_secs(2)).await;
+        assert!(
+            heard
+                .iter()
+                .all(|(kind, text)| kind == "instant message" && *text == invited),
+            "the (349) with two blocks left text on the invitee's circuit that the \
+             invitation it earned does not carry: {heard:?}"
+        );
+        assert!(
+            messages_heard(&rig.inviter_socket, Duration::from_secs(2))
+                .await
+                .is_empty(),
+            "the row closes on no reply packet, and a refusal raises no alert: "
+        );
+
+        rig.finish().await;
+    }
+
+    /// Case 14f over the wire: a (254) carrying dialog 3, the invitation dialog
+    /// itself and not one of the two answers. `GroupsModule.OnInstantMessage` (342)
+    /// tests the dialog and the circuit's Q760 arm takes 35 and 36 alone, so dialog
+    /// 3 falls through the chain the way the pin's `switch` does for a dialog it
+    /// does not name: no scene call is posted, the connector is never reached, and
+    /// the fixture records every call and every withdrawal as `-` with `alerts=0`
+    /// and `local_messages=0`.
+    ///
+    /// The row the invitation earned therefore stands, the invitee is still not a
+    /// member, and the only text this circuit may still be sent is the resend of
+    /// the invitation it was already handed.
+    #[tokio::test]
+    async fn a_254_carrying_the_invitation_dialog_itself_is_not_an_answer() {
+        let mut rig = invite_rig().await;
+        let (groups_db, invitee) = (rig.groups_db.clone(), rig.invitee.agent_id.to_string());
+        let (invitation, row) = rig.invite_one().await;
+        let invite = Uuid::parse_str(&row.0).expect("the stored invite");
+
+        send_invite_response(
+            &rig.invitee_socket,
+            rig.invitee,
+            group_invites::DIALOG_GROUP_INVITATION,
+            invite,
+            4,
+        )
+        .await;
+
+        let invited = String::from_utf8_lossy(&invitation.message_block.message).to_string();
+        let heard = messages_heard(&rig.invitee_socket, Duration::from_secs(2)).await;
+        assert!(
+            heard
+                .iter()
+                .all(|(kind, text)| kind == "instant message" && *text == invited),
+            "a dialog that is not an answer wrote viewer text: {heard:?}"
+        );
+        assert_eq!(
+            stored_invites(&groups_db).await.len(),
+            1,
+            "dialog 3 withdrew or replaced the row the invitation earned"
+        );
+        assert!(
+            !stored_member(&groups_db, Q760_EAST, &invitee).await,
+            "dialog 3 added the member 384 would have added"
         );
 
         rig.finish().await;
