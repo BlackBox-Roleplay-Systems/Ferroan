@@ -66,17 +66,28 @@
 //!    with no event raised, so arm 1's "no presence here" is **not** the pin's
 //!    question and Q869's first cut got it wrong by storing on it:
 //!    [`undeliverable`] asks the presence service first and stores only on the
-//!    confirmed answer. The hypergrid selection is the same question's other
+//!    confirmed answer, on the one path where nothing has been sent for. The
+//!    hypergrid selection is the same question's other
 //!    half: `HGMessageTransferModule.SendInstantMessage` (125-204) decides the
 //!    recipient's grid at 173 and raises the undeliverable event at 199-200 only
 //!    after a **failed** send to a local-grid user, so even a failed send to a
-//!    foreign user produces zero stores. Q944 installs arm 2, so the two now run
-//!    side by side on one seat miss and each asks the presence service its own
-//!    question; [`undeliverable`] still leaves the store, the lookup and the
-//!    notice untouched under that selection, as Q869's review-fix round shipped
-//!    it, and the route's own undeliverable hook still has no subscriber, so a
-//!    failed local send under it stores nothing either — the two are unjoined and
-//!    joining them is an open decision ([`OfflineArm::from_config`] reads which
+//!    foreign user produces zero stores. Q944 installs arm 2, and this row's
+//!    review joined the two arms it built:
+//!    [`ScriptInstantMessage::install`] subscribes the offline worker to the
+//!    route's undeliverable hook whenever the region holds both, so a seat miss is
+//!    handed to the route **alone** and the store is reached through the event the
+//!    route raises after its send has been answered — the pin's order at
+//!    531-549 and 589-600 — and not through a second hand beside it that asked the
+//!    presence service its own question and stored a message the grid had
+//!    delivered. [`undeliverable_routed`] runs the gates, the store and the notice
+//!    and asks nothing, because the route has already decided the locality and the
+//!    recipient's presence; [`undeliverable`] keeps both questions for the region
+//!    with no route, where nothing has been sent for and the arm's own lookup is
+//!    the only answer there is. A region holding neither keeps Q847's
+//!    counted-and-dropped answer, and a message the route refuses on its own full
+//!    queue is dropped and **not** stored, because this region's load is not the
+//!    grid's verdict on the recipient
+//!    ([`OfflineArm::from_config`] reads which
 //!    of the two modules the ini selects). The core module
 //!    `OfflineMessageModule.cs`, which the same `[Messaging]` key selects under
 //!    its own name and which stores through a JSON `POST /SaveMessage/` instead,
@@ -125,9 +136,17 @@
 //! answers, which the sink may not: a handler that waited on one would wait on
 //! the loop that is running it.
 //!
-//! A second named thread, `ferroan-offline-message`, runs arm 3 (Q869), fed by
-//! the first over a queue of its own ([`INSTANT_MESSAGE_OFFLINE_QUEUE`] deep,
-//! reported on `script.instant-message-offline-queue`). The split is the pin's
+//! A second named thread, `ferroan-offline-message`, runs arm 3 (Q869), over a
+//! queue of its own ([`INSTANT_MESSAGE_OFFLINE_QUEUE`] deep, reported on
+//! `script.instant-message-offline-queue`) and fed by two hands: the delivery
+//! thread, on a region with no route, and the grid route's undeliverable hook, on
+//! one with a route — which is the pin's own feeder, `HandleUndeliverableMessage`
+//! running on the `IMXMLRPCSendWorkers` thread that took the message. The hook
+//! hands the message over with a `try_send` and not with a store call, so a send
+//! worker is never held by a store that hangs; the pin holds one for the same 30
+//! seconds, and that is the one place the two part.
+//!
+//! The split is the pin's
 //! order and not a preference: it answers a local message at 168 before it
 //! enqueues the grid send at 463, and one worker doing both in sequence lets a
 //! call that hangs — the presence lookup and the STORE each wait on a service
@@ -191,11 +210,23 @@ pub enum InstallError {
     Frame(#[from] TerrainError),
 }
 
-/// What the delivery thread takes off the queue: one message the frame built,
-/// or the wake [`ScriptInstantMessage::close`] sends so a thread waiting on an
-/// empty queue sees the stop.
+/// What the two workers take off their queues.
+///
+/// [`Queued::Message`] is a seat miss the delivery thread hands straight to the
+/// offline worker, which is the state Q869 shipped in and the state a region with
+/// no route still runs in. [`Queued::Routed`] is the same message reaching the
+/// offline worker the long way round, through the grid route's undeliverable hook
+/// once its send has failed. The two are the same work and the worker tells them
+/// apart because the route has already answered the two questions the direct hand
+/// would otherwise have to ask again — is this recipient of the local grid
+/// (`HGMessageTransferModule.cs` 173), and does the presence service hold them in
+/// a region of their own (`MessageTransferModule.cs` 519-549).
+///
+/// [`Queued::Stop`] is the wake [`ScriptInstantMessage::close`] sends so a thread
+/// waiting on an empty queue sees the stop.
 enum Queued {
     Message(OutboundMessage),
+    Routed(OutboundMessage),
     Stop,
 }
 
@@ -389,6 +420,29 @@ impl ScriptInstantMessage {
         let flag = Arc::clone(&stop);
         let count = Arc::clone(&undelivered);
         let route = grid;
+        // The join Q944's review asked for: a region holding both arms reaches the
+        // store through the route's undeliverable event and not through the
+        // delivery thread's own hand, so the store runs after the send has been
+        // answered and not beside it — `MessageTransferModule.cs` 531-549 and
+        // 589-600 raise it and `OfflineIMRegionModule.cs` 109 subscribes to it.
+        // The hook hands the message to the offline worker's own bounded queue and
+        // not to the store, so no send worker ever waits on a store call, and the
+        // route holds no reference back into this door: the closure owns a sender
+        // and nothing else.
+        //
+        // The window between the route's build and this call is the pin's own
+        // order — `startup.rs` builds the route from `[Messaging]` and then opens
+        // the store, and at the pin the scene registers its transfer modules
+        // before `OfflineIMRegionModule.RegionLoaded` 109 subscribes to the one it
+        // finds there — and a message that reached `HandleUndeliverableMessage` in
+        // it is counted and answers its caller `false` at 204, which is what the
+        // pin answers when the field it tests is null.
+        if let (true, Some(route)) = (armed, route.as_ref()) {
+            let hand = offline_tx.clone();
+            route.subscribe(Arc::new(move |message: &OutboundMessage| {
+                hand_off(&hand, message, true);
+            }));
+        }
         let hand = offline_tx.clone();
         let worker = std::thread::Builder::new()
             .name("ferroan-instant-message".to_owned())
@@ -510,14 +564,18 @@ fn deliver(
     }
 }
 
-/// The offline worker (Q869): one seat-missed message at a time, in order, until
-/// the route closes.
+/// The offline worker (Q869): one undeliverable message at a time, in order,
+/// until the route closes.
 ///
 /// Serial, as the pin's store path is — `HandleUndeliverableMessage`
 /// (`MessageTransferModule.cs` 186-205) runs on the worker that took the message
 /// and waits for `StoreMessage` — and on its own queue, so a store that hangs
 /// holds up other stores and no other delivery. The frame is held weakly here as
 /// it is on the delivery thread.
+///
+/// Two feeders reach it and the worker reads which one from
+/// [`Queued`], because the two have already had different questions answered for
+/// them: see [`undeliverable`] and [`undeliverable_routed`].
 fn deliver_offline(
     rx: Receiver<Queued>,
     frame: &Weak<TerrainFrame>,
@@ -528,13 +586,20 @@ fn deliver_offline(
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let Queued::Message(message) = queued else {
-            return;
-        };
         let Some(frame) = frame.upgrade() else {
             return;
         };
-        undeliverable(&arm, &frame, &message);
+        match queued {
+            // The delivery thread's hand on a seat miss with no route installed,
+            // so the arm asks the presence service what the route would have
+            // answered.
+            Queued::Message(message) => undeliverable(&arm, &frame, &message),
+            // The route's undeliverable event, raised after a send that failed or
+            // a recipient it could not resolve. The route has already decided the
+            // locality and the recipient's presence, so nothing is asked again.
+            Queued::Routed(message) => undeliverable_routed(&arm, &frame, &message),
+            Queued::Stop => return,
+        }
     }
 }
 
@@ -542,16 +607,23 @@ fn deliver_offline(
 /// 152-160, then `SendInstantMessage` at 168.
 ///
 /// A recipient with no presence here is the module's second and third arms'
-/// input (183), and since Q944 both are installed: the message is counted,
-/// handed to the grid route, and — when the region opened a store — handed to
-/// the offline worker rather than answered as delivered. What the route makes of
-/// it is its own, and a region with no route keeps Q847's counted-and-dropped
-/// answer unless a store was opened.
+/// input (183), and since Q944 both are installed: the message is counted and
+/// handed to the grid route, which answers the third arm's question itself and
+/// raises the undeliverable event when the answer is that the message cannot be
+/// delivered. The store is reached from that event and not from a hand beside it,
+/// so one seat miss asks the presence service one question and not two, and a
+/// message the grid delivered is not stored as well.
 ///
-/// The hand to the store is a `try_send` onto the second queue and not a call
-/// ([`hand_off`]), so a store still waiting on the grid service cannot hold up
-/// this thread's next message: the pin answers a local message at 168 before it
-/// enqueues the grid send at 463, and one worker doing both in order could not.
+/// A region with no route keeps Q869's direct hand, because there is no send for
+/// the store to wait on, and a region with neither keeps Q847's counted-and-dropped
+/// answer.
+///
+/// The hand to the store, on the route-less path, is a `try_send` onto the second
+/// queue and not a call ([`hand_off`]), so a store still waiting on the grid
+/// service cannot hold up this thread's next message: the pin answers a local
+/// message at 168 before it enqueues the grid send at 463, and one worker doing
+/// both in order could not. The route's hook hands over the same way and from the
+/// route's own worker, so a send worker is not held by a store either.
 ///
 /// The log is at debug because in a grid with regions this one does not serve
 /// that is the common case and not a fault; the count is what a readout reads.
@@ -579,28 +651,48 @@ fn deliver_one(
         // 183: the message is not this region's to deliver. Q847's door counted
         // it and dropped it; Q944 hands it to the grid route, which does the
         // presence lookup, the region lookup and the post on its own worker, so
-        // neither the frame nor the calling script waits on the network, and Q869
-        // hands it to the store when one was opened. The two are independent:
-        // each asks the presence service its own question, and each keeps its own
-        // answer. A region with neither a route nor a store keeps Q847's answer.
+        // neither the frame nor the calling script waits on the network.
+        //
+        // Q869's store is reached from there and not from here. The route raises
+        // `HandleUndeliverableMessage` when its send fails or its recipient cannot
+        // be resolved, and [`ScriptInstantMessage::install`] subscribes the
+        // offline worker to that event, so the store runs after the send has been
+        // answered and not beside it — the pin's order at 531-549 and 589-600 —
+        // and the presence service is asked one question and not two. Handing the
+        // message to both was the shape this had, and it lost a message whose send
+        // failed under the plain selection and stored one that had been delivered
+        // from a remembered region while the presence service then answered
+        // nothing.
+        //
+        // A region with no route keeps Q869's direct hand, because there is no
+        // send for the store to wait on and the arm's own [`undeliverable`] asks
+        // the presence service the question the route would have answered. A
+        // region with neither keeps Q847's counted-and-dropped answer.
+        //
+        // A refusal by the route is **not** a hand to the store: a full queue is
+        // this region's own load and not the grid's verdict on the recipient, as
+        // `GridSendError::QueueFull` names, so the message is dropped with its
+        // readout and no offline slot is spent on a message the grid never
+        // refused.
         undelivered.fetch_add(1, Ordering::AcqRel);
-        if let Some(route) = grid
-            && let Err(error) = route.send(message)
-        {
-            tracing::warn!(
-                "ferroan-region: instant message: the message for {} did not reach the \
-                 grid send: {error}",
-                message.to_agent_id
-            );
-        }
-        if armed {
-            hand_off(offline_tx, message);
-        } else if grid.is_none() {
-            tracing::debug!(
-                "ferroan-region: instant message: {} holds no presence here; the grid arm is not \
-                 installed and offline messages are not selected, so the message is dropped",
-                message.to_agent_id
-            );
+        match grid {
+            Some(route) => {
+                if let Err(error) = route.send(message) {
+                    tracing::warn!(
+                        "ferroan-region: instant message: the message for {} did not reach the \
+                         grid send and is not stored: {error}",
+                        message.to_agent_id
+                    );
+                }
+            }
+            None if armed => hand_off(offline_tx, message, false),
+            None => {
+                tracing::debug!(
+                    "ferroan-region: instant message: {} holds no presence here; the grid arm is not \
+                     installed and offline messages are not selected, so the message is dropped",
+                    message.to_agent_id
+                );
+            }
         }
         return;
     }
@@ -618,12 +710,23 @@ fn deliver_one(
 
 /// Hand one seat-missed message to the offline worker (Q869).
 ///
+/// `routed` says which of the two feeders the message arrives by, and the worker
+/// reads it as [`Queued::Routed`] and not as a flag beside the message: the
+/// direct hand is the delivery thread's on a seat miss with no route installed,
+/// and the routed one is the grid route's undeliverable hook after a failed send.
+/// Both report a full queue on the same bound, because both fill the same queue.
+///
 /// A full queue is a drop reported on its own bound, as the frame's sink answers
 /// a full first queue, and a disconnected one is [`ScriptInstantMessage::close`]'s
 /// doing and not a bound. Neither stops the caller, which has already counted the
 /// message and posted nothing.
-fn hand_off(offline_tx: &SyncSender<Queued>, message: &OutboundMessage) {
-    match offline_tx.try_send(Queued::Message(message.clone())) {
+fn hand_off(offline_tx: &SyncSender<Queued>, message: &OutboundMessage, routed: bool) {
+    let queued = if routed {
+        Queued::Routed(message.clone())
+    } else {
+        Queued::Message(message.clone())
+    };
+    match offline_tx.try_send(queued) {
         Ok(()) | Err(TrySendError::Disconnected(_)) => {}
         Err(TrySendError::Full(_)) => {
             let bound = u64::try_from(INSTANT_MESSAGE_OFFLINE_QUEUE).unwrap_or(u64::MAX);
@@ -663,9 +766,11 @@ pub fn finds_a_client(seats: impl IntoIterator<Item = (Uuid, bool)>, sender: Uui
         .any(|(agent, child)| agent == sender && !child)
 }
 
-/// The offline worker's one message, from the pin's third arm's entry point
+/// The offline worker's one message on the path with **no route installed**
 /// (Q869): is the recipient confirmed undeliverable, and then the store and the
-/// sender's notice.
+/// sender's notice. A region with a route reaches the same work through
+/// [`undeliverable_routed`], which the route's own answers spare the two questions
+/// asked here.
 ///
 /// The confirmation is what Q869 was missing. A local seat miss says only that no
 /// presence holds the recipient *here*; the pin reaches `HandleUndeliverableMessage`
@@ -673,19 +778,20 @@ pub fn finds_a_client(seats: impl IntoIterator<Item = (Uuid, bool)>, sender: Uui
 /// its own, and a recipient it does find is sent over the grid and answered
 /// `result(true)` at 578 without the event ever being raised. Storing on the seat
 /// miss alone put an online recipient's message in the offline database and spent
-/// one of their limited slots on it. Arm 2 is not installed here, so the answer
-/// for such a recipient is an outcome nobody knows yet and the store stays
-/// untouched.
+/// one of their limited slots on it.
 ///
 /// The hypergrid selection answers before all of this (Q869's review-fix
 /// round). `HGMessageTransferModule.SendInstantMessage` (125-204) decides the
 /// recipient's grid at 173 and raises the undeliverable event at 199-200 only
 /// after a **failed** send to a local-grid user; even a failed send to a foreign
-/// user produces zero stores. Arm 2 is not installed here, so under that
-/// selection the routing outcome is unknown for every recipient — foreign or
-/// not — and the store, the lookup and the notice are all left untouched rather
-/// than spending a local offline slot on a message a home grid was still
-/// routing. The ordinary module's behavior below is unchanged.
+/// user produces zero stores. With no route installed nothing has been sent for
+/// any recipient, so the routing outcome is unknown for every one of them —
+/// foreign or not — and the store, the lookup and the notice are all left
+/// untouched rather than spending a local offline slot on a message a home grid
+/// may have been routing. `startup.rs` cannot produce that shape: it builds the
+/// route wherever the key names either transfer module, so this early return is
+/// the arm on its own and not a region's behavior. The ordinary module's behavior
+/// below is unchanged.
 ///
 /// Public so a test can drive one undeliverable event through the production
 /// handler rather than rebuild the notice it should have sent; the notice's
@@ -693,14 +799,14 @@ pub fn finds_a_client(seats: impl IntoIterator<Item = (Uuid, bool)>, sender: Uui
 /// `tests/offline_message.rs`.
 pub fn undeliverable(arm: &OfflineArm, frame: &TerrainFrame, message: &OutboundMessage) {
     // The hypergrid selection first, because the pin's HG module raises the
-    // event only after a failed send to a local-grid user (199-200) and arm 2
-    // is not installed: the routing outcome is unknown for every recipient, so
+    // event only after a failed send to a local-grid user (199-200) and nothing
+    // has been sent for: the routing outcome is unknown for every recipient, so
     // nothing below runs — no gate, no lookup, no store, no notice.
     if arm.hypergrid {
         tracing::debug!(
             "ferroan-region: offline message: {} holds no presence here and the region runs \
              HGMessageTransferModule, whose 199-200 raises the offline event only after a failed \
-             send to a local-grid user; the routing outcome is unknown and nothing is stored",
+             send to a local-grid user; no send was made and nothing is stored",
             message.to_agent_id
         );
         return;
@@ -721,6 +827,38 @@ pub fn undeliverable(arm: &OfflineArm, frame: &TerrainFrame, message: &OutboundM
             "ferroan-region: offline message: {} is online in another region, so the grid arm's \
              outcome is unknown and nothing is stored",
             message.to_agent_id
+        );
+        return;
+    }
+    store_undelivered(&arm.store, frame, message);
+}
+
+/// The same event as [`undeliverable`], raised by the grid route's undeliverable
+/// hook after a send that failed or a recipient the route could not resolve.
+///
+/// Both questions [`undeliverable`] asks have already been answered by the route,
+/// so neither is asked again here. The locality read is `deliver`'s: a foreigner's
+/// failed forward answers `result(false)` at `HGMessageTransferModule.cs` 201 and
+/// raises nothing, so a message reaching this function under the hypergrid
+/// selection is a **local** recipient's failed send, which 199-200 raises for. The
+/// presence lookup is `locate`'s: the event is raised at 547 when the service
+/// holds no row with a region of its own, and a recipient it does find is sent for
+/// and answered at 578 with no event. What is left of the pin's third arm is
+/// therefore its gates and its work and nothing before them — the five dialogs at
+/// 208-215, the group gate at 217-222, `StoreMessage` and the sender's notice at
+/// 227-240 — which is the order the pin runs them in, after the send.
+///
+/// A dialog the module does not hold still costs no socket, and the store and the
+/// notice are [`store_undelivered`]'s, shared with the other path so the two
+/// cannot drift.
+fn undeliverable_routed(arm: &OfflineArm, frame: &TerrainFrame, message: &OutboundMessage) {
+    // 208-222, as on the other path. The pin runs its gates inside
+    // `UndeliveredMessage` 208-222 and so does this, and neither runs the lookup
+    // that would repeat the route's `locate`.
+    if !arm.store.holds(message.dialog) {
+        tracing::debug!(
+            "ferroan-region: offline message: dialog {} is not stored after the send",
+            message.dialog
         );
         return;
     }
@@ -984,12 +1122,12 @@ mod tests {
         // call inside it does not return for the length of the test.
         let (tx, _rx) = sync_channel::<Queued>(INSTANT_MESSAGE_OFFLINE_QUEUE);
         for _ in 0..INSTANT_MESSAGE_OFFLINE_QUEUE {
-            hand_off(&tx, &message());
+            hand_off(&tx, &message(), false);
         }
         let offline = drops(SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE);
         let first = drops(SCRIPT_INSTANT_MESSAGE_QUEUE);
 
-        hand_off(&tx, &message());
+        hand_off(&tx, &message(), false);
 
         assert_eq!(
             drops(SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE),

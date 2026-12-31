@@ -196,11 +196,25 @@ pub const GRID_SEND_ATTEMPTS: usize = crate::instant_message::GRID_ATTEMPT_CAP;
 ///
 /// The hook runs on the worker, not on the frame and not on the caller's
 /// thread, because the pin raises it from `SendGridInstantMessageViaXMLRPCAsync`
-/// on an `ObjectJobEngine` worker (540, 547, 595 and 600). Nothing on
-/// `main` subscribes: Q869's offline store is the subscriber and it is not
-/// merged, so this route raises an event nobody hears and `HandleUndeliverableMessage`'s
-/// own answer to the caller is the whole observable.
-pub type Undeliverable = Arc<dyn Fn(&GridInstantMessage) + Send + Sync>;
+/// on an `ObjectJobEngine` worker (540, 547, 595 and 600).
+///
+/// Q869's offline arm is the subscriber, and it takes the hook through
+/// [`GridSendRoute::subscribe`] and not through [`GridSendSettings`]: the region
+/// builds the route before it opens the store, so a hook that had to arrive in
+/// the settings could not be the store's. The pin runs in that order too — the
+/// scene registers its transfer modules and
+/// `OfflineIMRegionModule.RegionLoaded` 109 subscribes to the one it finds there
+/// afterwards — and a message that reached `HandleUndeliverableMessage` in the
+/// window before a subscription answered its caller `false` at 204, which is what
+/// the pin answers when the field it tests is null.
+///
+/// The argument is the [`OutboundMessage`] the caller sent and not the
+/// [`GridInstantMessage`] this route builds for its own post, because the
+/// subscriber's whole path — the dialog gates, the store, the sender's notice —
+/// reads the message as the script built it, and the two carry the same thirteen
+/// fields written out twice over in `crate::instant_message` and again here would
+/// be a third hand-rolled copy of them.
+pub type Undeliverable = Arc<dyn Fn(&OutboundMessage) + Send + Sync>;
 
 /// What the route reads out of the region's configuration.
 #[derive(Clone)]
@@ -234,8 +248,6 @@ pub struct GridSendSettings {
     /// False is the plain module, which never asks whether the recipient is a
     /// foreigner and so never takes 199's `else` branch.
     pub hypergrid: bool,
-    /// `HandleUndeliverableMessage`'s handler, or `None`.
-    pub undeliverable: Option<Undeliverable>,
 }
 
 /// One message on the route and the callback the pin's `SendInstantMessage` was
@@ -255,9 +267,14 @@ pub struct GridSendJob {
 pub enum GridSendError {
     /// The queue holds its [`GRID_SEND_QUEUE`] messages
     /// (`im.grid-send-queue`). The send is not made and the undeliverable hook
-    /// is not raised either: a full queue is this region's own load and not the
-    /// grid's verdict on the recipient, so raising it would put a message in
-    /// the offline store that was never tried.
+    /// is not raised either, so the message is dropped and no store hears it: a
+    /// full queue is this region's own load and not the grid's verdict on the
+    /// recipient, so raising it would put a message in the offline store that
+    /// was never tried. This is the answer to what a refused message does, and
+    /// it is the route's and not a fallback to the store — the delivery thread
+    /// does not hand a message to the offline arm of its own when a route is
+    /// installed (`instant_message_door.rs`, `deliver_one`), so the hand this
+    /// error refuses is the only one the message would have taken.
     #[error("the grid send queue is full; the send was refused under im.grid-send-queue")]
     QueueFull,
     /// The workers are gone — a shutdown, not a bound, so no readout: the diag
@@ -287,9 +304,15 @@ pub struct GridSendRoute {
     /// `m_UserRegionMap` (53), under its own lock and bounded by
     /// [`GRID_SEND_REMEMBERS`].
     remember: Mutex<BTreeMap<Uuid, Uuid>>,
+    /// `HandleUndeliverableMessage`'s handler, installed by
+    /// [`Self::subscribe`] once the build has returned and not carried in
+    /// [`GridSendSettings`]. `None` is the pin's null field, which 186-193 tests
+    /// before it raises anything.
+    hook: Mutex<Option<Undeliverable>>,
     /// Messages that reached `HandleUndeliverableMessage`. The pin counts none;
-    /// this is the readout a running region can be watched by, and the count
-    /// Q869's store will one day be fed from.
+    /// this is the readout a running region can be watched by, and it counts the
+    /// messages whether or not [`Self::subscribe`] found a handler to hand them
+    /// to.
     undelivered: Arc<AtomicU64>,
 }
 
@@ -315,10 +338,37 @@ impl GridSendRoute {
             grid: GridClient::from_base(&settings.grid_server_uri),
             settings,
             remember: Mutex::new(BTreeMap::new()),
+            hook: Mutex::new(None),
             undelivered: Arc::new(AtomicU64::new(0)),
         });
         tokio::spawn(run_worker(rx, Arc::clone(&route)));
         route
+    }
+
+    /// Install `HandleUndeliverableMessage`'s handler (186-205).
+    ///
+    /// The route is built before the handler exists — the region builds the
+    /// route from `[Messaging]` and the service URIs and opens the offline store
+    /// from a later section, and the pin's own order is the same, the scene
+    /// registering its transfer modules before `OfflineIMRegionModule.RegionLoaded`
+    /// 109 subscribes to the one it finds there. A message that reaches
+    /// `HandleUndeliverableMessage` before this runs is counted and answers its
+    /// caller `false` at 204, which is what the pin answers when the field it
+    /// tests is null; nothing is sent to a store that has not subscribed yet.
+    ///
+    /// One handler and not a list. A second call replaces the first, and the
+    /// region has one subscriber — Q869's offline arm — as the pin has one module
+    /// subscribing to the event.
+    ///
+    /// The handler runs on the route's worker task and must not block the region
+    /// down: Q869's hands the message to the offline worker's own bounded queue
+    /// with a `try_send` and returns, so a store that hangs holds that worker and
+    /// not this one.
+    pub fn subscribe(&self, hook: Undeliverable) {
+        *self
+            .hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
     }
 
     /// Take one message, the `estate_connector.rs` `enqueue` shape.
@@ -443,7 +493,7 @@ impl GridSendRoute {
                     // 534-541 and 544-549: nothing to send to, and the
                     // undeliverable event is the whole answer.
                     None => {
-                        self.undeliverable(&im, &result);
+                        self.undeliverable(&message, &result);
                         return;
                     }
                 },
@@ -457,14 +507,14 @@ impl GridSendRoute {
                     tracing::warn!(
                         "ferroan-region: grid send: unable to find region {region} for {to}"
                     );
-                    self.undeliverable(&im, &result);
+                    self.undeliverable(&message, &result);
                     return;
                 }
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: grid send: the region read for {region} failed: {error}"
                     );
-                    self.undeliverable(&im, &result);
+                    self.undeliverable(&message, &result);
                     return;
                 }
             };
@@ -486,7 +536,7 @@ impl GridSendRoute {
         // exhaustion in `deliver_grid`, so one figure and one id for one loop.
         let cap = u64::try_from(GRID_SEND_ATTEMPTS).unwrap_or(u64::MAX);
         refuse(IM_GRID_ATTEMPTS, Kind::Hard, cap, cap, "grid send");
-        self.undeliverable(&im, &result);
+        self.undeliverable(&message, &result);
     }
 
     /// `UserManagementModule.IsLocalGridUser` inverted: `HGMessageTransferModule.cs`
@@ -596,16 +646,21 @@ impl GridSendRoute {
     /// `HandleUndeliverableMessage` 186-205: raise the handler when there is
     /// one, count the message either way, and answer the caller the way 193-204
     /// does.
-    fn undeliverable(&self, im: &GridInstantMessage, result: &Option<OffRegionResult>) {
+    fn undeliverable(&self, message: &OutboundMessage, result: &Option<OffRegionResult>) {
         self.undelivered.fetch_add(1, Ordering::AcqRel);
-        match &self.settings.undeliverable {
+        match &self
+            .hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
             Some(handler) => {
-                handler(im);
+                handler(message);
                 // 196-199: a store that took the message suppresses the
                 // viewer's error text for an agent's message and not for a
                 // dialog that is not one, because the giver of the other
                 // dialogs is told the message did not arrive.
-                answer(result, im.dialog == 0);
+                answer(result, message.dialog == 0);
             }
             // 204: no handler, and the caller hears `false`.
             None => answer(result, false),

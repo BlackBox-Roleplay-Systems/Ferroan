@@ -833,11 +833,15 @@ async fn stage_environment(
         // senders keep the answer they shipped with: the scene's nil door, and
         // Q847's counted drop.
         //
-        // The undeliverable hook is `None` here: Q944's brief names
-        // `HandleUndeliverableMessage` 186 as one hook and Q869's offline store
-        // as the subscriber, and joining the two is an open decision, so the route
-        // raises an event nobody hears and counts the message. Nothing in this
-        // build subscribes, and the settings field is the seam.
+        // The undeliverable hook is not set here and cannot be: the route is built
+        // from `[Messaging]` and the service URIs, the offline store is read from a
+        // later section below, and `ScriptInstantMessage::install` subscribes the
+        // store's worker to the event once it holds both. That is the pin's own
+        // order — the scene registers its transfer modules and
+        // `OfflineIMRegionModule.RegionLoaded` 109 subscribes to the one it finds
+        // there — and a message that reached `HandleUndeliverableMessage` 186 in
+        // the window before the subscription is counted and answered `false` at
+        // 204, which is what the pin answers with no handler.
         let grid_route = if config.messaging.enabled || config.hypergrid_transfer {
             let route = ferroan_region::grid_send::GridSendRoute::build(
                 ferroan_region::grid_send::GridSendSettings {
@@ -847,7 +851,6 @@ async fn stage_environment(
                     scope_id: config.scope_id,
                     message_key: config.messaging.message_key.clone(),
                     hypergrid: config.hypergrid_transfer,
-                    undeliverable: None,
                 },
             );
             *grid_send = Some(Arc::clone(&route));
@@ -905,6 +908,10 @@ async fn stage_environment(
         // arm 2 — a recipient with no seat in this region — reaches the wire
         // instead of being dropped, and `None` here is the Q847 state or the
         // state of a region whose `[Messaging]` names no transfer module.
+        // Holding both, this call is also where the two arms are joined: `install`
+        // subscribes the offline worker to the route's undeliverable hook, so the
+        // store runs after the send has been answered and one seat miss asks the
+        // presence service one question and not two.
         match ferroan_region::instant_message_door::ScriptInstantMessage::install(
             frame,
             grid_route,

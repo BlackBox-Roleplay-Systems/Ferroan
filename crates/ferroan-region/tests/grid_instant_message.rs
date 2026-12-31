@@ -2182,7 +2182,6 @@ async fn a_message_from_one_region_reaches_the_viewer_of_the_next() {
         scope_id: Uuid::nil(),
         message_key: String::new(),
         hypergrid: false,
-        undeliverable: None,
     });
 
     route

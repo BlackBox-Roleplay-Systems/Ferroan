@@ -75,7 +75,6 @@ use ferroan_region::grid_send::{
     GRID_SEND_ATTEMPTS, GRID_SEND_QUEUE, GRID_SEND_REMEMBERS, GRID_SEND_WORKERS, GridSendError,
     GridSendRoute, GridSendSettings, Undeliverable,
 };
-use ferroan_region::instant_message::GridInstantMessage;
 use ferroan_scene::instant_message::OutboundMessage;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -229,7 +228,6 @@ impl Fake {
             scope_id: Uuid::nil(),
             message_key: message_key.to_owned(),
             hypergrid,
-            undeliverable: None,
         }
     }
 
@@ -507,7 +505,13 @@ fn closed_port() -> u16 {
 }
 
 /// The undeliverable hook, and what Q869's offline store would keep.
-struct Store(Arc<Mutex<Vec<GridInstantMessage>>>);
+///
+/// The message it keeps is the [`OutboundMessage`] the caller sent and not the
+/// [`GridInstantMessage`](ferroan_region::instant_message::GridInstantMessage)
+/// the route builds for its own post, which is what the hook carries since this
+/// round joined the route to the store: the store reads the message as the
+/// script built it.
+struct Store(Arc<Mutex<Vec<OutboundMessage>>>);
 
 impl Store {
     fn new() -> Self {
@@ -516,12 +520,12 @@ impl Store {
 
     fn hook(&self) -> Undeliverable {
         let store = Arc::clone(&self.0);
-        Arc::new(move |message: &GridInstantMessage| {
+        Arc::new(move |message: &OutboundMessage| {
             store.lock().expect("unpoisoned").push(message.clone());
         })
     }
 
-    fn kept(&self) -> Vec<GridInstantMessage> {
+    fn kept(&self) -> Vec<OutboundMessage> {
         self.0.lock().expect("unpoisoned").clone()
     }
 }
@@ -535,9 +539,8 @@ async fn a_message_to_a_person_in_another_region_is_sent_there() {
     fake.where_is(&[THERE]);
     fake.servers(&[Some(fake.receive.clone())]);
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -624,9 +627,8 @@ async fn a_failed_send_is_retried_once_and_the_new_region_carries_it() {
     fake.servers(&[Some(fake.receive.clone())]);
     fake.answers(&[false, true]);
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -659,9 +661,8 @@ async fn a_recipient_who_has_not_moved_ends_the_retry_undeliverable() {
     fake.servers(&[Some(fake.receive.clone())]);
     fake.answers(&[false]);
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -690,9 +691,8 @@ async fn a_recipient_the_presence_service_does_not_know_is_undeliverable() {
     let fake = Fake::start(Semaphore::new(1000)).await;
     fake.where_is_nobody();
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -732,8 +732,8 @@ async fn a_presence_service_that_cannot_be_reached_is_undeliverable() {
     let store = Store::new();
     let mut settings = fake.settings(false, KEY);
     settings.presence_server_uri = format!("http://127.0.0.1:{dead}");
-    settings.undeliverable = Some(store.hook());
     let route = GridSendRoute::build(settings);
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -761,9 +761,8 @@ async fn a_region_the_grid_does_not_know_is_undeliverable() {
     fake.where_is(&[THERE]);
     fake.servers(&[None]);
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -785,9 +784,8 @@ async fn a_region_the_grid_does_not_know_is_undeliverable() {
 async fn a_message_to_nobody_is_dropped_before_any_service_is_asked() {
     let fake = Fake::start(Semaphore::new(1000)).await;
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route
         .send(&message(Uuid::nil()))
@@ -829,9 +827,8 @@ async fn under_the_hypergrid_selection_a_local_recipient_is_sent_for_and_stored_
     fake.locals(&[true]);
     fake.answers(&[false]);
     let store = Store::new();
-    let mut settings = fake.settings(true, "");
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(true, ""));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -872,9 +869,8 @@ async fn under_the_hypergrid_selection_a_foreign_recipient_is_never_sent_for() {
     fake.servers(&[Some(fake.receive.clone())]);
     fake.locals(&[false]);
     let store = Store::new();
-    let mut settings = fake.settings(true, "");
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(true, ""));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
@@ -1073,9 +1069,8 @@ async fn a_recipient_who_keeps_moving_is_stopped_by_the_attempt_cap() {
     fake.servers(&[Some(fake.receive.clone())]);
     fake.answers(&[false]);
     let store = Store::new();
-    let mut settings = fake.settings(false, KEY);
-    settings.undeliverable = Some(store.hook());
-    let route = GridSendRoute::build(settings);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+    route.subscribe(store.hook());
 
     route.send(&message(AGENT)).expect("the route took it");
 
