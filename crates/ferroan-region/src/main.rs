@@ -976,6 +976,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // script checkbox under it, and the scene's edit gate reads it from the
     // stored scene (Q846).
     frame.set_script_editors_admins_only(config.script_editors_admins_only);
+    // `m_allowedScriptCreators == UserSet.Administrators`
+    // (`PermissionsModule.cs` 96, 175-176), read from
+    // `allowed_script_creators` through the same `ParseUserSetConfigSetting`
+    // (583-610) the editors key goes through, so the same `gods` alias and the
+    // same decimal `1` (`config.rs` `script_creators_admins_only`).
+    // `CanCreateObjectInventory` (2463-2467) refuses an LSL item into an
+    // object's inventory under it, and it refuses an administrator along with
+    // everybody else because 2465 carries no `!IsAdministrator` the way 2484
+    // does -- the defect
+    // `docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md`
+    // records, reproduced here rather than repaired. The scene's new-script gate
+    // reads it from the stored scene (Q897).
+    frame.set_script_creators_admins_only(config.script_creators_admins_only);
     // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
     // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
     // the `Revert` brush's revert map. The store's row goes in before any
@@ -8636,6 +8649,27 @@ mod tests {
         }
     }
 
+    /// Wait, bounded, for `needle` to appear `count` times in everything the
+    /// subscriber has formatted. [`wait_for_log_line`] witnesses one firing; a
+    /// count witnesses that the route stayed open for the next one, which is the
+    /// whole of Q897's fourth FIX: the worker is the frame's inbox's one receiver,
+    /// and a worker that took one job and went away would answer the second with
+    /// the frame's own discarded-packet warning and not with the worker's lines.
+    async fn wait_for_log_count(lines: &CapturedLines, needle: &str, count: usize) -> String {
+        let start = tokio::time::Instant::now();
+        loop {
+            let out = captured_text(lines);
+            let seen = out.matches(needle).count();
+            if seen >= count {
+                return out;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                panic!("only {seen} of {count} {needle:?} appeared within 20 s; captured:\n{out}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Everything the subscriber has formatted so far, for an assertion whose
     /// failure has to say which leg stopped rather than that it did.
     fn captured_text(lines: &CapturedLines) -> String {
@@ -14348,6 +14382,46 @@ mod tests {
         &after[..close + 3]
     }
 
+    /// `text` with its comments and its string literals blanked, so a brace count
+    /// reads code and not prose. Neither strip alone is safe here: `tracing`
+    /// messages carry `{}` placeholders and the startup's log lines carry URLs
+    /// with `//` in them, so a comment strip would eat half a message and a bare
+    /// count would read a placeholder's braces as blocks. What it does not handle
+    /// is a char literal holding a brace, which the stage holds none of; a
+    /// miscount reddens the assertion that reads it rather than passing one that
+    /// should fail.
+    fn code_only(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    for next in chars.by_ref() {
+                        if next == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                '"' => {
+                    let mut escaped = false;
+                    for next in chars.by_ref() {
+                        if escaped {
+                            escaped = false;
+                        } else if next == '\\' {
+                            escaped = true;
+                        } else if next == '"' {
+                            break;
+                        }
+                    }
+                    out.push_str("\"\"");
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
     /// Q646's two wiring changes live in the stages Q795d split `serve` into,
     /// and no test drives `serve`: the endpoint test builds its own
     /// `CapsRegistry` over the grant set `caps_policy::cap_grants` builds and
@@ -14536,6 +14610,111 @@ mod tests {
              registry the chain was built from, and not a second store or a copy of \
              the registry taken from the config; the call is `{}`",
             driver[bound..].lines().next().unwrap_or("")
+        );
+    }
+
+    /// FIX 4's startup half (Q897), and the half no behavioural test reaches: the
+    /// stage must spawn the new-script walk whether or not the region has an asset
+    /// endpoint. `stage_workers` is private to this binary and starts twenty-odd
+    /// workers over a `CircuitServer`, a `CapsRegistry` and a `FetchCaps`, so no
+    /// test drives it — the reason the assertions above and below read this
+    /// source. Measured, not argued: wrapping the spawn in `if assets.is_some()`
+    /// built clean and left this crate's suite green, and the FIX 4 region test
+    /// `a_new_script_with_no_asset_service_is_still_written_and_reported` spawns
+    /// the walk itself so it cannot see the decision either. What the client's
+    /// emptiness answers is [`AssetClient::new`]'s own contract, tested in
+    /// `remote_asset.rs`; what is witnessed here is that the emptiness does not
+    /// cost the queue its one receiver.
+    ///
+    /// The witness is the spawn's brace depth inside the `Some(inbox)` arm. One is
+    /// the arm's own body. Two is a condition of the client's standing between the
+    /// missing-endpoint warning and the spawn, which is both that mutation and the
+    /// shape the FIX replaced: a `match` on the built client whose `None` arm
+    /// dropped the inbox, so every later New Script packet was discarded at the
+    /// frame (`scene_rez_new_script.rs` 125-130) and the owner lost the requested
+    /// inventory item even with scripts disabled. The two neighbours that do gate
+    /// a worker on the URI — the appearance and notecard-asset walks at 1605 and
+    /// 1727 — gate because nothing they do works without an endpoint; this walk
+    /// writes the row first and fetches after, which is the pin's own order
+    /// (`Scene.Inventory.cs` 2731 before `SceneObjectPartInventory.cs` 534).
+    #[test]
+    fn the_new_script_walk_spawns_with_or_without_an_asset_client() {
+        let source = include_str!("startup.rs");
+        let stage = startup_stage(source, "stage_workers");
+        let inbox = stage
+            .find("match frame.rez_new_script_inbox() {")
+            .expect("the stage takes the new-script inbox");
+        let arm = stage[inbox..]
+            .find("Some(inbox) => {")
+            .map(|at| inbox + at)
+            .expect("the stage's new-script match holds a `Some` arm");
+        let spawn = stage[arm..]
+            .find("rez_new_script_drive::spawn(")
+            .map(|at| arm + at)
+            .expect("the stage spawns the new-script walk");
+        let head = code_only(&stage[arm..spawn]);
+        let opened = head.matches('{').count();
+        let closed = head.matches('}').count();
+        assert_eq!(
+            opened as i32 - closed as i32,
+            1,
+            "the spawn must sit in the arm's own body and not behind a condition of \
+             the asset client's: {opened} braces open against {closed} close before \
+             it, and the arm opens as `{}`",
+            stage[arm..spawn].lines().next().unwrap_or("")
+        );
+        assert!(
+            head.contains("AssetClient::new(&config.asset_server_uri, http)"),
+            "the stage must build the client from the configured URI and take the \
+             `None` an empty one answers, rather than requiring an endpoint"
+        );
+        // The notice the configuration owes the operator, and the half of FIX 4
+        // no run captures. The no-asset-service run at 21141 spawns the worker
+        // itself (21159) because `stage_workers` is private to this binary, so it
+        // waits for the worker's two per-job lines and can never see the stage's;
+        // this is the only place the line exists. Pinned in the stage's order --
+        // the test, the warning, the message -- and pinned as nested by the depth
+        // of the slice between the test and the warning: one is the guard's own
+        // `{`, so a notice hoisted out of `assets.is_none()`, where a region that
+        // *does* have an endpoint would hear it too, answers zero and reddens
+        // here rather than going unread. The message is the warning's own and not
+        // a later line that happens to say it, which is the slice between them
+        // holding no brace.
+        let raw = &stage[arm..spawn];
+        let guard = raw
+            .find("if assets.is_none() {")
+            .expect("the stage tests the client's absence before it spawns");
+        let warning = raw[guard..]
+            .find("tracing::warn!(")
+            .map(|at| guard + at)
+            .expect(
+                "the missing endpoint is reported as a warning and not a debug \
+                     line, because it is a region's configuration and not one job's",
+            );
+        let notice = raw[warning..]
+            .find("new scripts will not start")
+            .map(|at| warning + at)
+            .expect(
+                "the warning names what the operator loses and what still \
+                     happens, which is the inventory write",
+            );
+        let between = code_only(&raw[guard..warning]);
+        let open = between.matches('{').count();
+        let close = between.matches('}').count();
+        assert_eq!(
+            open as i32 - close as i32,
+            1,
+            "the notice must sit inside the guard and not beside it: {open} braces \
+             open against {close} close between `if assets.is_none() {{` at {guard} \
+             and the warning at {warning}, and a region with an endpoint must not \
+             hear it"
+        );
+        let argument = code_only(&raw[warning..notice]);
+        assert!(
+            !argument.contains('{') && !argument.contains('}'),
+            "the message must be the warning's own and not a later line that \
+             happens to say it: `{}` stands between the call and the words",
+            &raw[warning..notice]
         );
     }
 
@@ -15753,6 +15932,49 @@ mod tests {
             "the read-back is the install's, not the field initials a dropped install would leave"
         );
         drop(frame);
+    }
+
+    /// Q897's call-site pin, in the ban keys' shape above: the
+    /// `allowed_script_creators` install is one line in `load_terrain`,
+    /// argument whole, and the text match reddens when the line moves or the
+    /// argument is re-spelled.
+    ///
+    /// This is structural and not driven, for the reason the ban keys' driven
+    /// witness does not apply here: the flag has no read-back getter the way
+    /// `ban_lines` does, so a driven test could parse the config and call
+    /// `load_terrain` but could not ask the frame what it holds, and adding a
+    /// getter and a `Request` arm to read one boolean back would be more of
+    /// the frame than this row needs. The three legs of the path are witnessed
+    /// separately and none of the three sees the others: what the key resolves
+    /// to is `the_script_creators_key_matches_the_recorded_module` in
+    /// `crates/ferroan-region/src/config.rs`, against the pin's recording;
+    /// what the frame holds is this line; and what the gate answers under it
+    /// is `the_region_creators_setting_refuses_the_new_script_the_recording_admits`
+    /// in `crates/ferroan-scene/src/frame/tests/rez_script_replay.rs`, which
+    /// sets the stored scene's flag itself and so stays green if this line is
+    /// deleted. Deleting or re-spelling the argument reddens this test alone.
+    #[test]
+    fn load_terrain_installs_the_script_creators_key() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains(
+                "frame.set_script_creators_admins_only(config.script_creators_admins_only)"
+            ),
+            "the terrain load must install the resolved allowed_script_creators key, \
+             argument whole, or the region narrows nothing however the key is written"
+        );
+        assert_eq!(
+            body.matches("set_script_creators_admins_only(").count(),
+            1,
+            "load_terrain installs the creators key once"
+        );
     }
 
     /// The startup path opens the experience connector before the terrain
@@ -17203,6 +17425,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         };
         let mut part = ferroan_scene::blank_part();
         part.uuid = Uuid::from_u128(45900);
@@ -27646,6 +27869,731 @@ mod tests {
 
         worker.abort();
         harness.finish().await.unwrap();
+    }
+
+    /// One of the pin's four recorded `RezScript` cases, read off the recording
+    /// the oracle wrote at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+    fn rez_script_case(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/xfer/observations.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["revision"].as_str().unwrap(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is the pin's"
+        );
+        fixture["rez_script_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording carries {name}"))
+            .clone()
+    }
+
+    /// The job the pin's `HandleRezScript` (`LLClientView.cs` 10652-10686)
+    /// builds off the packet, field for field, from the recording's own step.
+    ///
+    /// The circuit suite decodes the pin's datagram and compares what it posts
+    /// against this same step; this test posts the job and hears what comes out
+    /// of it. The two ends of one job are therefore witnessed from the two ends
+    /// rather than the second end being handed the first end's answer.
+    fn recorded_rez_script_job(
+        case: &serde_json::Value,
+    ) -> ferroan_scene::rez_script::RezScriptJob {
+        let step = &case["steps"][0];
+        let id = |key: &str| Uuid::parse_str(step[key].as_str().unwrap()).unwrap();
+        let word = |key: &str| step[key].as_u64().unwrap() as u32;
+        let code = |key: &str| step[key].as_i64().unwrap() as i32;
+        ferroan_scene::rez_script::RezScriptJob {
+            agent: id("owner"),
+            item_id: id("item_id"),
+            part: id("folder"),
+            name: step["name"].as_str().unwrap().to_owned(),
+            // The packet's Description is empty on all four recorded cases, so
+            // the step carries no field for it and the job carries the empty
+            // string the pin's `FieldToString` leaves at 10672.
+            description: String::new(),
+            inv_type: code("inv_type"),
+            asset_type: code("asset_type"),
+            owner: id("owner"),
+            creator: id("creator"),
+            group: id("group_id"),
+            base_permissions: word("base_mask"),
+            current_permissions: word("owner_mask"),
+            everyone_permissions: word("everyone_mask"),
+            next_permissions: word("next_owner_mask"),
+            flags: word("flags"),
+            creation_date: word("creation_date"),
+        }
+    }
+
+    /// The recording's prim as one stored root part: `script box`, owned by the
+    /// agent that sends the packet, no LSL row and the scripted flag clear, which
+    /// is what `rez_script_new_lsl`'s `prim_before` carries.
+    fn recorded_root(case: &serde_json::Value) -> ferroan_scene::ObjectPart {
+        let prim = &case["prim_before"];
+        let id = |key: &str| Uuid::parse_str(prim[key].as_str().unwrap()).unwrap();
+        let word = |key: &str| prim[key].as_u64().unwrap() as u32;
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = id("uuid");
+        root.name = prim["name"].as_str().unwrap().to_owned();
+        root.owner_id = id("owner_id");
+        root.group_id = id("group_id");
+        root.base_mask = word("base_mask");
+        root.owner_mask = word("owner_mask");
+        root.group_mask = word("group_mask");
+        root.everyone_mask = word("everyone_mask");
+        root.next_owner_mask = word("next_owner_mask");
+        root.inventory_serial = Some(word("inventory_serial"));
+        root.group_position = AT;
+        assert!(
+            !prim["scripted_flag"].as_bool().unwrap(),
+            "the recorded prim carries no LSL row before the act"
+        );
+        root
+    }
+
+    /// The recording's prim admitted on a frame with **no** parcel map, which is
+    /// the arrangement the two runs at the foot of this module read: a region with
+    /// no land module has no parcel rule and the new-script door answers true for
+    /// it (`PhloxEngine.cs` 1516-1517).
+    fn rez_script_frame(case: &serde_json::Value) -> TerrainFrame {
+        rez_script_frame_over(case, None)
+    }
+
+    /// [`rez_script_frame`] over `parcels`, through the one constructor that takes
+    /// the stored groups and the startup parcel map together (`scene_open.rs`
+    /// 77-87: `with_objects` passes `None` for the map and `start_region` passes
+    /// `Arc::default()` for the groups, so neither of the two public constructors
+    /// reads here reaches both). The config is `default_jolt_config`'s own string
+    /// (`frame.rs` 16785-16787), which is private and cannot be called from this
+    /// crate, and `ChatThrottle = false` is the key that keeps a start's says
+    /// unthrottled — the same string `crate::rez_drive`'s `rez_frame` copies.
+    fn rez_script_frame_over(
+        case: &serde_json::Value,
+        parcels: Option<ferroan_scene::parcels::ParcelMap>,
+    ) -> TerrainFrame {
+        let config =
+            Config::parse("[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+                .expect("the frame's own config string parses");
+        TerrainFrame::with_object_settings(
+            None,
+            parcels,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![recorded_root(case)],
+            }]),
+            None,
+            ferroan_scene::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            config,
+        )
+        .expect("a region with no heightmap still starts a frame")
+    }
+
+    /// The asset type the recording's step carries for the row and the pin's
+    /// `AssetType.LSLText` answers for the script's text (10, as the step's
+    /// `asset_type` and `inv_type` both read).
+    const LSL_TEXT: i32 = 10;
+
+    /// Where the prim stands and where its owner sits, the same point: a channel-0
+    /// say is heard within twenty metres (`SAY_SQ`, `chat.rs` 97), so the two
+    /// being apart would put the range rule between the script and the listener
+    /// and leave the run witnessing the rule and not the door.
+    const AT: [f32; 3] = [128.0, 128.0, 25.0];
+
+    /// The LSL the mock serves under the pin's default script asset.
+    ///
+    /// `llSay` and not `llOwnerSay`: the owner's say is a direct send to one
+    /// presence (`LSLSystemAPI.cs` 1597-1602) that rides the region's scene-chat
+    /// sink, which `startup.rs` installs separately and this worker does not
+    /// touch. A channel-0 say is the note every other started item's words ride
+    /// — the region start's walk, the rez worker's and this one's alike — so the
+    /// run witnesses the door this row added and the route the other three share.
+    ///
+    /// The `on_rez` handler is the review's FIX 6, and it is in the asset and
+    /// not only in a fixture because a source with no handler leaves
+    /// `region_start.rs`'s `NEW_SCRIPT_ARRIVAL` unfalsifiable from here. The pin
+    /// calls `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`
+    /// (`Scene.Inventory.cs` 2732) and `PostOnRez` is false, so the script hears
+    /// no `on_rez`; reverse that one field and a source with no handler says
+    /// exactly the same words either way, which is how the mutation passed. The
+    /// other two script walks in this crate carry the same handler for the same
+    /// reason (`script_rez_drive.rs` 227, `rez_drive.rs` 1614) and theirs says
+    /// the parameter; this one says a fixed line so the assertion stays exact.
+    const NEW_SCRIPT_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"q897 new script spoke\"); } on_rez(integer param) { llSay(0, \"q897 new script heard an on_rez\"); } }";
+
+    /// A mock asset service holding one asset: the pin's default script asset
+    /// and [`NEW_SCRIPT_SOURCE`]. Every other id answers 404, which
+    /// [`AssetClient::get_asset`] reads as `Ok(None)` — the pin's null `Get`
+    /// (`SceneObjectPartInventory.cs` 533-543) — so a worker that fetched
+    /// anything but the default asset fails here rather than passing on a second
+    /// asset the mock happened to hold.
+    async fn default_script_server() -> (AssetClient, Arc<Mutex<Vec<Uuid>>>) {
+        let asked = Arc::new(Mutex::new(Vec::<Uuid>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = {
+            let asked = Arc::clone(&asked);
+            axum::routing::get(
+                move |axum::extract::Path(path): axum::extract::Path<String>| {
+                    let asked = Arc::clone(&asked);
+                    async move {
+                        let Ok(id) = Uuid::parse_str(&path) else {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        };
+                        asked
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(id);
+                        if id != ferroan_scene::rez_script::DEFAULT_SCRIPT_ASSET {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        }
+                        let asset = ferroan_services::Asset {
+                            id,
+                            name: "default script".to_owned(),
+                            description: String::new(),
+                            type_code: LSL_TEXT as i8,
+                            local: false,
+                            temporary: false,
+                            creator_id: Uuid::nil().to_string(),
+                            flags: 0,
+                            data: NEW_SCRIPT_SOURCE.to_vec(),
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            ferroan_services::encode_asset(&asset),
+                        )
+                    }
+                },
+            )
+        };
+        let app = axum::Router::new().route("/assets/{id}", served);
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        (
+            AssetClient::new(&base, http).expect("the client takes any URI"),
+            asked,
+        )
+    }
+
+    /// The region's chat route with one listener seated on it, installed before
+    /// the worker can start anything, as `crate::script_rez_drive`'s own
+    /// `seated_chat` does for a rezzed object's script. The answer is the route
+    /// — what the test closes at the end of its run — and the seat, whose
+    /// `take` is what the test reads the words off.
+    async fn seated_chat(
+        frame: &Arc<TerrainFrame>,
+        agent: Uuid,
+    ) -> (
+        Arc<Mutex<ferroan_region::region_scripts::StartChat>>,
+        Arc<Mutex<Option<ferroan_client::ChatListener>>>,
+    ) {
+        use ferroan_client::{ChatAudience, ChatListener};
+        let chat = Arc::new(Mutex::new(ferroan_region::region_scripts::StartChat::new(
+            frame,
+        )));
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .set_audience(Arc::new(move || {
+                    seats
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .as_ref()
+                        .map_or_else(ChatAudience::empty, ChatListener::audience)
+                }));
+        }
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+                    rights: ferroan_scene::DeleteRights::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // Seated, for two reasons and not one: `CanCreateObjectInventory`'s
+        // presence guard (`PermissionsModule.cs` 2450-2453) refuses an agent the
+        // scene holds no presence for, and the say's range is measured against
+        // the seats' poses, which `chat_places` reads off the frame.
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: AT,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0; 3],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        *seats.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(ChatListener::seat(agent, "Owner"));
+        (chat, seats)
+    }
+
+    /// Wait until the seated listener holds `count` packets, then a quiet window
+    /// `quiet` long that must add none, as `crate::script_rez_drive`'s
+    /// `wait_built` does: a say delivered twice fails the assertion that follows
+    /// rather than passing on the first of the two.
+    ///
+    /// The window is a parameter and not the 200 ms it was, because the review's
+    /// FIX 6 made it a witness: the asset above implements `on_rez`, so a start
+    /// that posted the event says a second line, and a window that short is not
+    /// long enough for the script thread's post to arrive on a host carrying
+    /// other lanes' builds at once.
+    ///
+    /// `lines` is the run's captured log, and a failure carries the new-script
+    /// worker's own lines: the worker reports every outcome it reaches, so the
+    /// text says which leg stopped — the gate, the flag, the fetch or the start —
+    /// and not only that the listener heard nothing.
+    async fn wait_heard(
+        seats: &Arc<Mutex<Option<ferroan_client::ChatListener>>>,
+        lines: &CapturedLines,
+        count: usize,
+        quiet: Duration,
+    ) -> Vec<String> {
+        // `take` empties the seat, so what the loop reads is kept and not counted
+        // and dropped: the packets the wait broke on are the ones the assertion
+        // below compares.
+        let mut heard = Vec::new();
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let taken = seats
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_mut()
+                .map(|seat| seat.take())
+                .unwrap_or_default();
+            heard.extend(taken);
+            if heard.len() >= count {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "only {} chat packet(s) reached the listener, not {count}; \
+                 what the new-script worker said:\n{}",
+                heard.len(),
+                captured_about(lines, &["new script"])
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The quiet window: a second delivery of the same line lands here and
+        // fails the count the caller asserts on.
+        tokio::time::sleep(quiet).await;
+        let late = seats
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_mut()
+            .expect("the seat")
+            .take();
+        heard.extend(late);
+        heard
+            .iter()
+            .map(|packet| ferroan_protocol::field_str(&packet.chat_data.message))
+            .collect()
+    }
+
+    /// Q897's run: a script the viewer puts into an object's Contents with
+    /// `RezScript` (304) **speaks**, and the words reach the viewer seated in
+    /// the region.
+    ///
+    /// This walks the whole production chain and no single link of it: the
+    /// circuit's own post through [`scene_call`], the frame's worker queue, the
+    /// region's new-script worker, its asset read over a real socket to a mock
+    /// asset service, the frame's gate and write, the held start door
+    /// [`TerrainFrame::start_new_script`] and not `Command::Rez`, the script
+    /// thread, and the region's chat route out to a seated listener.
+    ///
+    /// The speech is witnessed here and nowhere else. The circuit suite walks
+    /// the pin's datagram to a `SceneCall` and the scene suite replays the four
+    /// recorded cases through the frame's arm, but neither of them runs a
+    /// script, and the pin's own recording cannot either: `CreateScriptInstance`
+    /// needs an engine in the scene and the recorded scene loaded none, so all
+    /// four cases record `script_engines` 0 and `running_script_count` 0
+    /// (`fixtures/xfer/README.md`). What the recording does carry is the callback
+    /// 557-558 raises, which is reached before an engine is wanted: the oracle
+    /// stores the pin's default script asset as `LuaDefaultScriptTests.cs` 85-89
+    /// does, so `start` holds start parameter 0, `postOnRez` false and state
+    /// source 1 on the two cases that store a row and `calls` 0 on the two that
+    /// do not, and the scene suite compares that callback against the arrival
+    /// `NEW_SCRIPT_ARRIVAL` builds.
+    ///
+    /// The row's shape is not re-asserted. The start door re-reads the item
+    /// through the live layers and answers `Stopped` for a part or an item it no
+    /// longer holds (`SceneObjectPartInventory.cs` 500-509), so a script that
+    /// speaks is a script whose row landed; which fields it landed with is the
+    /// scene suite's witness. The one fetch is asserted and it is the pin's
+    /// default script asset and nothing else, which is the order the pin keeps:
+    /// the write at `Scene.Inventory.cs` 2731 ahead of the fetch at 533. The
+    /// words are the other half of the same claim and the review's FIX 6 is why:
+    /// the asset implements `on_rez` as well as `state_entry`, so the one line
+    /// heard is also the witness that the start posted no `on_rez` the way
+    /// `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`
+    /// (2732) says it does not.
+    #[tokio::test]
+    async fn a_new_script_put_in_with_rez_script_speaks() {
+        // This thread's default, set before the worker spawns: the walk is a
+        // task of its own and the worker reports every outcome it reaches, so
+        // what it logged is a failure's evidence and not a guess at it.
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let case = rez_script_case("rez_script_new_lsl");
+        let agent = Uuid::parse_str(case["steps"][0]["owner"].as_str().unwrap()).unwrap();
+        let (assets, asked) = default_script_server().await;
+        let frame = Arc::new(rez_script_frame(&case));
+        // The gate is the recording's own, reached the way a live region reaches
+        // it: bypass off, so the owner's modify bit is what answers and not a
+        // façade that answers yes to everything.
+        frame.set_bypass_permissions(false);
+        let (chat, seats) = seated_chat(&frame, agent).await;
+        let inbox = frame
+            .rez_new_script_inbox()
+            .expect("the frame has a new-script queue");
+        let worker = ferroan_region::rez_new_script_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            Some(assets),
+            ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            Some(Arc::clone(&chat)),
+        );
+
+        let answer = scene_call(
+            &frame,
+            agent,
+            SceneCall::RezScript(recorded_rez_script_job(&case)),
+        );
+        assert!(
+            !answer.refused(),
+            "a live frame takes the circuit's post onto its queue"
+        );
+
+        assert_eq!(
+            wait_heard(&seats, &lines, 1, Duration::from_secs(5)).await,
+            vec!["q897 new script spoke".to_owned()],
+            "the script the viewer put in said what it was told to say, once, \
+             and heard no on_rez: the pin passes PostOnRez false at \
+             Scene.Inventory.cs 2732 and the asset implements the handler, so a \
+             start that posted the event would say a second line here"
+        );
+        assert_eq!(
+            *asked.lock().unwrap_or_else(|poison| poison.into_inner()),
+            vec![ferroan_scene::rez_script::DEFAULT_SCRIPT_ASSET],
+            "one fetch, of the asset `RezNewScript` stores the id of"
+        );
+        worker.abort();
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .close();
+    }
+
+    /// The estate's scripts-disabled flag stops the start and not the write.
+    ///
+    /// The pin tests the flag per script instance, ahead of the fetch
+    /// (`SceneObjectPartInventory.cs` 494 against 533), and Q450e's review made
+    /// the worker read the frame's live model at the script's admission rather
+    /// than carry a startup value — so the flag is turned on **after** the
+    /// worker spawns and before the post, which is the only order in which a
+    /// worker holding the startup value would fail here. What the run witnesses
+    /// is the negative: nothing is fetched and nothing is heard. That the row
+    /// stays in the object's Contents is the scene suite's, which reads the
+    /// stored row back and asserts the add landed whatever the start did.
+    #[tokio::test]
+    async fn a_new_script_under_disabled_scripts_is_stored_and_never_spoken() {
+        // The worker's own line is the witness that it ran and reached the flag,
+        // without which every negative below would also hold for a worker that
+        // never took the job at all.
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let case = rez_script_case("rez_script_new_lsl");
+        let agent = Uuid::parse_str(case["steps"][0]["owner"].as_str().unwrap()).unwrap();
+        let (assets, asked) = default_script_server().await;
+        let frame = Arc::new(rez_script_frame(&case));
+        frame.set_bypass_permissions(false);
+        let (chat, seats) = seated_chat(&frame, agent).await;
+        let state = frame
+            .region_info_state()
+            .expect("a live frame answers the read")
+            .wait()
+            .await
+            .expect("a live frame answers its own read")
+            .0;
+        let mut model = state;
+        model.settings.disable_scripts = true;
+        frame
+            .set_region_info_model(model)
+            .expect("the frame takes the model")
+            .wait()
+            .await
+            .expect("the frame installs it");
+        let inbox = frame
+            .rez_new_script_inbox()
+            .expect("the frame has a new-script queue");
+        let worker = ferroan_region::rez_new_script_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            Some(assets),
+            ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            Some(Arc::clone(&chat)),
+        );
+        let answer = scene_call(
+            &frame,
+            agent,
+            SceneCall::RezScript(recorded_rez_script_job(&case)),
+        );
+        assert!(!answer.refused(), "a live frame takes the circuit's post");
+
+        // The worker's own readout, waited for and not slept past: it is the line
+        // that says the job arrived and the flag was read ahead of the fetch, so
+        // the two negatives below cannot hold for a worker that never ran. A
+        // quiet window follows, because here the assertion is that nothing more
+        // arrives.
+        wait_for_log_line(&lines, "scripts disabled by region settings").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            asked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_empty(),
+            "the flag is read ahead of the fetch, so no asset was asked for"
+        );
+        assert!(
+            seats
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_mut()
+                .map(|seat| seat.take().is_empty())
+                .unwrap_or(true),
+            "nothing was started, so the listener heard nothing"
+        );
+        worker.abort();
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .close();
+    }
+
+    /// A script the viewer puts into an object's Contents on land that does not
+    /// allow scripts **lands and stays paused** (Q897, P5.103a's third FIX).
+    ///
+    /// The review's case: a visitor who owns a prim on another resident's
+    /// no-scripts parcel could create a script whose entry handler ran there. The
+    /// pin evaluates the land under the object at `PhloxEngine.cs` 1519 and applies
+    /// the pause at `PhloxExecutionScheduler.cs` 594 and 2778, and it pauses rather
+    /// than refuses — `Scene.Permissions.cs` 706-757 hands the parcel refusals to
+    /// an engine whose `EnforcesParcelScriptRules` is true (`PhloxEngine.cs` 1331).
+    /// So what this run witnesses is the item landing and the entry handler staying
+    /// queued: the worker's paused line, the started line's absence, and the fetch
+    /// having happened, because the pin reads the rule at the load's arrival
+    /// (`PhloxExecutionScheduler.cs` 594) and the load is after the fetch
+    /// (`SceneObjectPartInventory.cs` 533).
+    ///
+    /// The parcel is another resident's and carries no script bit, so all three of
+    /// the engine's arms answer nothing (`PhloxEngine.cs` 1487-1494). Which land the
+    /// decision reads — the clipped parcel under the group's position, and the two
+    /// `ParcelFlags` values the `llScriptDanger` literals get wrong — is
+    /// `the_parcel_under_the_group_decides_the_start` in the scene suite; this run
+    /// reads the same door through the region's worker, which is the half the
+    /// review asked for and the scene suite cannot reach.
+    #[tokio::test]
+    async fn a_new_script_on_restricted_land_lands_paused_and_never_spoken() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let case = rez_script_case("rez_script_new_lsl");
+        let agent = Uuid::parse_str(case["steps"][0]["owner"].as_str().unwrap()).unwrap();
+        let (assets, asked) = default_script_server().await;
+        // The stranger's land with no script bits: the review's case, and drawn
+        // from the same `0x897a…` run as the scene suite's bystander so the two
+        // name the same resident.
+        let stranger = Uuid::from_u128(0x897a_0000_0000_0000_0000_0000_0000_0003);
+        assert_ne!(stranger, agent, "the parcel is another resident's");
+        let frame = Arc::new(rez_script_frame_over(
+            &case,
+            Some(ferroan_scene::parcels::test_parcel_cover(stranger, 0)),
+        ));
+        frame.set_bypass_permissions(false);
+        let (chat, seats) = seated_chat(&frame, agent).await;
+        let inbox = frame
+            .rez_new_script_inbox()
+            .expect("the frame has a new-script queue");
+        let worker = ferroan_region::rez_new_script_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            Some(assets),
+            ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            Some(Arc::clone(&chat)),
+        );
+
+        let answer = scene_call(
+            &frame,
+            agent,
+            SceneCall::RezScript(recorded_rez_script_job(&case)),
+        );
+        assert!(
+            !answer.refused(),
+            "a live frame takes the circuit's post onto its queue"
+        );
+
+        // The worker's own readout of the pause. The started line is a `debug` and
+        // this capture takes `debug`, so its absence after a quiet window is the
+        // assertion and not a level the subscriber never reached.
+        wait_for_log_line(&lines, "the parcel does not allow item").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let out = captured_text(&lines);
+        assert!(
+            !out.contains("state_entry="),
+            "the entry handler stayed queued, so no start ran; what the worker said:\n{out}"
+        );
+        assert_eq!(
+            *asked.lock().unwrap_or_else(|poison| poison.into_inner()),
+            vec![ferroan_scene::rez_script::DEFAULT_SCRIPT_ASSET],
+            "the rule is read at the load's arrival, which is after the fetch"
+        );
+        assert!(
+            seats
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_mut()
+                .map(|seat| seat.take().is_empty())
+                .unwrap_or(true),
+            "a paused script says nothing"
+        );
+        worker.abort();
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .close();
+    }
+
+    /// A region with no asset service still takes the viewer's New Script packets
+    /// and still writes the row (Q897, P5.103a's fourth FIX).
+    ///
+    /// An empty `asset_server_uri` is a supported configuration (`config.rs`
+    /// 460-461), and the worker is the queue's one receiver: a region that skipped
+    /// spawning it for want of an endpoint closed the queue, so every later New
+    /// Script request was discarded at the frame (`scene_rez_new_script.rs`
+    /// 125-130) and the owner lost the requested inventory item, even with scripts
+    /// disabled. The pin stores the row at `Scene.Inventory.cs` 2731 before it
+    /// tests `DisableScripts` (`SceneObjectPartInventory.cs` 494) or handles an
+    /// absent asset (534-543), so the write is the part this configuration has to
+    /// keep and the start is the part it does not: with no client there is no fetch
+    /// to make, and the outcome is the pin's own missing-asset refusal.
+    ///
+    /// **Two** packets, because the review's wording is "every *subsequent* New
+    /// Script request": the first one landing proves nothing if the receiver goes
+    /// away after it. What the landed row's fields are is the scene suite's
+    /// witness, as in the run above; what this run reads is the worker's two lines
+    /// per packet and the silence that follows them.
+    #[tokio::test]
+    async fn a_new_script_with_no_asset_service_is_still_written_and_reported() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let case = rez_script_case("rez_script_new_lsl");
+        let agent = Uuid::parse_str(case["steps"][0]["owner"].as_str().unwrap()).unwrap();
+        let frame = Arc::new(rez_script_frame(&case));
+        frame.set_bypass_permissions(false);
+        let (chat, seats) = seated_chat(&frame, agent).await;
+        let inbox = frame
+            .rez_new_script_inbox()
+            .expect("the frame has a new-script queue");
+        // `None` where the other three runs pass a client: this is the
+        // configuration `startup.rs` installs when the URI is empty, and the
+        // worker is spawned for it all the same.
+        let worker = ferroan_region::rez_new_script_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            None,
+            ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            Some(Arc::clone(&chat)),
+        );
+
+        for _ in 0..2 {
+            let answer = scene_call(
+                &frame,
+                agent,
+                SceneCall::RezScript(recorded_rez_script_job(&case)),
+            );
+            assert!(
+                !answer.refused(),
+                "a live frame takes the circuit's post onto its queue, and the \
+                 queue is still open for the second packet"
+            );
+        }
+
+        // The two lines the worker owes each packet: the fetch it could not make,
+        // and the pin's own refusal for an asset the grid does not hold.
+        wait_for_log_count(&lines, "the region has no asset service", 2).await;
+        wait_for_log_count(
+            &lines,
+            "could not be found; the grid has no default script asset",
+            2,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            seats
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_mut()
+                .map(|seat| seat.take().is_empty())
+                .unwrap_or(true),
+            "nothing was fetched, so nothing was started and the listener heard \
+             nothing"
+        );
+        worker.abort();
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .close();
     }
 
     /// One god-powers post through the region binary's own `scene_call`, and

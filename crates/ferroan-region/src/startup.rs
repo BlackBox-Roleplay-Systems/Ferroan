@@ -176,6 +176,7 @@ pub(super) async fn serve(
         mut cross_drive,
         mut rez_drive,
         mut script_rez_drive,
+        mut rez_new_script_drive,
         mut give_drive,
         mut remote_load_drive,
         mut response_drive,
@@ -337,6 +338,7 @@ pub(super) async fn serve(
         &mut cross_drive,
         &mut rez_drive,
         &mut script_rez_drive,
+        &mut rez_new_script_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
         &mut estate_fanout_drive,
@@ -398,6 +400,7 @@ pub(super) async fn serve(
         &mut cross_drive,
         &mut rez_drive,
         &mut script_rez_drive,
+        &mut rez_new_script_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
         &mut estate_fanout_drive,
@@ -1478,6 +1481,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1556,6 +1560,7 @@ async fn stage_workers(
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut script_rez_drive = None;
+    let mut rez_new_script_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut response_drive = None;
@@ -1991,6 +1996,59 @@ async fn stage_workers(
             }
             None => {
                 tracing::warn!("ferroan-region: the script-rez queue was already taken");
+            }
+        }
+        // The new-script worker (Q897, P5.103a). The viewer put a script into an
+        // object's Contents; the frame gates and writes the row and answers a
+        // seed, and this worker fetches the script's text — the default script
+        // asset's, which the row stores by id — and starts it (D39). It takes
+        // the script-rez worker's two script facts for the script-rez worker's
+        // reasons: the engine layout and the chat route, shared under the
+        // region's mutex exactly as it is there, because the new script's says
+        // ride the same delivery thread as its owner's. Neither door carries the
+        // stored `DisableScripts` flag: the pin tests it per script instance
+        // (`SceneObjectPartInventory.cs` 494), so the walk both workers run
+        // reads the frame's live flag at the script's admission.
+        //
+        // A missing asset URI does not close the queue (Q897, P5.103a). The
+        // worker is the inbox's one receiver, so a region that skipped spawning
+        // it for want of an endpoint would discard every later New Script packet
+        // at the frame (`scene_rez_new_script.rs` 125-130) — and the owner would
+        // lose the requested inventory item, even with scripts disabled. An empty
+        // `asset_server_uri` is a supported configuration (`config.rs` 460-461),
+        // and the pin stores the row at `Scene.Inventory.cs` 2731 before it
+        // tests `DisableScripts` (`SceneObjectPartInventory.cs` 494) or handles
+        // an absent asset (534-543). So the client is optional and the worker
+        // always spawns; what is lost without it is the start, which the worker
+        // reports as the pin's own missing-asset refusal.
+        //
+        // A closed queue is not the bound: the frame logs its own warning and
+        // the packet goes unacted on, as the pin's does when its `OnRezScript`
+        // is null (`LLClientView.cs` 10654-10655). Only a full queue reports
+        // `region.rez-new-script-jobs` (docs/limits/).
+        match frame.rez_new_script_inbox() {
+            Some(inbox) => {
+                let assets = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok()
+                    .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                if assets.is_none() {
+                    tracing::warn!(
+                        "ferroan-region: new scripts will not start; the asset service URI is missing, but the inventory write still happens"
+                    );
+                }
+                rez_new_script_drive = Some(ferroan_region::rez_new_script_drive::spawn(
+                    Arc::clone(frame),
+                    inbox,
+                    assets,
+                    config.script_engines.clone(),
+                    start_chat.clone(),
+                ));
+            }
+            None => {
+                tracing::warn!("ferroan-region: the new-script queue was already taken");
             }
         }
         // The give worker (Q625). An admitted offer waits here for the
@@ -2556,6 +2614,7 @@ async fn stage_workers(
         cross_drive,
         rez_drive,
         script_rez_drive,
+        rez_new_script_drive,
         give_drive,
         remote_load_drive,
         response_drive,
@@ -3273,6 +3332,7 @@ async fn stage_register(
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    rez_new_script_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3402,6 +3462,14 @@ async fn stage_register(
             let _ = task.await;
         }
         if let Some(task) = script_rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The viewer's new script dies here with its worker (Q897): the asset
+        // read is abandoned and the frame's answer channel drops, so a job in
+        // flight leaves its row in the object's Contents and no session, which
+        // is what the pin's own handler thread leaves when the process goes.
+        if let Some(task) = rez_new_script_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3804,6 +3872,7 @@ async fn stage_shutdown(
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    rez_new_script_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3922,6 +3991,13 @@ async fn stage_shutdown(
     // is abandoned and the caller's answer channel drops, as the pin's own rez
     // thread does with the process.
     if let Some(task) = script_rez_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The viewer's new script goes with it too (Q897): the asset read is
+    // abandoned and the frame's answer channel drops, so a job in flight leaves
+    // its row in the object's Contents and no session started.
+    if let Some(task) = rez_new_script_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

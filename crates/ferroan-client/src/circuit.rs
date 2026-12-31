@@ -135,7 +135,7 @@ use ferroan_protocol::msgs::{
     PurgeInventoryDescendents, RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem,
     RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezScript, RezSingleAttachmentFromInv,
     ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
     SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
     TeleportLocationRequest, TeleportLureRequest, TransferAbort, TransferRequest,
@@ -1994,6 +1994,23 @@ pub enum SceneCall {
     ForceScriptControlRelease,
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
+    /// `RezScript` (304, Q897, P5.103a): the viewer put a script into an
+    /// object's Contents — "New Script" in the Contents tab, or a script
+    /// dragged onto an object. `HandleRezScript` (`LLClientView.cs`
+    /// 10652-10686) compares the packet's `AgentData` with its own client and
+    /// then copies nineteen fields of `InventoryBlock` onto an
+    /// `InventoryItemBase`; [`ferroan_scene::rez_script::RezScriptJob`] carries
+    /// the fifteen `Scene.RezScript` (`Scene.Inventory.cs` 2575-2585) and
+    /// `RezNewScript` (2667-2742) read, the agent being the client the packet
+    /// arrived on. The ids were compared before the handler ran: the template
+    /// gives this message both of them (`RezScript`'s `ID_CHECK` at agent 0 and
+    /// session 16) and it is registered with id validation (8615), so
+    /// `valid_packet_ids` above dropped a mismatched packet and the pin's own
+    /// 10659 test has already happened by the time this post is made. One post,
+    /// no answer: the pin's `RezScript` returns void, and what the viewer sees
+    /// is `SendPropertiesToClient` for the part the script landed on (2584),
+    /// which the region puts on this client's feed.
+    RezScript(ferroan_scene::rez_script::RezScriptJob),
 }
 
 /// One user of an (26) answer (Q920): `UserData`'s id and its two names, the
@@ -9054,6 +9071,48 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == RezScript::ID {
+            // `HandleRezScript` (`LLClientView.cs` 10652-10686) casts the packet,
+            // compares `AgentData.SessionID` and `AgentData.AgentID` with its own
+            // client (10659) and then copies nineteen fields of `InventoryBlock`
+            // onto an `InventoryItemBase` (10662-10683). The two ids were already
+            // compared: the template gives this message both of them and the pin
+            // registers it with id validation (8615), so `valid_packet_ids` above
+            // dropped a mismatched packet and 10659 has nothing left to do here.
+            // The pin's cross-naming carries: `CurrentPermissions` reads
+            // `OwnerMask` and `EveryOnePermissions` reads `EveryoneMask`
+            // (10669-10670), and `CreatorID` goes out as a string at 10666 and
+            // comes back as a uuid through `CreatorIdAsUuid`, which `RezNewScript`
+            // reads at 2717, so the block's own uuid crosses unchanged. `Type` and
+            // `InvType` are the block's two signed bytes and stay `sbyte` through
+            // the pin's `AssetType` cast at 2697. The two variable fields go
+            // through `Util.FieldToString` as 10680-10681 do. One post, no answer:
+            // the handler's `OnRezScript` is the region's, and `Scene.RezScript`
+            // returns void.
+            if let Ok(rez) = packet.decode::<RezScript>() {
+                let block = &rez.inventory_block;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezScript(ferroan_scene::rez_script::RezScriptJob {
+                        agent: expect.agent_id,
+                        item_id: block.item_id,
+                        part: block.folder_id,
+                        name: field_to_string(&block.name),
+                        description: field_to_string(&block.description),
+                        inv_type: i32::from(block.inv_type),
+                        asset_type: i32::from(block.type_),
+                        owner: block.owner_id,
+                        creator: block.creator_id,
+                        group: block.group_id,
+                        base_permissions: block.base_mask,
+                        current_permissions: block.owner_mask,
+                        everyone_permissions: block.everyone_mask,
+                        next_permissions: block.next_owner_mask,
+                        flags: block.flags,
+                        creation_date: block.creation_date as u32,
+                    }),
+                );
+            }
         } else if packet.id == ForceScriptControlRelease::ID {
             // `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617)
             // takes the packet as `_`: it reads no field of it and invokes
@@ -14172,6 +14231,10 @@ mod tests {
                 // nothing either way.
                 | SceneCall::TransferRequest { .. }
                 | SceneCall::TransferAbort { .. }
+                // Q897's `RezScript` is one as well: the pin's delegate returns
+                // void and the viewer's reply is the `SendPropertiesToClient` the
+                // region puts on this client's feed when the script landed.
+                | SceneCall::RezScript(_)
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }

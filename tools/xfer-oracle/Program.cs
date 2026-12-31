@@ -37,11 +37,14 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Nini.Config;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Agent.Xfer;
+using OpenSim.Region.CoreModules.World.Permissions;
+using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
 using Nini.Config;
@@ -51,6 +54,10 @@ using OpenSim.Services.Interfaces;
 // The OpenMetaverse package carries its own TokenBucket, so the client
 // stack's throttle bucket needs a name of its own here.
 using ThrottleBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
+// The gate readings carry the mask the pin's own module reads, and the pin
+// names it the same way (`SceneObjectPartInventory.cs` 36) because the
+// OpenMetaverse package carries a name of its own.
+using PermissionMask = OpenSim.Framework.PermissionMask;
 
 public static class Program
 {
@@ -103,6 +110,78 @@ public static class Program
     /// fixed; this is the field's own default (`SceneBase.cs` 104), which is the
     /// figure a region that had not been reseeded would carry.
     const int TiLocalIdBase = 720_000;
+
+    // Q897: the fixed figures of the four new-script cases. `RezNewScript`
+    // (`Scene.Inventory.cs` 2667-2742) draws exactly one UUID of its own — the
+    // new item's id at 2707 — and `UUID.Random()` is unseeded, so that one
+    // figure cannot be recorded as a value: [`World.RezItemRecord`] substitutes the
+    // nil uuid and `item_id_random` says the substitution happened, the way
+    // `NormaliseTaskInventoryName` does for the download file's random name.
+    // Everything else the cases write is fixed here, so a run that drew a new
+    // one would not reproduce.
+
+    /// A folder UUID no part carries, for the case whose `itemBase.Folder`
+    /// names nothing: 2670 resolves the part through the scene graph and
+    /// 2671-2678 answers null when there is none.
+    static readonly UUID RezUnknownFolder = UUID.Parse("00000000-0000-4000-8000-0000000000c6");
+
+    /// The owner of the prim the asker has no Modify on. The gate's
+    /// `GetObjectPermissions` compares the asker against `group.OwnerID`
+    /// (`PermissionsModule.cs` 958) and the arm a non-owner falls to reads
+    /// `EffectiveEveryOnePerms` (984), which `AggregatePerms` clears of Modify
+    /// at `SceneObjectGroup.Inventory.cs` 417 — so a stranger is refused on the
+    /// pin's own arithmetic and not on a mask the case wrote.
+    static readonly UUID RezStranger = UUID.Parse("00000000-0000-4000-8000-0000000000c7");
+
+    /// The two session ids `SceneHelpers.GenerateCommonAgentData`
+    /// (`SceneHelpers.cs` 458-474) draws from `UUID.Random()` for the presence
+    /// the gate's `GetScenePresence` test (`PermissionsModule.cs` 2450-2453)
+    /// needs. Neither lands in the recording; pinning them keeps the login from
+    /// being a figure a run draws.
+    static readonly UUID RezPresenceSession = UUID.Parse("00000000-0000-4000-8000-0000000000c8");
+    static readonly UUID RezPresenceSecureSession = UUID.Parse("00000000-0000-4000-8000-0000000000c9");
+
+    /// The item's creator, distinct from the asker, so the row's `owner_id`
+    /// (2716) and `creator_id` (2717) are two figures and a builder that read
+    /// one onto the other's line would not match.
+    static readonly UUID RezCreator = UUID.Parse("00000000-0000-4000-8000-0000000000ca");
+
+    /// The transaction id the viewer's packet carries. `RezScript`
+    /// (2575-2585) takes it and hands it to nothing: the new-script branch at
+    /// 2580 passes only `remoteClient.AgentId` and `itemBase`, and the other
+    /// branch at 2582 does not take it either. A distinct non-zero figure is
+    /// what says the field is carried and unread.
+    static readonly UUID RezTransaction = UUID.Parse("00000000-0000-4000-8000-0000000000cb");
+
+    /// The group id the packet's `InventoryBlock` carries. `AddInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1081) overwrites the item's `GroupID` with
+    /// the part's own before it stores the item, so the row records the prim's
+    /// nil group and not this one; a figure of its own is what witnesses the
+    /// overwrite against 2724.
+    static readonly UUID RezPacketGroup = UUID.Parse("00000000-0000-4000-8000-0000000000cc");
+
+    /// The local id the packet's `UpdateBlock` carries. `RezScript` hands it to
+    /// `RezScriptFromAgentInventory` only (2582), so on the new-script branch it
+    /// reaches nothing: the prim is found by `itemBase.Folder` (2670) and the
+    /// row's two parent fields are the part's UUID (1078-1079). A local id no
+    /// part carries is what says the branch never read it.
+    const uint RezUnusedLocalId = 999_999;
+
+    /// The five masks the packet carries, five distinct figures for the reason
+    /// the two partial-permission download cases give: with one value on all
+    /// five, 2718-2723 could read any packet field onto any row line and the
+    /// recording would not say which it did. `RezGroupMask` is the sixth
+    /// witness — 2721 comments the assignment out and 2722 writes zero, so the
+    /// row's `group_permissions` is 0 while the packet carried 0x00001000.
+    const uint RezBaseMask = 0x0000_0100;
+    const uint RezOwnerMask = 0x0000_0200;
+    const uint RezEveryoneMask = 0x0000_0400;
+    const uint RezNextOwnerMask = 0x0000_0800;
+    const uint RezGroupMask = 0x0000_1000;
+
+    /// The ids the oracle's own helpers store, so [`World.RezState`] can tell an
+    /// item a case put there from the one the pin drew at 2707.
+    static readonly HashSet<UUID> RezFixedItemIds = new() { TiCardItem, TiScriptItem };
 
     const uint LastPacketBit = 0x8000_0000;
 
@@ -222,10 +301,25 @@ public static class Program
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/ThrottleRates.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+                // The new-script cases code the rez packet the way `SendPacketData`
+                // does, into a buffer `GetNewUDPBuffer` hands out, so the pooled
+                // buffer's length is read from here too.
+                "Source/OpenSim.Region.ClientStack.LindenUDP/OpenSimUDPBase.cs",
                 "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
                 "Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs",
                 "Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs",
                 "Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs",
+                // The six the Q897 new-script cases add: the part and its group
+                // the rez resolves and re-permissions, the queue `RezScript`'s
+                // last line enqueues on, the item the pin's own handler builds
+                // from the packet, and the two default-asset figures
+                // `GetDefaultScriptAsset` (211-231) answers with.
+                "Source/OpenSim.Region.Framework/Scenes/PriorityQueue.cs",
+                "Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.Inventory.cs",
+                "Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs",
+                "Source/OpenSim.Framework/Constants.cs",
+                "Source/OpenSim.Framework/DefaultLuaScript.cs",
+                "Source/OpenSim.Framework/InventoryItemBase.cs",
                 "Source/OpenSim.Framework/LocklessQueue.cs",
                 "Source/OpenSim.Framework/ScriptCompileTarget.cs",
                 "Source/OpenSim.Framework/TaskInventoryItem.cs",
@@ -233,7 +327,6 @@ public static class Program
                 "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
                 "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
                 "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs",
-                "Source/OpenSim.Framework/InventoryItemBase.cs",
                 "Source/OpenSim.Framework/InventoryNodeBase.cs",
                 "Source/OpenSim.Region.CoreModules.Framework.InventoryAccess/InventoryAccessModule.cs",
                 "Source/OpenSim.Region.CoreModules.ServiceConnectorsOut/Asset/LocalAssetServiceConnector.cs",
@@ -280,6 +373,16 @@ public static class Program
                 ["inventory_type_notecard"] = (int)InventoryType.Notecard,
                 ["inventory_type_lsl"] = (int)InventoryType.LSL,
             },
+            // Q897 records a third array beside the other two, for the same
+            // reason Q856 kept `inventory_cases` out of `cases`: what it runs is
+            // neither the download machine nor a download answer. These four
+            // cases drive the viewer's "New Script" through the pin's own
+            // `HandleRezScript` into `Scene.RezScript` (2575-2585) and its
+            // new-script branch `RezNewScript` (2667-2742), and record the task
+            // inventory row that leaves and the prim it landed in. Kept apart so
+            // the seventeen download cases and the seven inventory cases replay
+            // byte-identically and the two suites that read them are untouched.
+            ["rez_script_cases"] = new JsonArray(),
         };
         var cases = (JsonArray)document["cases"];
         foreach (Func<JsonObject> build in new Func<JsonObject>[]
@@ -340,6 +443,17 @@ public static class Program
         })
         {
             transferCases.Add(build());
+        }
+        var rezScriptCases = (JsonArray)document["rez_script_cases"];
+        foreach (Func<JsonObject> build in new Func<JsonObject>[]
+        {
+            RezScriptNewLsl,
+            RezScriptNameTaken,
+            RezScriptNoModify,
+            RezScriptUnknownObject,
+        })
+        {
+            rezScriptCases.Add(build());
         }
         return document;
     }
@@ -748,6 +862,424 @@ public static class Program
                 ["head"] = Convert.ToHexString(data, 0, 29).ToLowerInvariant(),
                 ["datagram_len"] = data.Length,
             };
+        }
+
+        #endregion
+
+        #region Q897: the viewer's New Script on the same world
+
+        /// The pin's own `HandleRezScript` (LLClientView.cs 10652-10686), which
+        /// the packet table registers as asynchronous (8615) and
+        /// `ProcessPacketMethod` queues on `m_asyncPacketProcess` (781-786) —
+        /// the same queueing layer [`Request`] and [`RequestTaskInventory`] are
+        /// invoked past, and which drops every job before `Start()`. The handler
+        /// body, the agent and session test at 10659-10660, the
+        /// `InventoryItemBase` it builds from the packet's `InventoryBlock`
+        /// (10663-10683) and the `OnRezScript` raise at 10685 are the pin's;
+        /// only the queueing is bypassed.
+        static readonly MethodInfo HandleRezScript = Handler("HandleRezScript");
+
+        /// `m_entityProps` (LLClientView.cs 339), the queue
+        /// `SendObjectPropertiesReply` (6202-6205) enqueues on and
+        /// [`PriorityQueue.Count`] (114-120) reads. `RezScript`'s last line
+        /// (2584) sends properties only when the branch handed back a part, so
+        /// this is the one witness of which arm `RezScript` took: the two cases
+        /// that answer null leave it where it was.
+        readonly FieldInfo entityProps = ViewField("m_entityProps");
+
+        /// `m_scriptErrors` (`SceneObjectPartInventory.cs` 51), the store
+        /// `CreateScriptInstance` writes a failure into (534-536 and 542)
+        /// and `StoreScriptErrors` (726-745) drops on the floor unless the item
+        /// was already in it. Recorded so "the pin stored a script error" is a
+        /// reading and not an assumption.
+        readonly FieldInfo scriptErrors = InvField("m_scriptErrors");
+
+        static FieldInfo ViewField(string name) =>
+            typeof(LLClientView).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException($"LLClientView has no field {name}");
+
+        /// The agent the gate looks for, once [`PrepareRezScript`] has put one in
+        /// the region.
+        public ScenePresence Presence;
+
+        /// The region's own permissions module, installed by
+        /// [`PrepareRezScript`]. It is the pin's class and nothing here
+        /// overrides one of its decisions.
+        public ObservedPermissionsModule Permissions;
+
+        /// The witness [`PrepareRezScript`] put on either side of the module's
+        /// handler, with the readings of its last call.
+        public CreateInventoryObserver Gate;
+
+        /// The start callback [`PrepareRezScript`] subscribed, with the arguments
+        /// of its last raise. Zero raises is the witness for the two cases that
+        /// never reach `CreateScriptInstance`.
+        public RezStartObserver Start;
+
+        /// Wire the region for a rez, in the order the cases need.
+        ///
+        /// `Scene.SubscribeToClientInventoryEvents` (`Scene.cs` 3670-3690) is the
+        /// pin's own wiring and its 3685 is `client.OnRezScript += RezScript`;
+        /// without it the handler's raise at 10685 reaches nobody and
+        /// [`RezScript`] would drive nothing.
+        ///
+        /// The agent then goes into the region through the pin's own test helper.
+        /// `PermissionsModule.CanCreateObjectInventory` (`PermissionsModule.cs`
+        /// 2445-2470) reads `GetScenePresence` at 2450 and answers false with
+        /// nothing there. The viewer-bakes wiring adds no presence of its own —
+        /// the view's `SceneAgent` (417) is an auto-property nothing here sets —
+        /// so `PrepareRezScript` seats one below through
+        /// `SceneHelpers.AddScenePresence`. A world without a presence would
+        /// refuse every rez, so the allowed case could not be recorded at all.
+        ///
+        /// The region's own permissions module is then installed the way the pin
+        /// installs one: `Initialise` over a config source, then `AddRegion`,
+        /// whose 300 is the module's `CanCreateObjectInventory` subscription. An
+        /// ini that sets nothing leaves every field at the value
+        /// `Initialise` (142-176) declares: `m_bypassPermissions` false (158,
+        /// `serverside_object_permissions` defaulting true, so 2448 does not
+        /// answer ahead of 2450), the three administrator flags false (85-87,
+        /// 157, 164-165) and `m_allowedScriptCreators` at `UserSet.All` (96), so
+        /// the clause at 2463-2467 does not refuse. The scene the module lands in
+        /// is `SceneHelpers.SetupScene`'s, which carries no permissions module of
+        /// its own — it adds the `GodsModule` and the service connectors only
+        /// (`SceneHelpers.cs` 159-162) — so this is the region's first, and the
+        /// gate at `Scene.Inventory.cs` 2680 is the pin's and not the façade's
+        /// empty-handler true at 1097.
+        ///
+        /// Two handlers of the oracle's own go on either side of the module's and
+        /// decide nothing, because the façade's loop (`Scene.Permissions.cs`
+        /// 1088-1097) returns on the first false: one in front counts the entries
+        /// and reads the scene, one behind is reached only when every handler
+        /// ahead of it — the module's among them — answered true. The order is
+        /// what makes the two readings the module's answer and not a second
+        /// opinion about it; see [`CreateInventoryObserver`].
+        ///
+        /// The test region's land channel holds one stub parcel owned by nobody
+        /// (`TestLandChannel.SetupDefaultParcel`), and `CreateScriptInstance`
+        /// asks `CanRunScript` at `SceneObjectPartInventory.cs` 486 before it
+        /// looks at an asset, so the module's handler (1836-1877) would read that
+        /// parcel, find the asker neither its owner nor an estate manager and
+        /// refuse every script in the region with "no permission" at 487. These
+        /// four cases are about the inventory door at 2680 and not about the
+        /// parcel, so the stub is made the asker's own and 1866-1867 answers.
+        /// [`RezStranger`]'s prim is never reached by that door — 2686 refuses it
+        /// first — so the figure is the same on all four.
+        ///
+        /// The region's asset service then holds the grid's default script asset,
+        /// which is what `CreateScriptInstance` takes at 533: with nothing under
+        /// `Constants.DefaultScriptID` it stores an error and returns false at
+        /// 542, so the start callback at 557-558 is never raised and the three
+        /// figures `RezNewScript`'s 2732 passes cannot be recorded at all. The
+        /// pin's own rig stores it by hand for the same reason
+        /// (`LuaDefaultScriptTests.cs` 85-89) and this one stores the same asset
+        /// with the same text. [`RezStartObserver`] goes on
+        /// `Scene.EventManager.OnRezScript` (`EventManager.cs` 305, the delegate
+        /// 304) below, which is what 557-558 raises.
+        ///
+        /// Still no script engine is loaded, so `running_script_count` stays 0 at
+        /// 1878-1879 and `ResumeScripts` (2739) still returns at 2001-2003; what
+        /// the asset buys is the callback and the active-script count at 561, not
+        /// a running script.
+        public void PrepareRezScript()
+        {
+            Scene.SubscribeToClientInventoryEvents(View);
+
+            AgentCircuitData circuit = SceneHelpers.GenerateAgentData(Agent);
+            circuit.SessionID = RezPresenceSession;
+            circuit.SecureSessionID = RezPresenceSecureSession;
+            Presence = SceneHelpers.AddScenePresence(Scene, circuit);
+
+            Permissions = new ObservedPermissionsModule();
+            Permissions.Initialise(new IniConfigSource());
+            Gate = new CreateInventoryObserver(Scene, Permissions);
+
+            // In front of the module: the loop below returns on the first false,
+            // so a handler subscribed behind the module's would never run on the
+            // cases the module refuses and `calls` would read 0 for them.
+            Scene.Permissions.OnCreateObjectInventory += Gate.Record;
+
+            Permissions.AddRegion(Scene);
+            if (Scene.RequestModuleInterface<IPermissionsModule>() is not ObservedPermissionsModule observed
+                || !ReferenceEquals(observed, Permissions))
+                throw new InvalidOperationException("DefaultPermissionsModule did not register");
+
+            // Behind the module: reached only when the module let the call
+            // through, which is what `allowed` records.
+            Scene.Permissions.OnCreateObjectInventory += Gate.NoteAllowed;
+
+            IList<ILandObject> parcels = Scene.LandChannel.AllParcels();
+            if (parcels.Count == 0)
+                throw new InvalidOperationException("the test region holds no parcel");
+            foreach (ILandObject parcel in parcels)
+                parcel.LandData.OwnerID = Agent;
+
+            // The pin's own rig, `LuaDefaultScriptTests.cs` 85-89: "the LSL
+            // default is one of the grid's default assets; a test region has none
+            // until it is stored".
+            string stored = Scene.AssetService.Store(
+                new AssetBase(
+                    Constants.DefaultScriptID,
+                    "Default script",
+                    (sbyte)AssetType.LSLText,
+                    UUID.Zero.ToString())
+                {
+                    Data = Constants.DefaultScriptData,
+                });
+            if (Scene.AssetService.Get(Constants.DefaultScriptID.ToString()) is null)
+                throw new InvalidOperationException("the default script asset did not store: " + stored);
+
+            Start = new RezStartObserver();
+            Scene.EventManager.OnRezScript += Start.Observe;
+        }
+
+        /// The viewer's "New Script" in the Contents tab: one
+        /// `RezScriptPacket` through the pin's own handler, and what the run left
+        /// observable — whether the branch handed a part back, and the entity
+        /// update `RezScript`'s last line enqueued for it.
+        public JsonObject RezScript(UUID folder, string name, UUID owner, UUID creator)
+        {
+            var packet = new RezScriptPacket();
+            // 10659-10660: the handler returns without raising anything unless
+            // both ids are the view's own.
+            packet.AgentData.AgentID = Agent;
+            packet.AgentData.SessionID = Session;
+            packet.AgentData.GroupID = UUID.Zero;
+
+            // 2582's `localID`, and nothing else on this branch reads it.
+            packet.UpdateBlock.ObjectLocalID = RezUnusedLocalId;
+            packet.UpdateBlock.Enabled = true;
+
+            // 2579: a zero ItemID is what selects `RezNewScript` over
+            // `RezScriptFromAgentInventory`.
+            packet.InventoryBlock.ItemID = UUID.Zero;
+            packet.InventoryBlock.FolderID = folder;
+            packet.InventoryBlock.CreatorID = creator;
+            packet.InventoryBlock.OwnerID = owner;
+            packet.InventoryBlock.GroupID = RezPacketGroup;
+            packet.InventoryBlock.BaseMask = RezBaseMask;
+            packet.InventoryBlock.OwnerMask = RezOwnerMask;
+            packet.InventoryBlock.GroupMask = RezGroupMask;
+            packet.InventoryBlock.EveryoneMask = RezEveryoneMask;
+            packet.InventoryBlock.NextOwnerMask = RezNextOwnerMask;
+            packet.InventoryBlock.GroupOwned = false;
+            packet.InventoryBlock.TransactionID = RezTransaction;
+            packet.InventoryBlock.Type = (sbyte)AssetType.LSLText;
+            packet.InventoryBlock.InvType = (sbyte)InventoryType.LSL;
+            // 2689 carries it into `GetDefaultScriptAsset` (2692), which leaves
+            // zero alone: the subtype test at 2612-2614 asks for Luau only when
+            // the low byte says so, so this is the plain LSL arm.
+            packet.InventoryBlock.Flags = 0;
+            packet.InventoryBlock.SaleType = 0;
+            packet.InventoryBlock.SalePrice = 0;
+            // `Util.FieldToString` (1659-1662 into 1680-1709) reads every byte
+            // but the last at 1707, so the viewer's NUL-padded name field arrives
+            // as the name and the zero-length description as the empty string
+            // 1683 answers.
+            packet.InventoryBlock.Name = Encoding.UTF8.GetBytes(name + "\0");
+            packet.InventoryBlock.Description = Array.Empty<byte>();
+            packet.InventoryBlock.CreationDate = (int)TiCreationDate;
+            packet.InventoryBlock.CRC = 0;
+
+            byte[] toBytes = packet.ToBytes();
+            byte[] wire = CodedDatagram(toBytes);
+            int before = EntityPropCount();
+            HandleRezScript.Invoke(null, new object[] { View, packet });
+            int after = EntityPropCount();
+            return new JsonObject
+            {
+                ["op"] = "rez_script",
+                // Every field the case wrote, so the replay builds the same
+                // packet rather than guessing at one.
+                ["folder"] = folder.ToString(),
+                ["name"] = name,
+                ["owner"] = owner.ToString(),
+                ["creator"] = creator.ToString(),
+                ["item_id"] = UUID.Zero.ToString(),
+                ["group_id"] = RezPacketGroup.ToString(),
+                ["base_mask"] = RezBaseMask,
+                ["owner_mask"] = RezOwnerMask,
+                ["group_mask"] = RezGroupMask,
+                ["everyone_mask"] = RezEveryoneMask,
+                ["next_owner_mask"] = RezNextOwnerMask,
+                ["transaction_id"] = RezTransaction.ToString(),
+                ["inv_type"] = (int)InventoryType.LSL,
+                ["asset_type"] = (int)AssetType.LSLText,
+                ["flags"] = 0u,
+                ["creation_date"] = (long)TiCreationDate,
+                ["local_id"] = (long)RezUnusedLocalId,
+                // The datagram the C# stack puts on the wire for this packet, for
+                // the reason the inventory cases carry theirs: a decode is then
+                // checked against what the C# side wrote and not against what
+                // Ferroan's own encoder wrote. The inventory packet is marked
+                // `Unencoded` (message_template.msg 6436), so its `ToBytes()` is
+                // already the datagram; `RezScript` is marked `Zerocoded` (6728),
+                // so [`CodedDatagram`] codes it the way `SendPacketData` does and
+                // `to_bytes_len` is the length the package wrote before that.
+                ["to_bytes_len"] = toBytes.Length,
+                ["wire"] = Convert.ToHexString(wire).ToLowerInvariant(),
+                ["entity_props_before"] = before,
+                ["entity_props_after"] = after,
+                ["part_returned"] = after > before,
+            };
+        }
+
+        /// The datagram a send of `packet.ToBytes()` puts on the wire.
+        ///
+        /// `RezScript` (304) is marked `Zerocoded` in the message template
+        /// (message_template.msg 6728), so `ToBytes()` writes the template's flag
+        /// byte and leaves the body in the plain field layout, and the two are not
+        /// a pair a receiver can read: the pin's receive path zero-decodes
+        /// whenever the flag is set (`LLUDPServer.cs` 1217-1223) and drops the
+        /// packet when that decode fails (1227-1231), and Ferroan's `parse_packet`
+        /// honours the same flag.
+        ///
+        /// So the body is coded here the way `SendPacketData` (763-794) codes it,
+        /// with the pin's own `ZeroEncode` (711-750): the six header bytes are
+        /// copied verbatim (713) and everything past them is run-length coded
+        /// (718-747). Both of `SendPacketData`'s fallbacks are mirrored here, and
+        /// both clear the flag and return the raw bytes — the coded form
+        /// overflowing the buffer (786-793) and the coded form not being the
+        /// shorter one (778-784) — so a recording cannot differ from a real send.
+        /// The buffer is `PooledBufferSize` long (`OpenSimUDPBase.cs` 167), the
+        /// length `GetNewUDPBuffer` (149-164) hands out. `data` is the array
+        /// `ToBytes()` returned and nothing else holds it, so clearing its flag
+        /// byte cannot reach the packet the handler is handed next.
+        static byte[] CodedDatagram(byte[] data)
+        {
+            if ((data[0] & Helpers.MSG_ZEROCODED) == 0)
+                return data;
+
+            byte[] dest = new byte[OpenSimUDPBase.PooledBufferSize];
+            int coded;
+            try
+            {
+                coded = LLUDPServer.ZeroEncode(data, data.Length, dest);
+            }
+            catch (IndexOutOfRangeException)
+            {
+                // 786-793 takes the flag off below, as it does for a coded form
+                // that is merely not the shorter one.
+                coded = data.Length + 1;
+            }
+
+            if (coded > data.Length)
+            {
+                data[0] = (byte)(data[0] & ~Helpers.MSG_ZEROCODED);
+                return data;
+            }
+
+            byte[] wire = new byte[coded];
+            Array.Copy(dest, wire, coded);
+            return wire;
+        }
+
+        /// [`PriorityQueue.Count`] of the view's entity-property queue, the figure
+        /// 6204 enqueues on.
+        public int EntityPropCount() =>
+            (int)typeof(PriorityQueue).GetProperty("Count").GetValue(entityProps.GetValue(View))!;
+
+        /// The prim's inventory after a step: every row it holds sorted by name, so
+        /// the dictionary's enumeration order never rides the fixture, with the
+        /// serial, the two script counts and the script-error store beside them.
+        public JsonObject RezState()
+        {
+            List<TaskInventoryItem> rows = new(Prim.Inventory.GetInventoryItems());
+            rows.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+
+            var items = new JsonArray();
+            foreach (TaskInventoryItem item in rows)
+                items.Add(RezItemRecord(item));
+
+            var errors = new List<JsonObject>();
+            foreach (DictionaryEntry entry in (IDictionary)scriptErrors.GetValue(Prim.Inventory))
+            {
+                var messages = new JsonArray();
+                foreach (object message in (IList)entry.Value)
+                    messages.Add((string)message);
+                errors.Add(new JsonObject
+                {
+                    ["item_id"] = entry.Key.ToString(),
+                    ["messages"] = messages,
+                });
+            }
+            errors.Sort((a, b) => string.CompareOrdinal((string)a["item_id"]!, (string)b["item_id"]!));
+            var errorArray = new JsonArray();
+            foreach (JsonObject error in errors)
+                errorArray.Add(error);
+
+            return new JsonObject
+            {
+                ["serial"] = InventorySerial(),
+                ["item_count"] = rows.Count,
+                // `ScriptCount` (1862-1870) is `m_scripts`, which
+                // `AddInventoryItem` (1088-1092) fills for an LSL row: it counts
+                // stored scripts and not running ones.
+                ["script_count"] = Prim.Inventory.ScriptCount(),
+                // `RunningScriptCount` (1875-1907) answers 0 at 1878-1879 with no
+                // engine in the region, before it looks at a single item, which is
+                // the figure that says no script ran.
+                ["running_script_count"] = Prim.Inventory.RunningScriptCount(),
+                // `CreateScriptInstance` sets this at 492, ahead of the asset
+                // lookup at 533 and ahead of both exits behind it, so the flag
+                // says the door was entered and nothing about how it ended.
+                ["scripted_flag"] = (Prim.Flags & PrimFlags.Scripted) != 0,
+                // `SceneObjectGroup.AddActiveScriptCount` (3062-3066) into
+                // `SceneGraph.GetActiveScriptsCount` (899-902), the counter 561
+                // raises. With the default asset stored the two cases that reach
+                // `CreateScriptInstance` carry 1 and the two that stop at 2677 or
+                // 2686 carry 0, which is the figure that says the success path
+                // was or was not taken.
+                ["active_scripts"] = Scene.SceneGraph.GetActiveScriptsCount(),
+                // The two inputs the brief's question turns on, both read here so
+                // the recording says which one the run had: the grid's default
+                // script asset in the region's asset service, and the number of
+                // script engines loaded. `Constants.DefaultScriptID` is
+                // `2074003b-8d5f-40e5-8b20-581c1c50aedb` (`Constants.cs` 72-73),
+                // and a test region holds none of it until something stores it —
+                // `PrepareRezScript` stores it, as the pin's own Lua rig does
+                // (`LuaDefaultScriptTests.cs` 85-89), so this reads true on all
+                // four and the asset is not what stops any of them. The engine
+                // count is 0 on all four and is what still keeps a script from
+                // running.
+                ["default_script_asset"] = Scene.AssetService.Get(Constants.DefaultScriptID.ToString()) is not null,
+                ["script_engines"] = Scene.RequestModuleInterfaces<IScriptModule>().Length,
+                ["script_errors"] = errorArray,
+                ["item_ids_distinct"] = DistinctItemIds(rows),
+                ["items"] = items,
+            };
+        }
+
+        static bool DistinctItemIds(List<TaskInventoryItem> rows)
+        {
+            var seen = new HashSet<UUID>();
+            foreach (TaskInventoryItem row in rows)
+            {
+                if (!seen.Add(row.ItemID))
+                    return false;
+            }
+            return true;
+        }
+
+        /// One row as the pin stored it, with the two parent fields 1078-1079
+        /// overwrite added and the one figure the recording cannot carry — the id
+        /// `RezNewScript` drew at 2707 — substituted the way
+        /// [`NormaliseTaskInventoryName`] substitutes the download file's random
+        /// name. `UUID.Random()` is unseeded (two runs of one build draw
+        /// different figures), so the drawn id is recorded as the nil uuid and
+        /// `item_id_random` says the substitution happened; `item_ids_distinct`
+        /// on the state is the figure that survives it, that the two rows of the
+        /// name-taken case are two items and not one stored twice.
+        public static JsonObject RezItemRecord(TaskInventoryItem item)
+        {
+            JsonObject row = ItemRecord(item);
+            bool drawn = !RezFixedItemIds.Contains(item.ItemID);
+            row["item_id"] = drawn ? UUID.Zero.ToString() : item.ItemID.ToString();
+            row["item_id_random"] = drawn;
+            row["item_id_is_part_uuid"] = item.ItemID.Equals(TiPrim);
+            row["parent_id"] = item.ParentID.ToString();
+            row["parent_part_id"] = item.ParentPartID.ToString();
+            return row;
         }
 
         #endregion
@@ -2489,6 +3021,353 @@ public static class Program
         ["current_permissions"] = item.CurrentPermissions,
         ["group_id"] = item.GroupID.ToString(),
     };
+
+    #endregion
+
+    #region The viewer's New Script (Q897)
+
+    /// The prim before the step: the five masks and the group's three effective
+    /// figures the region's permissions module reads at `PermissionsModule.cs`
+    /// 956 and 984, the part's scripted flag, and the inventory serial. The serial
+    /// is here and again on the state after, because
+    /// "the serial did not step" is the refused case's whole claim and a figure
+    /// recorded once cannot make it.
+    static JsonObject RezPrimBefore(World world)
+    {
+        SceneObjectPart prim = world.Prim;
+        SceneObjectGroup group = prim.ParentGroup;
+        return new JsonObject
+        {
+            ["uuid"] = prim.UUID.ToString(),
+            ["name"] = prim.Name,
+            ["owner_id"] = group.OwnerID.ToString(),
+            ["base_mask"] = prim.BaseMask,
+            ["owner_mask"] = prim.OwnerMask,
+            ["group_mask"] = prim.GroupMask,
+            ["everyone_mask"] = prim.EveryoneMask,
+            ["next_owner_mask"] = prim.NextOwnerMask,
+            ["group_id"] = group.GroupID.ToString(),
+            // The three figures `AggregatePerms` (`SceneObjectGroup.Inventory.cs`
+            // 346-445) leaves on the group and `GetObjectPermissions`
+            // (`PermissionsModule.cs` 956 and 984) reads. `EffectiveEveryOnePerms`
+            // is `everyone & owner` at 425-429 with `Modify` cleared at 417, so it
+            // never carries `Modify` and a prim the asker does not own refuses at
+            // 2460-2461 whatever the part's own masks say.
+            ["effective_owner_perms"] = group.EffectiveOwnerPerms,
+            ["effective_group_or_everyone_perms"] = group.EffectiveGroupOrEveryOnePerms,
+            ["effective_everyone_perms"] = group.EffectiveEveryOnePerms,
+            ["scripted_flag"] = (prim.Flags & PrimFlags.Scripted) != 0,
+            ["inventory_serial"] = (long)world.InventorySerial(),
+        };
+    }
+
+    /// One rez case's document: the prim before, the steps, the inventory after,
+    /// the gate's readings of its last call and the start callback's arguments.
+    static JsonObject RezScriptCase(
+        string name, string why, World world, JsonObject before, JsonArray steps) =>
+        new()
+        {
+            ["name"] = name,
+            ["why"] = why,
+            ["prim_before"] = before,
+            ["steps"] = steps,
+            ["state"] = world.RezState(),
+            ["gate"] = world.Gate.Readings,
+            ["start"] = world.Start.Readings,
+        };
+
+    static JsonObject RezScriptNewLsl()
+    {
+        using World world = World.Open();
+        world.PrepareRezScript();
+        world.AddPrim(Agent, "script box");
+        JsonObject before = RezPrimBefore(world);
+        var steps = new JsonArray { world.RezScript(world.Prim.UUID, "plain", Agent, RezCreator) };
+        return RezScriptCase(
+            "rez_script_new_lsl",
+            "A viewer asks the region for a new script in a prim it owns, and this is the case the other three are read against. The viewer's message is the pin's own `HandleRezScript` (`LLClientView.cs` 10652-10686), which the packet table registers asynchronous (8615) and `ProcessPacketMethod` queues on `m_asyncPacketProcess` (781-786) — the queue `JobEngine` drops every job on before `Start()`, so the handler body is invoked by reflection exactly as the download and task-inventory handlers are, and only the queueing layer is bypassed. The handler's agent and session test (10659-10660), the `InventoryItemBase` it builds from the `InventoryBlock` (10663-10683) and the `OnRezScript` raise (10685) are the pin's. The raise reaches `Scene.RezScript` (2575-2585) only because `PrepareRezScript` called `Scene.SubscribeToClientInventoryEvents` (`Scene.cs` 3670-3690), whose 3685 is the subscription; without it the handler raises into nothing. `RezScript` takes the new-script branch because `InventoryBlock.ItemID` is zero (2579-2580), and the `transactionID` it is handed (10685) is never read on that branch and `UpdateBlock.ObjectLocalID` is read only by the other one (2582), so both carry a fixed figure that would show if the branch were the wrong one. The gate at 2680 is the region's own permissions module and not a stand-in, and the readings record what the scene held when it was asked. `PrepareRezScript` seats the agent first, through `SceneHelpers.AddScenePresence` (`SceneHelpers.cs` 520-561) with pinned session ids, because `CanCreateObjectInventory` (`PermissionsModule.cs` 2445-2470) reads `GetScenePresence` at 2450 and answers false with nothing there, and the viewer-bakes wiring adds no presence of its own — the view's `SceneAgent` (417) is an auto-property nothing here sets. It then installs a `DefaultPermissionsModule` over an ini that sets nothing: `Initialise` (142-176) leaves `m_bypassPermissions` false (158, `serverside_object_permissions` defaulting true, so 2448 does not answer ahead of 2450), the three administrator flags false (85-87, 157, 164-165) and `m_allowedScriptCreators` at its declared default `UserSet.All` (96), which is why the 2463-2467 clause does not refuse here. `AddRegion`'s 300 is the module's own subscription, and the scene `SceneHelpers.SetupScene` builds carries no permissions module of its own (159-162), so this is the region's first and 2680's answer is the module's and not the façade's empty-handler true at 1097. Two handlers of the oracle's own sit on either side of it and decide nothing — one in front counts the entries and reads the scene, one behind is reached only when the façade's loop (1088-1097) did not return false at 2680's call — so `gate.calls` and `gate.allowed` are the module's answer and not a second opinion about it. `gate.perms` and `gate.administrator` are the module's own `GetObjectPermissions` (933-985) and `IsAdministrator` (617-632) put to the same group and asker 2459 and 944 would ask them of, through a subclass that only exposes the two `protected` members the readings need; an earlier revision of this oracle carried a copy of all three, and the copy is what the source declaration beside this row had to deny. Everything from 2680 on is the pin's: `RezNewScript` (2667-2742) resolves the part by folder (2670-2678), asks the gate (2680), takes the default asset because the packet's flags carry no Lua subtype (2692 into `GetDefaultScriptAsset` 211-231, which answers `Constants.DefaultScriptID` = `2074003b-8d5f-40e5-8b20-581c1c50aedb`, `Constants.cs` 72-73), builds the item (2705-2729) and stores it with `AddInventoryItem(taskItem, false)` (2731). Three of the item's fields are not what the packet said, and two of the three the recording witnesses. `GroupID` is overwritten with `m_part.GroupID` at 1081, so the row reads the prim's nil group and not the packet's `00000000-0000-4000-8000-0000000000cc`; and `GroupPermissions` is forced to 0 at 2722 with the line that would have carried it commented out at 2721, so it reads 0 and not the packet's `0x1000`. The third is `ParentID` and `ParentPartID`, which 2709-2710 take from `itemBase.Folder` and 1078-1079 overwrite with the part's own uuid: no case here can tell the two apart, because the one case whose folder names no part answers null at 2677 and stores nothing, and the two that store an item ask for it in the part its folder names. The item's id is the one figure the recording cannot carry: `UUID.Random()` at 2707 is unseeded — two runs of one build draw different figures — so `RezItemRecord` substitutes the nil uuid and `item_id_random` says the substitution happened, the way the download file's random name is normalised. `item_ids_distinct` on the state is the figure that survives it. What runs and what does not, and the state says which is which. `PrepareRezScript` stores the pin's default script asset under `Constants.DefaultScriptID` exactly as the pin's own `LuaDefaultScriptTests.cs` 85-89 does, whose comment says a test region has none until something stores it, so `default_script_asset` is true on all four cases and the fetch at 533 answers. With no engine loaded `CreateScriptInstance` (454-564) skips the parcel-rule block at 472-484, passes `CanRunScript` — the module's handler (1836-1877) reads the region's parcel at `SceneObjectPartInventory.cs` 486, and `PrepareRezScript` makes the test region's stub parcel the asker's own so that 1866-1867 answers — sets `PrimFlags.Scripted` at 492, finds the item at 500, takes the asset at 533, resolves no engine at 555, and raises `OnRezScript` at 557-558 with the arguments `RezNewScript`'s 2732 passed. `start` is that raise: local id 720001, start parameter 0, `postOnRez` false, state source 1, script length 77 and the default text, and `calls` 1. The engine name is null and that is the pin's figure rather than a gap in this recording: `m_defaultScriptEngine` is a `readonly` field with no initializer (`Scene.cs` 432) assigned only at 1077, inside the null test on the `Startup` section at 970, and `SceneHelpers.SetupScene` builds its scene over a bare `IniConfigSource` (`SceneHelpers.cs` 119) that holds no `Startup` section, so 2732 hands a null engine name and 556's `?? engine` leaves it there. A production region reads `YEngine` from 1077 and this one does not. Nothing *runs*: `script_engines` is 0 because the scene loaded no engine, `running_script_count` is 0 (1878-1879, before any item is looked at), and `ResumeScripts` (2739 into `SceneObjectGroup.Inventory.cs` 604-612 into `SceneObjectPartInventory.cs` 1999-2003) returns at 2002-2003 with no engine — so the group-wide resume this row ports is the Rust side's claim and not this recording's. The script is counted, though: `AddActiveScriptCount(1)` at 561 runs once the trigger returns, so `active_scripts` is 1 where an earlier revision of this oracle recorded 0 with the asset absent. `script_errors` is empty because there is no error to store — 559 clears it, and the `StoreScriptError` (536 into 767-773 into 726-745) an absent asset would have made is dropped at 732-735 in any case, that store being seeded only by `CreateScriptInstanceEr` (693-695) and not by this door. The traces the case leaves are `scripted_flag` true, `script_count` 1 (`m_scripts`, filled at 1088-1092), `item_count` 1 and `serial` 1. The Rust side proves the run separately. The case is in a third top-level array, `rez_script_cases`, beside `cases` and `inventory_cases`, for the reason Q856 kept its own array out: what it runs is neither the download machine nor a download answer, and keeping it apart leaves the seventeen download cases and the seven inventory cases to replay byte-identically.",
+            world,
+            before,
+            steps);
+    }
+
+    static JsonObject RezScriptNameTaken()
+    {
+        using World world = World.Open();
+        world.PrepareRezScript();
+        world.AddPrim(Agent, "script box");
+        AddScriptItem(world, "plain", 0);
+        JsonObject before = RezPrimBefore(world);
+        var steps = new JsonArray { world.RezScript(world.Prim.UUID, "plain", Agent, RezCreator) };
+        return RezScriptCase(
+            "rez_script_name_taken",
+            "The same new script asked for under a name the prim already holds, and the case that proves `RezNewScript`'s 2731 is the non-exclusive add. `AddInventoryItem(taskItem, false)` (1032-1035) delegates to the protected overload (1072-1108), which renames through `FindAvailableInventoryName` (1011-1025) and stores under the new name; the exclusive variant is `AddInventoryItemExclusive` (1041-1059), which removes the row of the same name first and is not what this door calls. So both rows survive: the script the helper stored, with the fixed item and asset uuids the Q856 cases use, and the rezzed one, named `plain 1` by the suffix loop at 1016-1022 and carrying the default asset. `item_count` is 2, `item_ids_distinct` is true — the figure that carries the claim once the rezzed item's random id at 2707 is normalised to the nil uuid — and the serial stepped once, from the 1 the stored script left to the 2, because 1093 raises it per row added. The two rows part company on `item_id_random` as well as on name and asset: the stored one is one of the two fixed ids in `RezFixedItemIds` and reads its own uuid, the rezzed one does not. Everything else is as in `rez_script_new_lsl`, including the permissions module `PrepareRezScript` installed and the two recording handlers either side of it, for the reason `rez_script_new_lsl`'s `why` gives — and the same two figures the asset and the engine leave: `default_script_asset` true because `PrepareRezScript` stored it before the act, `script_engines` 0 because the scene loaded none, so `CreateScriptInstance` (454-564) reaches the trigger at 557-558 on the rezzed row alone — the stored one was never started — and `start` records the same seven arguments the first case does with `calls` 1 and `active_scripts` 1. `ResumeScripts` (2739) still returns at 2002-2003 with no engine, so neither row is resumed and the group walk's second visit is not witnessed here. It is in `rez_script_cases` for the reason that case's `why` gives.",
+            world,
+            before,
+            steps);
+    }
+
+    static JsonObject RezScriptNoModify()
+    {
+        using World world = World.Open();
+        world.PrepareRezScript();
+        // A prim the asker does not own: `GetObjectPermissions` (933-985) then
+        // takes the not-owner arm at 967-984, and `EffectiveEveryOnePerms` has
+        // `Modify` cleared at `SceneObjectGroup.Inventory.cs` 417, so 2460-2461
+        // refuses whatever the packet's masks say.
+        world.AddPrim(RezStranger, "stranger's box");
+        JsonObject before = RezPrimBefore(world);
+        var steps = new JsonArray { world.RezScript(world.Prim.UUID, "plain", Agent, RezCreator) };
+        return RezScriptCase(
+            "rez_script_no_modify",
+            "A new script refused at the gate, and the case that shows the refusal is the pin's and not the harness's. The prim belongs to `RezStranger`, so `RezNewScript` resolves it at 2670-2678 and then asks `Permissions.CanCreateObjectInventory` at 2680, which enumerates the region's own `DefaultPermissionsModule`, subscribed at `AddRegion`'s 300: the presence is there at 2450 because `PrepareRezScript` put one in through `SceneHelpers.AddScenePresence` (`SceneHelpers.cs` 520-561), the group is there at 2455, and the module's `GetObjectPermissions` (933-985) takes the not-owner arm and answers `EffectiveEveryOnePerms & lockmask` at 984. That figure is `everyone & owner` at `SceneObjectGroup.Inventory.cs` 425-429 with `Modify` cleared at 417, so it carries `Transfer` and nothing else and 2460-2461 refuses. The readings carry the scene the module read and not a narration of its arms: `presence` true, `group_owner_id` the stranger and not the asker, `root_owner_mask`, `effective_owner_perms`, `effective_everyone_perms`, `perms` 8192 — the figure 2460 tests, and carrying no `Modify` — `administrator` false, `calls` 1 and `allowed` false. Which arm inside 933-985 answered is not recorded, because naming an arm is a claim about 958, 961, 967 and 969 that this oracle does not make; the mask the module answered with is. `RezNewScript` returns null at 2686, so `RezScript`'s 2584 sends nothing and `entity_props_after` equals `entity_props_before`, and the inventory is untouched: `item_count` 0, `serial` where `prim_before` left it, `script_count` 0, `script_errors` empty. Note what this case does *not* witness — `CreateScriptInstance` (454-564) is never reached, so neither the stored default asset nor the absent engine is what stopped it: `start.calls` is 0, `active_scripts` 0 and `item_count` 0, and the refusal is `RezNewScript`'s null at 2686. `default_script_asset` is true here anyway, because `PrepareRezScript` stores the asset before the act and not because the act fetched it. The module stands at the values `Initialise` (`PermissionsModule.cs` 142-176) leaves for an ini that sets nothing, `m_allowedScriptCreators` among them at `UserSet.All` (96) and `m_bypassPermissions` false (158), so 2448 does not answer ahead of 2450; without the module the façade's 1097 would answer true for everyone and nothing would be refused. It is in `rez_script_cases` for the reason `rez_script_new_lsl`'s `why` gives.",
+            world,
+            before,
+            steps);
+    }
+
+    static JsonObject RezScriptUnknownObject()
+    {
+        using World world = World.Open();
+        world.PrepareRezScript();
+        // The scene holds a prim, so the null at 2672 comes from the lookup and
+        // not from an empty region: `RezUnknownFolder` names nothing the scene
+        // graph holds while `world.Prim.UUID` does.
+        world.AddPrim(Agent, "script box");
+        JsonObject before = RezPrimBefore(world);
+        var steps = new JsonArray { world.RezScript(RezUnknownFolder, "plain", Agent, RezCreator) };
+        return RezScriptCase(
+            "rez_script_unknown_object",
+            "A new script whose folder names no part, and the case that stops before the gate. `RezNewScript` resolves `itemBase.Folder` through `GetSceneObjectPart` at 2670 (`Scene.cs` 5894-5897 into the scene graph) and returns null at 2672-2678 when nothing answers, so 2680's `Permissions.CanCreateObjectInventory` is never asked and neither the module's handler nor either recording handler runs: `gate.calls` is 0, which is the witness, `gate.allowed` false beside it, and `rez_script_new_lsl`'s 1 is the contrast. The rest of the readings stay off the document rather than carry nulls, so a `gate` of two keys says the façade was never entered. The scene is not empty — it holds `script box`, whose uuid the replay can resolve — so the null is the lookup's and not the region's. Nothing observable changes: `entity_props_after` equals `entity_props_before` because `RezScript`'s 2584 has no part to send properties for, the inventory serial did not step, `item_count` is 0, `script_count` 0 and `script_errors` empty, and `CreateScriptInstance` (454-564) is never reached, so `start.calls` is 0, `active_scripts` 0 and `item_count` 0. The four things `PrepareRezScript` put in place — the presence from `SceneHelpers.AddScenePresence` (`SceneHelpers.cs` 520-561), the region's `DefaultPermissionsModule`, the two recording handlers either side of it, and the stored default script asset with its `OnRezScript` witness beside it — are in place and unused here, which is the point: this case says the folder is checked before the gate, not that the gate would have answered. It is in `rez_script_cases` for the reason `rez_script_new_lsl`'s `why` gives.",
+            world,
+            before,
+            steps);
+    }
+
+    #endregion
+
+    #region The create-inventory gate (Q897)
+
+    /// <summary>
+    /// The pin's own permissions module with the two members the readings read
+    /// exposed. Nothing here answers a permission. `CanCreateObjectInventory`
+    /// (2445-2470) is the module's and runs behind the handler the pin's own
+    /// `Scene.Inventory.RezNewScript` reaches at 2680; `GetObjectPermissions`
+    /// (933-985) and `IsAdministrator` (617-632) are the module's too, and they
+    /// are declared `protected` and absent from `IPermissionsModule`, so a
+    /// subclass is the only way an outside reader can put a question to them.
+    ///
+    /// An earlier revision of this oracle carried a copy of all three instead,
+    /// with the module's fields frozen at their `Initialise` values and the two
+    /// predicates it reads answered by hand. The copy is gone: the readings below
+    /// are the module's own, taken from the module the region holds, and the
+    /// figure a copy would have differed on is a figure the module now answers.
+    /// </summary>
+    sealed class ObservedPermissionsModule : DefaultPermissionsModule
+    {
+        /// `GetObjectPermissions(UUID, SceneObjectGroup, bool)` (933-985), the
+        /// figure 2459-2461 tests. `denyOnLocked` is the `true` 2459 passes.
+        public uint PermissionsOf(UUID user, SceneObjectGroup group, bool denyOnLocked) =>
+            GetObjectPermissions(user, group, denyOnLocked);
+
+        /// `IsAdministrator(UUID)` (617-632), the predicate 944 reads ahead of
+        /// the arms behind it.
+        public bool IsAdmin(UUID user) => IsAdministrator(user);
+    }
+
+    /// <summary>
+    /// A witness on the handler the pin's façade enumerates
+    /// (`Scene.Permissions.cs` 172, delegate 92, loop 1088-1097). It answers
+    /// nothing. [`Record`] is subscribed ahead of the module's own handler and
+    /// returns true; [`NoteAllowed`] is subscribed behind it and returns true;
+    /// so the façade's answer is the module's alone and the two readings beside
+    /// it are observations of the scene rather than a second verdict.
+    ///
+    /// What is recorded is what the scene held at the entry and not what the
+    /// module concluded from it: the presence 2450 looks for, the group 2455
+    /// looks up, the masks 2459 reads, the asker's rank at 944, and the module's
+    /// own answer to `GetObjectPermissions` and `IsAdministrator`. The arm a
+    /// refusal came from is not recorded, because naming the arm is the copy's
+    /// job and not the scene's: `perms` carrying no `Modify` is the figure 2460
+    /// tests, and a reading that said so in words would be a claim about 958,
+    /// 961, 967 and 969 that this class does not make.
+    /// </summary>
+    sealed class CreateInventoryObserver
+    {
+        readonly Scene m_scene;
+        readonly ObservedPermissionsModule m_module;
+
+        /// The arguments and the scene's state at the last entry, written by
+        /// [`Record`]. Empty until the façade is entered for the first time,
+        /// which is the case whose part resolves to nothing.
+        JsonObject m_observed = new();
+
+        public CreateInventoryObserver(Scene scene, ObservedPermissionsModule module)
+        {
+            m_scene = scene;
+            m_module = module;
+        }
+
+        /// How many times the façade has been entered. Zero is the witness for
+        /// the case whose part resolves to nothing: 2670-2678 answers before 2680.
+        public int Calls;
+
+        /// Set by [`NoteAllowed`], which the façade reaches only when the module
+        /// answered true, so this is the module's answer and not a guess at it.
+        public bool Allowed;
+
+        /// The readings of the last entry, with the two counters the handler
+        /// order produces. Read after the act, so both are the act's.
+        public JsonObject Readings
+        {
+            get
+            {
+                // A clone rather than the object itself, so a caller that holds
+                // the readings of one entry does not watch the next overwrite
+                // them; `m_observed` is never null, and the two counters go on
+                // last so the key order is the same on every run.
+                JsonObject read = (JsonObject)m_observed.DeepClone();
+                read["calls"] = Calls;
+                read["allowed"] = Allowed;
+                return read;
+            }
+        }
+
+        /// Subscribed first, ahead of the module's handler, so it runs on every
+        /// entry including the ones the module refuses. 2447 is
+        /// `DebugPermissionInformation`, a log line (516-520), and decides
+        /// nothing, so there is nothing between it and 2450 to record but the
+        /// scene itself.
+        public bool Record(int invType, UUID objectID, UUID userID)
+        {
+            Calls++;
+            Allowed = false;
+
+            JsonObject read = new()
+            {
+                ["inv_type"] = invType,
+                ["object_id"] = objectID.ToString(),
+                ["user_id"] = userID.ToString(),
+            };
+
+            // 2450-2453's question, answered by the scene rather than by the
+            // handler that asks it.
+            read["presence"] = m_scene.GetScenePresence(userID) is not null;
+
+            // 2455-2457's lookup. A null answers the case whose folder names no
+            // part, and the rest of the readings stay off rather than carry a
+            // null the replay would have to tell from a missing key.
+            SceneObjectGroup group = m_scene.GetGroupByPrim(objectID);
+            read["group"] = group is null ? null : group.UUID.ToString();
+            read["group_owner_id"] = group is null ? null : group.OwnerID.ToString();
+
+            if (group is not null)
+            {
+                // 939-941's guard: a group the graph holds has a root, and the
+                // key is left off rather than answered with a zero if it does
+                // not, so a missing figure and a zero figure stay two things.
+                SceneObjectPart root = group.RootPart;
+                if (root is not null)
+                    read["root_owner_mask"] = root.OwnerMask;
+
+                read["effective_owner_perms"] = group.EffectiveOwnerPerms;
+                read["effective_everyone_perms"] = group.EffectiveEveryOnePerms;
+                // The two figures the module's own handler reads, put to the
+                // module rather than recomputed: 2459 asks the first and 944 the
+                // second, and both are the module's.
+                read["perms"] = m_module.PermissionsOf(userID, group, true);
+                read["administrator"] = m_module.IsAdmin(userID);
+            }
+
+            m_observed = read;
+            return true;
+        }
+
+        /// Subscribed last. The façade's loop returns on the first false
+        /// (1093-1095), so this runs only when the module let the call through.
+        public bool NoteAllowed(int invType, UUID objectID, UUID userID)
+        {
+            Allowed = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// A witness on <c>EventManager.OnRezScript</c> (`EventManager.cs` 305, the
+    /// delegate 304), which is what `CreateScriptInstance` raises at 557-558 with
+    /// the seven arguments `RezNewScript`'s 2732 passed. It answers nothing and
+    /// changes nothing: the trigger copies the delegate to a local and loops the
+    /// invocation list (1828-1849), catching and logging a throw from any one of
+    /// them, so a subscription here is reached on the success path and nowhere
+    /// else — 542's early return and 494's are both ahead of it. The skip at
+    /// 1834-1836 turns away only a delegate whose target is an `IScriptModule`,
+    /// and a handler that is not a script engine hears every rez (1824), so this
+    /// one is not skipped either; `item.Flags` is 0 on all four cases, which makes
+    /// `carriesTarget` false at 1831 in any case.
+    ///
+    /// The three figures the review asked for are `start_param`, `post_on_rez` and
+    /// `state_source`, and 2732 passes 0, false and 1. The other four are here so
+    /// a raise cannot be mistaken for another: `local_id` is the prim the trigger
+    /// named, `engine` is the string 2732 handed and 556 resolved, and the two
+    /// script figures say the text carried was the asset's and not the empty
+    /// string the prim-crossing arm passes at 528.
+    ///
+    /// `engine` is null on every case and that is the pin's figure rather than a
+    /// gap in this one. `m_defaultScriptEngine` is a `readonly` field with no
+    /// initializer (`Scene.cs` 432), and its one assignment sits at 1077 inside
+    /// `if (m_config.Configs["Startup"] is not null)` at 970; `SceneHelpers.SetupScene`
+    /// builds its scene over a bare `IniConfigSource` (`SceneHelpers.cs` 119), which
+    /// holds no `Startup` section, so every `TestScene` keeps the field null and
+    /// hands `CreateScriptInstance` a null engine name. `ResolveScriptEngine`
+    /// answers null with no engine loaded and 556's `?? engine` leaves it there. A
+    /// production region reads `YEngine` from 1077 and this recording does not.
+    /// </summary>
+    sealed class RezStartObserver
+    {
+        /// The arguments and the script's shape at the last raise, written by
+        /// [`Observe`]. Empty until the trigger runs for the first time, which is
+        /// the two cases that never reach `CreateScriptInstance`.
+        JsonObject m_observed = new();
+
+        /// How many times the trigger has raised. Zero is the witness for the two
+        /// cases that stop before 557.
+        public int Calls;
+
+        /// The readings of the last raise with the counter beside it, so the key
+        /// order is the same on every run. A clone rather than the object itself,
+        /// for the reason [`CreateInventoryObserver.Readings`] gives.
+        public JsonObject Readings
+        {
+            get
+            {
+                JsonObject read = (JsonObject)m_observed.DeepClone();
+                read["calls"] = Calls;
+                return read;
+            }
+        }
+
+        public void Observe(
+            uint localID, UUID itemID, string script, int startParam,
+            bool postOnRez, string engine, int stateSource)
+        {
+            Calls++;
+
+            // The item's id is the random figure 2707 drew, and the row already
+            // carries it normalised, so it is not recorded twice.
+            JsonObject read = new()
+            {
+                ["local_id"] = localID,
+                ["start_param"] = startParam,
+                ["post_on_rez"] = postOnRez,
+                ["state_source"] = stateSource,
+                ["engine"] = engine,
+                ["script_len"] = script?.Length ?? -1,
+                ["script_is_default"] = script == Constants.DefaultScriptText,
+            };
+
+            m_observed = read;
+        }
+    }
 
     #endregion
 }

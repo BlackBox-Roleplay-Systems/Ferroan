@@ -81,12 +81,12 @@ use ferroan_diag::{
     REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
-    REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
-    REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, REGION_TRANSFER_JOBS,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_REZ_NEW_SCRIPT_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS,
+    REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS, REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, REGION_TRANSFER_JOBS, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -261,11 +261,13 @@ use crate::prim_flags::PHYS_NONE;
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
-    INV_TYPE_LSL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome, RezInventoryAnswer,
-    StartArrival, decide_async, gate_facts_from, remote_load_arrival, rez_arrival,
+    INV_TYPE_LSL, NEW_SCRIPT_ARRIVAL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome,
+    RezInventoryAnswer, StartArrival, decide_async, gate_facts_from, remote_load_arrival,
+    rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::rez_script;
 use crate::script_rez;
 use crate::script_store::ScriptStore;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
@@ -1041,6 +1043,14 @@ mod scene_avatar_collision;
 // the four dispatch arms are the whole of its edit here, as Q844a's and Q483's
 // rows did.
 mod scene_url_response;
+// Q897's (P5.103a) new-script arm: `Scene.RezScript`'s fork and
+// `RezNewScript`'s gate, item write and viewer update, over the stored scene's
+// `add_script_item` and the permissions module's `can_create_object_inventory`.
+// New methods of this row land there and not in this file, which is busy; the
+// declaration, the `Request` variant and its arm, the two `TerrainFrame`
+// methods the region's worker reaches and the queue's bound are the whole of its
+// edit here, as Q856's and Q844b's rows did.
+mod scene_rez_new_script;
 
 // Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
 // — the drain the frame loop runs over the script ends the store recorded, the
@@ -3275,6 +3285,26 @@ pub enum ViewerAlert {
     Dialog(String, bool),
 }
 
+/// Where a start's parcel answer comes from (Q897 FIX 1). [`Self::Given`] is
+/// the caller's, for the three doors that were here before this enum and hand an
+/// answer down — and the answer is each door's own, not necessarily a parcel
+/// that door read: the remote load reads no parcel at all and passes a constant
+/// `true`, its own recorded divergence (`crates/ferroan-region/src/remote_load_drive.rs`,
+/// docs/found/Q452.md), so `Given` means "supplied, from wherever" and never
+/// "read here". [`Self::ReadHere`] is the frame's, read where the frame handles
+/// the start, because a caller's answer travels to the frame as a queued
+/// request and a land change landing between the read and the start would be
+/// spent on a decision the frame had already made.
+pub(crate) enum ParcelDecision {
+    /// The caller read the parcel and hands the answer over.
+    Given(bool),
+    /// The frame reads `PhloxEngine.ScriptMayRunHere` for the part under the
+    /// item, after it re-reads the item and before it drives the start — the
+    /// pin's own point, `EvaluateParcelRule` at the load's completion
+    /// (`PhloxExecutionScheduler.cs` 594), ahead of the first timeslice.
+    ReadHere,
+}
+
 pub(crate) enum Request {
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
@@ -5360,6 +5390,21 @@ pub(crate) enum Request {
         rez: Box<inventory_rez::RezFromInventory>,
         reply: oneshot::Sender<RezInventoryAnswer>,
     },
+    /// `RezNewScript`'s gate and item write, asked by the region's new-script
+    /// worker with the job off the frame's queue (Q897, P5.103a). The reply is
+    /// the seed the worker starts, and `None` for every refusal: a part that
+    /// does not resolve, a viewer the gate refuses, and the agent-inventory arm
+    /// this row does not carry. The worker fetches the seed's asset and then
+    /// posts the start through [`TerrainFrame::start_new_script`], which is the
+    /// pin's own order — the add commits at `Scene.Inventory.cs` 2731 and
+    /// `CreateScriptInstance` reads the asset after it
+    /// (`SceneObjectPartInventory.cs` 533) — so a row that did not land answers
+    /// no seed and the start's re-read would find nothing.
+    RezNewScript {
+        agent: Uuid,
+        job: Box<rez_script::RezScriptJob>,
+        reply: oneshot::Sender<rez_script::RezScriptAnswer>,
+    },
     /// Rez a default script on the script thread. The reply is its say.
     /// The ticket holds one `script.rez-requests` slot until the frame
     /// hands the rez on. Test callers only (Q275's third ruling), and with no
@@ -5887,15 +5932,17 @@ pub(crate) enum Request {
     /// asset bytes, already fetched. `arrival` is what the load posts: the
     /// region start's [`crate::region_start::REGION_START_ARRIVAL`]-shaped
     /// facts, or the rez's post-on-rez shape
-    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel_allows` is the
-    /// parcel's answer: false pauses the script with its events queued, as
+    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel` is where the
+    /// parcel's answer comes from and what it is: [`ParcelDecision::ReadHere`]
+    /// has the frame read it here, and [`ParcelDecision::Given`] is the caller's
+    /// own. A false answer pauses the script with its events queued, as
     /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
     /// The reply is the outcome.
     StartRegionScript {
         item: RegionScriptItem,
         source: Vec<u8>,
         arrival: StartArrival,
-        parcel_allows: bool,
+        parcel: ParcelDecision,
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
@@ -6725,6 +6772,22 @@ pub const NOTECARD_ASSET_JOBS: usize = 16;
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
 pub const INVENTORY_REZ_JOBS: usize = 16;
 
+/// `region.rez-new-script-jobs`: `RezScript` packets waiting for the region's
+/// new-script worker (Q897, P5.103a). One job is one packet and every packet
+/// takes a slot, the viewer's "New Script" and one naming an item alike: the
+/// fork between the two is on the frame thread and not here, so the second is
+/// queued, answered as stopped and spends its slot. What the worker waits for is
+/// the one asset fetch the frame thread cannot make (D39) — the grid's default
+/// script asset, whose id the act stores on the row it writes. C# runs `Scene.RezScript` to completion on
+/// the packet's own handler thread (`LLClientView.cs` 10652-10686 over
+/// `Scene.Inventory.cs` 2575-2585), unqueued and with the asset read inside
+/// `CreateScriptInstance` (`SceneObjectPartInventory.cs` 533), so this is a
+/// Ferroan bound like `region.inventory-rez-jobs` is: a full queue refuses the
+/// packet before the row is written and reports here, and the viewer hears
+/// nothing, as the pin's own refusal hears nothing (`RezNewScript` returns null
+/// and `partWhereRezzed?.SendPropertiesToClient` at 2584 is a null-conditional).
+pub const REZ_NEW_SCRIPT_JOBS: usize = 16;
+
 /// `region.script-rez-jobs`: script rez jobs waiting for the region's
 /// script-rez worker (Q450d). One job is one `llRezObject` or `llRezAtRoot`
 /// call that passed every check reading no asset and is waiting for the object
@@ -6935,6 +6998,11 @@ pub struct TerrainFrame {
     /// [`INVENTORY_REZ_JOBS`].
     inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
     inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
+    /// `RezScript` jobs [`TerrainFrame`] has admitted and the region's
+    /// new-script worker has not taken yet, bounded by [`REZ_NEW_SCRIPT_JOBS`]
+    /// (Q897, P5.103a). Handed out once by [`Self::rez_new_script_inbox`].
+    rez_new_script_tx: tokio::sync::mpsc::Sender<rez_script::RezScriptJob>,
+    rez_new_script_rx: Mutex<Option<tokio::sync::mpsc::Receiver<rez_script::RezScriptJob>>>,
     /// Script rez jobs [`Scene`] has admitted and the region's script-rez
     /// worker has not taken yet, bounded by [`SCRIPT_REZ_JOBS`]. The sender
     /// lives on [`Scene`], because the checks that decide whether to admit a
@@ -7607,6 +7675,19 @@ impl TerrainFrame {
     /// [`set_bypass_permissions`](Self::set_bypass_permissions).
     pub fn set_script_editors_admins_only(&self, admins_only: bool) {
         self.objects.set_script_editors_admins_only(admins_only);
+    }
+
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 96, 175-176), which `CanCreateObjectInventory`
+    /// tests (2463-2467) and which refuses an LSL item into an object's
+    /// inventory on a region that narrows script creation to administrators --
+    /// administrators included, the defect
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records. The region resolves the `allowed_script_creators` key and calls
+    /// this once at startup, before logins (Q897), as it does for
+    /// [`set_script_editors_admins_only`](Self::set_script_editors_admins_only).
+    pub fn set_script_creators_admins_only(&self, admins_only: bool) {
+        self.objects.set_script_creators_admins_only(admins_only);
     }
 
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
@@ -12715,7 +12796,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: REGION_START_ARRIVAL,
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -12768,7 +12849,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: rez_arrival(start_parameter),
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -12823,7 +12904,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: remote_load_arrival(start_parameter),
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -16791,6 +16872,10 @@ fn answer(
             let answer = scene.rez_inventory(agent, *rez);
             let _ = reply.send(answer);
         }
+        Request::RezNewScript { agent, job, reply } => {
+            let answer = scene.apply_rez_new_script(agent, *job);
+            let _ = reply.send(answer);
+        }
         Request::RezScript {
             id,
             source,
@@ -17309,7 +17394,7 @@ fn answer(
             item,
             source,
             arrival,
-            parcel_allows,
+            parcel,
             sink,
             layout,
             reply,
@@ -17406,6 +17491,30 @@ fn answer(
                                 part.uuid,
                                 root.map_or(Uuid::nil(), |root| root.uuid),
                             );
+                            // Q897 FIX 1: the parcel is read here, where the
+                            // frame handles the start, and not by the caller
+                            // before it. A caller's answer arrives as a second
+                            // queued request behind this one, and a land change
+                            // landing in that gap would otherwise be spent on a
+                            // decision the frame had already made.
+                            //
+                            // What this read does not cover: the pin's own
+                            // evaluation sits at the load's completion, ahead of
+                            // the first timeslice
+                            // (`PhloxExecutionScheduler.cs` 594), which is later
+                            // than here, and the three `Given` doors keep an
+                            // answer their own caller supplied. A parcel change
+                            // landing while the load waits in the script thread's
+                            // queue, between this read and the first drive, is
+                            // therefore still spent on this answer, and Q955
+                            // carries that half: the script thread asks the frame
+                            // for the parcel's present answer when a load
+                            // completes, for every start door alike, as the pin
+                            // does at that line.
+                            let parcel_allows = match parcel {
+                                ParcelDecision::Given(answer) => answer,
+                                ParcelDecision::ReadHere => scene.script_may_run_here(item.part_id),
+                            };
                             let sent = decide_async(
                                 thread,
                                 item,
@@ -44562,6 +44671,17 @@ mod tests {
     mod remote_load_replay;
     mod return_objects_replay;
     mod rez_linked;
+    // Q897's new-script row's own tests: the four `rez_script_cases` the pin's
+    // recording holds, replayed through the frame's `Request::RezNewScript` arm,
+    // and the two figures the recording cannot carry — the fork's other arm and
+    // the gate's missing presence. `task_inventory_replay` beside it is Q856's.
+    mod rez_script_replay;
+    // Q897's review carried the pin's `ParentGroup.ResumeScripts()` (2739) over
+    // as a FIX, and this is its witness at the frame's own door: a new script
+    // rez'd into a prim resumes the sibling script that same prim already
+    // holds and posts the owner change it is owed. `rez_script_replay` beside
+    // it is the recording's four cases, which run no script.
+    mod rez_script_resume;
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
@@ -96113,6 +96233,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
     /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.
@@ -104036,6 +104157,7 @@ mod tests {
                 running: true,
                 perms_granter: Uuid::nil(),
                 perms_mask: 0,
+                owner_changed: false,
             });
         }
         part.items = items;
@@ -104486,6 +104608,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
             ..crate::xml::blank_item(0)
         }];
         let frame = TerrainFrame::with_object_settings(
@@ -104677,6 +104800,7 @@ mod tests {
                 running: true,
                 perms_granter: Uuid::nil(),
                 perms_mask: 0,
+                owner_changed: false,
                 owner_id: owner,
                 inv_type: 6,
                 asset_type: 6,

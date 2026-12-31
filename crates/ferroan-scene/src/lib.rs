@@ -196,6 +196,7 @@ mod region_start;
 pub mod remote_data;
 pub mod remote_load;
 mod rez;
+pub mod rez_script;
 mod row_cell;
 mod script_clock;
 pub mod script_compile_target;

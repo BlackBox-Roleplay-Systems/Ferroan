@@ -94,6 +94,7 @@ pub mod remote_asset;
 pub mod remote_load_drive;
 pub mod response_drive;
 pub mod rez_drive;
+pub mod rez_new_script_drive;
 pub mod script_http;
 pub mod script_http_door;
 pub mod script_outbound;

@@ -502,6 +502,91 @@ impl ActionPermissions<'_> {
         item.current_permissions & mask == mask
     }
 
+    /// `CanCreateObjectInventory` (`PermissionsModule.cs` 2445–2470 at Pin10
+    /// `7dbaf74dd6`), the gate the viewer's "New Script" act runs
+    /// (`Scene.Inventory.cs` 2680, over the scene's handler fan-out at
+    /// `Scene.Permissions.cs` 1086–1098): a presence has to exist, the object
+    /// has to resolve, `GetObjectPermissions(agentID, sog, true)` has to carry
+    /// Modify, and an LSL item has to survive the region's script-creator
+    /// setting.
+    ///
+    /// All four of the pin's arms are here. The bypass arm and the
+    /// handler-less region's true answer are [`PermissionMode`]'s two, as
+    /// [`Self::can_reset_script`] explains for the reset. `GetScenePresence`
+    /// answering null (2450–2453) is the `Missing` presence, and it comes
+    /// **before** the object: a caller with no presence is refused whatever
+    /// it named, which is the one arm every `by_id` action inside [`Self::allows`]
+    /// skips and why this gate is a method and not an `ObjectAction` variant.
+    /// `GetGroupByPrim` answering null (2455–2457) is the caller's `None`
+    /// target. The mask (2459–2461) is the user-id overload at 933 with
+    /// `denyOnLocked` **true**, so a locked root strips Modify here as it does
+    /// for [`Self::can_edit_script`] and not for [`Self::can_control_media`],
+    /// whose pin passes false.
+    ///
+    /// The fourth is `(int)InventoryType.LSL == invType` opening
+    /// `m_allowedScriptCreators == UserSet.Administrators` (2463–2467), and it
+    /// is read **after** the mask, which is the pin's own order and the order
+    /// of the two arguments below: a caller the mask refuses is answered
+    /// without the setting being consulted, and only a caller the mask admits
+    /// reaches it. The setting is an argument and not a field of
+    /// [`ActionPermissions`] because the request supplies the item type beside
+    /// it — the pin's signature is `(int invType, UUID objectID, UUID userID)`
+    /// — and because this is the only gate in the file that reads it:
+    /// `inv_type` is the packet's own (`LLClientView.cs` 10676,
+    /// `InvType = rezScriptx.InventoryBlock.InvType`, carried on
+    /// [`crate::rez_script::RezScriptJob::inv_type`]) and the flag is the
+    /// region's `allowed_script_creators` key
+    /// (`PermissionsModule.cs` 175–176), the same `UserSet` (70–74) and the same
+    /// `ParseUserSetConfigSetting` (583–610) `allowed_script_editors` goes
+    /// through, with [`crate::INV_TYPE_LSL`] the value 2463 compares against.
+    ///
+    /// The pin's own last line is `return true;` (2470), and it is the
+    /// fall-through rather than a fifth door: all four arms above refuse, so a
+    /// request that clears them is allowed. A body that ended on the clause
+    /// instead would answer the fourth arm's condition for every request and
+    /// refuse each act this region permits.
+    ///
+    /// The clause is ported as the pin has it and **not** as its sibling has
+    /// it. 2465 tests the setting and nothing else, while
+    /// `CanCreateUserInventory` (2483–2485) adds `&& !IsAdministrator(userID)`,
+    /// so an administrator is refused here exactly as an ordinary owner is. That
+    /// is the defect
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md]
+    /// records, and it is reproduced rather than repaired: AGENTS.md section 1
+    /// makes a behaviour change its own documented decision and not something a
+    /// porting row takes in passing, the door that carries the exemption is not
+    /// ported, and the recording this gate answers comes from the pinned module
+    /// itself, which refuses an administrator too.
+    ///
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md]: ../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md
+    pub fn can_create_object_inventory(
+        &self,
+        target: &ActionTarget,
+        inv_type: i32,
+        script_creators_admins_only: bool,
+    ) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        if self.presence == PresenceState::Missing {
+            return false;
+        }
+        if self.object_mask(target, true, self.administrator, true) & PERM_MODIFY == 0 {
+            return false;
+        }
+        // `if ((int)InventoryType.LSL == invType) { if
+        // (m_allowedScriptCreators == UserSet.Administrators) return false; }`
+        // (2463–2467), and no `IsAdministrator` beside it as 2484 has. The
+        // method's own last arm is `return true;` (2470): every door above it
+        // is a refusal, so a request that clears all four is allowed.
+        if inv_type == crate::INV_TYPE_LSL && script_creators_admins_only {
+            return false;
+        }
+        true
+    }
+
     /// `GetObjectItemPermissions(userID, ti)` (`PermissionsModule.cs`
     /// 1042–1068 at Pin10): the item's own mask for its owner and for a
     /// friend, every bit for an administrator, and for a group member the
@@ -1179,6 +1264,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
 
@@ -1495,6 +1581,228 @@ mod tests {
                 "{mode:?} answers before 1426–1427 is reached"
             );
         }
+    }
+
+    /// The Q897 recording read back through this gate: every row of
+    /// `fixtures/permissions/script-creators.json`, which asks the pin's own
+    /// `CanCreateObjectInventory` (`PermissionsModule.cs` 2445–2470 at Pin10) four
+    /// questions over one scene and one text of `[Permissions]
+    /// allowed_script_creators`. `tools/permissions-oracle` compiles the pinned
+    /// module in, runs `Initialise` and `AddRegion` over a real `IniConfigSource`,
+    /// and reaches both doors through the facade at `Scene.Permissions.cs`
+    /// 1086–1098, so the answers are the pin's and not a restatement of them.
+    ///
+    /// The boolean the gate is driven with is the recording's own answer for the
+    /// object's owner, inverted. That prim is its owner's, unlocked and carrying
+    /// Modify, so 2459–2461 admits on every row — through the owner's word for an
+    /// ordinary owner and through the administrator arm at 943–950 for the four
+    /// estate rows — and 2463–2467 is the only arm left that can refuse.
+    /// `the_script_creators_key_matches_the_recorded_module`, in
+    /// `ferroan-region`'s `config.rs`, is what puts every recorded text through
+    /// the region's conversion and proves the inversion; what this test compares
+    /// is the pin's answer against the gate's on all four questions.
+    ///
+    /// Four of the recording's six fields are replayed. `lsl_unknown_object` is
+    /// not: 2455–2457 asks the pin for `GetGroupByPrim(objectID)` over an id the
+    /// graph holds nothing under, and Ferroan resolves the addressed part before
+    /// it reaches this gate — `Scene::apply_rez_new_script`
+    /// (`frame/scene_rez_new_script.rs` 309–312) answers `stopped()` on the null
+    /// from `local_of_uuid`, which is the pin's own null at 2677 — so no packet
+    /// can put a request here that 2455 would refuse. `user_inventory_owner` is
+    /// the sibling door at 2478–2488, which this row does not port; the region
+    /// test reads it as the measurement of 2465's missing `!IsAdministrator`.
+    ///
+    /// Five things would let this pass on a gate that was not the pin's, and each
+    /// has a row reddening it. A gate that dropped 2463's type test is red on
+    /// `notecard_owner`, which the recording answers true on every enforcing row;
+    /// one that dropped the presence arm at 2450–2453 is red on `lsl_stranger`,
+    /// false under `Enforce` and true on the bypass row; one that dropped the mask
+    /// arm at 2459–2461 is red on `lsl_no_modify_owner`; one that carried the
+    /// sibling's `!IsAdministrator` from 2484 into 2465 is red on the three
+    /// admins-only estate rows, which record a refusal beside an admission; and
+    /// one that answered the clause instead of falling through to 2470's true is
+    /// red on every admitted row.
+    ///
+    /// The order of the two arms ahead of the clause is **not** observable here and
+    /// this test does not claim it: both refuse, so a gate that read the setting
+    /// before the mask gives the same six answers. What the recording does fix is
+    /// the bypass, whose arm at 2448 answers before 2450 and before 2463 alike, and
+    /// that is the order the review's FIX names.
+    #[test]
+    fn the_new_script_gate_answers_the_recorded_module_case_by_case() {
+        #[derive(serde::Deserialize)]
+        struct Recording {
+            revision: String,
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: Input,
+            settings: Settings,
+            expected: Expected,
+        }
+        #[derive(serde::Deserialize)]
+        struct Input {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Settings {
+            /// `serverside_object_permissions` (158): false is the bypass arm at
+            /// 2448, which answers before every arm below it.
+            serverside_object_permissions: bool,
+            /// `region_owner_is_god` (164), which with the estate owner set to the
+            /// asker makes `IsAdministrator` (622–623) true for them.
+            region_owner_is_god: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Expected {
+            /// 2680's question: an LSL item into the owned prim's inventory.
+            lsl_owner: bool,
+            /// 2450–2453: an asker the scene holds no presence for.
+            lsl_stranger: bool,
+            /// 2459–2461: a locked prim whose owner word carries no Modify.
+            lsl_no_modify_owner: bool,
+            /// 2463's type test: an item that is not LSL.
+            notecard_owner: bool,
+        }
+
+        let recording: Recording = serde_json::from_str(include_str!(
+            "../../../fixtures/permissions/script-creators.json"
+        ))
+        .expect("the permissions recording is committed");
+        assert_eq!(
+            recording.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording stands at the pin REFERENCES.md names, so the answers \
+             below are the pin's and not another revision's"
+        );
+        assert!(
+            recording.cases.len() >= 2,
+            "a table of one case witnesses nothing"
+        );
+
+        /// `InventoryType.Notecard`, the word the oracle put in the fifth
+        /// question. Ferroan carries no constant for it and needs none: 2463
+        /// compares the packet's own word against `InventoryType.LSL` and against
+        /// nothing else, so [`crate::INV_TYPE_LSL`] is the only value the port
+        /// reads. The literal stands for the recording's, which is the comparison.
+        const NOTECARD: i32 = 7;
+
+        let agent = Uuid::from_u128(SCRIPT_AGENT);
+        let stranger = Uuid::from_u128(SCRIPT_OTHER);
+        // The oracle's first prim: the agent's own, in no group, modifiable and
+        // unlocked, so the owner's word and the administrator's both carry Modify.
+        let mine = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_TRANSFER | PERM_MOVE,
+            0,
+        );
+        let mine_target = script_target(&mine);
+        // The oracle's second prim: the same owner and Move off, so the prim is
+        // locked and 952–957 strips Modify from the owner's word. It carries no
+        // Modify of its own either, so the row refuses for an administrator too
+        // — 945–946's locked-administrator arm strips the bit as well — and the
+        // arm ahead of the clause is witnessed on every row.
+        let locked = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE,
+            PERM_COPY | PERM_TRANSFER,
+            0,
+        );
+        let locked_target = script_target(&locked);
+
+        let mut refused = Vec::new();
+        let mut admitted = Vec::new();
+        for case in &recording.cases {
+            let name = case.input.name.as_str();
+            let enforcing = case.settings.serverside_object_permissions;
+            // The estate-owner rows make the asker an administrator at
+            // 622–623; the stranger is the estate owner on no row, because
+            // `region_owner_is_god` sets the estate owner to `Agent` and not to
+            // anybody the scene holds a presence for besides.
+            let mode = if enforcing {
+                PermissionMode::Enforce
+            } else {
+                PermissionMode::Bypass
+            };
+            let owner_actor = in_mode(
+                &script_actor(&no_service_powers, agent, case.settings.region_owner_is_god),
+                mode,
+                true,
+            );
+            let stranger_actor = ActionPermissions {
+                agent: stranger,
+                presence: PresenceState::Missing,
+                ..in_mode(
+                    &script_actor(&no_service_powers, stranger, false),
+                    mode,
+                    true,
+                )
+            };
+            // Under `Enforce` the recorded owner answer is the key's reading
+            // inverted. Under bypass 2448 answers before 2463, so the recording
+            // says nothing about which reading the region holds and the gate has
+            // to give the same answer under both.
+            let readings = if enforcing {
+                vec![!case.expected.lsl_owner]
+            } else {
+                vec![false, true]
+            };
+            for &admins_only in &readings {
+                assert_eq!(
+                    owner_actor.can_create_object_inventory(
+                        &mine_target,
+                        crate::INV_TYPE_LSL,
+                        admins_only
+                    ),
+                    case.expected.lsl_owner,
+                    "{name}: 2680's question, the arm the clause decides"
+                );
+                assert_eq!(
+                    stranger_actor.can_create_object_inventory(
+                        &mine_target,
+                        crate::INV_TYPE_LSL,
+                        admins_only
+                    ),
+                    case.expected.lsl_stranger,
+                    "{name}: 2450–2453 refuses an asker with no presence, ahead of \
+                     the object and ahead of the key"
+                );
+                assert_eq!(
+                    owner_actor.can_create_object_inventory(
+                        &locked_target,
+                        crate::INV_TYPE_LSL,
+                        admins_only
+                    ),
+                    case.expected.lsl_no_modify_owner,
+                    "{name}: 2459–2461 runs ahead of the clause, so a locked prim \
+                     refuses whoever asks"
+                );
+                assert_eq!(
+                    owner_actor.can_create_object_inventory(&mine_target, NOTECARD, admins_only),
+                    case.expected.notecard_owner,
+                    "{name}: 2463 opens on LSL and on nothing else"
+                );
+            }
+            if enforcing {
+                if case.expected.lsl_owner {
+                    admitted.push(name);
+                } else {
+                    refused.push(name);
+                }
+            }
+        }
+        // The table is not one-sided: the key refuses some texts and admits
+        // others, and a gate that answered the same twice would pass every row.
+        assert!(
+            !refused.is_empty() && !admitted.is_empty(),
+            "the recording has to carry both a refused and an admitted text under \
+             `Enforce`, and it carries {:?} and {:?}",
+            refused,
+            admitted
+        );
     }
 
     /// The region's own permissions mode, ahead of every mask on both gates

@@ -1310,6 +1310,12 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // handler is empty at the pin so its post answers nothing either.
             | SceneCall::TransferRequest { .. }
             | SceneCall::TransferAbort { .. }
+            // Q897's `RezScript` is a post with no answer too: the pin's
+            // delegate returns void (`Scene.Inventory.cs` 2575-2585) and what
+            // the viewer sees is the `SendPropertiesToClient` (2584) for the
+            // part the script landed on, which the region puts on this
+            // client's feed.
+            | SceneCall::RezScript(_)
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
@@ -28094,6 +28100,287 @@ async fn a_fed_reply_task_inventory_is_the_pinned_datagram() {
     want.extend_from_slice(&name);
     want.push(0);
     assert_eq!(raw[5..], want, "the id and the body are the pin's own");
+}
+
+/// Q897's wire leg, read off the pin's own datagram: the 116 bytes
+/// `fixtures/xfer/observations.json` holds for `RezScript` (304) in every
+/// `rez_script_cases` step. The oracle produces them with OpenMetaverse's
+/// `RezScriptPacket.ToBytes()` and zero-codes the body the way
+/// `LLUDPServer.SendPacketData` (767-792) does before it hands a packet to the
+/// region, so they are the bytes a viewer's "New Script" arrives as and not
+/// bytes our own encoder wrote.
+fn xfer_rez_script_case(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/xfer/observations.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the xfer recording")).unwrap();
+    assert_eq!(
+        fixture["revision"].as_str(),
+        Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+        "the recording is of the pin"
+    );
+    fixture["rez_script_cases"]
+        .as_array()
+        .expect("the recording carries rez-script cases")
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the xfer recording carries {name}"))
+        .clone()
+}
+
+/// A circuit whose two identity cells are the recording's own, so the pin's
+/// datagram goes through it unmodified.
+///
+/// Q856's `spliced_request` could splice because 289 is `Unencoded` and its raw
+/// offsets are its decoded ones. 304 is not: the template marks it `Zerocoded`
+/// and the recorded body is a run-coded form, so writing sixteen bytes at raw
+/// offset 10 would land inside a zero run and change what the body decodes to.
+/// The splice therefore cannot be done to these bytes, and the circuit is built
+/// around the recording instead — the same two cells the template's `ID_CHECK`
+/// (agent 0, session 16) compares, taken off the decoded packet rather than
+/// hardcoded here, so nothing between the pin's datagram and the arm is ours but
+/// the circuit's identity.
+fn rez_script_expect(packet: &ferroan_protocol::IncomingPacket) -> CircuitExpect {
+    let mut expect = fill_expect();
+    expect.agent_id = uuid_at(&packet.body, 0);
+    expect.session_id = uuid_at(&packet.body, 16);
+    expect
+}
+
+/// A uuid out of a decoded packet body. `LLUUID` is written in the uuid's own
+/// byte order, so the sixteen bytes are the `u128`'s big-endian form.
+fn uuid_at(wire: &[u8], at: usize) -> Uuid {
+    let cell: [u8; 16] = wire
+        .get(at..at + 16)
+        .expect("sixteen bytes of datagram at that offset")
+        .try_into()
+        .expect("sixteen bytes");
+    Uuid::from_u128(u128::from_be_bytes(cell))
+}
+
+/// One uuid the recorded step names, by its key.
+fn step_uuid(step: &serde_json::Value, key: &str) -> Uuid {
+    Uuid::parse_str(step[key].as_str().expect("the step carries the figure"))
+        .unwrap_or_else(|err| panic!("the recorded {key} parses: {err}"))
+}
+
+/// The inbound leg of the new-script door: the pin's own 116-byte `RezScript`
+/// reaches the region as `SceneCall::RezScript` carrying the job
+/// `RezNewScript` (`Scene.Inventory.cs` 2667-2742) reads, every figure of it
+/// compared against the step that names it. The three the handler's own
+/// cross-naming decides are the ones worth holding: `CurrentPermissions` reads
+/// `OwnerMask` and `EveryOnePermissions` reads `EveryoneMask`
+/// (`LLClientView.cs` 10669-10670), and the packet's group mask crosses as
+/// `group` although `AddInventoryItem` overwrites it later — so a decoder that
+/// read `BaseMask` onto `current_permissions`, or dropped the group, would match
+/// nothing here and nothing in the scene's replay.
+#[tokio::test]
+async fn the_recorded_rez_script_posts_the_job_the_viewer_named() {
+    let case = xfer_rez_script_case("rez_script_new_lsl");
+    let step = &case["steps"][0];
+    let recorded = hex_bytes(
+        step["wire"]
+            .as_str()
+            .expect("the step carries the datagram"),
+    );
+
+    let packet = parse_packet(&recorded).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(304),
+        "the number `message_template.msg` 6727 declares"
+    );
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 304 `Zerocoded`, and the coded form is the shorter \
+         one, so the pin's send path keeps the bit rather than clearing it"
+    );
+    assert!(
+        packet.expanded_len > recorded.len(),
+        "the zero-code bit is load-bearing: the datagram expands from {} bytes \
+         to {}, and a raw body under that flag decodes to nothing",
+        recorded.len(),
+        packet.expanded_len
+    );
+    // The two identity cells the circuit compares, read off the decoded body:
+    // the agent is the step's own owner and the session is the rig's.
+    assert_eq!(
+        uuid_at(&packet.body, 0),
+        step_uuid(step, "owner"),
+        "the packet's AgentID is the agent the step names"
+    );
+    assert_eq!(
+        uuid_at(&packet.body, 16),
+        Uuid::parse_str("00000000-0000-4000-8000-000000000736").unwrap(),
+        "the rig's session, which the step does not name"
+    );
+    assert_eq!(
+        packet.body.len(),
+        197,
+        "the body the template's three blocks lay out: 48 of AgentData, 5 of \
+         UpdateBlock and 144 of InventoryBlock"
+    );
+
+    let expect = rez_script_expect(&packet);
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the circuit's identity is the recording's own, so the template's \
+         ID_CHECK lets the datagram through unmodified"
+    );
+
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &expect, &packet, recorded.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the request posts exactly one scene call");
+    match &calls[0] {
+        SceneCall::RezScript(job) => {
+            assert_eq!(
+                job.agent, expect.agent_id,
+                "10659's own comparison is the circuit's `valid_packet_ids`, so \
+                 the agent that reaches the region is the circuit's and not the \
+                 packet's"
+            );
+            assert!(
+                job.item_id.is_nil(),
+                "2579: a zero InventoryBlock.ItemID is the viewer's \"New Script\""
+            );
+            assert_eq!(
+                job.part,
+                step_uuid(step, "folder"),
+                "2669: the part is the folder"
+            );
+            assert_eq!(
+                job.name,
+                step["name"].as_str().expect("the name"),
+                "10680's FieldToString"
+            );
+            assert!(
+                job.description.is_empty(),
+                "the packet's Description is empty on all four cases"
+            );
+            assert_eq!(
+                job.inv_type,
+                step["inv_type"].as_i64().expect("the InvType") as i32
+            );
+            assert_eq!(
+                job.asset_type,
+                step["asset_type"].as_i64().expect("the Type") as i32,
+                "the block's `Type` is the row's asset type and stays a signed byte"
+            );
+            assert_eq!(job.owner, step_uuid(step, "owner"));
+            assert_eq!(job.creator, step_uuid(step, "creator"));
+            assert_eq!(job.group, step_uuid(step, "group_id"));
+            assert_eq!(
+                job.base_permissions,
+                step["base_mask"].as_u64().expect("the BaseMask") as u32
+            );
+            assert_eq!(
+                job.current_permissions,
+                step["owner_mask"].as_u64().expect("the OwnerMask") as u32,
+                "10669 reads OwnerMask onto CurrentPermissions"
+            );
+            assert_eq!(
+                job.everyone_permissions,
+                step["everyone_mask"].as_u64().expect("the EveryoneMask") as u32,
+                "10670 reads EveryoneMask onto EveryOnePermissions"
+            );
+            assert_eq!(
+                job.next_permissions,
+                step["next_owner_mask"].as_u64().expect("the NextOwnerMask") as u32
+            );
+            assert_eq!(job.flags, step["flags"].as_u64().expect("the Flags") as u32);
+            assert_eq!(
+                job.creation_date,
+                step["creation_date"].as_u64().expect("the CreationDate") as u32,
+                "2711 reads the signed word as the row's unsigned one"
+            );
+        }
+        other => panic!("expected a rez-script post, got {other:?}"),
+    }
+}
+
+/// Ferroan's encoder produces the recorded datagram byte for byte: the
+/// template's 304 with `AgentData`'s three uuids, `UpdateBlock`'s local id and
+/// enabled bit, and `InventoryBlock`'s twenty fields, zero-coded and reliable,
+/// with the name's terminator the packet carries and `Util.FieldToString`
+/// (10680-10681) drops.
+///
+/// Every figure comes from the recorded step except seven the step does not
+/// name: the two id cells, `Enabled`, `GroupOwned`, `SaleType`, `SalePrice` and
+/// `CRC`. The first two are the rig's agent and session and the last five are
+/// the rig's fixed figures — the test agent, no group ownership, nothing on
+/// sale and no CRC — and each is named at its own line below. What the
+/// comparison witnesses is the layout, the field order and the coding: the
+/// figures the step does not carry are the ones `RezNewScript` reads none of, so
+/// a builder that moved one of them would still be caught by the bytes around
+/// it.
+#[test]
+fn a_rez_script_is_the_pinned_datagram() {
+    use ferroan_protocol::{PacketFlags, msgs::RezScript};
+
+    let case = xfer_rez_script_case("rez_script_new_lsl");
+    let step = &case["steps"][0];
+    let recorded = hex_bytes(step["wire"].as_str().expect("the datagram"));
+
+    let mut message = RezScript::default();
+    // The rig's agent and session, which the decode leg above reads off the
+    // recording and ties to the step.
+    message.agent_data.agent_id = Uuid::parse_str("00000000-0000-4000-8000-000000000735").unwrap();
+    message.agent_data.session_id =
+        Uuid::parse_str("00000000-0000-4000-8000-000000000736").unwrap();
+    message.agent_data.group_id = Uuid::nil();
+    // `UpdateBlock`: the id the packet names and the enabled bit, which the
+    // agent-inventory arm alone reads (2582).
+    message.update_block.object_local_id = step["local_id"].as_u64().expect("the LocalID") as u32;
+    message.update_block.enabled = true;
+    // `InventoryBlock`, in the template's order.
+    let block = &mut message.inventory_block;
+    block.item_id = step_uuid(step, "item_id");
+    block.folder_id = step_uuid(step, "folder");
+    block.creator_id = step_uuid(step, "creator");
+    block.owner_id = step_uuid(step, "owner");
+    block.group_id = step_uuid(step, "group_id");
+    block.base_mask = step["base_mask"].as_u64().expect("the BaseMask") as u32;
+    block.owner_mask = step["owner_mask"].as_u64().expect("the OwnerMask") as u32;
+    block.group_mask = step["group_mask"].as_u64().expect("the GroupMask") as u32;
+    block.everyone_mask = step["everyone_mask"].as_u64().expect("the EveryoneMask") as u32;
+    block.next_owner_mask = step["next_owner_mask"].as_u64().expect("the NextOwnerMask") as u32;
+    block.group_owned = false;
+    block.transaction_id = step_uuid(step, "transaction_id");
+    block.type_ = step["asset_type"].as_i64().expect("the Type") as i8;
+    block.inv_type = step["inv_type"].as_i64().expect("the InvType") as i8;
+    block.flags = step["flags"].as_u64().expect("the Flags") as u32;
+    block.sale_type = 0;
+    block.sale_price = 0;
+    // The `Variable 1` field carries its terminator, so the step's name and a
+    // NUL are the bytes the packet holds.
+    block.name = [step["name"].as_str().expect("the name").as_bytes(), b"\0"].concat();
+    block.description = Vec::new();
+    block.creation_date = step["creation_date"].as_i64().expect("the CreationDate") as i32;
+    block.crc = 0;
+
+    let mut bytes = Vec::new();
+    build_packet(&message, 0, true, false, &[], &mut bytes).unwrap();
+    assert_eq!(
+        bytes, recorded,
+        "304 as `message_template.msg` 6727 lays it out and as the pin received it"
+    );
+    assert_eq!(
+        bytes[0] & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        PacketFlags::RELIABLE | PacketFlags::ZEROCODED,
+        "the template's `Zerocoded` and a reliable send"
+    );
+    assert!(
+        bytes.len() < 207,
+        "the coded form is the shorter one — {} bytes against the 201 the \
+         template's layout gives before coding — so the send path keeps the bit",
+        bytes.len()
+    );
 }
 
 /// The OpenMetaverse oracle's datagram for one of the template's script packets,
