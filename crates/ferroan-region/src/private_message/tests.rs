@@ -1418,8 +1418,8 @@ const BUDGET: Duration = Duration::from_secs(15);
 /// because the faster the machine the more rounds fit inside it and the longer the
 /// queue the frame then has to work through. The frame's channel is unbounded and
 /// its door closes behind that queue, the frame answering one request at a time
-/// -- measured at tens of thousands of requests a second on a machine with cores
-/// to spare -- and the join has no bound, so a queue left behind is paid for after
+/// -- a run measured leaving the frame nine seconds of draining after two of
+/// looping -- and the join has no bound, so a queue left behind is paid for after
 /// the run is over and the tail of the test is the test. A ceiling on the rounds
 /// is a ceiling on the queue. With the flood wide enough to turn over inside a
 /// round the ceiling is slack on a machine with cores to spare and the clock binds
