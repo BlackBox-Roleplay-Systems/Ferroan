@@ -988,6 +988,51 @@ mod tests {
         server.abort();
     }
 
+    /// 135's two tests do not share a rule, and no reply the pin's own service
+    /// writes tells them apart: `NullResult`
+    /// (`OfflineIMServiceRobustConnector.cs` 180-184) writes `NULL` exactly and
+    /// `BoolResult` 196-216 writes C#'s `True` and `False`. So the compare is
+    /// driven here over the spellings a service of anyone else's could answer,
+    /// and each half has a case that goes red when the other half's rule is
+    /// applied to it: `null` and `Null` are **saves**, because 135's first test
+    /// is C#'s ordinal string equality, and `FALSE` is a **refusal**, because
+    /// its second is not case-sensitive. The `GET` beside it cannot witness
+    /// either half, because every string answers the empty list there and the
+    /// compare only chooses a log line.
+    #[tokio::test]
+    async fn the_store_reads_null_ordinally_and_false_in_any_case() {
+        for (result, saved) in [
+            ("NULL", false),
+            ("null", true),
+            ("Null", true),
+            ("false", false),
+            ("False", false),
+            ("FALSE", false),
+            ("True", true),
+            ("Success", true),
+        ] {
+            let (addr, server) = stub(reply(Field::Str(result.to_string()))).await;
+            let client = OfflineImClient::new(&format!("http://{addr}"));
+            let answer = client
+                .store_message(&StoredMessage {
+                    from_agent_id: uuid(0xA1),
+                    to_agent_id: uuid(VISITOR),
+                    ..StoredMessage::default()
+                })
+                .await
+                .expect("the store");
+            match (saved, answer) {
+                (true, StoreReply::Saved) => {}
+                (false, StoreReply::Refused(reason)) => {
+                    // The reply holds no `REASON`, so 139's own words.
+                    assert_eq!(reason, "Unknown error", "{result}");
+                }
+                (expected, answer) => panic!("{result} answered {answer:?}, saved={expected}"),
+            }
+            server.abort();
+        }
+    }
+
     #[tokio::test]
     async fn a_refused_uuid_fails_the_whole_fetch() {
         let mut message = message_map(1, "kept");

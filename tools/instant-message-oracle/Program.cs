@@ -206,6 +206,7 @@ var literalIds = new HashSet<string>
     "del-invitation", "del-session", "del-twice", "del-child-only",
     "del-god-trusted", "del-teleport-untrusted",
     "off-object", "off-agent-saved", "off-agent-refused", "off-agent-false",
+    "off-agent-null-lower", "off-agent-false-upper",
     "off-typing", "off-task-inventory-offered", "off-inventory-offered",
     "off-group-notice-forward", "off-group-notice-refused",
     "off-group-invitation-forward", "off-group-invitation-refused",

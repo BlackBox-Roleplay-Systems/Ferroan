@@ -807,6 +807,52 @@
     }
   },
   {
+    "id": "off-agent-null-lower",
+    "kind": "offline",
+    "reply": "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>null</RESULT>\n</ServerResponse>\n",
+    "scenes": [[{"agent": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "child": false, "deleted": false}]],
+    "fields": {
+      "from_agent_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "to_agent_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "im_session_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+      "timestamp": "1767000000",
+      "from_agent_name": "Rita Object",
+      "message": "hello",
+      "dialog": "AA==",
+      "from_group": "FALSE",
+      "offline": "AQ==",
+      "parent_estate_id": "1",
+      "position_x": "96",
+      "position_y": "96",
+      "position_z": "20",
+      "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      "binary_bucket": "UmVnaW9uLzk2Lzk2LzIw"
+    }
+  },
+  {
+    "id": "off-agent-false-upper",
+    "kind": "offline",
+    "reply": "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>FALSE</RESULT>\n</ServerResponse>\n",
+    "scenes": [[{"agent": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "child": false, "deleted": false}]],
+    "fields": {
+      "from_agent_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "to_agent_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "im_session_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+      "timestamp": "1767000000",
+      "from_agent_name": "Rita Object",
+      "message": "hello",
+      "dialog": "AA==",
+      "from_group": "FALSE",
+      "offline": "AQ==",
+      "parent_estate_id": "1",
+      "position_x": "96",
+      "position_y": "96",
+      "position_z": "20",
+      "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      "binary_bucket": "UmVnaW9uLzk2Lzk2LzIw"
+    }
+  },
+  {
     "id": "off-typing",
     "kind": "offline",
     "scenes": [[{"agent": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "child": false, "deleted": false}]],
