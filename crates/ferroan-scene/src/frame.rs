@@ -16413,7 +16413,7 @@ fn answer(
             slot,
             generation,
         } => {
-            scene.apply_remove_task_item_done(local_id, item_id);
+            scene.apply_remove_task_item_done(actor, local_id, item_id);
             drop(slot);
             scene.drain_queued_task_moves(actor, generation);
         }
@@ -103360,8 +103360,9 @@ mod tests {
     }
 
     /// One Q938 case: the world rebuild, the delete out of the named part, and
-    /// then the three things the recording carries — the job the frame owes the
-    /// worker, the alerts the asker hears, and the stored scene after.
+    /// then the four things the recording carries — the job the frame owes the
+    /// worker, the properties replies the two viewers get, the alerts the asker
+    /// hears, and the stored scene after.
     ///
     /// It is the move's replay with the folder taken out, and the difference the
     /// two recordings witness is the row's fate and not the copy's. Both carry a
@@ -103683,6 +103684,53 @@ mod tests {
             }
         }
         wait_frames(&frame, 3);
+
+        // The properties replies, for both viewers. 1943 is
+        // `SendObjectPropertiesReply` (`LLClientView.cs` 6202-6205) and not
+        // `ScheduleFullUpdate`: one `ObjectProperties` (Medium 9) enqueued on
+        // `m_entityProps` for the viewer the packet named and nothing for the
+        // other, which is what makes the three cases that reach 1943 carry a
+        // `props` row and the six that answer no reply carry an empty one. The
+        // pin's local id is read off the scene's own members, as the buy replay
+        // reads it, and the block is decoded with that replay's own reader.
+        let scene_groups = case["scene"]["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: scene groups"));
+        let mut pin_local_of: HashMap<u32, Uuid> = HashMap::new();
+        for group in scene_groups {
+            for member in group["members"].as_array().expect("members") {
+                pin_local_of.insert(
+                    member["local"].as_u64().expect("a local") as u32,
+                    fx_uuid(&member["uuid"]),
+                );
+            }
+        }
+        for client in case["wire"]["clients"].as_array().expect("wire clients") {
+            let who = client["who"].as_str().expect("who");
+            let target = if who == "owner" {
+                &owner_feed
+            } else {
+                &stranger_feed
+            };
+            let ferroan_replies: Vec<Uuid> = target
+                .drain_properties(10_000)
+                .objects
+                .iter()
+                .map(|block| sale_block(block).object_id)
+                .collect();
+            let expected: Vec<Uuid> = client["props"]
+                .as_array()
+                .expect("props")
+                .iter()
+                .map(|row| {
+                    let local = row["local"].as_u64().expect("a local") as u32;
+                    *pin_local_of
+                        .get(&local)
+                        .unwrap_or_else(|| panic!("{name}: a prop local id the scene never holds"))
+                })
+                .collect();
+            assert_eq!(ferroan_replies, expected, "{name}: the properties replies");
+        }
 
         // The alerts. The pin's text is bare at 1966; the "/" on the recording's
         // wire is `SendAgentAlertMessage`'s own prepend (`LLClientView.cs`

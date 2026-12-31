@@ -45,20 +45,26 @@ stamped by the circuit before the post leaves, for the reason Q915's entry gives
 replaced circuit's first operation must not be refused by the queue the one it replaced
 filled, and a departed circuit's must not be attributed to the replacement.
 
-Three things a delete does that a drag does not, and the fixture carries a case for
+Two things a delete does that a drag does not, and the fixture carries a case for
 each. **1931 takes out whatever is left.** 2069's `RemoveNonCopyTaskItemFromPrim`
 fires only when permissions are not bypassed and the row cannot be copied (2034, 2036),
 so a copyable row stays in the part after a drag; 1931 then re-reads the row *after*
 1922's add and takes out whatever is still there, so the delete empties the part
 either way. Over both, the row always leaves, and Ferroan's completion removes it once
 and unconditionally — the same observable outcome, and the reason the two removals
-collapse into one. **1943 sits outside 1931's `if`.** `SendPropertiesToClient` runs
-whatever the re-read found, so a completion that finds the row gone still offers the
-part; the move's completion returns early instead, and the two differ on that line.
-**The two offers of one packet are one here.** 1943's reply and `ScheduleFullUpdate`
-(`SceneObjectPartInventory.cs` 1494) are two offers of the same full object-properties
-packet in the pin and one [`Offer::Full`](../src/object_change.rs) offer in
-Ferroan, the remover among the viewers it reaches.
+collapse into one. **1943 sits outside 1931's `if` and 1494 inside it.**
+`SendPropertiesToClient` runs whatever the re-read found, so a completion that finds
+the row gone still sends the part's properties; the move's completion returns early
+instead, and the two differ on that line. `ScheduleFullUpdate`
+(`SceneObjectPartInventory.cs` 1494) is the other side of that line and not the same
+packet as 1943's reply: it sits inside `RemoveInventoryItem`'s own `m_items.Remove`
+test, so a row already gone schedules no entity update for any viewer, while 1943
+enqueues one `ObjectProperties` (Medium 9) on `m_entityProps` for the remover alone.
+Ferroan carries the two as the two offers they are —
+[`Offer::Full`](../src/object_change.rs) inside the re-read's `if` and
+[`Scene::offer_properties`](../src/frame.rs) outside it — and the reply is what tells
+the remover the part's new `InventorySerial` (`message_template.msg` 3687), a field
+the entity update does not carry.
 
 Four things this module does not carry, all recorded rather than invented. The pin has
 no null check between its 1916 Trash read and its 1922 move, so `destFolder.ID` raises
@@ -106,15 +112,17 @@ give, the departed generation refused ahead of the queue and the gate, the queue
 bound, and the four queue-sharing cases that put a drag and a delete on one circuit
 from either side. `the_buy_fixture_matches_pin10` replays the recording's nine
 `remove-task` cases against a world rebuilt from it, comparing the job's payload
-against the recorded service row and the stored scene after the completion against the
+against the recorded service row, the two viewers' properties replies against the
+recording's `props` rows, and the stored scene after the completion against the
 recorded part. And `a_packet_287_over_a_real_circuit_stores_the_copy_in_trash_and_empties_the_prim`
 in `crates/ferroan-region/src/main.rs` walks the door from the viewer's packet: a real
 circuit, a stub inventory service over the pin's own Trash folder, the `ADDITEM` body
 read against the recording's stored row, the (267) read off the wire, a second
 identical delete answered by nothing and the copyable row deleted twice over.
 [081, a delete out of a prim](../../../docs/testing/entries/honest-status/081-a-delete-out-of-a-prim-is-the-pins-recorded-datagram-and-not-a-viewer-q938.md)
-carries what none of that reaches, 1943's refresh first among them: it is
-witnessed at this crate's own entity-update queue and not as a packet read back
-off the region test's socket. The row's findings are in
+carries what none of that reaches, 1943's reply first among them: it is
+witnessed at this crate's own property queue and in the replay's comparison against
+the recording's `props` rows, and not as a packet read back off the region test's
+socket. The row's findings are in
 [docs/found/Q938.md](../../../docs/found/Q938.md) and its notice is
 [notice/q938-task-inventory-delete.md](../../../notice/q938-task-inventory-delete.md).

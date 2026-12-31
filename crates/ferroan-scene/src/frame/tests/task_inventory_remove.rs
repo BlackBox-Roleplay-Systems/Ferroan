@@ -23,9 +23,11 @@
 //! - **1927 is the only message a delete can send.** 1913's missing row and
 //!   1910's refused gate are both silence; the one packet is the alert over
 //!   `CreateAgentInventoryItemFromTask`'s refusal.
-//! - **1943 sits outside 1931's `if`.** The properties reply is owed whatever
-//!   the completion finds in the part, so a row gone by the time the completion
-//!   runs is still offered.
+//! - **1943 sits outside 1931's `if` and 1494 inside it.** The two are different
+//!   packets on different queues — `ObjectProperties` to the remover and an entity
+//!   update to every viewer — and they land on opposite sides of the re-read, so a
+//!   row gone by the time the completion runs is still answered with the part's
+//!   properties and with no update at all.
 //!
 //! What these cases cannot witness is the worker's half — the Trash read at
 //! 1916, the add at 2067, the (267) over it, and the three roads that end with no
@@ -271,17 +273,33 @@ fn remove_drag(frame: &TerrainFrame, agent: Uuid, generation: Uuid, item_id: Uui
 }
 
 /// The parts the viewer has been offered a full update for, waiting for at least
-/// `expected` of them. 1943's `SendPropertiesToClient` and the removal's own
-/// `ScheduleFullUpdate` (`SceneObjectPartInventory.cs` 1494) are two offers of
-/// the same full packet in the pin and one offer here, so this is the witness
-/// that the reply was owed. It reads the entity-update channel `offer_edit`
-/// fills and not the property queue `drain_properties` reads: nothing on a
-/// delete's road writes `SendObjectPropertiesReply`, which is why a case that
-/// watched the queue saw an empty list and no part.
+/// `expected` of them. This is 1494's `ScheduleFullUpdate`
+/// (`SceneObjectPartInventory.cs` 1494) and nothing else: it reads the
+/// entity-update channel `offer_edit` fills, and the removal is what schedules it,
+/// so a completion that finds the row gone schedules nothing and this answers
+/// empty. It waits, which is what a case asserting one offer wants. 1943's
+/// `SendPropertiesToClient` is a different packet on a different queue and
+/// [`properties_of`] reads it.
 fn offered_parts(feed: &ViewerFeed, expected: usize) -> Vec<u32> {
     wait_fulls(feed, expected)
         .into_iter()
         .map(|(local_id, _)| local_id)
+        .collect()
+}
+
+/// The parts the viewer has been sent an `ObjectProperties` block for, in the
+/// order the property queue answered them, with no wait — 1943's
+/// `SendObjectPropertiesReply` (`LLClientView.cs` 6202-6205) and not 1494's
+/// schedule. The block is decoded with the sale replay's own reader, `sale_block`,
+/// which is the same `ObjectData::decode` over the same bytes and is named for the
+/// fixture that introduced it. `InventorySerial` rides this packet and not an
+/// entity update, so this is the only witness here of the remover being told what
+/// number the part is at now.
+fn properties_of(feed: &ViewerFeed) -> Vec<Uuid> {
+    feed.drain_properties(10_000)
+        .objects
+        .iter()
+        .map(|block| sale_block(block).object_id)
         .collect()
 }
 
@@ -428,7 +446,12 @@ fn a_delete_posts_one_job_and_the_completion_empties_the_part() {
     assert_eq!(
         offered_parts(&feed, 1),
         vec![remove_local(&frame)],
-        "1943's properties reply is owed whatever the completion found"
+        "1494's schedule rides the removal, and the removal ran"
+    );
+    assert_eq!(
+        properties_of(&feed),
+        vec![part_uuid()],
+        "1943's properties reply is owed to the remover, who is not the only viewer offered the update"
     );
     assert!(
         agent_alert_texts(&feed).is_empty(),
@@ -473,11 +496,14 @@ fn a_delete_of_a_copyable_row_empties_the_part_too() {
 }
 
 /// A completion that finds the row gone — something else took it out between the
-/// packet and the answer — still runs 1943. The pin's `if` at 1931 wraps 1939
-/// and the removal's own `ScheduleFullUpdate`, and `SendPropertiesToClient` at
-/// 1943 sits outside it, so the reply is owed whatever the re-read found.
+/// packet and the answer — still runs 1943 and schedules nothing. The pin's `if`
+/// at 1931 wraps 1939, and 1494's `ScheduleFullUpdate` sits inside 1472's own
+/// `m_items.Remove` test, so a row already gone queues no entity update for any
+/// viewer; `SendPropertiesToClient` at 1943 sits outside 1931's `if`, so the
+/// remover is still owed the part's properties. The two offers land on opposite
+/// sides of the re-read and this is the case that tells them apart.
 #[test]
-fn a_delete_whose_row_is_gone_at_the_completion_still_offers_the_part() {
+fn a_delete_whose_row_is_gone_at_the_completion_still_sends_the_properties_reply() {
     let frame = remove_frame(
         vec![remove_row(REMOVE_ROW_A, "card", owner_uuid(), LOCKED)],
         owner_uuid(),
@@ -500,9 +526,13 @@ fn a_delete_whose_row_is_gone_at_the_completion_still_offers_the_part() {
         stored_row(&frame, row_uuid()).is_some(),
         "the completion removed a row it was not told about"
     );
+    assert!(
+        offered_now(&feed).is_empty(),
+        "1494 sits inside 1472's remove test, so a row already gone schedules no update for any viewer"
+    );
     assert_eq!(
-        offered_parts(&feed, 1),
-        vec![remove_local(&frame)],
+        properties_of(&feed),
+        vec![part_uuid()],
         "1943 sits outside 1931's `if`, so the reply is owed on the null too"
     );
 }

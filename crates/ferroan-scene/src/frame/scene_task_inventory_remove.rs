@@ -94,7 +94,7 @@
 //! `RemoveScriptEvents` counterpart on any path (`docs/found/Q466.md` records the
 //! gap and the walk it costs), so there is nothing here to gate.
 //!
-//! Three things this module does not carry, all recorded rather than invented:
+//! Two things this module does not carry, all recorded rather than invented:
 //!
 //! - The pin has no null check between its 1916 Trash read and its 1922 move:
 //!   `destFolder.ID` throws a `NullReferenceException` for an agent the service
@@ -106,11 +106,6 @@
 //!   marks the group's cached owner mask stale. Ferroan recomputes the fold from
 //!   the parts whenever it answers one and caches no mask across a removal, so
 //!   there is no flag to set; the same absence Q915's completion carries.
-//! - `SceneObjectPartInventory.RemoveInventoryItem`'s `ScheduleFullUpdate` (1494)
-//!   and 1943's `SendPropertiesToClient` are two offers of the same full
-//!   object-properties packet in the pin, and Ferroan's feed carries both as the
-//!   one [`Offer::Full`] offer Q915's completion makes, the remover among the
-//!   viewers it reaches.
 //!
 //! The gate is Q856's and not a second port of it:
 //! [`can_edit_object_inventory`](super::scene_task_inventory_file) is
@@ -358,10 +353,30 @@ impl Scene {
     /// [`StoredScene::remove_task_items`] (`SceneObjectPartInventory.
     /// RemoveInventoryItem` 1472-1514) the pin's 1939 reaches through
     /// `SceneObjectGroup.RemoveInventoryItem` (254-264): the record ends with the
-    /// item, `TriggerScriptChangedEvent(Changed.INVENTORY)` (1499) rides
-    /// `post_part_changed` after the walk, and the removal's `ScheduleFullUpdate`
-    /// (1494) and 1943's `SendPropertiesToClient` ride one full-update offer.
-    pub(super) fn apply_remove_task_item_done(&mut self, local_id: u32, item_id: Uuid) {
+    /// item and `TriggerScriptChangedEvent(Changed.INVENTORY)` (1499) rides
+    /// `post_part_changed` after the walk.
+    ///
+    /// The pin's two last lines are two packets on two queues and not one offer,
+    /// and this completion carries them as the two offers they are. 1939's
+    /// `RemoveInventoryItem` ends at `ScheduleFullUpdate` (1494), which queues the
+    /// part on `m_entityUpdates` and reaches every viewer that sees it; 1943's
+    /// `part.SendPropertiesToClient(remoteClient)` (`SceneObjectPart.cs`
+    /// 2094-2097) is `LLClientView.SendObjectPropertiesReply` (6202-6205), which
+    /// enqueues on `m_entityProps` and leaves as one `ObjectProperties` (Medium 9)
+    /// to that one viewer. `InventorySerial` rides the second and not the first
+    /// (`message_template.msg` 3687), so a viewer told the row is gone is not told
+    /// what number the part is at now unless the second is sent. The two sit on
+    /// opposite sides of 1931's `if` and so do the two offers: 1494 is inside
+    /// 1472's `if (m_items.Remove(...))` and schedules nothing for a row already
+    /// gone, while 1943 is outside 1931's `if` and is owed whatever the re-read
+    /// found. `actor` is the remover 1943 names, which
+    /// [`Request::RemoveTaskItemDone`] already carries.
+    pub(super) fn apply_remove_task_item_done(
+        &mut self,
+        actor: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+    ) {
         // 1931, over the row as the completion finds it. A row the part no longer
         // holds answers false, as the pin's 1931 null does: the removal is skipped
         // and 1943 still runs, because 1943 sits outside the `if`.
@@ -379,12 +394,18 @@ impl Scene {
         {
             self.retire_control_records(std::slice::from_ref(&item_id));
             self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
+            // 1494, which is inside 1472's `if` and not inside 1931's: the removal
+            // is what schedules it, so a row the part no longer holds schedules no
+            // update and every viewer that sees the part is left alone.
+            self.offer_edit(&[Offer::Full(local_id)]);
         }
         // 1943: `part.SendPropertiesToClient(remoteClient)` →
-        // `LLClientView.SendObjectPropertiesReply` (6202-6205), which enqueues one
-        // full entity update. Ferroan's feed carries the removal's own
-        // `ScheduleFullUpdate` (1494) and this reply as the one offer, and the
-        // remover is among the viewers it reaches.
-        self.offer_edit(&[Offer::Full(local_id)]);
+        // `LLClientView.SendObjectPropertiesReply` (6202-6205), which enqueues the
+        // addressed part on `m_entityProps` and leaves as one `ObjectProperties`
+        // (Medium 9) to the remover alone. It is not the entity-update queue 1494's
+        // `ScheduleFullUpdate` fills and not every viewer's offer, and it carries
+        // the part's new `InventorySerial`, which that update does not. It sits
+        // outside the `if` above, as 1943 sits outside 1931's.
+        self.offer_properties(actor, local_id);
     }
 }

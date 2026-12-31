@@ -807,7 +807,17 @@ pub struct MoveTaskItemJob {
 /// copy [`AgentTaskItem`] that `CreateAgentInventoryItemFromTask` (1950-2023)
 /// would build — a refused build answers the viewer's alert at 1927-1928 and
 /// posts no job at all, so the Trash read the pin would have made at 1916 is
-/// never made here, which is unobservable: the folder is spent only by the add.
+/// never made here, and the folder is spent only by the add. Unobservable for
+/// every agent but one, and the one is named rather than assumed: the pin
+/// evaluates `destFolder.ID` where 1922 calls `MoveTaskInventoryItem` and so
+/// throws before 1964's transfer test ever runs, while Ferroan answers the gate
+/// and the row first and the alert with them — so an agent the service answers no
+/// Trash folder for *and* a row that cannot be transferred hears the alert here
+/// and nothing on the pin. It takes both absences at once, and a real inventory
+/// service answers a Trash folder for every avatar:
+/// [TB477](../../../docs/tranquillity-bugs/tb477-a-delete-with-no-trash-folder-throws-out-of-the-scene-method.md)
+/// files the dereference the pin raises and Ferroan does not, and leaves this
+/// corner — where the two answers differ — unfiled.
 #[derive(Debug)]
 pub struct RemoveTaskItemJob {
     /// The remover: the circuit's authenticated agent, which is the
