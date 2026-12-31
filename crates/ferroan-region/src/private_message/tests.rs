@@ -1486,7 +1486,12 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
     /// than still starting, and how many refusals that takes is a question about
     /// the flood's width and not about the machine: a count fixed while the flood
     /// follows the core count stops meaning the same thing on both. It runs for
-    /// the whole of the burst, so this is a start-up wait and not a depth.
+    /// the whole of the burst, so this is a start-up wait and not a depth. The
+    /// wait's bound scales with the count for the same reason the count does,
+    /// and a round whose flood did not turn over inside the bound is counted as
+    /// a short one: the precondition is the round's, and a runner that cannot
+    /// meet it says so through the tolerance instead of passing on rounds that
+    /// witnessed nothing.
     const WARM_PER_FLOODER: u64 = 8;
 
     let flooders = flooders();
@@ -1584,11 +1589,37 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
         let before = refusals.load(Ordering::Relaxed);
         go.store(true, Ordering::Relaxed);
         flood_door.ring();
-        let until = wait_bound(began, BUDGET, Duration::from_millis(20));
+        // The bound follows the flood's width for the reason the target does:
+        // twenty milliseconds was the headroom a wait of thirty-two refusals
+        // was chosen with, and a bound left fixed while the target grows with
+        // the core count stops meaning the same thing on both. The measured
+        // runs turn the widest flood over in a few milliseconds, so what the
+        // extra headroom is for is a loaded runner's wake-up and not the
+        // steady rate, and a miss below is counted rather than passed over.
+        let warm_bound = Duration::from_millis(20 * (flooders / 16) as u64);
+        let until = wait_bound(began, BUDGET, warm_bound);
         while refusals.load(Ordering::Relaxed).saturating_sub(before) < warm
             && std::time::Instant::now() < until
         {
             std::thread::yield_now();
+        }
+        if refusals.load(Ordering::Relaxed).saturating_sub(before) < warm {
+            // The bound expired before the flood turned over, so the release
+            // would land in a flood that is not inside its cycle -- the exact
+            // condition the wait exists to rule out. The places go anyway and
+            // the round is counted as a short one: a holder left spinning on a
+            // fire that never comes holds its place into the next round, and a
+            // run that cannot meet its own precondition says so through the
+            // tolerance beside the readings instead of passing on rounds that
+            // witnessed nothing.
+            fire.store(true, Ordering::Relaxed);
+            let until = wait_bound(began, BUDGET, WAIT);
+            while done.load(Ordering::Relaxed) < HOLDERS as u64 && std::time::Instant::now() < until
+            {
+                std::thread::yield_now();
+            }
+            short += 1;
+            continue;
         }
         // The eight places go together while the flood is still running, and the
         // reason is the shape of the leak: the refusal that leaves the slot
@@ -1681,9 +1712,10 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
     assert!(
         short <= rounds / 20,
         "{short} of {rounds} round(s) ended before their eight places went or came \
-         back, which is more than a twentieth of the run: a thread that did not run \
-         ends its round as a short one and not as a hang, but a run that is mostly \
-         short rounds witnessed little"
+         back, or before their flood turned over inside its wait, which is more \
+         than a twentieth of the run: a thread that did not run ends its round as \
+         a short one and not as a hang, but a run that is mostly short rounds \
+         witnessed little"
     );
     assert_eq!(
         (busy, idle_slots, busy_slots),
