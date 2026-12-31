@@ -239,9 +239,12 @@ pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
 /// waits on it and no later acknowledgement brings it back, so it waits in here
 /// instead and leaves when the bucket resumes. The bound is the depth of the
 /// seat's own queue (`server_teleport::SERVER_TELEPORT_QUEUE`), which is the
-/// most replies a circuit can be holding at once; the observed value is the
-/// number waiting when the hold is taken, and 1 is reported when it is full and
-/// a reply is dropped (Q916).
+/// most replies a circuit can be holding at once, and both of this id's reports
+/// carry it as the configured value. What the observed value is depends on
+/// which of the two fired: 1 while a reply waits, reported when the hold is
+/// taken and once per episode rather than again on every reply the stall holds,
+/// and the cap plus one, `LAND_HOLD_REFUSED_DEPTH`, when the full hold refuses
+/// one — the figure [udp.land-reply-hold](udp.land-reply-hold.md) records (Q916).
 pub const UDP_LAND_REPLY_HOLD: &str = "udp.land-reply-hold";
 /// The map replies one circuit holds while the land bucket has no room for the
 /// rest of that request's set (`State::drain_map_blocks`, `State::held_map`).
