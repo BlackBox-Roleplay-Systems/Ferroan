@@ -49,7 +49,7 @@ that licence, and its Ferroan-changes line is MIT. The new
 pin keeps no list of changes to translate, because 1414 wrote the presence's own
 appearance and 923 persisted that same object — so it carries Ferroan's own two
 licence lines and cites the pin only for comparison, as
-[docs/PORTING.md](../docs/PORTING.md)'s file-header rule allows. The record's four
+[docs/PORTING.md](../docs/PORTING.md)'s file-header rule allows. The record's
 call sites are lines added to files that already carry their notices:
 `crates/ferroan-scene/src/frame/scene_attachments.rs`,
 `crates/ferroan-scene/src/frame/scene_detach.rs`,

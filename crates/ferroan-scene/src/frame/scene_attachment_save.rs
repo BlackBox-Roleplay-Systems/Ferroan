@@ -448,16 +448,18 @@ impl Scene {
             // 934: `PrepareScriptInstanceForSave(so, true)` — no counterpart.
             // 936–943: the lock, the appearance detach (which finds no record
             // for a nil item and answers none), the save queue behind it and
-            // the presence lift. The record Q887 keeps is behind the same
-            // answer, so this arm records nothing for the reason it lifts
-            // nothing: a nil item id matches no record, and the model never
-            // holds one.
+            // the presence lift. Q887's record is not here and cannot be: the
+            // lift searches by item and a nil item id matches no record,
+            // because `AppearanceAttachments::set_attachment` (`scene_detach.rs`)
+            // refuses a nil item (645–646) and the login replay goes through
+            // the same refusal, so the model never holds one. This arm
+            // therefore records nothing, for the reason it lifts nothing, and
+            // the queue behind the answer stays where the pin puts it.
             let lifted = self
                 .presences
                 .get_mut(&agent)
                 .and_then(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
-            if let Some(point) = lifted {
-                self.note_attachment_change(agent, AttachmentChange::taken_off(point, from_item));
+            if lifted.is_some() {
                 self.queue_appearance_save(agent, now);
             }
             // The state 945's delete reads, taken before the lift below, for

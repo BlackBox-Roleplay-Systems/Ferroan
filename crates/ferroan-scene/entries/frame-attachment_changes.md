@@ -30,9 +30,13 @@ unless `Avatar::attachments_unread` stands
 (`src/frame/inbound.rs`), because such a presence's model already carries the
 change and its save writes the model. Every call site sits beside the `changed`
 answer the pin's own save queue sits beside — `AttachmentsModule.cs`
-1415–1421 for the wear and 858–861, 936–943 and 970–972 for the three take-offs
-— so a change that lifted nothing records nothing and the two lists cannot
-disagree about what the wearer did.
+1415–1421 for the wear and 858–861 and 970–972 for the two take-offs that can
+lift a record — so a change that lifted nothing records nothing and the two
+lists cannot disagree about what the wearer did. The inventory form's
+temp-attachment arm at 936–943 holds no call and cannot hold one: its item id
+is nil, `set_attachment` refuses a nil item (645–646) and the login replay goes
+through the same refusal, so the model never holds a record whose item is nil
+and the lift answers none there.
 
 The same leg ends the record. An arrival that **reads** the rows clears
 `attachments_unread` and empties the list with it, because from there the

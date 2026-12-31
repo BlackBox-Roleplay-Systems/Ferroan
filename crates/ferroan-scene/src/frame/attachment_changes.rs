@@ -175,9 +175,12 @@ impl Scene {
     ///
     /// The call sits beside the `changed` answer the pin's own save queue sits
     /// beside (`AttachmentsModule.cs` 1415–1421 for the wear, 858–861 for the
-    /// ground detach, 936–943 and 970–972 for the inventory form), so a change
-    /// that lifted nothing records nothing and the two lists cannot disagree
-    /// about what the wearer did.
+    /// ground detach and 970–972 for the inventory form), so a change that
+    /// lifted nothing records nothing and the two lists cannot disagree about
+    /// what the wearer did. The inventory form's temp-attachment arm at
+    /// 936–943 holds no call and cannot hold one: its item id is nil, which
+    /// matches no record, so the lift answers none there and the arm records
+    /// nothing for the reason it lifts nothing.
     pub(super) fn note_attachment_change(&mut self, agent: Uuid, change: AttachmentChange) {
         let Some(avatar) = self.presences.get_mut(&agent) else {
             return;
