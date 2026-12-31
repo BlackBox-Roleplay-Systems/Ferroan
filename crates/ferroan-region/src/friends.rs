@@ -682,15 +682,24 @@ impl FriendsCache {
     }
 
     /// `OnClientClosed`'s half of the dictionary (418-424): the refcount comes
-    /// down and the entry goes when the last client holding it leaves.
-    pub fn release(&mut self, agent: Uuid) {
+    /// down and the entry goes when the last client holding it leaves. The
+    /// answer is **whether it went**, which is what [`Friendships::client_closed`]
+    /// spends the login name with; the pin needs no such question because it reads
+    /// `client.Name` off the `IClientAPI` the packet brought (`LLClientView.cs`
+    /// 451), a name that belongs to the circuit closing and not to the agent.
+    ///
+    /// An agent the cache does not hold answers `false`: there is nothing to spend
+    /// and nothing went.
+    pub fn release(&mut self, agent: Uuid) -> bool {
         let Some(data) = self.users.get_mut(&agent) else {
-            return;
+            return false;
         };
         if data.refcount <= 1 {
             self.users.remove(&agent);
+            true
         } else {
             data.refcount -= 1;
+            false
         }
     }
 
@@ -910,12 +919,26 @@ impl Friendships {
     /// needs no line for because the client it read `.Name` off is the one being
     /// closed. `m_OnlineFriendsCache`'s removal at 419 belongs with `StatusChange`,
     /// which is not ported.
+    ///
+    /// The name goes **when the entry goes** and not on the first close. Two
+    /// sessions for one agent are the case the refcount exists for
+    /// ([`FriendsCache::begin`]'s own reason at 653-655: a second viewer logging
+    /// in as an agent already seated must not drop the first one's list), and the
+    /// pin survives them without a registry because 451 is a property of the
+    /// closing circuit and not of the agent. Spending the name unconditionally
+    /// left the registry shorter than the entry: the first of two closes dropped
+    /// it while the second session was still served, and that session's accept
+    /// (755) and decline (786) then named nobody, because [`Self::client_name`]
+    /// answers the empty join for an agent it holds no name for. The pin has no
+    /// such answer — its `client` cannot be null — so this is the stand-in's own
+    /// contract and the entry's lifetime is the one that matches it.
     pub fn client_closed(&self, agent: Uuid) {
-        self.cache.lock_for_write().release(agent);
-        self.names
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(&agent);
+        if self.cache.lock_for_write().release(agent) {
+            self.names
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&agent);
+        }
     }
 
     /// **The offer.** `FriendsModule.OnInstantMessage` (667-696), which is
@@ -2044,6 +2067,65 @@ mod tests {
         assert!(
             filling.await.expect("the first fill did not panic"),
             "the caller that published the entry is the one that fetched"
+        );
+
+        slow.stop().await;
+    }
+
+    /// **The name outlives the first of two sessions for one agent.**
+    ///
+    /// `OnClientClosed` (408-427) spends the dictionary's refcount and removes the
+    /// entry when it reaches zero, so a second viewer logged in as an agent already
+    /// seated keeps the first one's list until the last session closes — the reason
+    /// [`FriendsCache::begin`] raises a refcount at all. The pin needs no line for
+    /// the name because it reads `client.Name` (`LLClientView.cs` 451) off the
+    /// `IClientAPI` the packet brought, which belongs to the circuit closing and
+    /// not to the agent; Ferroan's three doors are reached from a closure the
+    /// region gives the agent and not the circuit, so the module holds the name and
+    /// its lifetime has to be the entry's.
+    ///
+    /// Spending the name on the first close left the registry shorter than the
+    /// entry, and the surviving session's accept (755) and decline (786) then named
+    /// nobody: [`Friendships::client_name`] answers the empty join for an agent it
+    /// holds no name for, and the pin has no such answer because its `client`
+    /// cannot be null. The witness is the name itself and not a message, because
+    /// the door that would carry one needs a frame, a second circuit and a seated
+    /// presence, and the defect is between two reads of one registry.
+    #[tokio::test]
+    async fn the_name_outlives_the_first_of_two_sessions_for_one_agent() {
+        let slow = SlowFriends::start(Duration::ZERO, Duration::ZERO).await;
+        let (module, cache) = module_over(slow.uri());
+        let agent = Uuid::from_u128(0x914_0504);
+
+        assert!(
+            module.cache_friends(agent, "Oliver", "Viewer").await,
+            "the first arrival publishes the entry and is the one that fetches"
+        );
+        assert!(
+            !module.cache_friends(agent, "Oliver", "Viewer").await,
+            "the second arrival raises the refcount and fetches nothing"
+        );
+
+        module.client_closed(agent);
+        assert!(
+            cache.lock_for_read().is_cached(agent),
+            "the first of two sessions closing leaves the entry, as 418-424 does"
+        );
+        assert_eq!(
+            module.client_name(agent),
+            "Oliver Viewer",
+            "and it leaves the name the surviving session's accept (755) and \
+             decline (786) read"
+        );
+
+        module.client_closed(agent);
+        assert!(
+            !cache.lock_for_read().is_cached(agent),
+            "the last session closing is the one that removes it"
+        );
+        assert!(
+            module.client_name(agent).is_empty(),
+            "and the name goes with it, so the next arrival starts clean"
         );
 
         slow.stop().await;
