@@ -4294,6 +4294,71 @@ mod tests {
         (addr, calls, serve)
     }
 
+    /// [`profile_stub`] with the first `avatar_properties_request` parked until
+    /// the returned sender fires or drops, so a test can seat a second asker
+    /// while the first one's fetch is still in flight. That window is what
+    /// `RequestAvatarProperties`' 1685-1697 waiting list and `ProcessRequest`'s
+    /// 200-215 fan-out exist for, and an always-ready stub closes it before the
+    /// second (169) is sent: the first settle would find an empty list and raise
+    /// nothing for the waiter, and the fan-out would go unwitnessed.
+    ///
+    /// The parked request is the first one the service sees, which is the first
+    /// asker's; the second asker's fetch answers at once and its settle is what
+    /// fans the pair out. `held` flips the moment the first request is parked —
+    /// the signal the test waits on before sending the second (169). A parked
+    /// request is answered only once the sender fires, so the service's own call
+    /// log does not carry it until then.
+    async fn gated_profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<std::sync::atomic::AtomicBool>,
+        tokio::task::JoinHandle<()>,
+        oneshot::Sender<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held_seen = Arc::clone(&held);
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+        let release_seen = Arc::clone(&release_rx);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                let held = Arc::clone(&held_seen);
+                let release_rx = Arc::clone(&release_seen);
+                async move {
+                    let method = serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|request| request["method"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    if method == "avatar_properties_request" {
+                        // The first request takes the receiver and parks on it; the
+                        // second finds it gone and answers at once. The guard is
+                        // dropped before the park so the second request is never
+                        // held behind it.
+                        let mut park = release_rx.lock().await;
+                        let parked = park.take();
+                        drop(park);
+                        if let Some(parked) = parked {
+                            held.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _ = parked.await;
+                        }
+                    }
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, held, serve, release_tx)
+    }
+
     /// The account service Q921's resident (169) reads: the one `/accounts`
     /// route `grid::get_account` posts a `METHOD=getaccount` form to
     /// (`grid.rs` 898-902), answered with the XML the pinned connector parses
@@ -6158,6 +6223,182 @@ mod tests {
         );
 
         serve.abort();
+        account_serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The waiting-viewer fan-out: `ProcessRequest`'s 200-215, where the settle
+    /// that answers one asker also answers the viewers that were waiting on the
+    /// same avatar. This is the leg [`notify_waiting`] runs in
+    /// `avatar_properties.rs` — the pair built by the same two senders the asker's
+    /// own reply goes through, posted through `TerrainFrame::send_avatar_profile`,
+    /// put on the waiting viewer's feed by the frame's `AvatarProfileSend` arm,
+    /// translated in `SceneFeed` and framed by the client's `encode_payload` —
+    /// which no other test reaches, because every other (169) here is answered on
+    /// the circuit that asked and to nobody else.
+    ///
+    /// The first asker's fetch is parked at the service, so its own circuit answers
+    /// nothing yet and the only way a pair can reach its socket is the fan-out; the
+    /// second asker asks inside that window, joins the waiting list the first asker
+    /// is already on, and its fetch — the one that answers — settles the list and
+    /// raises the pair for the viewer that was waiting. The two sockets are told
+    /// apart by the `AgentID` each pair carries: 3385's `m_agentId` is the
+    /// recipient the fan-out built the packet for, not the avatar the page is about
+    /// and not the asker whose worker ran, and 13426 over the (172) is the same.
+    ///
+    /// The two askers are distinct ids — the fixture's resident and the region's
+    /// `admit_other` agent — because the waiting list dedups on the asker's id at
+    /// 1687-1688, so two asks of one agent would be one asker and the settle would
+    /// have nobody to fan out to. The avatar asked about is a third id the region
+    /// has never admitted, an off-grid avatar whose profile the service still
+    /// answers, so neither asker is the page's subject and each pair's recipient id
+    /// is not the asked-about one.
+    #[tokio::test]
+    async fn a_second_ask_during_the_first_fetch_fans_the_pair_out_to_the_waiting_viewer() {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+
+        let (addr, held, profile_serve, release) = gated_profile_stub().await;
+        let (accounts, _, account_serve) = account_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI=http://{accounts}\n"
+            ),
+        )
+        .await;
+        let (first, first_socket) = seated_viewer(&harness).await;
+        // The second asker: a second distinct id, seated the same way. The waiting
+        // list 1687-1688 dedups on the asker's id, so two asks of one agent would be
+        // one asker and the settle would have nobody to fan the pair out to.
+        let second = harness.admit_other().await;
+        let second_socket = open(&harness, second).await;
+        movement(&second_socket, second, 2).await;
+        wait_arrival(&second_socket).await;
+        // The avatar asked about: a third id the region has never admitted — an
+        // off-grid avatar whose profile the service still answers — so neither asker
+        // is the page's subject and each pair's recipient id is not the asked-about
+        // one. It is not seated, so it is a presence neither asker is and the NPC arm
+        // answers nothing for it, as it does for a seated resident.
+        let target = Uuid::from_u128(30);
+        // Every text the service answers is built from the asked-about avatar's last
+        // two hex digits, so the page that comes back names this avatar and not
+        // another's.
+        let tag = target.to_string()[34..].to_owned();
+
+        // The first asker's fetch goes in flight and parks at the service.
+        properties_request(&first_socket, &first, target, 3).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !held.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first asker's fetch reached the profile service");
+
+        // The second asker asks while that fetch is still in flight, so it joins the
+        // waiting list the first asker is already on and fetches; its fetch is the
+        // one that answers.
+        properties_request(&second_socket, &second, target, 3).await;
+
+        // The second asker's own circuit answers it the page the service gave.
+        let (second_properties, second_interests, second_ordered) =
+            reply_pair(&second_socket).await;
+        // The parked first asker hears the pair the second asker's settle raised for
+        // it — the fan-out, and the only source its socket has while its own fetch
+        // is parked, so a fan-out that posted nothing leaves this read timing out.
+        let (first_properties, first_interests, first_ordered) = reply_pair(&first_socket).await;
+
+        assert!(
+            second_ordered,
+            "the (172) reached the second asker before the (171), which is not the \
+             pin's order — `UserProfileModule.cs` 181 sends the properties and 184 \
+             the interests"
+        );
+        assert!(
+            first_ordered,
+            "the fan-out reached the waiting viewer with the (172) before the (171), \
+             which is not the pin's order — `UserProfileModule.cs` 205-206 and \
+             208-209 send the properties and the interests in that order"
+        );
+
+        // The waiting viewer's pair: 3385/3386 and 13426/13427 over the recipient
+        // the fan-out built them for and the avatar the page is about.
+        let first_properties: AvatarPropertiesReply = parse_packet(&first_properties)
+            .expect("the waiting viewer's (171)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            first_properties.agent_data.agent_id, first.agent_id,
+            "3385 over the fan-out's recipient, the parked first asker"
+        );
+        assert_eq!(
+            first_properties.agent_data.avatar_id, target,
+            "3386 over the avatar the page is about"
+        );
+        // The page's own text — the assertion that tells the fan-out apart from the
+        // asker's own reply. The first asker's fetch was still parked when its socket
+        // was read, so its own circuit had answered nothing; the pair that arrived is
+        // the one the second asker's settle fanned out, carrying the service's
+        // `AboutText` for the asked-about avatar. The first asker's own circuit would
+        // raise the same two ids over the not-available text once its parked request
+        // timed out, so asserting the text is what makes a fan-out that posted nothing
+        // fail this test rather than pass on the asker's own fallback.
+        assert_eq!(
+            field_str(&first_properties.properties_data.about_text),
+            format!("about-{tag}"),
+            "3387 over the service's `AboutText`, the fan-out's witness"
+        );
+        let first_interests: AvatarInterestsReply = parse_packet(&first_interests)
+            .expect("the waiting viewer's (172)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            first_interests.agent_data.agent_id, first.agent_id,
+            "13426 over the fan-out's recipient"
+        );
+        assert_eq!(
+            first_interests.agent_data.avatar_id, target,
+            "13427 over the avatar the page is about"
+        );
+
+        // The second asker's pair: the same two ids over its own recipient, the one
+        // the fan-out did not run for.
+        let second_properties: AvatarPropertiesReply = parse_packet(&second_properties)
+            .expect("the second asker's (171)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            second_properties.agent_data.agent_id, second.agent_id,
+            "3385 over the asker whose own fetch answered"
+        );
+        assert_eq!(
+            second_properties.agent_data.avatar_id, target,
+            "3386 over the avatar the page is about"
+        );
+        let second_interests: AvatarInterestsReply = parse_packet(&second_interests)
+            .expect("the second asker's (172)")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            second_interests.agent_data.agent_id, second.agent_id,
+            "13426 over the asker whose own fetch answered"
+        );
+        assert_eq!(
+            second_interests.agent_data.avatar_id, target,
+            "13427 over the avatar the page is about"
+        );
+
+        // Fire the parked fetch so the region drains, then clean up.
+        let _ = release.send(());
+        profile_serve.abort();
         account_serve.abort();
         harness.finish().await.unwrap();
     }
