@@ -400,7 +400,9 @@ fn remove_complete_for(
 /// because the addressed part's owner is the asker too, and one job goes out
 /// carrying the copy 2062 built. The row is still in the part until the
 /// completion runs — 1931 follows 1922's add and not the packet — and then it is
-/// gone, and the viewer is owed the part's full properties.
+/// gone, and two offers leave with it: 1494's full update to every viewer that
+/// sees the part, inside the re-read's `if`, and 1943's properties reply to the
+/// remover alone, outside it. This case holds the two apart.
 #[test]
 fn a_delete_posts_one_job_and_the_completion_empties_the_part() {
     let frame = remove_frame(
