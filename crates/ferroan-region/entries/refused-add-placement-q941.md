@@ -42,7 +42,7 @@ session, the order ahead of packet 267, the two folder names 683 and 685 compose
 and not the elements' bytes, which
 [`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s own tests carry.
 
-`circuit_dispatch.rs` 1069 now builds the viewer's feed with
+`circuit_dispatch.rs` 1084 now builds the viewer's feed with
 [`TerrainFrame::new_feed_for`](../../../crates/ferroan-scene/src/frame.rs), which
 carries the arriving circuit's `session_id`, so the `SessionId` 13574 writes is the
 session of the connection holding the item owner and not a nil. No new bound comes
