@@ -20804,7 +20804,7 @@ mod tests {
     /// `WAIT_BOUND`'s five seconds, so `stale` is false there and in every other
     /// walk in this file: the wait ends in time, the row is a read of the record,
     /// and both halves of the leg the round carried — `stored_attachments = None`
-    /// and `|| stale` at `circuit_dispatch.rs` 1141 and 1166 — do nothing.
+    /// and `|| stale` at `circuit_dispatch.rs` 1223 and 1248 — do nothing.
     /// A leg no test can fail is a leg a deletion would not notice, and this is
     /// the walk that notices.
     ///
@@ -20859,9 +20859,9 @@ mod tests {
         // stub answers the same row every time, so an admission that read it once
         // and an admission that read it twice are indistinguishable in every
         // assertion below, and the second read is the one the re-read at
-        // `circuit_dispatch.rs` 1114-1124 exists to make. The held-read walk
-        // counts its reads the same way and asserts one for the branch where the
-        // retained entry was in hand.
+        // `circuit_dispatch.rs` 1196-1206 exists to make. The two walks that hold a
+        // returning read open count their reads the same way and each asserts two,
+        // for the branch this walk is on.
         let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let app = {
             let (stored, reads) = (stored_reply.clone(), Arc::clone(&reads));
@@ -21692,7 +21692,7 @@ mod tests {
     /// bin home and 1640 in its library home, 0 failed, which is the review's
     /// conclusion measured rather than argued (`docs/found/Q917.md`). The
     /// predicate the branch reads is witnessed beside it: `unreadable` at
-    /// `circuit_dispatch.rs` 1166 is the same `stale`, and the stale walk above
+    /// `circuit_dispatch.rs` 1248 is the same `stale`, and the stale walk above
     /// asserts it, with the capture's two `Wearable` keys keeping
     /// `stored.wearables` non-empty so that assertion can only be true because
     /// `stale` is.

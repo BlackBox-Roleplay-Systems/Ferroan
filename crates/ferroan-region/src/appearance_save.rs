@@ -57,7 +57,7 @@
 //! at login and carries the result on the job (Q917), and
 //! [`resolve_assets`] resolves it the way the pin does. The outfit is not empty
 //! for a viewer who arrived: the region posts those rows between the attach and
-//! the arrival (`crates/ferroan-region/src/circuit_dispatch.rs` 1274-1278), and
+//! the arrival (`crates/ferroan-region/src/circuit_dispatch.rs` 1356-1360), and
 //! what it posts is never an empty list — a login the avatar service answered
 //! nothing for posts the constructor's fifteen layers, and a failed read posts
 //! the admitted appearance or the same defaults (`avatar::login_outfit`,

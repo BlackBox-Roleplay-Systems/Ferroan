@@ -14346,7 +14346,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1171, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1253, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -23142,7 +23142,7 @@ impl Scene {
         // the record at all. An agent with no entry carries none, and the
         // worker writes the stored rows back untouched; every viewer who
         // arrived has one, because the region posts the stored rows between
-        // the attach and the arrival (`circuit_dispatch.rs` 1274-1278), so an
+        // the attach and the arrival (`circuit_dispatch.rs` 1356-1360), so an
         // `AgentSetAppearance`-only change carries the seeded outfit like any
         // other. The three are read together, under one lock inside the
         // window, so a fold landing between them cannot pair one session's
