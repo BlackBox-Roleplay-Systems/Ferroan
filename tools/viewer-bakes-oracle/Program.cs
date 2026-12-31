@@ -1693,6 +1693,34 @@ static class Program
                 Name = "an-object-item-of-another-type", Cap = "UpdateNotecardTaskInventory",
                 InPrim = true, InvType = InventoryType.Texture, Asset = AssetType.Texture
             }),
+            // The one case whose two type fields disagree, and so the only
+            // witness that tells the pin's reading of the row from the other
+            // one's. `ItemAssetType` (145-155) answers `(sbyte)taskItem.Type`,
+            // the **asset** type, and `CreateAsset` at `Scene.Inventory.cs` 852
+            // stores `(sbyte)item.Type` as the stored asset's own type;
+            // `InvType` is the number the scene call's switch reads at 777 and
+            // nothing the offer runs compares. Every case above seeds the two
+            // equal, because a notecard is 7 in both enums and a texture 1 in
+            // both, so a gate that read `InvType` instead would record the same
+            // bytes as one that reads `Type` — the same shape Q536's recording
+            // closed with its gesture (`Type` 21 over `InvType` 20). This row is
+            // a notecard's inventory type over a texture's asset type: the pin
+            // refuses it "item is not of this type" at 106-114 and mints no
+            // uploader, and a gate that read `InvType` would admit it.
+            //
+            // The other direction is not recorded and would not be served. A row
+            // whose asset type is a notecard's and whose inventory type is not
+            // reaches the scene call, whose switch (777-850) then reads that
+            // inventory type and matches no arm: no gate, no alert, and the
+            // store at 852-856 all the same. Ferroan's object arm serves the
+            // notecard row and gates and alerts as 777-788 does, so that row is
+            // outside this item's scope rather than a divergence from it.
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-whose-asset-type-is-another",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                InvType = InventoryType.Notecard, Asset = AssetType.Texture
+            }),
             SaveCase(obj, new()
             {
                 Name = "an-object-that-is-not-there", Cap = "UpdateNotecardTaskInventory",
