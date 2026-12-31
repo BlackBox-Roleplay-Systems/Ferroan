@@ -47,14 +47,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::extract::State;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
 use ferroan_http::control_plane::ControlPlaneAccess;
+use ferroan_http::{Field, FieldMap, build_xml_response};
 use ferroan_region::config::{Messaging, RemoteAdminSettings};
 use ferroan_region::grid_instant_message::{self, Handler};
+use ferroan_region::grid_send::{GridSendRoute, GridSendSettings};
 use ferroan_region::remote_admin::{RemoteAdmin, Reply};
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, TerrainFrame,
-    ViewerLink,
+    ViewerLink, instant_message::OutboundMessage,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -2030,4 +2036,215 @@ async fn a_body_that_does_not_carry_the_module_key_is_refused() {
             .to_agent_id,
         RECIPIENT
     );
+}
+
+// ---------------------------------------------------------------------------
+// Q944: the sending half, in the same run as the receiving half. Every case
+// above posts a body a test wrote; the case below has the body written by a
+// second region's own outbound route and read by this one's handler over the
+// same socket, which is the only way to show the two halves agree.
+// ---------------------------------------------------------------------------
+
+/// The region the sending region's services say the recipient lives in, which
+/// is the region this file serves. The frame's own id is not read by the route:
+/// what makes the two ends one region is the server URI the grid service
+/// answers with, and it names this listener.
+const NEIGHBOUR: Uuid = Uuid::from_u128(0x868_0010);
+
+/// The two Robust services a sending region reads, on one loopback port: where
+/// the recipient is, and where the region they are in lives.
+///
+/// Both answers are fixed, because this run is one message along one path and a
+/// service that changed its answer would be a different run. `tests/grid_send.rs`
+/// is where the answers vary; what it cannot do is seat a viewer, and this is.
+struct Services {
+    /// Region B's listener, with no trailing slash: the pin's setter adds it.
+    receive: String,
+    /// The region the recipient is in, which both documents name — one constant
+    /// read twice rather than two literals that could drift apart.
+    region: Uuid,
+}
+
+/// `PresenceServerPostHandler.cs` 197's shape as
+/// `fixtures/http-status/presence-getagents-200.json` recorded it: one row, the
+/// recipient and the region.
+fn presence_document(services: &Services) -> Response {
+    let mut row = FieldMap::new();
+    row.insert("UserID".to_owned(), Field::Str(RECIPIENT.to_string()));
+    row.insert(
+        "RegionID".to_owned(),
+        Field::Str(services.region.to_string()),
+    );
+    let mut reply = FieldMap::new();
+    reply.insert("presence0".to_owned(), Field::Map(row));
+    document(&reply)
+}
+
+/// The `/grid` step of `fixtures/grid/service.json`, narrowed to the cells
+/// `parse_region_server` reads. `serverURI` names this file's listener, so the
+/// route's post lands on region B's root; the cell carries no trailing slash and
+/// the setter's rule adds one.
+fn grid_document(services: &Services) -> Response {
+    let mut row = FieldMap::new();
+    row.insert("uuid".to_owned(), Field::Str(services.region.to_string()));
+    row.insert("locX".to_owned(), Field::Str("8192".to_owned()));
+    row.insert("locY".to_owned(), Field::Str("8192".to_owned()));
+    row.insert("sizeX".to_owned(), Field::Str("256".to_owned()));
+    row.insert("sizeY".to_owned(), Field::Str("256".to_owned()));
+    row.insert("regionName".to_owned(), Field::Str("Ferroan".to_owned()));
+    row.insert("access".to_owned(), Field::Str("13".to_owned()));
+    row.insert("owner_uuid".to_owned(), Field::Str(SENDER.to_string()));
+    row.insert("serverIP".to_owned(), Field::Str("127.0.0.1".to_owned()));
+    row.insert("serverHttpPort".to_owned(), Field::Str("0".to_owned()));
+    row.insert("serverURI".to_owned(), Field::Str(services.receive.clone()));
+    let mut reply = FieldMap::new();
+    reply.insert("result".to_owned(), Field::Map(row));
+    document(&reply)
+}
+
+async fn neighbour_presence(State(services): State<Arc<Services>>) -> Response {
+    presence_document(&services)
+}
+
+async fn neighbour_grid(State(services): State<Arc<Services>>) -> Response {
+    grid_document(&services)
+}
+
+/// A reply document, written by the pin's own encoder and served as the Robust
+/// services serve one.
+fn document(fields: &FieldMap) -> Response {
+    let xml = build_xml_response(fields).expect("the reply builds");
+    (
+        StatusCode::OK,
+        [(
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/xml"),
+        )],
+        xml,
+    )
+        .into_response()
+}
+
+/// The run the item asks for: two Ferroan regions, and the second viewer hears
+/// what the first region's script sent.
+///
+/// Region A is the outbound route and the two services. Region B is everything
+/// above — a real `TerrainFrame`, a seated viewer, and the layer mount
+/// `startup.rs` serves when `[RemoteAdmin]` is off — so the packet the viewer
+/// reads was built by this repository's own code at both ends. Nothing between
+/// them is a fake but the two Robust services, and they are fakes only because
+/// a real presence and grid service would be a third region's worth of setup for
+/// two cells of answer.
+///
+/// The message is dialog 19, `InstantMessageDialog.MessageFromObject`: what
+/// `llInstantMessage` sends, and one of the five `ferroan_region::
+/// instant_message::PASSED_DIALOGS` names. A script message the receiving region
+/// refused at `InstantMessageModule.OnInstantMessage` 146-156 would prove
+/// nothing about the run.
+#[tokio::test]
+async fn a_message_from_one_region_reaches_the_viewer_of_the_next() {
+    // Region B, the half this file owns.
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let base = layer_listener(handler(&frame)).await;
+
+    // Region A's two services, on a port of their own, answering that the
+    // recipient is in NEIGHBOUR and that NEIGHBOUR is reached at region B.
+    let services = Arc::new(Services {
+        receive: base.trim_end_matches('/').to_owned(),
+        region: NEIGHBOUR,
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("an ephemeral loopback port");
+    let address: SocketAddr = socket.local_addr().expect("the bound address");
+    let served = axum::Router::new()
+        .route("/presence", post(neighbour_presence))
+        .route("/grid", post(neighbour_grid))
+        .with_state(Arc::clone(&services));
+    tokio::spawn(async move {
+        axum::serve(socket, served)
+            .await
+            .expect("the listener serves");
+    });
+
+    // Region A's outbound route, built the way `startup.rs` builds it from
+    // `[Messaging]` and the service URIs. `user_account_server_uri` is empty,
+    // which is no account service at all, so the locality read the hypergrid
+    // selection makes never runs and every recipient is local. The message key
+    // is empty and region B's handler was built with an empty key too, so the
+    // guard at 253-264 does not run on either side.
+    let route = GridSendRoute::build(GridSendSettings {
+        grid_server_uri: format!("http://{address}"),
+        presence_server_uri: format!("http://{address}"),
+        user_account_server_uri: String::new(),
+        scope_id: Uuid::nil(),
+        message_key: String::new(),
+        hypergrid: false,
+        undeliverable: None,
+    });
+
+    route
+        .send(&OutboundMessage {
+            from_agent_id: SENDER,
+            from_agent_name: NAME.to_owned(),
+            to_agent_id: RECIPIENT,
+            dialog: 19,
+            from_group: false,
+            message: TEXT.to_owned(),
+            im_session_id: SESSION,
+            offline: 0,
+            position: [96.0, 96.0, 20.0],
+            binary_bucket: Vec::new(),
+            parent_estate_id: ESTATE,
+            // The region the message starts in, which the packet carries and not
+            // this one's.
+            region_id: REMOTE_REGION,
+            timestamp: STAMP,
+        })
+        .expect("the route took it");
+
+    let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the second viewer heard what the first region sent");
+    let (agent, block) = (&message.agent_data, &message.message_block);
+    assert_eq!(
+        agent.agent_id, SENDER,
+        "fromAgentID, the script's owner and not either recipient"
+    );
+    assert_eq!(agent.session_id, Uuid::nil(), "LLClientView.cs 1183");
+    assert_eq!(block.to_agent_id, RECIPIENT);
+    assert_eq!(block.id, SESSION, "the session id, which is not nil");
+    assert_eq!(block.dialog, 19, "the dialog the route carried, unedited");
+    assert!(!block.from_group, "the route's from_group false");
+    assert_eq!(block.offline, 0, "158-159 ran on a null client");
+    assert_eq!(block.parent_estate_id, ESTATE);
+    assert_eq!(
+        block.region_id, REMOTE_REGION,
+        "the sending region's id, not this one's"
+    );
+    assert_eq!(block.position.to_array(), [96.0, 96.0, 20.0]);
+    assert_eq!(
+        block.from_agent_name,
+        format!("{NAME}\0").into_bytes(),
+        "the name and the NUL LLClientView.cs 1206 writes"
+    );
+    assert_eq!(
+        block.message,
+        format!("{TEXT}\0").into_bytes(),
+        "the text and the NUL 1211 writes"
+    );
+    assert_eq!(block.timestamp, STAMP, "162-163 left a carried stamp alone");
+
+    // The send succeeded, so the route remembered the region it succeeded in and
+    // raised nothing: the undeliverable event is Q869's store, and a delivered
+    // message must not reach it.
+    assert_eq!(route.undelivered(), 0, "the message was delivered");
+    assert_eq!(
+        route.remembered(RECIPIENT),
+        Some(NEIGHBOUR),
+        "the region the success was for"
+    );
+    route.close();
 }
