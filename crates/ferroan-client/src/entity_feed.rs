@@ -523,10 +523,14 @@ pub enum AvatarPacket {
     /// The template marks 154 `Zerocoded` and the pin sets `Header.Zerocoded`
     /// true at 3757 and 3819, so the wire is zero-coded by the circuit's own
     /// default and the arm forces nothing. The pin writes it on the `Asset`
-    /// category (3758, 3820), which this circuit does not model — every avatar
-    /// packet but the dwell reply joins the task bucket — so the category is the
-    /// one figure of the three this family sends that the wire does not carry.
-    /// The packet carries no `AgentData`, so there is no session to stamp.
+    /// category (3758, 3820) and the circuit writes it there too: this variant
+    /// and [`AvatarPacket::TransferPacket`] are the two the circuit routes to
+    /// its own asset bucket rather than the task outbox, each with its own token
+    /// bucket beside the task one, so a viewer advertising `Task` and `Asset` at
+    /// different rates is served its answer at the asset rate (Q939). The
+    /// category is the one figure of the three this family sends that the wire
+    /// does not carry. The packet carries no `AgentData`, so there is no session
+    /// to stamp.
     TransferInfo(Box<ferroan_protocol::msgs::TransferInfo>),
     /// **One chunk of an asset**, and one feed entry per chunk, because that is
     /// the pin's own shape: `SendAsset`'s loop at 3779-3806 stamps each packet

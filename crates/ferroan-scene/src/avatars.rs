@@ -201,10 +201,10 @@ pub enum AvatarPacket {
     /// (`InventoryTransferModule.cs` 250-257). The packet is built for the
     /// resolved recipient. C# writes it on the `Unknown` throttle category
     /// (`m_udpServer.SendUDPPacket(m_udpClient, buf, ThrottleOutPacketType.Unknown)`,
-    /// `LLClientView.cs` 1255); Ferroan's circuit models only the LAND, RESEND,
-    /// TASK and WIND categories, so it carries this with the other avatar
-    /// packets on the task outbox, as it does `CreateUpdate` above whose pin
-    /// category is `Asset`.
+    /// `LLClientView.cs` 1255); Ferroan's circuit models the LAND, RESEND,
+    /// WIND, TASK and ASSET categories and carries this `Unknown` packet with
+    /// the other avatar packets on the task outbox, as it does `CreateUpdate`
+    /// above whose pin category is `Asset`.
     InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
     /// `SendPayPrice` (Q615): the money module's pay price reply, written
     /// on the task category (`LLClientView.cs` 2339–2371). The packet class
@@ -357,11 +357,11 @@ pub enum AvatarPacket {
     /// and the viewer's own file name in `FileData.ViewerFilename`. C# writes
     /// it with `OutPacket` on the `Asset` category, reliable and not
     /// zero-coded (the template marks 403 `Unencoded` and the packet class
-    /// sets no header field); the pin's category is one this circuit does not
-    /// model, so the task outbox carries it as it carries `CreateUpdate`
-    /// (Q213, Q683). The viewer reads the Xfer name from it and asks for the
-    /// file with a `RequestXfer`, whose chunks ride this same feed as
-    /// [`AvatarPacket::Xfer`].
+    /// sets no header field); the pin's category is the one the circuit models
+    /// for the transfer family alone, so the task outbox carries it as it
+    /// carries `CreateUpdate` (Q213, Q683). The viewer reads the Xfer name from
+    /// it and asks for the file with a `RequestXfer`, whose chunks ride this
+    /// same feed as [`AvatarPacket::Xfer`].
     InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
     /// `SendXferRequest` (Q738, P5.18g): the terrain upload's opening ask,
     /// built by [`crate::xfer_upload::XferUpload::request_start_xfer`] for the
@@ -372,8 +372,9 @@ pub enum AvatarPacket {
     /// `Header.Zerocoded = true` (6055) and writes the packet on the `Asset`
     /// category. The template already marks 156 `Zerocoded`, so the header the
     /// pin forces is the circuit's default coding; the pin's `Asset` category is
-    /// one this circuit does not model, so the task outbox carries it as it
-    /// carries [`AvatarPacket::InitiateDownload`]. The viewer answers the ask by
+    /// the one the circuit models for the transfer family alone, so the task
+    /// outbox carries it as it carries [`AvatarPacket::InitiateDownload`]. The
+    /// viewer answers the ask by
     /// sending `SendXferPacket` datagrams, whose route to the upload is the
     /// region's.
     RequestXfer(ferroan_protocol::msgs::RequestXfer),
@@ -483,8 +484,9 @@ pub enum AvatarPacket {
     /// `EstateAccessList`. The pin's sender sets `Header.Zerocoded`
     /// (`LLClientView.cs`'s `SendRemoveInventoryItem`) on a packet class
     /// whose constructor leaves it off, and writes it on the `Asset`
-    /// category, which this circuit does not model — the task outbox carries
-    /// it as it carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+    /// category, which the circuit models for the transfer family alone — the
+    /// task outbox carries it as it carries `CreateUpdate` and `BulkUpdate`
+    /// (Q213, Q683).
     RemoveInventoryItem(Box<ferroan_protocol::msgs::RemoveInventoryItem>),
     /// `SendClearFollowCamProperties` (160): the scripted camera parameters an
     /// object set are cleared, and two rows send it. Q571d's ground detach

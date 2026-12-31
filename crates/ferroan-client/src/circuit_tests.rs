@@ -1375,13 +1375,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
 
 async fn release_throttled(state: &mut State, io: &FakeIo) {
     for _ in 0..40 {
-        if state.pending_land.is_empty() && state.pending_task.is_empty() {
+        if state.pending_land.is_empty()
+            && state.pending_task.is_empty()
+            && state.pending_asset.is_empty()
+        {
             return;
         }
         state.advance_throttle(std::time::Duration::from_millis(200));
         state.maintain(io).await.unwrap();
     }
-    panic!("queued land or task did not drain");
+    panic!("queued land, task or asset did not drain");
 }
 
 /// `AgentDataUpdateRequest` (386) answers on the task outbox with one
@@ -10654,9 +10657,10 @@ async fn dwell_replies_do_not_grow_the_land_bucket_past_the_window() {
         "and no dwell reply joined the task outbox on the way"
     );
     assert_eq!(
-        state.held_avatar.as_ref().map(|(to_land, _)| *to_land),
-        Some(true),
-        "the reply that did not fit waits in the hold slot, and it is a dwell reply"
+        state.held_avatar.as_ref().map(|(bucket, _)| *bucket),
+        Some(AvatarBucket::Land),
+        "the reply that did not fit waits in the hold slot, and it is a dwell reply on the land \
+         bucket"
     );
     assert_eq!(
         source.packets.lock().unwrap().len() + state.pending_land.len() + 1,
@@ -24413,10 +24417,10 @@ impl UploadWalk {
 /// coding the circuit gives and the datagram is zero-coded and reliable.
 /// `SendConfirmXfer` (6059-6066) forces the same flag at 6064 where the
 /// template marks 19 `Unencoded`, so that one is the coding the pin overrides
-/// and the circuit has to override with it. The `Asset` category is one this
-/// circuit does not model, as the comment on the `InitiateDownload` arm above
-/// records, so what is witnessed here is the number, the flag byte and the
-/// body.
+/// and the circuit has to override with it. The `Asset` category is the one this
+/// circuit models for the transfer family alone (Q939), as the comment on the
+/// `InitiateDownload` arm in `circuit.rs` records, so what is witnessed here is
+/// the number, the flag byte and the body.
 #[tokio::test]
 async fn the_upload_ask_and_its_confirms_go_out_zero_coded() {
     use ferroan_protocol::{
@@ -28354,14 +28358,14 @@ async fn a_fed_transfer_packet_is_the_pinned_datagram() {
 ///
 /// The figure the 1500-byte recording cannot carry, and the reason
 /// `AvatarPacket::TransferPacket` holds **one** chunk and not the run.
-/// `take_avatar_packets` (`circuit.rs` 3448) takes one packet per pass and
+/// `take_avatar_packets` (`circuit.rs` 3587) takes one packet per pass and
 /// holds a message whole when its datagrams do not fit the bucket; the hold is
-/// all-or-nothing per message and `bucket_room` (4918) cannot exceed
-/// `task_room` (4896), which is `MAX_UNACKED.saturating_sub(pending + unacked)`
+/// all-or-nothing per message and `bucket_room` (5135) cannot exceed
+/// `asset_room` (5126), which is `MAX_UNACKED.saturating_sub(pending + unacked)`
 /// against `MAX_UNACKED` 256
 /// (`crates/ferroan-protocol/src/reliability.rs` 49). A run of 257 chunks or
 /// more in **one** feed entry would therefore never be admitted: it would sit
-/// at the head of the outbox for the life of the connection and take every
+/// at the head of the bucket for the life of the connection and take every
 /// packet behind it with it. 257 chunks is 153,600 bytes of asset, an order of
 /// magnitude below the 1 MiB `transfer.bytes` charges and far below the 16 MiB
 /// an asset service will answer with, so the bound that removes it is the
@@ -28369,7 +28373,7 @@ async fn a_fed_transfer_packet_is_the_pinned_datagram() {
 /// per chunk (3769, 3802) and so does this.
 ///
 /// The run itself is twenty chunks, because a circuit with no peer to
-/// acknowledge stalls at `ACK_STALL` (206, 50) by design and twenty is what
+/// acknowledge stalls at `ACK_STALL` (210, 50) by design and twenty is what
 /// drains; the admission arithmetic after it is the part that would not.
 #[tokio::test(start_paused = true)]
 async fn one_transfer_chunk_is_one_datagram_and_a_run_is_admitted_one_at_a_time() {
@@ -28400,8 +28404,11 @@ async fn one_transfer_chunk_is_one_datagram_and_a_run_is_admitted_one_at_a_time(
          message of twenty"
     );
     assert!(
-        state.pending_task.is_empty() && state.pending_land.is_empty(),
-        "the run drained: nothing is held at the head of the outbox"
+        state.pending_asset.is_empty()
+            && state.pending_task.is_empty()
+            && state.pending_land.is_empty(),
+        "the run drained: nothing is held at the head of the asset bucket, nor on either of \
+         the two it must not have joined"
     );
     let bodies: Vec<(i32, usize, i32)> = packets
         .iter()
@@ -28436,13 +28443,342 @@ async fn one_transfer_chunk_is_one_datagram_and_a_run_is_admitted_one_at_a_time(
         "one chunk is one datagram, well inside `MAX_DATAGRAM`, so nothing splits it"
     );
     assert!(
-        state.bucket_room(false) >= one.0.len(),
-        "and so one chunk is admitted against the task bucket"
+        state.bucket_room(AvatarBucket::Asset) >= one.0.len(),
+        "and so one chunk is admitted against the asset bucket"
     );
     assert!(
-        state.bucket_room(false) < 257,
-        "the task bucket's room is under 257 even on a circuit that has sent nothing, so a \
+        state.bucket_room(AvatarBucket::Asset) < 257,
+        "the asset bucket's room is under 257 even on a circuit that has sent nothing, so a \
          single entry carrying 257 chunks or more would be held for the life of the connection \
          and take every packet behind it with it"
+    );
+}
+
+/// A transfer answer spends the bucket the pin writes it on, and not the task
+/// outbox's.
+///
+/// `SendAsset` writes its header, each of its chunks and `SendAssetNotFound` on
+/// `ThrottleOutPacketType.Asset` (`LLClientView.cs` 3758, 3769, 3802 and 3820),
+/// which is category 6 and a token bucket of its own beside the task outbox's
+/// category 4 (`ThrottleOutPacketType.cs` 30-48). The recording carries the
+/// figure: every one of the seven (154)s and the twelve (17)s in
+/// `fixtures/xfer/observations.json` is at `"category": 6`, the first header at
+/// 3695. A circuit that spends task tokens for them runs a viewer opening a
+/// notecard at the task rate, and a viewer advertising the two differently gets
+/// a transfer rate nothing it configured produced. The bot's own blob sets the
+/// two 219 kB/s and 79 kB/s once `SetThrottles` has scaled by 0.125 and
+/// rescaled the 768 kB/s total back under the client maximum, so an answer
+/// charged to the task bucket would leave nearly three times as fast as the pin
+/// lets it. This test takes the task channel further down, to its
+/// `CHANNEL_FLOOR` of 1000 B/s against the asset channel's 94,720, so the two
+/// are unmistakably apart and a bucket mix-up cannot pass by arithmetic.
+///
+/// The witness is a dry task bucket: one spend past the credit empties it the
+/// way `the_wind_bucket_gates_the_wind_packet` empties the wind one, and the
+/// answer fed afterwards leaves only if it was charged somewhere else. The two
+/// advertised rates are unequal on purpose, so the pass cannot be a uniform
+/// blob in which every bucket would answer alike.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_answer_leaves_while_the_task_bucket_is_dry() {
+    use ferroan_protocol::msgs::{TransferInfo, TransferPacket};
+
+    let transfer_id =
+        recorded_uuid(&xfer_transfer_case("transfer_asset_plain")["setup"]["transfer_id"]);
+    let mut header = TransferInfo::default();
+    header.transfer_info.transfer_id = transfer_id;
+    header.transfer_info.channel_type = 2;
+    header.transfer_info.status = 0;
+    header.transfer_info.target_type = 0;
+    header.transfer_info.size = 1201;
+    header.transfer_info.params = vec![0; 20];
+    let chunk = |index: usize| {
+        let mut message = TransferPacket::default();
+        message.transfer_data.transfer_id = transfer_id;
+        message.transfer_data.channel_type = 2;
+        message.transfer_data.packet = index as i32;
+        message.transfer_data.status = i32::from(index == 1);
+        message.transfer_data.data = vec![(index % 251) as u8; 600];
+        message
+    };
+
+    let source = Arc::new(BlockFeed::default());
+    source.packets.lock().unwrap().extend([
+        crate::AvatarPacket::TransferInfo(Box::new(header)),
+        crate::AvatarPacket::TransferPacket(Box::new(chunk(0))),
+        crate::AvatarPacket::TransferPacket(Box::new(chunk(1))),
+    ]);
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    // The bot's blob with the task channel taken down to its floor and the
+    // asset channel left where the bot sets it: 8000 bits/s is 1000 B/s once
+    // `SetThrottles` scales by 0.125, which is `CHANNEL_FLOOR`'s task figure,
+    // and 757760 is the asset channel's own.
+    let mut blob = ferroan_bot::throttle::initial_throttle_bytes();
+    blob[16..20].copy_from_slice(&8000.0f32.to_le_bytes());
+    assert_ne!(
+        f32::from_le_bytes(blob[16..20].try_into().expect("four bytes")),
+        f32::from_le_bytes(blob[24..28].try_into().expect("four bytes")),
+        "the task and asset channels of the blob must differ, or the pass proves nothing about \
+         which bucket a transfer answer spends"
+    );
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+
+    // Credit first, so the spend below has something to take: a bucket that was
+    // never dripped holds none, and `remove_tokens` refuses without going
+    // negative when the credit stands at exactly zero. Nothing is served before
+    // the spend, so the three entries are still in the feed when the task
+    // bucket dries.
+    state.advance_throttle(Duration::from_millis(200));
+    assert!(
+        state
+            .throttle
+            .try_spend(TASK, 100_000, state.throttle_clock.now_secs()),
+        "the task bucket must take the spend and go negative, or the pass below proves nothing"
+    );
+    // The figure the pass is measured against. It is the negative the spend
+    // left, and `remove_tokens` refuses without subtracting once the credit is
+    // gone, so a pass that charges anything to the task bucket moves it and
+    // nothing else would.
+    let task_credit = state.throttle.balance(TASK);
+    state.maintain(&io).await.unwrap();
+
+    let sent = io.sent.lock().unwrap();
+    let left = |id: ferroan_protocol::MsgId| {
+        sent.iter()
+            .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+            .count()
+    };
+    assert_eq!(
+        (left(TransferInfo::ID), left(TransferPacket::ID)),
+        (1, 2),
+        "a dry task bucket holds the whole answer, which should have left on the asset bucket: \
+         3758, 3769 and 3802 write these three on `ThrottleOutPacketType.Asset`, and a circuit \
+         charging them to the task category stops them here for as long as the task bucket stays \
+         dry"
+    );
+    // Which bucket did **not** pay, read off the task bucket's credit. The
+    // asset half of that sentence is the test below, which dries the asset
+    // bucket and holds the same answer: a credit figure read straight after a
+    // pass would confound the charge with the drip the pass deposits, and the
+    // chunks of a 600-byte asset zero-code down to a few hundred bytes, so the
+    // deposit alone can leave the bucket higher than it started.
+    assert_eq!(
+        state.throttle.balance(TASK),
+        task_credit,
+        "the task bucket was not charged at all: `pending_task` stayed empty through the pass, \
+         and a bucket whose credit is gone refuses without spending it"
+    );
+}
+
+/// A dry asset bucket holds a transfer answer until it refills, and a task
+/// packet fed at the same moment still leaves.
+///
+/// The converse of the test above, and the half that says the routing is **to**
+/// a bucket and not merely away from the task one. `drain_asset` spends `ASSET`
+/// under the same ack gate `drain_task` spends `TASK` on, so a viewer whose
+/// asset channel is dry is served no transfer until it refills — which is what
+/// the pin's own `Asset` outbox does, `DequeueOutgoing` refusing a packet whose
+/// bucket has no credit and keeping it at the head for the next pass
+/// (`LLUDPClient.cs` 638-660) — and the health packet beside it leaves, which
+/// is what shows the two buckets are independent rather than one holding the
+/// other's packets.
+#[tokio::test(start_paused = true)]
+async fn a_dry_asset_bucket_holds_a_transfer_answer_until_the_bucket_refills() {
+    use ferroan_protocol::msgs::{TransferInfo, TransferPacket};
+
+    let transfer_id =
+        recorded_uuid(&xfer_transfer_case("transfer_asset_plain")["setup"]["transfer_id"]);
+    let mut header = TransferInfo::default();
+    header.transfer_info.transfer_id = transfer_id;
+    header.transfer_info.channel_type = 2;
+    header.transfer_info.status = -2;
+    header.transfer_info.target_type = 0;
+    header.transfer_info.size = 0;
+    header.transfer_info.params = vec![0; 20];
+    let mut chunk = TransferPacket::default();
+    chunk.transfer_data.transfer_id = transfer_id;
+    chunk.transfer_data.channel_type = 2;
+    chunk.transfer_data.packet = 0;
+    chunk.transfer_data.status = 1;
+    chunk.transfer_data.data = vec![7; 600];
+
+    let source = Arc::new(BlockFeed::default());
+    // The health packet first, so it is the head of the feed and the answer
+    // behind it: the pass serves the task packet and holds the answer.
+    source.packets.lock().unwrap().extend([
+        crate::AvatarPacket::Health(1.0),
+        crate::AvatarPacket::TransferInfo(Box::new(header)),
+        crate::AvatarPacket::TransferPacket(Box::new(chunk)),
+    ]);
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let mut blob = ferroan_bot::throttle::initial_throttle_bytes();
+    blob[16..20].copy_from_slice(&8000.0f32.to_le_bytes());
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+
+    state.advance_throttle(Duration::from_millis(200));
+    assert!(
+        state
+            .throttle
+            .try_spend(ASSET, 5_000, state.throttle_clock.now_secs()),
+        "the asset bucket must take the spend and go negative"
+    );
+    state.maintain(&io).await.unwrap();
+
+    {
+        let sent = io.sent.lock().unwrap();
+        let left = |id: ferroan_protocol::MsgId| {
+            sent.iter()
+                .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+                .count()
+        };
+        assert_eq!(
+            left(ferroan_protocol::msgs::HealthMessage::ID),
+            1,
+            "the task packet leaves while the asset bucket is dry: the two buckets are independent, \
+             and a health message is not held behind a transfer"
+        );
+        assert_eq!(
+            (left(TransferInfo::ID), left(TransferPacket::ID)),
+            (0, 0),
+            "a dry asset bucket holds the answer, as the pin's `Asset` outbox holds a packet whose \
+             bucket has no credit"
+        );
+    }
+    assert_eq!(
+        state.pending_asset.len(),
+        2,
+        "and both entries wait in the asset bucket, in the order the feed sent them"
+    );
+
+    // Refill, and the answer leaves without the region sending it again.
+    state.advance_throttle(Duration::from_secs(1));
+    state.maintain(&io).await.unwrap();
+    let sent = io.sent.lock().unwrap();
+    let left = |id: ferroan_protocol::MsgId| {
+        sent.iter()
+            .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+            .count()
+    };
+    assert_eq!(
+        (left(TransferInfo::ID), left(TransferPacket::ID)),
+        (1, 1),
+        "the refill lets both out: a held answer is a delay and not a loss, which is what the \
+         family's one resend cannot give it"
+    );
+    assert!(state.pending_asset.is_empty(), "and the bucket drained");
+}
+
+/// A held transfer answer wakes the circuit at the asset bucket's own refill,
+/// and not at the next scheduled ping.
+///
+/// The two tests above hold an answer and then move the throttle clock by hand,
+/// which is what a viewer's refill does in production but not what makes this
+/// circuit notice it. `maintain` runs on a wake and `time_until_work` is the
+/// only thing saying when the next one falls due, so an answer whose bucket is
+/// dry and which no wake mentions waits for the resend or ping interval instead
+/// of the refill — five seconds on the default ping against the sub-millisecond
+/// the asset channel's drip owes a 600-byte answer. So this test pushes all
+/// three scheduled wakes past any refill the channel could ask for and reads the
+/// wait back: it must be the asset bucket's own and no shorter.
+#[tokio::test(start_paused = true)]
+async fn a_held_transfer_answer_wakes_the_circuit_when_the_asset_bucket_refills() {
+    use ferroan_protocol::msgs::{TransferInfo, TransferPacket};
+
+    let transfer_id =
+        recorded_uuid(&xfer_transfer_case("transfer_asset_plain")["setup"]["transfer_id"]);
+    let mut header = TransferInfo::default();
+    header.transfer_info.transfer_id = transfer_id;
+    header.transfer_info.channel_type = 2;
+    header.transfer_info.status = 0;
+    header.transfer_info.target_type = 0;
+    header.transfer_info.size = 600;
+    header.transfer_info.params = vec![0; 20];
+    let mut chunk = TransferPacket::default();
+    chunk.transfer_data.transfer_id = transfer_id;
+    chunk.transfer_data.channel_type = 2;
+    chunk.transfer_data.packet = 0;
+    chunk.transfer_data.status = 1;
+    chunk.transfer_data.data = vec![7; 600];
+
+    let source = Arc::new(BlockFeed::default());
+    source.packets.lock().unwrap().extend([
+        crate::AvatarPacket::TransferInfo(Box::new(header)),
+        crate::AvatarPacket::TransferPacket(Box::new(chunk)),
+    ]);
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    // Nothing scheduled may shorten the wait, or the assertion below measures
+    // the ping and not the bucket.
+    let far = Instant::now() + Duration::from_secs(60);
+    state.resend_at = far;
+    state.ping_at = far;
+    state.ack_at = far;
+    let io = FakeIo::default();
+
+    state.advance_throttle(Duration::from_millis(200));
+    assert!(
+        state
+            .throttle
+            .try_spend(ASSET, 5_000, state.throttle_clock.now_secs()),
+        "the asset bucket must take the spend and go dry, or the wait below proves nothing"
+    );
+    state.maintain(&io).await.unwrap();
+    {
+        let sent = io.sent.lock().unwrap();
+        let left = |id: ferroan_protocol::MsgId| {
+            sent.iter()
+                .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+                .count()
+        };
+        assert_eq!(
+            (left(TransferInfo::ID), left(TransferPacket::ID)),
+            (0, 0),
+            "the answer is held and nothing left, so the wait read below is a held answer's"
+        );
+    }
+    assert_eq!(
+        state.pending_asset.len(),
+        2,
+        "both entries wait on the asset bucket"
+    );
+
+    let refill = state.throttle.wait(ASSET, state.throttle_clock.now_secs());
+    assert!(
+        refill > Duration::ZERO,
+        "the bucket must still be dry when the wait is read: `wait` returns zero for every \
+         bucket with credit, and a zero here would let the assertion below pass on a circuit \
+         that never wakes at all"
+    );
+    assert!(
+        state.time_until_work() <= refill,
+        "the circuit wakes no later than the asset bucket's refill, not at the sixty-second \
+         resend, ping and ack this test pushed out"
     );
 }
