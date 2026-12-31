@@ -1044,7 +1044,7 @@ impl Scene {
     /// map and `friend_grant` answers `false`, the pair the neighbouring handlers
     /// on main pass, so a friend of the owner with `CanModifyObjects` is not yet
     /// told here what 969 would tell them.
-    fn can_edit_object_inventory(&self, agent: Uuid, local_id: u32) -> bool {
+    pub(super) fn can_edit_object_inventory(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);

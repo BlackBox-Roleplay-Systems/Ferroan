@@ -333,6 +333,66 @@ impl ActionPermissions<'_> {
         mask & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
     }
 
+    /// `CanEditNotecard`'s **prim-inventory** branch (`PermissionsModule.cs`
+    /// 1472–1516 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), reached
+    /// only where the caller holds a non-zero `objectID`: the user-inventory
+    /// branch (1448–1471), with its `LibraryRootFolder.FindItem` read and its
+    /// own Modify-and-Copy test, is not here and no caller of this gate reaches
+    /// it. [`docs/found/Q857.md`](../../../docs/found/Q857.md) records that half
+    /// as unported for the agent arm; this is the object half Q896 needs.
+    ///
+    /// The order is the pin's and it is not [`Self::can_edit_script`]'s. The
+    /// object's Modify mask comes first, through `GetObjectPermissions(user, sog,
+    /// true)` (1482–1485) — the `true` is `denyOnLocked`, so the lock is honoured
+    /// as [`Self::can_reset_script`] honours it and [`Self::can_edit_script`]
+    /// does not — and a null part, a null group and a null item are three
+    /// separate refusals (1474–1489). Only then does the item's own mask decide,
+    /// and it decides through the pin's **inline** owner-and-group walk (1491–
+    /// 1510) and not through [`Self::item_mask`]: that method is
+    /// `GetObjectItemPermissions` (1042–1068), which answers `AllEffective` for
+    /// an administrator, and `CanEditNotecard` never calls it. The difference is
+    /// witnessable. An administrator who is not the item's owner and whose item
+    /// carries no group passes the object mask at 1483 — `GetObjectPermissions`
+    /// gives an administrator everything — and is then refused at 1491, because
+    /// `ti.OwnerID.NotEqual(user)` sends them into the group branch and
+    /// `ti.GroupID.IsZero()` answers false. Reading `item_mask` here would admit
+    /// them, so the walk is written out and the administrator's shortcut is not
+    /// taken.
+    ///
+    /// `m_bypassPermissions` (1446) is the mode arms below, as in both script
+    /// gates: a region with no permissions module installed has no handler for
+    /// the scene to consult, and bypass off enforces.
+    ///
+    /// The item is `None` where `part.Inventory.GetInventoryItem(notecard)`
+    /// answers null (1487–1489), which refuses.
+    pub fn can_edit_notecard(&self, target: &ActionTarget, item: Option<&InventoryItem>) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        if self.object_mask(target, true, self.administrator, true) & PERM_MODIFY == 0 {
+            return false;
+        }
+        let Some(item) = item else { return false };
+        if item.owner_id != self.agent {
+            if item.group_id.is_nil() {
+                return false;
+            }
+            let Some(powers) = self.member_powers(item.group_id, true) else {
+                return false;
+            };
+            if item.group_id == item.owner_id
+                && powers & OBJECT_MANIPULATE != 0
+                && item.current_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
+            {
+                return true;
+            }
+            return item.group_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY;
+        }
+        item.current_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
+    }
+
     /// `GetObjectItemPermissions(userID, ti)` (`PermissionsModule.cs`
     /// 1042–1068 at Pin10): the item's own mask for its owner and for a
     /// friend, every bit for an administrator, and for a group member the

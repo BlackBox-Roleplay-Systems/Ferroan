@@ -262,6 +262,25 @@ pub(crate) const fn remote_load_arrival(start_parameter: i32) -> StartArrival {
     }
 }
 
+/// The task-inventory script save's arrival shape (Q896, P5.104a). The pin's
+/// `Scene.CapsUpdateTaskInventoryScriptAsset` starts the new script with
+/// `part.Inventory.CreateScriptInstanceEr(item.ItemID, 0, false,
+/// DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 936 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): a `NewRez` state source, so no
+/// arrival changed (`ArrivalChange`'s default, `PhloxExecutionScheduler.cs`
+/// 619-638), `PostOnRez` false, and the start parameter 0 the call itself
+/// passes. The figures are [`remote_load_arrival`]'s at 0 and the two are not
+/// the same call: the remote load starts a copy the pin has just moved into a
+/// prim, and this one starts the row an editor's upload replaced in a prim the
+/// scene already holds, after the old instance has been removed. It is named
+/// rather than reused so the two reads stay apart — a change to one door's
+/// reason must not silently move the other's.
+pub(crate) const SAVED_SCRIPT_ARRIVAL: StartArrival = StartArrival {
+    change: 0,
+    post_on_rez: false,
+    start_parameter: 0,
+};
+
 /// What the frame answered for one item at the fresh region start.
 #[derive(Debug, PartialEq)]
 pub enum RegionScriptOutcome {

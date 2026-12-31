@@ -250,6 +250,7 @@ use crate::notecard::{
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
+use crate::object_item_save::{ObjectItemPhase, ObjectItemSave, ObjectItemSaveAnswer};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::objects::{InventoryItem, omv_uuid};
 use crate::owner_names::{
@@ -261,7 +262,8 @@ use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
     INV_TYPE_LSL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome, RezInventoryAnswer,
-    StartArrival, decide_async, gate_facts_from, remote_load_arrival, rez_arrival,
+    SAVED_SCRIPT_ARRIVAL, StartArrival, decide_async, gate_facts_from, remote_load_arrival,
+    rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
@@ -770,6 +772,16 @@ mod scene_item_running;
 mod scene_landmark_teleport;
 mod scene_link_inventory;
 mod scene_object_animation;
+// Q896's own module (P5.104a), written into it from the start as Q795c's split
+// asks of a feature: the two object-side item saves' gates and their one write,
+// which are `Scene.Inventory.cs`'s `CapsUpdateItemAsset` object branch (743-860)
+// and `CapsUpdateTaskInventoryScriptAsset` (885-965). This file carries the
+// `mod` line, the declaration, the two doors and the one dispatch arm below, and
+// no body. The words the region sends and takes are `object_item_save`, the
+// gates the two arms share are `object_permissions`, and the start a saved
+// script's write is followed by is the held door the three above share,
+// `Request::StartRegionScript`.
+mod scene_object_item_save;
 // Q757's own module, in the same run: the `ObjectOwner` post into the inbound
 // queue and the frame's apply behind it, while this file is being split
 // (Q795c). The port of the pin's `Scene.ObjectOwner` body and of its deed gate
@@ -4581,6 +4593,21 @@ pub(crate) enum Request {
         message: String,
         reply: Sender<Option<ScriptChat>>,
     },
+    /// One task-inventory row of one prim, read back after a save wrote it
+    /// (Q896). The pin's own read, `part.Inventory.GetInventoryItem(part.LocalId,
+    /// itemID)`, which `Scene.CapsUpdateItemAsset`'s two arms reach at
+    /// `Scene.Inventory.cs` 767-772 and 904 and whose answer both the gates and
+    /// the write take the row from. `None` is a part or an item the scene does
+    /// not hold. The read runs on the frame thread, so it sees a runtime prim and
+    /// every edit the frame has applied (D6), as [`TerrainFrame::item_experience`]'s
+    /// does; the region binds it as its own witness that the row a completion
+    /// wrote is the row the recording ends at, the witness
+    /// [`TerrainFrame::stored_attachment_rows`] is for the arrival's.
+    ObjectItemRow {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<Option<crate::objects::InventoryItem>>,
+    },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
         prim: Uuid,
@@ -5166,6 +5193,23 @@ pub(crate) enum Request {
         outfit_name: String,
         owner: Uuid,
         reply: oneshot::Sender<crate::npc::BotSaveOutfitVerdict>,
+    },
+    /// One of the two object-side item saves the caps post (Q896, P5.104a):
+    /// `UpdateNotecardTaskInventory` through `UpdateInventoryItemAsset`'s object
+    /// branch and `UpdateScriptTaskInventory` through its own handler, at the
+    /// pin's `Scene.CapsUpdateItemAsset` object arm (743-860) and
+    /// `Scene.CapsUpdateTaskInventoryScriptAsset` (885-965). `phase` says which
+    /// of the pin's three moments this is: the offer's handler, the scene call's
+    /// gates ahead of the region's store, or the scene call's write, which the
+    /// script arm also records the item's script end ahead of. The answer is
+    /// [`ObjectItemSaveAnswer`]; the bodies are `frame/scene_object_item_save.rs`.
+    SaveObjectItemAsset {
+        agent: Uuid,
+        object: Uuid,
+        item: Uuid,
+        kind: ObjectItemSave,
+        phase: ObjectItemPhase,
+        reply: oneshot::Sender<ObjectItemSaveAnswer>,
     },
     /// One script-driven `RegionSettings.Save()` admitted on the frame thread
     /// (Q803). The job rides the frame's own bounded queue to the region's
@@ -8493,6 +8537,29 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<Uuid>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ItemExperience {
+            object,
+            item,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// One task-inventory row of one prim, read back (Q896). The pin's own read,
+    /// `part.Inventory.GetInventoryItem(part.LocalId, itemID)`, which
+    /// `Scene.CapsUpdateItemAsset`'s two arms reach at `Scene.Inventory.cs`
+    /// 767-772 and 904; `None` is a part or an item the scene does not hold. The
+    /// read runs on the frame thread, so it sees a runtime prim and every edit
+    /// the frame has applied (D6), as [`Self::item_experience`]'s does — which is
+    /// what makes it a witness and not an echo: a row a completion wrote through
+    /// [`Self::save_object_item_asset`] is the row this answers, because both ran
+    /// on that thread and the second ran after the first.
+    pub fn object_item_row(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Result<Pending<Option<crate::objects::InventoryItem>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectItemRow {
             object,
             item,
             reply,
@@ -12112,6 +12179,110 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One of the two object-side item saves the caps post (Q896, P5.104a):
+    /// `UpdateNotecardTaskInventory` and the `UpdateScriptTask` pair, whose pins
+    /// are `Scene.CapsUpdateItemAsset`'s object branch (`Scene.Inventory.cs`
+    /// 743-860) and `Scene.CapsUpdateTaskInventoryScriptAsset` (885-965).
+    ///
+    /// With [`ObjectItemPhase::Offer`] this is the offer's gate and the answer is
+    /// [`ObjectItemSaveAnswer::Offered`] carrying the row it read, or
+    /// [`ObjectItemSaveAnswer::Refused`] carrying the pin's own reason. With
+    /// [`ObjectItemPhase::Save`] it is the scene call's gates, run again at the
+    /// completion and ahead of the region's store, and the answer is the same
+    /// two — the offered row's words are the ones the pin's `CreateAsset`
+    /// (`Scene.Inventory.cs` 852) mints the asset under. With
+    /// [`ObjectItemPhase::Commit`] it is the write, and the answer is
+    /// [`ObjectItemSaveAnswer::Saved`], `stopped` saying whether the frame also
+    /// recorded the item's script end, or [`ObjectItemSaveAnswer::Refused`].
+    ///
+    /// The three run different gates in different orders, because the pin's two
+    /// handlers and its two scene calls do, and `frame/scene_object_item_save.rs`
+    /// carries each one step by step. What none of them does is store the asset,
+    /// answer the viewer or start the script: the asset store is a region-side
+    /// service call, the two LLSD texts and the three alerts are the capability's,
+    /// and the start is [`Self::start_saved_script`]'s, which the region posts
+    /// after this one's reply.
+    ///
+    /// Both the read and the write run on the frame thread, so each sees a runtime
+    /// prim and every edit the frame has applied (D6), as [`Self::item_experience`]'s
+    /// does. No size crosses to it: the uploaded bytes never do, the region has
+    /// already refused an over-long upload under `region.save-upload-bytes`, and
+    /// the `compile_target` is bounded under `region.save-compile-target` before
+    /// it rides in [`crate::object_item_save::ObjectItemCommit`]. The row's own
+    /// words are the store's.
+    pub fn save_object_item_asset(
+        &self,
+        agent: Uuid,
+        object: Uuid,
+        item: Uuid,
+        kind: ObjectItemSave,
+        phase: ObjectItemPhase,
+    ) -> Result<Pending<ObjectItemSaveAnswer>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SaveObjectItemAsset {
+            agent,
+            object,
+            item,
+            kind,
+            phase,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Start one saved object script on the region's script thread (Q896,
+    /// P5.104a): the pin's `part.Inventory.CreateScriptInstanceEr(item.ItemID, 0,
+    /// false, DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 957), which
+    /// `Scene.CapsUpdateTaskInventoryScriptAsset` runs once it has written the new
+    /// asset onto the row. The region posts this after
+    /// [`Self::save_object_item_asset`] has answered
+    /// [`ObjectItemSaveAnswer::Saved`].
+    ///
+    /// The arrival is [`SAVED_SCRIPT_ARRIVAL`], a `NewRez` state source with
+    /// `PostOnRez` false and the start parameter 0 the call itself passes, so
+    /// `state_entry` runs and no arrival changed. It is named rather than reused
+    /// from the three doors below so the four reads stay apart: a change to one
+    /// door's reason must not silently move another's.
+    ///
+    /// The door is [`Self::start_rez_script`]'s in every other respect — the same
+    /// held session, the same re-read of the stored row, the same answers, the
+    /// same `parcel_allows` — and it is held rather than one-shot for Q275's third
+    /// ruling's reason: a script a viewer has just saved may speak more than a few
+    /// times in its `state_entry`, and the one-shot door zeroes the sleep each of
+    /// its eight windows opens with. The re-read is what carries the pin's order
+    /// from this side: the row it reads holds the asset id the save wrote, so the
+    /// script that starts is the script that was saved and not the one that was.
+    ///
+    /// **The stop comes before this, on an earlier iteration.** The frame's loop
+    /// drains the script ends at `frame/run.rs` 607 and the requests at 661, so an
+    /// end the save recorded is posted to the script thread's one command channel
+    /// before a start queued from the save's reply can be. The two never arrive in
+    /// the other order and no caller has to sequence them.
+    pub fn start_saved_script(
+        &self,
+        item: RegionScriptItem,
+        source: &[u8],
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+    ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
+            return Ok(answer);
+        }
+        self.request(Request::StartRegionScript {
+            item,
+            source: source.to_vec(),
+            arrival: SAVED_SCRIPT_ARRIVAL,
+            parcel_allows,
+            sink,
+            layout,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Post one `link_message` to every script of the stored prim `part`
     /// (Q243, P4.9): the region's half of the pin's `llMessageLinked` post.
     ///
@@ -15258,6 +15429,13 @@ fn answer(
             }
             let _ = reply.send(chat);
         }
+        Request::ObjectItemRow {
+            object,
+            item,
+            reply,
+        } => {
+            let _ = reply.send(scene.object_item_row(object, item));
+        }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
         }
@@ -15929,6 +16107,20 @@ fn answer(
             // the caller's owner argument keys both stores (1636–1637).
             let answer = scene.save_bot_outfit(bot, &outfit_name, owner);
             let _ = reply.send(answer);
+        }
+        Request::SaveObjectItemAsset {
+            agent,
+            object,
+            item,
+            kind,
+            phase,
+            reply,
+        } => {
+            // Q896's two object-side item saves, on the frame thread (P5.104a):
+            // the gates and the one write are `frame/scene_object_item_save.rs`,
+            // and the asset store, the two LLSD texts and the three alerts are the
+            // region's, which is what sends this and what answers the viewer.
+            let _ = reply.send(scene.save_object_item_asset(agent, object, item, kind, phase));
         }
         Request::SaveRegionSettings {
             use_estate_sun,

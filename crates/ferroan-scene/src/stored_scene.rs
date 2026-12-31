@@ -2385,6 +2385,33 @@ pub(crate) struct GroupSpan {
 /// for itself.
 pub(crate) type ScriptEnd = (u32, Uuid);
 
+/// One task-inventory item read out of the store for an object-side save
+/// (Q896), with the two absences the cap's refusals tell apart.
+/// [`StoredScene::object_item_read`] answers it.
+pub(crate) enum ObjectItemRead {
+    /// `GetSceneObjectPart` answered null: no part, or one the region has let
+    /// go and so hides.
+    MissingPart,
+    /// A part the scene holds and an item its inventory does not carry. The
+    /// local id rides with it: the pin's `CanEditObjectInventory` and
+    /// `CanEditScript` both name the part, not the item, and a save whose item is
+    /// gone is still a save of an object the agent may or may not edit.
+    MissingItem { local_id: u32 },
+    /// Both, with the part's local id the writes need. The row is boxed and not
+    /// inlined: an [`InventoryItem`] is 292 bytes here, so an unboxed field makes
+    /// this enum 296 on all three arms while two of them carry nothing, and
+    /// `clippy::large_enum_variant` is a default-warn lint the workspace's clippy
+    /// leg runs under `-D warnings`. Carrying both is not available — the pin's
+    /// `GetSceneObjectPart` and `GetInventoryItem` are two reads and the cap's
+    /// refusals tell them apart — so the box is the answer the tree gives that
+    /// lint elsewhere. What it costs is one allocation per read, against a save
+    /// that already queues two frame round trips.
+    Found {
+        local_id: u32,
+        item: Box<InventoryItem>,
+    },
+}
+
 /// The figure that bounds one itemised post of script ends and that
 /// [`ferroan_diag::observe`] reports the recorded backlog against (Q841).
 ///
@@ -5857,6 +5884,60 @@ impl StoredScene {
         item_experience_of(&entry.snapshot.items, item)
     }
 
+    /// One task-inventory item of one object, read for the two object-side
+    /// saves the caps post (Q896, P5.104a).
+    ///
+    /// The walk is [`Self::item_experience`]'s — the runtime layer first, then
+    /// the stored snapshot — and it answers the three cases the pin's two
+    /// handlers tell apart. `GetSceneObjectPart(objectID)` (a null part is
+    /// `"object not found"` at `UpdateItemAsset.cs` 268 and
+    /// `Scene.Inventory.cs` 917) and `Inventory.GetInventoryItem(itemID)` (a
+    /// null item is `"item not found"` at `UpdateItemAsset.cs` 152 and the
+    /// LogError at `Scene.Inventory.cs` 919) are one read here because the two
+    /// refusals the cap writes are different and the store need not decide which
+    /// of them the caller means: the part's absence answers [`Self::MissingPart`]
+    /// and the item's absence inside a part the scene holds answers
+    /// [`Self::MissingItem`]. A hidden part is a part the region has let go, the
+    /// same as one the scene never held, and answers [`Self::MissingPart`].
+    ///
+    /// The copy is the row's, taken under the store's own lock, so the caller
+    /// reads a part and an item that agreed at one instant and writes nothing
+    /// through it.
+    pub(crate) fn object_item_read(&self, object: Uuid, item: Uuid) -> ObjectItemRead {
+        let Some(local_id) = self.local_of_uuid(object) else {
+            return ObjectItemRead::MissingPart;
+        };
+        if self.hidden(local_id) {
+            return ObjectItemRead::MissingPart;
+        }
+        let found = |items: &[InventoryItem]| {
+            items
+                .iter()
+                .find(|row| row.item_id == item)
+                .map(|row| ObjectItemRead::Found {
+                    local_id,
+                    item: Box::new(row.clone()),
+                })
+        };
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return found(&prim.part.items).unwrap_or(ObjectItemRead::MissingItem { local_id });
+            }
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return found(&posed.part.items)
+                    .unwrap_or(ObjectItemRead::MissingItem { local_id });
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return ObjectItemRead::MissingPart;
+        };
+        let Some(entry) = self.parts.get(index) else {
+            return ObjectItemRead::MissingPart;
+        };
+        found(&entry.snapshot.items).unwrap_or(ObjectItemRead::MissingItem { local_id })
+    }
+
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
     /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
     /// 510-514, cited by `llSetScale`'s physical-prim no-op,
@@ -9096,6 +9177,106 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         Some(())
+    }
+
+    /// Repoint one task-inventory item at a new asset and carry the two other
+    /// words the pin writes on the same row in the same call (Q896, P5.104a).
+    ///
+    /// `Scene.CapsUpdateTaskInventoryScriptAsset` (`Scene.Inventory.cs` 885–960
+    /// at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) mutates the item
+    /// three times before it writes it once: `item.ScriptRunning =
+    /// isScriptRunning` (911), `item.Flags =
+    /// ScriptCompileTargets.ApplySaveTarget(...)` (912), and then
+    /// `item.AssetID = asset.FullID; item.ExperienceID = experience;
+    /// group.UpdateInventoryItem(item); group.InvalidateEffectivePerms();`
+    /// (929–932). The three are one write here because the pin's own first two
+    /// land on an in-memory row nothing else reads between them and the third:
+    /// `UpdateInventoryItem` is the only call that persists, and splitting the
+    /// mutator would let a caller persist one half of a save.
+    ///
+    /// `flags` is what the caller computed with
+    /// [`crate::script_compile_target`]'s `apply_save_target`, as
+    /// [`Self::set_item_running`] is the whole of the pin's `SetItemRunningFlag`
+    /// (999–1008) and not of a save's. The three guards are the same three this
+    /// file's other item writes keep, in their order: the part the scene does
+    /// not hold or holds hidden, the item the part does not carry, and — for the
+    /// asset word only — a row already standing at the value asked for, which
+    /// stamps nothing. `None` is any of those, and the pin's null item writes
+    /// nothing either (917–921 refuses before it touches the row).
+    ///
+    /// The group's `InvalidateEffectivePerms` (932) has no counterpart here:
+    /// Ferroan recomputes an object's effective permissions per request through
+    /// [`crate::ActionPermissions`] and keeps no cached aggregate to invalidate,
+    /// as [`Self::set_item_running`] records for the same pin call's neighbour.
+    pub(crate) fn set_item_asset(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        asset_id: Uuid,
+        running: bool,
+        flags: u32,
+        experience: Uuid,
+    ) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        item.asset_id = asset_id;
+        item.running = running;
+        item.flags = flags;
+        item.experience_id = experience;
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
+    /// Record one item's script end for the frame's drain (Q896, P5.104a):
+    /// Ferroan's counterpart of the pin's
+    /// `part.Inventory.RemoveScriptInstance(item.ItemID, false)`
+    /// (`Scene.Inventory.cs` 923, the stop the task-inventory script save runs
+    /// before it writes the row and starts the new instance).
+    ///
+    /// The route is the one [`Self::add_task_item`]'s exclusive removal already
+    /// takes (10495), and that method's own doc names the pin call this answers:
+    /// the end goes on the store's list, the frame's drain
+    /// (`frame/script_ends.rs` 145) marks it, releases the item's core holds and
+    /// listens, deletes the saved row where the item left its prim, and posts
+    /// one [`ferroan_scripting::ScriptUnload`] to the script thread. A save does
+    /// **not** leave the item's prim, so [`Self::item_left_its_prim`] answers
+    /// false for it and the delete arm does not run: the row survives, as the
+    /// pin's `DoUnload` queues a save of it rather than deleting one
+    /// (`PhloxExecutionScheduler.cs` 1276). Ferroan's save arm of that decision
+    /// is blocked on P4.22's between-events store and is recorded as such in
+    /// `frame/script_ends.rs`, unchanged by this.
+    ///
+    /// The drain runs on the frame iteration **after** the one that recorded the
+    /// end, ahead of that iteration's request drain (`frame/run.rs` 603–672), so
+    /// an end recorded here and a start posted afterwards reach the script
+    /// thread's command channel in that order and never the other way round.
+    /// That ordering is the whole of why the save's stop and start are two posts
+    /// and not one.
+    pub(crate) fn record_item_script_end(&self, local_id: u32, item_id: Uuid) {
+        self.record_script_ends(std::iter::once((local_id, item_id)));
     }
 
     // ── The script field writes (Q506) ────────────────────────────────────
