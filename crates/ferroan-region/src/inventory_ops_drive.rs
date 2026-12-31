@@ -222,9 +222,12 @@
 //! `crate::take_drive::add_inventory_item`, Q212's and Q683's port of 614-672
 //! with its type-folder and root fallbacks, and the reply's payload is
 //! `crate::buy_drive::create_update_item`, Q683's over the row the add placed.
-//! One divergence, inherited and not added: 661's `ChangePlacement` (674-688)
-//! has no Ferroan path, so an item the service places in a folder other than the
-//! one the packet named is logged by that port and not announced.
+//! One divergence, inherited and now closed here (Q941 FIX 2): 661's
+//! `ChangePlacement` (674-688) had no Ferroan path on this road — the caller
+//! spent the add's `Err` and discarded its `Ok` whole, so an item the service
+//! placed in a folder other than the one the packet named was never announced;
+//! the `Moved` answer's arm below posts its three ahead of the reply, the order
+//! 661-inside-the-2067-add gives.
 //!
 //! The three edits are Q912 (P5.118): `Scene.UpdateInventoryItem`
 //! (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 1016-1166),
@@ -768,7 +771,10 @@ async fn move_task_item_job(
     // statement is the 614-672 add with its type-folder (628-635) and root
     // (639-643) fallbacks. 713 spends no answer at all — the `bool` is dropped
     // and 714's reply goes whatever it said — so a refusal still owes the mover
-    // the reply below. An `Err` is not a refusal: `AddItem` (413-445), the two
+    // the reply below. The answer the pin drops is Ferroan's `AddOutcome`, and
+    // its `Moved` arm carries the folder 661's three messages read: the arm
+    // below spends it ahead of the reply, the order 661-inside-the-add gives
+    // (Q941 FIX 2). An `Err` is not a refusal: `AddItem` (413-445), the two
     // folder lookups (190-199, 180-188) and `MakePostDicRequest` (847) each
     // catch nothing and 713's method has no `try`, so the throw ends the handler
     // here — no reply and no 2069 removal — as Q912 FIX 2 established for the
@@ -778,21 +784,46 @@ async fn move_task_item_job(
     // released on this road too, against the row the throw left in the part, and
     // the place freed before the drain so the first re-run that admits takes a
     // freed place rather than reporting a full bound.
-    if let Err(error) = add_inventory_item(inventory, &mut item).await {
+    let outcome = match add_inventory_item(inventory, &mut item).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the add of task item {} moved for {} failed: {error}; the pin rethrows at 847 and 713 catches nothing, so this job ends and the mover is told nothing",
+                item.id,
+                job.actor
+            );
+            if let Err(error) = frame.move_task_item_threw(job.actor, job.slot, job.generation) {
+                tracing::error!(
+                    "ferroan-region: the threw-move notice of task item {} out of prim {} for {} was not posted to the frame: {error}; the viewer's deferred drags are not released and the row stays in the part",
+                    item.id,
+                    job.local_id,
+                    job.actor
+                );
+            }
+            return;
+        }
+    };
+    // 714's reply, built once and shared with the notice below: 682's element
+    // and 714's packet are the pin's one `InventoryItemBase` over the row as
+    // the add finally placed it.
+    let reply = create_update_item(&item);
+    // 661 first on the `Moved` answer, ahead of the reply: `ChangePlacement` is
+    // inside the 2067 add — the pin's 713 drops the `bool` but not what 661
+    // sends — so the trio goes out before 714, both posts riding the frame's
+    // one channel in that order. `placement_notice` resolved 676–679's seat
+    // before 680's read (Q941 FIX 3); a closed 677 gate answers no notice and
+    // posts nothing, as the pin's `return` at 677 does, and the reply below
+    // rides regardless, as 714 does.
+    if let crate::take_drive::AddOutcome::Moved { folder } = &outcome
+        && let Some(notice) =
+            crate::take_drive::placement_notice(frame, inventory, &reply, folder).await
+        && let Err(error) = frame.inventory_placement(notice)
+    {
         tracing::error!(
-            "ferroan-region: the add of task item {} moved for {} failed: {error}; the pin rethrows at 847 and 713 catches nothing, so this job ends and the mover is told nothing",
+            "ferroan-region: the placement of task item {} moved for {} was not posted: {error}; the mover is not told which folder it went to",
             item.id,
             job.actor
         );
-        if let Err(error) = frame.move_task_item_threw(job.actor, job.slot, job.generation) {
-            tracing::error!(
-                "ferroan-region: the threw-move notice of task item {} out of prim {} for {} was not posted to the frame: {error}; the viewer's deferred drags are not released and the row stays in the part",
-                item.id,
-                job.local_id,
-                job.actor
-            );
-        }
-        return;
     }
     // 714: `remoteClient.SendInventoryItemCreateUpdate(item, 0)`, unconditional
     // and over the row as the add finally placed it — the folder a fallback
@@ -801,7 +832,7 @@ async fn move_task_item_job(
     // the recipient off the row: the mover is its owner, 2062 having handed
     // `CreateAgentInventoryItemFromTask` the mover as `destAgent`, so the mover
     // hears it, as the pin's 714 does through `remoteClient`.
-    if let Err(error) = frame.inventory_create_update(job.actor, create_update_item(&item)) {
+    if let Err(error) = frame.inventory_create_update(job.actor, reply) {
         tracing::error!(
             "ferroan-region: the create-update reply for task item {} moved for {} was not posted: {error}; the mover is not told where the item landed",
             item.id,
@@ -1661,6 +1692,7 @@ fn wall_clock() -> i32 {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
     use std::sync::{Arc, Mutex};
 
     // The tuple's conversion, which is how a served reply with a `Content-Length`
@@ -1670,12 +1702,13 @@ mod tests {
     use ferroan_http::url_decode;
     use ferroan_scene::create_update::CreateUpdateItem;
     use ferroan_scene::inventory_ops::{
-        CopyItem, CopyJob, LinkItem, LinkJob, MoveItem, MoveJob, MoveSlot, OpDelivery, RemoveJob,
-        UpdateItem, UpdateJob,
+        CopyItem, CopyJob, LinkItem, LinkJob, MoveItem, MoveJob, MoveSlot, MoveTaskItemJob,
+        OpDelivery, RemoveJob, UpdateItem, UpdateJob,
     };
     use ferroan_scene::inventory_transfer::GiveCopy;
     use ferroan_scene::{
-        AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink, terse::ViewerFeed,
+        AvatarLook, AvatarPacket, DeleteRights, Presence, TerrainFrame, ViewerLink,
+        terse::ViewerFeed,
     };
     use ferroan_services::library::Library;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -3615,6 +3648,224 @@ mod tests {
         );
         worker.abort();
         let _ = worker.await;
+    }
+
+    /// Seat the mover over a feed carrying `session`, the value
+    /// [`TerrainFrame::new_feed_for`] stamps at the region's attach site in
+    /// `circuit_dispatch.rs` — the buy road's helper rebuilt here, because this
+    /// worker posts to the frame and the frame's delivery doors are observable
+    /// only over a seat. 13574 writes the session into 681's element, and a nil
+    /// there is the seam's default and not a circuit's.
+    async fn attach_mover_seated(frame: &TerrainFrame, session: Uuid) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed_for(session);
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Mover".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+            rights: DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        frame
+            .attach(fixture_uuid(MOVER), link)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        feed
+    }
+
+    /// Q941 FIX 2: the drag out of an object's contents tells its mover where
+    /// the item landed **before** it tells it the item exists.
+    /// `MoveTaskInventoryItem` (`Scene.Inventory.cs` 2056-2073) runs the 2067
+    /// add before the 2069 removal, and 661's `ChangePlacement` is *inside*
+    /// that add, so the pin's three go out ahead of 711-715's reply. This is
+    /// the drag road's half of that order: 616's add refused for the packet's
+    /// folder, 658–662's fallback taking it, and the trio posted ahead of 714.
+    /// The worker's pre-fix shape discarded the outcome and compiled, which is
+    /// the divergence the review named: without the arm above, nothing reads
+    /// 680, no element reaches the mover and the alert is absent, and this test
+    /// reddens on all three counts at once.
+    ///
+    /// The job is hand-built because the admission's own walk needs a part in
+    /// the scene and this test is about the worker's half: the gate, the copy
+    /// and the reply's recipient are `scene_task_inventory_move.rs`'s and
+    /// Q915's, walked over a real circuit by
+    /// `a_packet_288_over_a_real_circuit_is_answered_and_taken_out_of_the_prim`
+    /// in `main.rs`, and the prim-side removal is Q915's completion's, which
+    /// this frame's barrier applies over a part that is not there and drops.
+    /// The type pair is the recorded fixture row's (`asset_type` 3, `inv_type`
+    /// 7, as `scene_task_inventory_move.rs`'s own row carries); 3 is defined in
+    /// `FolderType`, so 628 asks for the type folder before the root, as the
+    /// take's and buy's items ask.
+    ///
+    /// What is pinned is the road and not the bytes, as the take's and buy's
+    /// cases say: the two elements' contents are `placement.rs`'s own tests,
+    /// and the alert is read for the folder 683 names because this mock answers
+    /// every folder under one name.
+    #[tokio::test]
+    async fn a_refused_first_drag_add_tells_the_mover_where_it_landed_before_the_reply() {
+        let mock = MockMove::new();
+        // 616's add refused for the packet's folder alone; every later add
+        // answers `add_answer`, which stands true — 652's store taking the
+        // fallback's folder, as the rig's `refuseFirstAdd` counter does on the
+        // recording's link case.
+        *lock(&mock.refuse_first_add) = 1;
+        let root_folder = Uuid::from_u128(0x9152);
+        *lock(&mock.root_folder) = Some(root_folder);
+        *lock(&mock.root_folder_name) = Some("root".to_owned());
+        let inventory = mock_service(mock.clone()).await;
+
+        let mover = fixture_uuid(MOVER);
+        let packet_folder = Uuid::from_u128(0xC3);
+        let job = MoveTaskItemJob {
+            actor: mover,
+            local_id: 7,
+            item_id: Uuid::from_u128(0xB7),
+            item: ferroan_scene::AgentTaskItem {
+                creator_id: MOVER.to_owned(),
+                creator_data: String::new(),
+                owner_id: mover,
+                asset_id: Uuid::from_u128(0xA5),
+                description: String::new(),
+                name: "Dragged Task".to_owned(),
+                asset_type: 3,
+                inv_type: 7,
+                flags: 0,
+                experience_id: Uuid::nil(),
+                base_mask: 0x1FFF_FFFF,
+                current_mask: 0x1FFF_FFFF,
+                next_owner_mask: 0x1FFF_FFFF,
+                everyone_mask: 0x1FFF_FFFF,
+                group_mask: 0x1FFF_FFFF,
+            },
+            // The packet's folder (`AgentData.FolderID`, 10647), which 616's
+            // add refuses and 2066 set on the copy.
+            folder: packet_folder,
+            slot: MoveSlot::none(),
+            generation: Uuid::new_v4(),
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame"));
+        // The sink the region installs at startup, without which
+        // `Scene::emit_event` logs the drop and neither element goes anywhere.
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .expect("the sink is installed")
+            .wait()
+            .await
+            .expect("the frame installed the sink");
+        let session = Uuid::from_u128(0x942);
+        let feed = attach_mover_seated(&frame, session).await;
+
+        super::move_task_item_job(job, &frame, &inventory).await;
+        // The barrier over the frame's one channel: every post the job made has
+        // been applied when this answers.
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // 616's refused add, the two lookups 629 and 641 make, 658's add and
+        // 680's read of the parent the alert's folder sits under — the read is
+        // the road's own witness, as on the give's: only `placement_notice`
+        // makes it, and it makes it between the second store and the frame's
+        // delivery of the trio.
+        assert_eq!(
+            served(&mock),
+            vec![
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDER",
+            ],
+            "the fallback chain and 680's read of the parent"
+        );
+
+        let recorded = elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "681's removal and 682's bulk update, and no third element: {recorded:?}"
+        );
+        assert_eq!(recorded[0].0, mover, "681's element is the mover's own");
+        assert_eq!(recorded[1].0, mover, "682's element is the mover's own");
+        let (removal, bulk) = (&recorded[0].1, &recorded[1].1);
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>SessionID</key><uuid>{session}</uuid>")),
+            "13574's SessionID is the seated mover's own and not nil: {removal}"
+        );
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+        assert!(
+            bulk.contains(&format!("<key>FolderID</key><uuid>{root_folder}</uuid>")),
+            "682's element carries the folder the fallback resolved and not the packet's: {bulk}"
+        );
+        // The id the element carries is the copy the fallback stored — a fresh
+        // id `moved_item` gave it, which the source row never held — read back
+        // off the second `ADDITEM` the service was asked.
+        let stored = bodies_for(&mock, "ADDITEM")
+            .pop()
+            .expect("the fallback store");
+        let stored_id = body_values(&stored, "ID")
+            .into_iter()
+            .next()
+            .expect("the fallback store names the copy");
+        assert!(
+            bulk.contains(&format!("<key>ItemID</key><uuid>{stored_id}</uuid>")),
+            "682's element carries the one item the fallback stored: {bulk}"
+        );
+        assert!(
+            !bulk.contains(&packet_folder.to_string()),
+            "neither element names the folder 616's add refused: {removal} {bulk}"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            2,
+            "686's alert and 714's reply, and nothing else on the mover's feed"
+        );
+        let AvatarPacket::AgentAlertModal(alert, modal) = &packets[0] else {
+            panic!(
+                "686's alert is the first packet on the mover's feed, ahead of the reply: \
+                 {:?}",
+                packets
+            );
+        };
+        assert!(!modal, "686 passes `false`, as 3232's modal caller does");
+        assert_eq!(
+            alert.as_str(),
+            "The item was placed in folder root",
+            "683 names the folder the fallback resolved, and the mock's null parent \
+             leaves 684-685's clause off as the pin's does"
+        );
+        assert!(
+            matches!(packets[1], AvatarPacket::CreateUpdate(_)),
+            "714's reply follows the three and is not one of them: {packets:?}"
+        );
     }
 
     /// Q855's remover: the circuit's authenticated agent, which
