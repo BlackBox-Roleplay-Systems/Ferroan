@@ -430,7 +430,7 @@ pub fn land_stat_plan(
 /// answers one entry per root, so the accumulation never runs twice on a Ferroan
 /// region; it is kept because a second engine is what the loop exists for.
 ///
-/// The answer keeps the engine's **enumeration order** and not a hash order.
+/// The answer keeps the order its `stats` arrived in and not a hash order.
 /// The pin's `mergedData.Values` enumerates a `Dictionary<uint, _>` whose order
 /// .NET does not promise but which, built by successive inserts with no removal,
 /// runs in insertion order — and [`ROW_ORDER_RULE`] sorts stably, so that order
@@ -439,6 +439,19 @@ pub fn land_stat_plan(
 /// between two runs of one region. A vector of the merged figures and a map from
 /// a root to its place in that vector carry the order by construction, so no
 /// second lookup and no side vector can disagree with it.
+///
+/// **Where Ferroan's order differs from the pin's.** The pin's dictionary is
+/// filled from `SnapshotScriptStats` (`PhloxExecutionScheduler.cs` 992-1010),
+/// which enumerates `m_AllScripts.Values` under `m_AllScriptsLock` — a
+/// `Dictionary<UUID, Interpreter>` in the order the scripts were first admitted —
+/// so the pin breaks a tie by the engine's admission order. This crate's
+/// [`ObjectScriptStats`] comes from `object_script_stats`, which answers in the
+/// order of the caller's `roots`, so Ferroan breaks the same tie by whatever
+/// order the region handed the roots in. Two roots carrying an equal figure can
+/// therefore come out in a different order on the two sides, and past the 100-row
+/// cap at 2084-2088 a different set can be cut. Choosing the order belongs to the
+/// wiring part, which no row holds yet; what this carries is the divergence said
+/// out loud rather than an agreement the two sides do not have.
 fn merge_engine_stats(stats: &[ObjectScriptStats]) -> Vec<(u32, f32, i32)> {
     let mut merged: Vec<(u32, f32, i32)> = Vec::new();
     let mut placed: HashMap<u32, usize> = HashMap::new();
