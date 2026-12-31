@@ -325,7 +325,7 @@ const FACE_TOLERANCE_METRES: f32 = GROUND_FACE_METRES / 4.0;
 ///
 /// The re-review's first FIX, and the geometry [`Sample::resolve`] reads a candidate
 /// edge against once the ground's band has passed it by. The numbers are the
-/// `COURSE` array's own at `tools/bot/src/scenario/physics_course.rs` 343: each
+/// `COURSE` array's own in `tools/bot/src/scenario/physics_course.rs`: each
 /// piece's top sits at `above + size.z / 2` above the ground the course is laid out
 /// from, its footprint is `along ± size.x / 2` down the walk line and `± size.y / 2`
 /// across it, and the walk line is the centreline the fixed input script walks. The
@@ -343,8 +343,8 @@ struct CourseFace {
     /// Half the piece's extent across the walk line.
     half_across: f32,
     /// The rise of the piece's top above the ground the course stands on:
-    /// `above + size.z / 2` at `physics_course.rs` 347 and 348, 366 and 367, and
-    /// 373 and 374.
+    /// `above + size.z / 2` of the piece's own entry in the `COURSE` array, which
+    /// `course_faces_agree_with_the_course_they_are_copied_from` recomputes and holds.
     rise: f32,
 }
 
@@ -6611,5 +6611,165 @@ reported by side:\n{}",
             );
         }
         dir.assert_removed();
+    }
+
+    /// That `COURSE_FACES` still agrees with the `COURSE` array it is copied from.
+    ///
+    /// The table is a hard-coded transcription of three pieces' `along`, `size` and
+    /// `above`, and nothing else in the tree holds the two against each other: the
+    /// `const` block above checks the table against itself, and every other test here
+    /// reads captured rows or fabricated planes. So a piece moved or resized on the
+    /// course side would leave the comparator exempting an edge candidate against
+    /// geometry the bot no longer rezzes, and the drift is not hypothetical - this row
+    /// moved the wall in and out of `COURSE` and added the low step. The source is read
+    /// here and each piece pulled apart, in the shape `grid.rs` and `smtp.rs` witness
+    /// their own cross-file install sites.
+    ///
+    /// The parse runs on the source with line comments stripped and whitespace squashed,
+    /// so rustfmt reflowing the array moves no assertion, and every field is located by
+    /// its own marker with a panic naming it: a layout the parse could not read fails
+    /// the test rather than passing it vacuously. The flat-piece sweep at the end names
+    /// the wall as the one flat piece the table leaves out - the refusal surface, read
+    /// off a plane's `walkable` flag and not a top an edge is exempted against - so a
+    /// new flat piece added to the course and not to the table shows up as a second
+    /// name there.
+    #[test]
+    fn course_faces_agree_with_the_course_they_are_copied_from() {
+        /// One `COURSE` piece as the source spells it. The pitch is read as a token and
+        /// not a number: the ramp's is the `RAMP_PITCH` constant, not a literal.
+        struct Rez<'a> {
+            name: &'a str,
+            along: f32,
+            above: f32,
+            size: [f32; 3],
+            pitch: &'a str,
+        }
+        /// The token a `COURSE` piece gives a field, up to the comma that ends it.
+        fn token<'a>(chunk: &'a str, key: &str) -> &'a str {
+            let (_, rest) = chunk
+                .split_once(key)
+                .unwrap_or_else(|| panic!("a COURSE piece has no `{key}`: {chunk}"));
+            let end = rest
+                .find(',')
+                .unwrap_or_else(|| panic!("the `{key}` field runs past the piece: {rest}"));
+            &rest[..end]
+        }
+        /// A numeric field of a `COURSE` piece, parsed.
+        fn number(chunk: &str, key: &str) -> f32 {
+            let text = token(chunk, key);
+            text.parse().unwrap_or_else(|e| {
+                panic!("a COURSE piece's `{key}` (`{text}`) is not a number: {e}")
+            })
+        }
+        /// The `size: Vec3::new(x, y, z)` of a `COURSE` piece.
+        fn size_of(chunk: &str) -> [f32; 3] {
+            let (_, rest) = chunk
+                .split_once("size:Vec3::new(")
+                .unwrap_or_else(|| panic!("a COURSE piece has no size: {chunk}"));
+            let close = rest
+                .find(')')
+                .unwrap_or_else(|| panic!("the size runs past the piece: {rest}"));
+            let mut axis = rest[..close].split(',').map(|s| {
+                s.parse::<f32>()
+                    .unwrap_or_else(|e| panic!("a size axis `{s}` is not a number: {e}"))
+            });
+            [
+                axis.next().expect("a size has three axes"),
+                axis.next().expect("a size has three axes"),
+                axis.next().expect("a size has three axes"),
+            ]
+        }
+
+        let source = include_str!("../../tools/bot/src/scenario/physics_course.rs");
+        let stripped: String = source
+            .lines()
+            .map(|line| line.split_once("//").map_or(line, |(head, _)| head))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let squashed: String = stripped.chars().filter(|c| !c.is_whitespace()).collect();
+        let (_, after) = squashed
+            .split_once("constCOURSE:")
+            .expect("physics_course.rs no longer has a COURSE array");
+        let (array, _) = after
+            .split_once("];")
+            .expect("the COURSE array does not close with `];`");
+
+        let mut pieces: Vec<Rez<'_>> = Vec::new();
+        for chunk in array.split("Piece{").skip(1) {
+            pieces.push(Rez {
+                name: token(chunk, "name:").trim_matches('"'),
+                along: number(chunk, "along:"),
+                above: number(chunk, "above:"),
+                size: size_of(chunk),
+                pitch: token(chunk, "pitch:"),
+            });
+        }
+        assert_eq!(
+            pieces.len(),
+            5,
+            "the COURSE array parsed to {} pieces, not 5",
+            pieces.len()
+        );
+
+        // Every face the table holds matches the piece of that name the bot rezzes. The
+        // tolerance is a thousand times the largest float error the rise's
+        // `above + size.z / 2` can carry and a thousand times finer than the coarsest
+        // tolerance the comparator itself runs at, so it catches any course drift and no
+        // ulp noise.
+        let tol = 1e-4f32;
+        let same = |what: &str, name: &str, table: f32, source: f32| {
+            assert!(
+                (table - source).abs() <= tol,
+                "COURSE_FACES transcribes {what} of `{name}` as {table}, but COURSE rezzes {source}"
+            );
+        };
+        for face in COURSE_FACES {
+            let piece = pieces
+                .iter()
+                .find(|p| p.name == face.name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "COURSE_FACES holds `{}`, which COURSE does not rezz",
+                        face.name
+                    )
+                });
+            same("along", face.name, face.along, piece.along);
+            same(
+                "half the box along",
+                face.name,
+                face.half_along,
+                piece.size[0] / 2.0,
+            );
+            same(
+                "half the box across",
+                face.name,
+                face.half_across,
+                piece.size[1] / 2.0,
+            );
+            same(
+                "rise (above + size.z / 2)",
+                face.name,
+                face.rise,
+                piece.above + piece.size[2] / 2.0,
+            );
+        }
+
+        // The flat pieces the walk is over, less the wall, are exactly the faces.
+        let flat: Vec<&str> = pieces
+            .iter()
+            .filter(|p| p.pitch == "0.0")
+            .map(|p| p.name)
+            .collect();
+        let absent: Vec<&str> = flat
+            .iter()
+            .filter(|name| !COURSE_FACES.iter().any(|face| face.name == **name))
+            .copied()
+            .collect();
+        assert_eq!(
+            absent,
+            ["wall"],
+            "the flat pieces COURSE rezzes that COURSE_FACES does not hold must be \
+             exactly the wall, the refusal surface; found {absent:?}"
+        );
     }
 }
