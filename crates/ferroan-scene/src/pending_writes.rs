@@ -45,10 +45,29 @@
 //! which is why [`Self::wait`] takes no deadline of its own: the production
 //! caller is a login, and the figure, the readout and the consequence of crossing
 //! all belong beside it in the region.
+//!
+//! The count is also the wrong shape for one question an admission has to answer
+//! (Q917 FIX 6). It is a depth, so it reads zero both before a write is queued and
+//! after that write has been written, and a write that **starts and finishes
+//! inside one admission's read** leaves it at zero at both samples and cannot be
+//! told from a row that was always fresh. [`Self::settles`] is the answer to that:
+//! a counter per agent, raised once by every write the worker settles and never
+//! lowered, so an admission that notes it before its read starts and looks again
+//! after the answer sees the write land however short the gap was. It is the
+//! "settle counter per avatar" the manager's design ruling for Q917 asks for.
+//!
+//! Unlike the count, the counter outlives the structure it counts for — the
+//! pending entry leaves at zero — so it is a second per-agent map and carries its
+//! own bound and its own id, `region.appearance-settles`
+//! (docs/limits/region.appearance-settles.md): [`SETTLE_CAP`] entries, the oldest
+//! dropped and reported when the map is full. Nothing refuses a write and no login
+//! is held by it; what an eviction can cost is one admission's freshness check,
+//! and it is reported when it happens rather than left to be inferred.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use ferroan_diag::{Kind, REGION_APPEARANCE_SETTLES, drop_bound};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -59,6 +78,71 @@ use uuid::Uuid;
 /// on what `send` does while no receiver is subscribed.
 type Entry = (u32, watch::Sender<()>);
 
+/// How many agents' settle counters [`PendingWrites`] holds at once
+/// (`region.appearance-settles`).
+///
+/// A counter is worth keeping only until the admission that needs it has looked,
+/// and that is one read's flight: `region.appearance-save-wait`'s five seconds
+/// plus the avatar client's own 30000 ms budget (`WebUtil.cs` 297). The figure is
+/// 64× the deferred write queue `region.appearance-saves` bounds at 64, so an
+/// eviction needs that many **distinct** residents to settle a row write between
+/// one admission's two samples, inside the window above, and every eviction is
+/// reported, so the one admission it can cost knows it happened. The map holds a
+/// uuid and a count per agent and the order queue a uuid per agent, so the bound
+/// is under half a megabyte at full.
+pub const SETTLE_CAP: usize = 4096;
+
+/// The per-agent settle counters, and the order those agents first settled a row.
+///
+/// The order is what the bound drops from: a counter goes oldest-first, so the one
+/// an admission in flight has just need is the last to leave. The two hold the same
+/// agents — every agent the counts gain is pushed onto the order, and the only
+/// removal from the counts is an eviction, which pops the order's front — so the
+/// order never runs dry while the counts are full.
+#[derive(Debug, Default)]
+struct Settles {
+    counts: HashMap<Uuid, u64>,
+    order: VecDeque<Uuid>,
+}
+
+impl Settles {
+    /// Raise `agent`'s counter by one, dropping the oldest when the map is full.
+    fn record(&mut self, agent: Uuid) {
+        // Only a first settle of an agent the counts do not hold can grow the map,
+        // so the bound is checked there and nowhere else: raising an agent already
+        // held cannot evict, and a counter that is raised again after its own was
+        // dropped is a first settle as far as the map is concerned.
+        if !self.counts.contains_key(&agent) && self.counts.len() >= SETTLE_CAP {
+            while self.counts.len() >= SETTLE_CAP {
+                match self.order.pop_front() {
+                    Some(oldest) => {
+                        self.counts.remove(&oldest);
+                    }
+                    // Unreachable while the two hold the same agents, and the arm
+                    // that keeps a broken invariant from spinning here.
+                    None => break,
+                }
+            }
+            let observed = u64::try_from(self.counts.len()).unwrap_or(u64::MAX);
+            let configured = u64::try_from(SETTLE_CAP).unwrap_or(u64::MAX);
+            drop_bound(
+                REGION_APPEARANCE_SETTLES,
+                Kind::Hard,
+                configured,
+                observed,
+                "appearance-settles",
+            );
+        }
+        match self.counts.get_mut(&agent) {
+            Some(held) => *held = held.saturating_add(1),
+            None => {
+                self.order.push_back(agent);
+                self.counts.insert(agent, 1);
+            }
+        }
+    }
+}
+
 /// How many of `agent`'s appearance row writes are queued or in flight.
 ///
 /// Zero is the state a login's appearance read wants. An agent with no entry has
@@ -67,6 +151,7 @@ type Entry = (u32, watch::Sender<()>);
 #[derive(Clone, Debug, Default)]
 pub struct PendingWrites {
     pending: Arc<Mutex<HashMap<Uuid, Entry>>>,
+    settles: Arc<Mutex<Settles>>,
 }
 
 impl PendingWrites {
@@ -103,6 +188,11 @@ impl PendingWrites {
     /// waiting on it. A worker that lowers an agent with no entry does nothing,
     /// which is the common case: a job queued for a viewer who never logged out
     /// again.
+    ///
+    /// And it raises [`Self::settles`] for `agent`. Not for one the entry map had
+    /// no count for, which is the early return above: a worker that lowers an agent
+    /// nothing was ever queued settled nothing, and a counter raised for it would
+    /// mark every later admission of every such agent stale.
     pub fn finish(&self, agent: Uuid) {
         let mut map = self
             .pending
@@ -117,9 +207,42 @@ impl PendingWrites {
             // sees the channel close, and one that has not subscribed yet finds
             // no entry.
             map.remove(&agent);
-            return;
+        } else {
+            let _ = bell.send(());
         }
-        let _ = bell.send(());
+        drop(map);
+        // The settle is raised under its own lock and not the pending one, so the
+        // two maps are never held together and [`Self::wait`] cannot block on a
+        // counter. An admission that reads the retained entry between this and the
+        // window's own `settled` finds both the entry and a moved counter, and the
+        // caller's rule reads a moved counter as "this entry cannot be trusted".
+        if let Ok(mut settles) = self.settles.lock() {
+            settles.record(agent);
+        }
+    }
+
+    /// How many of `agent`'s appearance row writes the save worker has settled
+    /// since this process started (Q917 FIX 6), and zero for one it has not.
+    ///
+    /// The counter never comes down, so an admission that notes it before its read
+    /// starts and reads it again after the answer knows whether a write landed
+    /// inside the read however short the gap was — which [`Self::queued`] cannot,
+    /// being a depth that reads zero both before a write is queued and after it has
+    /// been written. Two admissions of one agent compare their own pair of samples,
+    /// so a counter left standing from an earlier login is not this login's fact.
+    ///
+    /// Bounded by [`SETTLE_CAP`] and reported under `region.appearance-settles`
+    /// when the oldest is dropped; an eviction is the one thing that can cost this
+    /// answer, and it is logged when it happens.
+    #[must_use]
+    pub fn settles(&self, agent: Uuid) -> u64 {
+        self.settles
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .counts
+            .get(&agent)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// How many of `agent`'s writes are queued or in flight, and zero for one no
@@ -253,5 +376,120 @@ mod tests {
         writes.finish(Uuid::from_u128(3));
         writes.finish(Uuid::from_u128(3));
         assert!(writes.pending.lock().unwrap().is_empty());
+    }
+
+    /// How many times `ferroan_diag::metrics()` has reported a drop for one limit
+    /// id, and zero when it has not been hit. The readout is process-wide and every
+    /// test in this binary shares it, so a test that wants to witness a report
+    /// compares its own before and after rather than looking for the id alone.
+    fn hits(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The fact FIX 6 turns on (Q917 FIX 6): a write that has been written reads
+    /// zero in [`PendingWrites::queued`], exactly as it did before it was queued, so
+    /// the two samples an admission takes around its read are the same and the write
+    /// is invisible to them. The counter is raised once and never lowered, so the
+    /// two samples of it differ however short the gap between them was.
+    #[test]
+    fn a_written_row_raises_the_counter_the_depth_leaves_at_zero() {
+        let writes = PendingWrites::new();
+        let agent = Uuid::from_u128(9170);
+        assert_eq!(writes.settles(agent), 0, "nothing has settled for it");
+        assert_eq!(writes.queued(agent), 0, "nothing is queued for it");
+
+        writes.begin(agent);
+        writes.finish(agent);
+        assert_eq!(
+            writes.queued(agent),
+            0,
+            "the depth reads zero once the row is written, as it did before"
+        );
+        assert_eq!(
+            writes.settles(agent),
+            1,
+            "the settle is the fact the depth cannot carry"
+        );
+    }
+
+    /// A settle is raised only for a lowering that lowered a count. A worker that
+    /// lowers an agent nothing was ever queued for has settled nothing, and a
+    /// counter raised for it would mark every later admission of every such agent
+    /// stale and cost it a second read of a row that was always fresh.
+    #[test]
+    fn a_settle_is_raised_only_for_a_write_that_was_counted() {
+        let writes = PendingWrites::new();
+        let idle = Uuid::from_u128(9171);
+        let busy = Uuid::from_u128(9172);
+
+        writes.finish(idle);
+        assert_eq!(writes.settles(idle), 0, "nothing was queued for it");
+
+        writes.begin(busy);
+        writes.begin(busy);
+        writes.finish(busy);
+        assert_eq!(writes.settles(busy), 1, "one of the two has settled");
+        assert_eq!(writes.queued(busy), 1, "the other is still queued");
+        writes.finish(busy);
+        assert_eq!(writes.settles(busy), 2, "both have settled");
+        assert_eq!(writes.queued(busy), 0);
+    }
+
+    /// The bound the counter carries (`region.appearance-settles`): the map holds
+    /// [`SETTLE_CAP`] agents and drops the oldest for one more, so crossing it costs
+    /// one admission's freshness check and not an unbounded map. The counts and the
+    /// eviction order hold the same agents, which is what makes the drop loop end.
+    ///
+    /// The drop is reported under its own id in the same test and not a second one,
+    /// because the readout is process-wide and two tests filling the same map to the
+    /// same bound would race on that counter and neither could read its own drop.
+    #[test]
+    fn the_counter_map_is_bounded_drops_oldest_first_and_reports_the_drop() {
+        let writes = PendingWrites::new();
+        let agent = |n: u128| Uuid::from_u128(917_0000 + n);
+        let cap = u128::try_from(SETTLE_CAP).unwrap_or(u128::MAX);
+        let before = hits(ferroan_diag::REGION_APPEARANCE_SETTLES);
+        for n in 0..cap {
+            writes.begin(agent(n));
+            writes.finish(agent(n));
+        }
+        assert_eq!(writes.settles(agent(0)), 1, "the first is still held");
+        assert_eq!(writes.settles(agent(cap - 1)), 1, "the last is held");
+
+        writes.begin(agent(cap));
+        writes.finish(agent(cap));
+        assert_eq!(
+            writes.settles(agent(0)),
+            0,
+            "the oldest left when the map was full"
+        );
+        assert_eq!(writes.settles(agent(1)), 1, "the next oldest is kept");
+        assert_eq!(writes.settles(agent(cap)), 1, "the new agent is held");
+        assert_eq!(
+            hits(ferroan_diag::REGION_APPEARANCE_SETTLES),
+            before + 1,
+            "the one drop is reported once, under its own id"
+        );
+
+        let settles = writes.settles.lock().unwrap();
+        assert_eq!(
+            settles.counts.len(),
+            SETTLE_CAP,
+            "the map holds the bound and not the bound plus one"
+        );
+        assert_eq!(
+            settles.order.len(),
+            settles.counts.len(),
+            "the eviction order and the counts hold the same agents"
+        );
+        let held: std::collections::HashSet<Uuid> = settles.counts.keys().copied().collect();
+        assert!(
+            settles.order.iter().all(|one| held.contains(one)),
+            "the order holds no agent the counts have dropped"
+        );
     }
 }

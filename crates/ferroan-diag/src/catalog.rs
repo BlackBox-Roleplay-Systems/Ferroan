@@ -1746,6 +1746,19 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// still in the worker; this is the bound on that wait, and a crossing reports
 /// here and reads the stored row anyway.
 pub const REGION_APPEARANCE_SAVE_WAIT: &str = "region.appearance-save-wait";
+/// Agents whose appearance row writes the save worker has settled and this
+/// process still remembers (`region.appearance-settles`, Q917 FIX 6). One entry
+/// is one agent's counter, and the counter is what lets a returning login tell a
+/// write that settled inside its own `getavatar` read from a row that was always
+/// fresh: `region.appearance-save-wait`'s depth reads zero before a write is
+/// queued and zero again after it has been written, so a write that starts and
+/// finishes between the two samples is invisible to it. The counter never comes
+/// down, so it is a second per-agent map beside that depth and carries its own
+/// bound here; the oldest agent's counter is dropped when the map is full, and
+/// this id reports the drop. The pin bounds nothing, because it has no counter to
+/// bound: `FlushAppearanceSaveOnClose` (`AvatarFactoryModule.cs` 148 at Pin10)
+/// writes the row on the close's own thread and a relog cannot start before it.
+pub const REGION_APPEARANCE_SETTLES: &str = "region.appearance-settles";
 /// Inventory item delete jobs the frame has accepted and the region's delete
 /// worker has not taken yet (`region.item-delete-jobs`, Q571d). One job is one
 /// agent's item list and one ground detach posts one: the worn object's
