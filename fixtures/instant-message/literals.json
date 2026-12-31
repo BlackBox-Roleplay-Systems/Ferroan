@@ -135,6 +135,34 @@
     {
       "id": "del-teleport-untrusted",
       "line": "DEL del-teleport-untrusted success=FALSE raise=0 unhandled=0 filter=none dialog=- offline=- stamp=- to=-"
+    },
+    {
+      "id": "del-answer-accepted",
+      "line": "DEL del-answer-accepted success=TRUE raise=1 unhandled=0 filter=pass dialog=5 offline=1 stamp=21 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-answer-declined",
+      "line": "DEL del-answer-declined success=TRUE raise=1 unhandled=0 filter=pass dialog=6 offline=1 stamp=22 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-answer-task-accepted",
+      "line": "DEL del-answer-task-accepted success=TRUE raise=1 unhandled=0 filter=pass dialog=10 offline=0 stamp=23 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-answer-task-declined",
+      "line": "DEL del-answer-task-declined success=TRUE raise=1 unhandled=0 filter=pass dialog=11 offline=0 stamp=24 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-invite-teleport",
+      "line": "DEL del-invite-teleport success=TRUE raise=1 unhandled=0 filter=pass dialog=22 offline=0 stamp=25 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-invite-god",
+      "line": "DEL del-invite-god success=TRUE raise=1 unhandled=0 filter=pass dialog=25 offline=0 stamp=26 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-invite-lure",
+      "line": "DEL del-invite-lure success=TRUE raise=1 unhandled=0 filter=pass dialog=26 offline=0 stamp=27 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     }
   ]
 }

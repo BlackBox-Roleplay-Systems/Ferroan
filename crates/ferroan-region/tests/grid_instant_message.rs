@@ -37,10 +37,24 @@
 //! before the object is built, and the body bound answers 413 on both mounts,
 //! the shared one being handed a body the admin's wider cap already admitted.
 //!
+//! The two subscriptions Q907 added are witnessed over the same socket and the
+//! same seated viewer. `InventoryTransferModule.cs` 507-512 posts the four
+//! inventory answers and `LureModule.cs` 203-213 forwards the three teleport
+//! invitations, and neither runs the two edits `InstantMessageModule` makes at
+//! 158-163, so a body carrying a zero timestamp reaches the viewer as a zero and
+//! an invitation's `im_session_id` reaches it as the fake parcel id the
+//! accepting side parses back. The two inventory *offers*, 4 and 9, are not
+//! here: the pin's cases at 429-506 read the recipient's copy through the
+//! inventory service, which is I/O the frame thread does not do, so the row
+//! `docs/found/Q907.md` names owns them and this file only records that an
+//! offer arrives, is answered and is delivered to nobody.
+//!
 //! The pin is `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (REFERENCES.md). The
-//! two files this ports are `MessageTransferModule.cs` and
+//! four files behind what these tests drive are `MessageTransferModule.cs` and
 //! `InstantMessageModule.cs` under
-//! `Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/`.
+//! `Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/`, and
+//! `InventoryTransferModule.cs` and `LureModule.cs` under the avatar folders
+//! beside them.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -51,6 +65,7 @@ use ferroan_http::control_plane::ControlPlaneAccess;
 use ferroan_region::config::{Messaging, RemoteAdminSettings};
 use ferroan_region::grid_instant_message::{self, Handler};
 use ferroan_region::remote_admin::{RemoteAdmin, Reply};
+use ferroan_scene::land_id;
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, TerrainFrame,
@@ -159,25 +174,58 @@ fn keyed(body: &str, key: &str) -> String {
     )
 }
 
+/// The same call with the session id the body carries replaced, for the
+/// invitations whose `im_session_id` is not a session. `LureModule.cs` 158-162
+/// fills that field with the fake parcel id of the lure target and 203-213
+/// forwards it unchanged, so the value the viewer must read back is the one the
+/// body arrived with.
+fn lured(body: &str, id: Uuid) -> String {
+    body.replace(&SESSION.to_string(), &id.to_string())
+}
+
+/// Post one body to `base` and read the acknowledgement. Every case that uses it
+/// expects `"TRUE"`, which is what `MessageTransferModule.cs` 409 answers: the
+/// reply is the presence search's and not the subscriptions' doing, so a dialog
+/// that reaches a recipient here and is taken by nobody still answers `"TRUE"`.
+async fn acknowledged(client: &reqwest::Client, base: &str, body: &str) {
+    let posted = client
+        .post(base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.to_owned())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+}
+
 /// A running region with no stored objects: the presences are all the pin's
 /// loop at 402-411 searches for.
 async fn region() -> Arc<TerrainFrame> {
     Arc::new(TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None).unwrap())
 }
 
-/// A handler for a region whose `[Messaging] MessageTransferModule` gate left the
-/// module on and whose `[Messaging] InstantMessageModule` subscription is built:
-/// the name is in the dictionary `PostInitialise` 103-109 fills and the text
-/// subscriber is on the dispatch point. A test that needs either of them off
-/// reaches the gate through [`grid_instant_message::attach`] or through
-/// [`Handler::new`] itself, which is where the two config readers are separate.
+/// A handler for a region whose `[Messaging]` gates all left their module on: the
+/// name is in the dictionary `PostInitialise` 103-109 fills and all three
+/// subscriptions are on the dispatch point — `InstantMessageModule`'s text one,
+/// `InventoryTransferModule`'s answers and `LureModule`'s invitations. A test that
+/// needs one of them off reaches the gate through [`grid_instant_message::attach`]
+/// or through [`Handler::new`] itself, which is where the config readers are
+/// separate.
 fn handler(frame: &Arc<TerrainFrame>) -> Handler {
     Handler::new(
         Some(Arc::clone(frame)),
         ControlPlaneAccess::default(),
-        String::new(),
-        true,
-        true,
+        &Messaging {
+            enabled: true,
+            message_key: String::new(),
+            text_subscriber: true,
+            inventory_subscriber: true,
+            lure_subscriber: true,
+        },
     )
 }
 
@@ -1508,14 +1556,21 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         enabled: true,
         message_key: String::new(),
         text_subscriber: true,
+        inventory_subscriber: true,
+        lure_subscriber: true,
     };
     let off = Messaging {
         enabled: false,
         message_key: String::new(),
         // `InstantMessageModule.RegionLoaded` 81-96 folds the subscription off
         // when the scene holds no transfer module, so the config hands it over
-        // already off rather than leaving `attach` to decide.
+        // already off rather than leaving `attach` to decide. The two Q907 arms
+        // fold the same way — `InventoryTransferModule.RegionLoaded` 81-96 and
+        // `LureModule.RegionLoaded` 74-95 — so they are off through the same
+        // fold and not through keys of their own.
         text_subscriber: false,
+        inventory_subscriber: false,
+        lure_subscriber: false,
     };
 
     // The module off, on a port whose own root dispatch has no XML-RPC
@@ -1697,6 +1752,8 @@ async fn attaching_the_module_leaves_the_regions_root_answers_alone() {
             enabled: true,
             message_key: String::new(),
             text_subscriber: true,
+            inventory_subscriber: true,
+            lure_subscriber: true,
         },
         &Some(Arc::clone(&frame)),
         &ControlPlaneAccess::default(),
@@ -1789,6 +1846,8 @@ async fn the_text_module_gate_turns_the_subscriber_off_and_leaves_the_name_answe
                         enabled: true,
                         message_key: String::new(),
                         text_subscriber,
+                        inventory_subscriber: true,
+                        lure_subscriber: true,
                     },
                     &Some(frame),
                     &ControlPlaneAccess::default(),
@@ -1844,6 +1903,242 @@ async fn the_text_module_gate_turns_the_subscriber_off_and_leaves_the_name_answe
     );
 }
 
+/// `InventoryTransferModule.cs` 507-512, the switch's last four cases: an answer
+/// to an offer this region sent out reaches the viewer who offered it, and the
+/// module edits nothing on the way. `FindClientAndScene` at 416-421 is the same
+/// presence question the handler answered before it raised, and the four cases
+/// are one `SendInstantMessage` between them, so the packet carries the dialog
+/// the body named and the viewer can tell an accept from a decline.
+///
+/// The fifth body is the one that tells the two subscriptions apart. The text
+/// subscription runs `InstantMessageModule.OnInstantMessage` 141-190, and
+/// 162-163 fills a zero timestamp with the clock; these four never reach it, so a
+/// zero arrives at the viewer as a zero. `offline` is asserted for the same
+/// reason on both paths even though 158-159 needs a client neither has: an arm
+/// that posted through `deliver` rather than `deliver_untouched` would answer 0
+/// for the two bodies whose byte is 1.
+#[tokio::test]
+async fn an_inventory_answer_from_another_region_reaches_the_viewer_as_it_arrived() {
+    let frame = region().await;
+    let base = layer_listener(handler(&frame)).await;
+    let client = reqwest::Client::new();
+
+    // (the dialog byte and the offline byte the body carries, the two the packet
+    // must carry, the timestamp the body names): InventoryAccepted 5,
+    // InventoryDeclined 6, TaskInventoryAccepted 10, TaskInventoryDeclined 11,
+    // and then an accepted answer carrying nothing but a zero timestamp.
+    let answers = [
+        ("BQ==", "AQ==", 5u8, 1u8, STAMP),
+        ("Bg==", "AQ==", 6u8, 1u8, STAMP + 1),
+        ("Cg==", "AA==", 10u8, 0u8, STAMP + 2),
+        ("Cw==", "AA==", 11u8, 0u8, STAMP + 3),
+        ("BQ==", "AA==", 5u8, 0u8, 0),
+    ];
+    // One viewer each: the feed is read per body, and a packet still in flight
+    // from the body before would answer the one after it.
+    let viewers = [
+        Uuid::from_u128(0x907_0001),
+        Uuid::from_u128(0x907_0002),
+        Uuid::from_u128(0x907_0003),
+        Uuid::from_u128(0x907_0004),
+        Uuid::from_u128(0x907_0005),
+    ];
+
+    for (to, (dialog, offline, dialog_out, offline_out, timestamp)) in viewers.iter().zip(answers) {
+        let feed = frame.new_feed();
+        seat(&frame, *to, &feed).await;
+        acknowledged(
+            &client,
+            &base,
+            &call(dialog, offline, &timestamp.to_string(), *to),
+        )
+        .await;
+
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the viewer who offered heard the answer");
+        let block = &message.message_block;
+        assert_eq!(block.dialog, dialog_out, "the dialog the body named");
+        assert_eq!(block.to_agent_id, *to, "416-421's recipient");
+        assert_eq!(block.offline, offline_out, "the byte the wire carried");
+        assert_eq!(
+            block.timestamp, timestamp,
+            "162-163 belongs to the text subscription and did not run"
+        );
+        assert_eq!(
+            block.id, SESSION,
+            "507-512 edited nothing, so 1197-1200's XOR did not run"
+        );
+        assert_eq!(
+            block.binary_bucket, BUCKET,
+            "only the two offers rewrite it"
+        );
+        assert_eq!(block.region_id, REMOTE_REGION);
+        assert_eq!(block.parent_estate_id, ESTATE);
+    }
+}
+
+/// `LureModule.cs` 203-213 forwards the three teleport invitations and edits
+/// nothing, and the field an invitation exists for is the one 158-162 fills: a
+/// RequestTeleport or a GodLikeRequestTeleport carries the lure target's fake
+/// parcel id in `imSessionID`, built from the sending presence's position with Z
+/// rounded up by two for the reason the comment at 152-157 gives. 192-201's
+/// `OnTeleportLureRequest` parses that same id back into a handle and a position
+/// when the viewer accepts, so the packet's `id` has to survive the wire as a
+/// uuid `land_id` can read or the accept has nothing to teleport to.
+///
+/// The accept itself is already on main, reached from `scene_call.rs` through
+/// `frame.teleport_lure_request`. What is witnessed here is the inbound half and
+/// the value it hands over, which is the whole of what the pin's forward does.
+#[tokio::test]
+async fn a_teleport_invitation_from_another_region_reaches_the_viewer_carrying_its_lure_id() {
+    let frame = region().await;
+    let base = layer_listener(handler(&frame)).await;
+    let client = reqwest::Client::new();
+
+    // The handle and the cell 158-162 would have built from: the sending region's
+    // handle and the sender's own position, Z two metres up.
+    let handle = 0x0100_0000_0001_0001u64;
+    let (x, y, z) = (96u32, 96u32, 22u32);
+    let lure = land_id::build_fake_parcel_id_z(handle, x, y, z);
+
+    // (the dialog byte and the dialog the packet must carry): RequestTeleport 22,
+    // GodLikeRequestTeleport 25 and RequestLure 26, the three 207-209 names.
+    let invites = [("Fg==", 22u8), ("GQ==", 25u8), ("Gg==", 26u8)];
+    let viewers = [
+        Uuid::from_u128(0x907_0011),
+        Uuid::from_u128(0x907_0012),
+        Uuid::from_u128(0x907_0013),
+    ];
+
+    for (to, (dialog, dialog_out)) in viewers.iter().zip(invites) {
+        let feed = frame.new_feed();
+        seat(&frame, *to, &feed).await;
+        let body = lured(&call(dialog, "AA==", &STAMP.to_string(), *to), lure);
+        acknowledged(&client, &base, &body).await;
+
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the invited viewer heard the invitation");
+        let block = &message.message_block;
+        assert_eq!(block.dialog, dialog_out, "203-213 forwarded it unchanged");
+        assert_eq!(block.to_agent_id, *to);
+        assert_eq!(
+            block.id, lure,
+            "the invitation's destination, not a session"
+        );
+        assert_eq!(
+            land_id::parse_fake_parcel_id_with_z(block.id),
+            (handle, x, y, z),
+            "192-201's five-argument ParseFakeParcelID reads what the wire carried"
+        );
+        assert_eq!(block.timestamp, STAMP, "203-213 filled nothing");
+    }
+}
+
+/// The two gates `InventoryTransferModule.RegionLoaded` 81-96 and
+/// `LureModule.RegionLoaded` 74-95 fold off: a `[Messaging]` section naming
+/// another handler leaves that module's own subscription off while the transfer
+/// module stays registered, so the name is still answered and the dialogs that
+/// arm would have taken reach nobody.
+///
+/// Each half keeps the text subscription on and keeps the *other* arm on, which
+/// is what makes each silence the one gate's and not the frame's: dialog 0
+/// delivers on both listeners, and every invitation or answer whose gate is open
+/// delivers on that listener too.
+#[tokio::test]
+async fn the_inventory_and_lure_gates_turn_their_arms_off_and_leave_the_name_answered() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let client = reqwest::Client::new();
+
+    let served = |inventory_subscriber: bool, lure_subscriber: bool| {
+        let frame = Arc::clone(&frame);
+        async move {
+            serve(
+                grid_instant_message::attach(
+                    axum::Router::new().fallback(not_found),
+                    &Messaging {
+                        enabled: true,
+                        message_key: String::new(),
+                        text_subscriber: true,
+                        inventory_subscriber,
+                        lure_subscriber,
+                    },
+                    &Some(frame),
+                    &ControlPlaneAccess::default(),
+                    None,
+                )
+                .await,
+            )
+            .await
+        }
+    };
+
+    // The inventory gate closed and the lure gate open: the two answers go
+    // nowhere and the text message and the two invitations still arrive.
+    let inventory_off = served(false, true).await;
+    for (dialog, number) in [("BQ==", 5u8), ("Cg==", 10u8)] {
+        acknowledged(
+            &client,
+            &inventory_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        assert!(
+            wait_for_message(&feed, Instant::now() + QUIET)
+                .await
+                .is_none(),
+            "an inventory answer was posted with its gate closed: dialog {number}"
+        );
+    }
+    for (dialog, number) in [("AA==", 0u8), ("Fg==", 22u8), ("Gg==", 26u8)] {
+        acknowledged(
+            &client,
+            &inventory_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the arm whose gate is open delivered");
+        assert_eq!(message.message_block.dialog, number);
+        assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+    }
+
+    // The lure gate closed and the inventory gate open: the three invitations go
+    // nowhere and the text message and the two answers still arrive.
+    let lure_off = served(true, false).await;
+    for (dialog, number) in [("Fg==", 22u8), ("GQ==", 25u8), ("Gg==", 26u8)] {
+        acknowledged(
+            &client,
+            &lure_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        assert!(
+            wait_for_message(&feed, Instant::now() + QUIET)
+                .await
+                .is_none(),
+            "a teleport invitation was posted with its gate closed: dialog {number}"
+        );
+    }
+    for (dialog, number) in [("AA==", 0u8), ("BQ==", 5u8), ("Cw==", 11u8)] {
+        acknowledged(
+            &client,
+            &lure_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the arm whose gate is open delivered");
+        assert_eq!(message.message_block.dialog, number);
+        assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+    }
+}
+
 /// The fmt lines a captured run writes, under a lock, as `remote_admin.rs`'s
 /// own tests and `tests/reset_land.rs` carry them: the registering thread's
 /// default decides what the shared callsites register, so the subscriber must be
@@ -1877,10 +2172,18 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
 /// `OnIncomingInstantMessage` at `MessageTransferModule.cs` 408 and the reply is
 /// the presence search's at 409, so a dialog only an unbuilt subscription takes
 /// is still acknowledged. `InventoryTransferModule.cs` 78 takes
-/// `InventoryOffered` 33 (413-513) and `LureModule.cs` 203 the teleport
-/// invitations, both Q907, and no dialog the text subscription passes is one
-/// either of them takes — so this one arrives, is raised on, is taken by nobody
-/// and leaves one warning line carrying its dialog number.
+/// `InventoryOffered` 4 and `TaskInventoryOffered` 9 (429-506) and
+/// `LureModule.cs` 203 the teleport invitations, and no dialog the text
+/// subscription passes is one either of them takes — so these two arrive, are
+/// raised on, are taken by nobody and leave one warning line each carrying its
+/// dialog number.
+///
+/// The offers are the row `docs/found/Q907.md` names rather than one built here:
+/// 445 and 457 read the recipient's folder or item through the inventory service
+/// and 451 sends a bulk update ahead of the message, which is I/O the frame
+/// thread does not do and a second post the frame's bulk-update door carries no
+/// guard for. Until that row lands, an offer is acknowledged and delivered
+/// to nobody, and this is the only record that it arrived.
 ///
 /// The handler is called rather than served here, and the file's header says
 /// why for the one other case that does it: the capture is a thread-local
@@ -1902,18 +2205,21 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
             .finish(),
     );
 
-    // `InstantMessageDialog.InventoryOffered` 33, base64 as the wire carries it.
-    let body = call("IQ==", "AA==", &STAMP.to_string(), RECIPIENT);
-    let reply = handler
-        .reply(
-            body.as_bytes(),
-            std::net::IpAddr::from([127, 0, 0, 1]).into(),
-        )
-        .await;
-    assert!(
-        matches!(reply, Reply::Xml { .. }),
-        "409's `successful` came from the presence search and the reply is its own"
-    );
+    // `InstantMessageDialog.InventoryOffered` 4 and `TaskInventoryOffered` 9,
+    // base64 as the wire carries them.
+    for dialog in ["BA==", "CQ=="] {
+        let body = call(dialog, "AA==", &STAMP.to_string(), RECIPIENT);
+        let reply = handler
+            .reply(
+                body.as_bytes(),
+                std::net::IpAddr::from([127, 0, 0, 1]).into(),
+            )
+            .await;
+        assert!(
+            matches!(reply, Reply::Xml { .. }),
+            "409's `successful` came from the presence search and the reply is its own"
+        );
+    }
     assert!(
         wait_for_message(&feed, Instant::now() + QUIET)
             .await
@@ -1930,18 +2236,18 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
         .collect();
     assert_eq!(
         reported.len(),
-        1,
-        "one warning line and no more, from {captured:?}"
+        2,
+        "one warning line per offer and no more, from {captured:?}"
     );
     assert!(
-        reported[0].contains("dialog=33"),
+        reported[0].contains("dialog=4"),
         "the line carries the dialog number: {}",
         reported[0]
     );
     assert!(
-        reported[0].contains("Q907"),
-        "the line names the item that owns the two subscriptions: {}",
-        reported[0]
+        reported[1].contains("dialog=9"),
+        "the second line carries the other: {}",
+        reported[1]
     );
 }
 
@@ -1963,6 +2269,8 @@ async fn a_body_that_does_not_carry_the_module_key_is_refused() {
                 enabled: true,
                 message_key: "secret".to_owned(),
                 text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: true,
             },
             &Some(Arc::clone(&frame)),
             &ControlPlaneAccess::default(),

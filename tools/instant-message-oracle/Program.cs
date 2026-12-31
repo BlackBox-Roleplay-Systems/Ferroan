@@ -37,6 +37,8 @@ using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.CoreModules.Avatar.InstantMessage;
+using OpenSim.Region.CoreModules.Avatar.Inventory.Transfer;
+using OpenSim.Region.CoreModules.Avatar.Lure;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
@@ -79,11 +81,30 @@ string digestPath = Path.GetFullPath(args[1]);
 string literalsPath = Path.GetFullPath(args[2]);
 Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
+// Every dialog this harness reads off the pinned enum, whether or not a recorded
+// case carries it: the enum is declared in the OpenMetaverse assembly and not
+// anywhere in the pin's `Source/`, so a byte typed by hand would be a guess. The
+// two offers belong to the row after this one and no case here reaches them,
+// because the port has no arm for an offer yet; their numbers are recorded
+// anyway, since that row is written against them and a digest that never names
+// them would leave the next reader to take the numbers from a comment.
 string dialogs = string.Join(",", new[]
 {
     ((byte)InstantMessageDialog.MessageFromAgent).ToString(CultureInfo.InvariantCulture),
     ((byte)InstantMessageDialog.MessageFromObject).ToString(CultureInfo.InvariantCulture),
     ((byte)InstantMessageDialog.GodLikeRequestTeleport).ToString(CultureInfo.InvariantCulture),
+    // Q907's two modules. The four answers are what `InventoryTransferModule`
+    // 507-512 posts unchanged, the two offers are the cases 429-506 that read the
+    // recipient's copy, and the three invitations are what `LureModule` 203-213
+    // forwards.
+    ((byte)InstantMessageDialog.InventoryOffered).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.InventoryAccepted).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.InventoryDeclined).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.TaskInventoryOffered).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.TaskInventoryAccepted).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.TaskInventoryDeclined).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.RequestTeleport).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.RequestLure).ToString(CultureInfo.InvariantCulture),
 });
 
 JsonDocument document;
@@ -103,7 +124,7 @@ if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElemen
     return 1;
 }
 
-// Two controls run before any case is recorded, and either one failing stops the
+// Four controls run before any case is recorded, and any one failing stops the
 // run. The handler's catch-all at 425-429 answers `InstantMessageResponse(false)`
 // for a wiring failure exactly as it answers a refusal, and `EventManager` 2136
 // -2140 swallows a delegate that throws and carries on, so a harness whose
@@ -115,12 +136,23 @@ if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElemen
 // root raises once and delivers once. The second says the subscription's switch
 // at 146-156 refused a dialog the raise loop still raised on, which is the case
 // that tells event dispatch apart from the text-only filter: dialog 3 raises
-// once and delivers nothing. Neither case is in `cases.json`; they are written
-// here so that a change to the fixture cannot change what the harness has to
-// prove about itself.
+// once and delivers nothing.
+//
+// The third and fourth say Q907's two modules are subscribed and reach the
+// recording client, which is the other half of the same claim: dialog 5 raises
+// once and delivers once through `InventoryTransferModule` 507-512, and dialog
+// 22 raises once and delivers once through `LureModule` 203-213. Without them a
+// digest whose new cases all read `filter=none` would be indistinguishable from
+// a harness that never wired either module. None of the four is in `cases.json`;
+// they are written here so that a change to the fixture cannot change what the
+// harness has to prove about itself.
 string control = Control("delivers", "AA==", 1, 1);
 if (control == null)
     control = Control("refuses", "Aw==", 1, 0);
+if (control == null)
+    control = Control("inventory answers", "BQ==", 1, 1);
+if (control == null)
+    control = Control("teleport invitations", "Fg==", 1, 1);
 if (control != null)
 {
     Console.Error.WriteLine(control);
@@ -153,7 +185,7 @@ foreach (var item in document.RootElement.EnumerateArray())
 
 string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
 // The diff aid the Rust test reads under the same name. Two hashes that differ
-// say nothing about which of 42 lines moved; the recorded text beside them does.
+// say nothing about which line moved; the recorded text beside them does.
 if (Environment.GetEnvironmentVariable("FERROAN_IM_CANONICAL") is { } canonicalPath)
     File.WriteAllText(canonicalPath, canonical.ToString());
 var digestJson = new Dictionary<string, object>
@@ -191,6 +223,14 @@ var literalIds = new HashSet<string>
     "del-agent", "del-object", "del-typing", "del-stop-typing", "del-busy",
     "del-invitation", "del-session", "del-twice", "del-child-only",
     "del-god-trusted", "del-teleport-untrusted",
+    // Q907's two modules: the four answers `InventoryTransferModule` 507-512 posts
+    // unchanged and the three invitations `LureModule` 203-213 forwards. The two
+    // offers at 429-506 and a module gate are not cases here: an offer has no arm
+    // in the port for the pin's delivery to agree with, and a gate moves only
+    // `filter`, which the port could answer only by restating a config rule.
+    "del-answer-accepted", "del-answer-declined", "del-answer-task-accepted",
+    "del-answer-task-declined", "del-invite-teleport", "del-invite-god",
+    "del-invite-lure",
 };
 var literalCases = new List<object>();
 foreach (var row in lines)
@@ -441,6 +481,17 @@ static Run Drive(JsonElement item)
     foreach (FixtureScene scene in scenes)
         transfer.RegionLoaded(scene);
 
+    // Q907's two. `InventoryTransferModule.m_Enabled` starts true (48) and its
+    // `Initialise` 52-66 turns it off only when the section names another
+    // handler, while `LureModule.m_Enabled` starts false (46) and its 48-58 turns
+    // it on only when the section names it. The two read the same section in
+    // opposite directions, so `ConfigOf` names both and every case here runs a
+    // region whose section leaves both modules subscribed.
+    var inventory = new InventoryTransferModule();
+    inventory.Initialise(config);
+    var lure = new LureModule();
+    lure.Initialise(config);
+
     var text = new InstantMessageModule();
     text.Initialise(config);
     foreach (FixtureScene scene in scenes)
@@ -466,6 +517,17 @@ static Run Drive(JsonElement item)
             }
         };
         text.RegionLoaded(scenes[index]);
+        // Q907's two subscribe here rather than above the recorder, so
+        // `run.Bound` still holds the message as the wire carried it and
+        // `run.After` is taken after every subscriber the pin has at this point
+        // has run. The pin loads every module's `AddRegion` before any
+        // `RegionLoaded`; over one scene each that is the same order, and over
+        // more it differs only in when `m_Scenelist` grows, which 416-421 walks
+        // after every subscription is in place either way.
+        inventory.AddRegion(scenes[index]);
+        inventory.RegionLoaded(scenes[index]);
+        lure.AddRegion(scenes[index]);
+        lure.RegionLoaded(scenes[index]);
         scenes[index].EventManager.OnIncomingInstantMessage += message => run.After = message;
         scenes[index].EventManager.OnUnhandledInstantMessage += message =>
         {
@@ -493,6 +555,16 @@ static IConfigSource ConfigOf(JsonElement item)
     config.AddConfig("Messaging");
     config.Configs["Messaging"].Set("MessageTransferModule", "MessageTransferModule");
     config.Configs["Messaging"].Set("InstantMessageModule", "InstantMessageModule");
+    // Q907's two, on the keys `InventoryTransferModule.Initialise` 58-60 and
+    // `LureModule.Initialise` 52 read, each set to the name its own comparison
+    // passes. The section is present for every case, so neither takes the
+    // null-section branch at 54 and 50; naming itself leaves the first on and
+    // turns the second on. A case that named another handler would turn one off,
+    // and no case here does: a module gate is the port's own config fold, which
+    // `crates/ferroan-region/src/config.rs` reads and its tests drive, and this
+    // line has no field that would record it.
+    config.Configs["Messaging"].Set("InventoryTransferModule", "InventoryTransferModule");
+    config.Configs["Messaging"].Set("LureModule", "LureModule");
     if (item.TryGetProperty("message_key", out JsonElement key) && key.ValueKind == JsonValueKind.String)
         config.Configs["Messaging"].Set("MessageKey", key.GetString());
     if (item.TryGetProperty("trusted", out JsonElement trusted) && trusted.ValueKind == JsonValueKind.Array)

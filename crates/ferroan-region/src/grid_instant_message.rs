@@ -113,6 +113,7 @@ use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
 use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
 use ferroan_scene::{FramePermit, PresenceRead, TerrainFrame};
 
+use crate::grid_arms::{InventoryArm, LureArm};
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{
@@ -200,36 +201,59 @@ pub struct Handler {
 }
 
 impl Handler {
-    /// Build the handler. `message_key` comes from `RegionConfig::messaging`,
-    /// which is `[Messaging]` as `Initialise` 70-88 reads it,
-    /// `text_subscriber` is `RegionConfig::messaging.text_subscriber`, which is
-    /// `[Messaging] InstantMessageModule` as `InstantMessageModule.Initialise`
-    /// 54-64 reads it: a section naming another module leaves `m_enabled` false,
-    /// `AddRegion` 68-74 then adds no scene, this subscription is never made, and
-    /// the transfer module stays registered and keeps acknowledging.
-    /// `registered` is `RegionConfig::messaging.enabled`, which is
-    /// `[Messaging] MessageTransferModule` as `Initialise` 77-80 reads it and
-    /// `PostInitialise` 103-109 turns into the dictionary entry: a section naming
-    /// another handler returns at 80, no name is added, and this handler answers
-    /// the not-found fault for its own name like every other.
+    /// Build the handler out of `RegionConfig::messaging`, which is `[Messaging]`
+    /// as `Initialise` 70-88 reads it and carries all four of the gates this
+    /// handler runs on. They are one argument and not four because the pin reads
+    /// them from one section, in four modules, and because three of them decide
+    /// whether a subscription exists at all:
+    ///
+    /// * `message_key` is `[Messaging] MessageKey` (82), read only inside the
+    ///   branch that leaves the transfer module enabled, and compared against a
+    ///   request's `message_key` member at 253-264.
+    /// * `text_subscriber` is `[Messaging] InstantMessageModule` as
+    ///   `InstantMessageModule.Initialise` 54-64 reads it: a section naming
+    ///   another module leaves `m_enabled` false, `AddRegion` 68-74 then adds no
+    ///   scene, that subscription is never made, and the transfer module stays
+    ///   registered and keeps acknowledging.
+    /// * `inventory_subscriber` is `[Messaging] InventoryTransferModule` as
+    ///   `InventoryTransferModule.Initialise` 52-66 reads it, and its flag starts
+    ///   true so only a section naming another handler turns it off.
+    /// * `lure_subscriber` is `[Messaging] LureModule` as `LureModule.Initialise`
+    ///   48-58 reads it, and its flag starts false so only a section that is
+    ///   present and names it turns it on.
+    ///
+    /// `registered` is `enabled`, which is `[Messaging] MessageTransferModule` as
+    /// `Initialise` 77-80 reads it and `PostInitialise` 103-109 turns into the
+    /// dictionary entry: a section naming another handler returns at 80, no name
+    /// is added, and this handler answers the not-found fault for its own name
+    /// like every other.
+    ///
+    /// The subscriptions are appended in the order the three modules' dialog sets
+    /// are disjoint, so the order decides nothing a caller can observe: text,
+    /// then [`InventoryArm`](crate::grid_arms::InventoryArm), then
+    /// [`LureArm`](crate::grid_arms::LureArm).
     pub fn new(
         frame: Option<Arc<TerrainFrame>>,
         control_plane: ControlPlaneAccess,
-        message_key: String,
-        text_subscriber: bool,
-        registered: bool,
+        messaging: &crate::config::Messaging,
     ) -> Self {
         let mut dispatch = Dispatch::new();
         let admission = Arc::new(Admission::new());
-        if text_subscriber {
+        if messaging.text_subscriber {
             dispatch.subscribe(Arc::new(TextSubscriber::new(frame.clone())));
+        }
+        if messaging.inventory_subscriber {
+            dispatch.subscribe(Arc::new(InventoryArm::new(frame.clone())));
+        }
+        if messaging.lure_subscriber {
+            dispatch.subscribe(Arc::new(LureArm::new(frame.clone())));
         }
         Self {
             frame,
             control_plane,
-            message_key,
+            message_key: messaging.message_key.clone(),
             dispatch: Arc::new(dispatch),
-            registered,
+            registered: messaging.enabled,
             admission,
         }
     }
@@ -442,18 +466,20 @@ impl Handler {
                 return refusal();
             }
             if !triggered.taken {
-                // One line, with the dialog number, because the two subscribers
-                // this tree has not built take dialogs the text one refuses:
-                // `InventoryTransferModule.cs` 78 takes the inventory offer from
-                // another region (413-513) and `LureModule.cs` 203 the remote
-                // teleport invitation, and both are Q907. Until then the pin's
-                // answer stands — presence decided it — and this is the only
-                // record that a message arrived for a module that is not here.
+                // One line, with the dialog number, because dialogs the three
+                // subscriptions built here refuse are dialogs other modules at
+                // the pin take and this tree does not load: the nonlocal kick 250
+                // (`GodsModule.cs` 332-346), the calling card 211
+                // (`CallingCardModule.cs` 297-307), the group invitation and the
+                // group notice of the XmlRpcGroups module, and the two inventory
+                // offers 4 and 9 whose row `docs/found/Q907.md` names. The pin's
+                // answer stands — presence decided it — and this is the only record
+                // that a message arrived for a module that is not here.
                 tracing::warn!(
                     target: TARGET,
                     dialog = message.dialog,
                     subscribers = triggered.invoked,
-                    "A grid instant message reached a recipient here and no subscription took it; Q907 owns the inventory offer and the remote teleport invitation"
+                    "A grid instant message reached a recipient here and no subscription took it"
                 );
             }
         }
@@ -546,9 +572,7 @@ pub async fn attach(
     let handler = Arc::new(Handler::new(
         terrain.clone(),
         control_plane.clone(),
-        messaging.message_key.clone(),
-        messaging.text_subscriber,
-        messaging.enabled,
+        messaging,
     ));
     match shared {
         Some(admin) => {
@@ -791,6 +815,7 @@ fn bind(members: &[(String, Value)]) -> InboundFields {
 #[cfg(test)]
 mod tests {
     use super::{ControlPlaneAccess, Handler, TerrainFrame, refusal};
+    use crate::config::Messaging;
     use crate::incoming_message::{Dispatch, GRID_INFLIGHT, TextSubscriber};
     use ferroan_scene::terse::ViewerFeed;
     use ferroan_scene::{
@@ -801,6 +826,20 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    /// `[Messaging]` with the transfer module on and no key, which is the shape a
+    /// shipped region reads, and with the three subscriptions Q907's arms join.
+    /// Neither test below drives a dialog an arm takes: the first is refused by
+    /// the bound before the raise, and the second replaces the dispatch it built.
+    fn gates(text_subscriber: bool) -> Messaging {
+        Messaging {
+            enabled: true,
+            message_key: String::new(),
+            text_subscriber,
+            inventory_subscriber: true,
+            lure_subscriber: true,
+        }
+    }
 
     /// Q868's finding 6: the handler's own frame round trip is inside the bound,
     /// so a request the bound turns away is answered `FALSE` and posts nothing.
@@ -816,9 +855,7 @@ mod tests {
         let handler = Handler::new(
             Some(Arc::clone(&frame)),
             ControlPlaneAccess::default(),
-            String::new(),
-            true,
-            true,
+            &gates(true),
         );
         let mut held = Vec::new();
         for index in 0..GRID_INFLIGHT {
@@ -1013,11 +1050,11 @@ mod tests {
     /// `MessageTransferModule.cs` 402-411 answers, the region stops before
     /// `InstantMessageModule.cs` 165-188's post reaches the frame, and `deliver`
     /// finds its permit and a closed channel and answers [`Outcome::Undelivered`]
-    /// at `incoming_message.rs` 451-464. No test can time that without a seam, and
+    /// from `incoming_message::deliver`. No test can time that without a seam, and
     /// the seam here is the one the arm reads: the dispatch the handler raises on
     /// is replaced with one carrying a real [`TextSubscriber`] built over a frame
     /// that has stopped, while the handler keeps the live frame its own presence
-    /// search reads. [`Handler::new`] 225 gives the subscription the handler's own
+    /// search reads. [`Handler::new`] gives the subscription the handler's own
     /// frame, so the pair this test builds is one production does not build. What
     /// it drives is the production arm and the production subscription's refusal;
     /// what it witnesses is the reply and not the race that reaches it.
@@ -1056,9 +1093,7 @@ mod tests {
         let mut handler = Handler::new(
             Some(Arc::clone(&frame)),
             ControlPlaneAccess::default(),
-            String::new(),
-            true,
-            true,
+            &gates(true),
         );
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(Arc::new(TextSubscriber::new(Some(closed))));

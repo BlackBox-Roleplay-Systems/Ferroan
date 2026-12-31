@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.InstantMessageOracle</RootNamespace>
     <AssemblyName>InstantMessageOracle</AssemblyName>
-    <Description>Instant-message wire fields and outbound transfer decisions from .NET 10.0.14, and the inbound grid handler, its dispatch point and the text subscription recorded from the pinned assemblies.</Description>
+    <Description>Instant-message wire fields and outbound transfer decisions from .NET 10.0.14, and the inbound grid handler, its dispatch point and the three subscriptions of it -- text, inventory transfer and lure -- recorded from the pinned assemblies.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -43,13 +43,20 @@
   </ItemGroup>
 
   <!-- The inbound and deliver kinds build and run the pin's own assemblies, so
-       three files behind them are named here: a checkout that has them
-       removed cannot produce a recording of them. -->
+       five files behind them are named here: a checkout that has them
+       removed cannot produce a recording of them. The last two are Q907's:
+       `InventoryTransferModule` and `LureModule` subscribe to the same event the
+       text module does, so a recording that left either out would still write a
+       digest labelled with the pin. -->
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing MessageTransferModule.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing InstantMessageModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing InventoryTransferModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LureModule.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Library/xmlrpc.dll." />
   </Target>

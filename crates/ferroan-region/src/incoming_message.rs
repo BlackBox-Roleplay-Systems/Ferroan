@@ -54,13 +54,14 @@
 //! the text subscriber, and [`TextSubscriber`] below is the subscription whose
 //! body is `OnInstantMessage` 141-190 — the five-dialog switch at 146-156 and
 //! both edits with it — so the filter lives in the subscription and not in the
-//! handler. `InventoryTransferModule.cs` 78 subscribes the inventory offer from
-//! another region (413-513, `InventoryOffered` and `TaskInventoryOffered`) and
-//! `LureModule.cs` 203 the remote teleport invitation (`RequestTeleport`,
-//! `GodLikeRequestTeleport`, `RequestLure`); both are Q907's, neither is built,
-//! and no dialog the text subscriber passes is one either of them takes, so an
-//! incoming message no built subscription took leaves one warning line carrying
-//! its dialog number (`crate::grid_instant_message`).
+//! handler. `InventoryTransferModule.cs` 78 and `LureModule.cs` 69-70 subscribe
+//! the other two this tree builds, and [`crate::grid_arms`] is the pair: Q907
+//! ported the inventory arm's four answer dialogs (507-512) and the lure arm's
+//! three invitations (203-213), and left the arm's two offer cases (429-506) to
+//! the row `docs/found/Q907.md` names. No dialog the text subscriber passes is
+//! one either of them takes, so an incoming message no built subscription took
+//! leaves one warning line carrying its dialog number
+//! (`crate::grid_instant_message`).
 //! `GroupsMessagingModule.cs` 170 and `CallingCardModule.cs` 71 subscribe in
 //! optional modules this tree does not load, and `OnUnhandledInstantMessage`
 //! 411 — the raise 412-422 makes when no scene held a recipient — has no
@@ -464,6 +465,22 @@ fn deliver(
         return Outcome::Undelivered;
     }
     Outcome::Taken
+}
+
+/// [`deliver`] over a message no subscription edited, which is what both
+/// subscriptions in [`crate::grid_arms`] hand it. `InventoryTransferModule`
+/// 507-512 posts `im` as it arrived and `LureModule` 203-213 forwards `msg`
+/// unchanged, so neither edit `InstantMessageModule.OnInstantMessage` makes —
+/// `im.offline = 0` at 158-159 and the timestamp fill at 162-163 — runs on them,
+/// and [`on_incoming`] is not called for them either. The two values the packet
+/// carries are therefore the two the wire bound, and a zero timestamp reaches the
+/// viewer as a zero.
+pub(crate) fn deliver_untouched(
+    frame: &Arc<TerrainFrame>,
+    message: &GridInstantMessage,
+    permit: Option<FramePermit>,
+) -> Outcome {
+    deliver(frame, message, message.offline, message.timestamp, permit)
 }
 
 /// `(uint)Util.UnixTimeSinceEpoch()` (`InstantMessageModule.cs` 163), the C#

@@ -149,6 +149,16 @@ impl RegionViewDistances {
 /// gates pass, and [`Messaging::text_subscriber`] carries that folded state.
 /// `lure_module_enabled` reads the same section under the transfer module's two
 /// keys and answers a different question from them, so the three are not shared.
+///
+/// Q907 adds two more readers of the same section and the same fold.
+/// `InventoryTransferModule.Initialise` (52-66) reads `InventoryTransferModule`
+/// and its flag starts **true** (48), so the section absent is the case that
+/// leaves it on; `LureModule.Initialise` (48-58) reads `LureModule` and its flag
+/// starts **false** (46), so the section absent is the case that leaves it off.
+/// Both then go through their own `RegionLoaded` — 81-96 and 74-95 — which asks
+/// the scene for an `IMessageTransferModule` exactly as the text module's does
+/// and unsubscribes when the answer is null (93 and 92), so both are folded with
+/// [`Self::enabled`] here and not left to the handler.
 fn messaging_settings(config: &Config) -> Messaging {
     let section = config.section_names().any(|name| name == "Messaging");
     if !section {
@@ -156,6 +166,8 @@ fn messaging_settings(config: &Config) -> Messaging {
             enabled: true,
             message_key: String::new(),
             text_subscriber: true,
+            inventory_subscriber: true,
+            lure_subscriber: false,
         };
     }
     let enabled = matches!(
@@ -181,13 +193,35 @@ fn messaging_settings(config: &Config) -> Messaging {
         // `RegionLoaded` 81-96 unsubscribes the text subscriber when no transfer
         // module is registered, so the folded state is the conjunction.
         text_subscriber: enabled && subscribed,
+        // `InventoryTransferModule.RegionLoaded` 81-96 asks the same question and
+        // unsubscribes 78's `OnGridInstantMessage` at 93 the same way, so the
+        // fold is the same conjunction over a different key. `lure_module_enabled`
+        // already answers the pin's own question for `LureModule`, including its
+        // two transfer-module names, and is folded with `enabled` as well so that
+        // no subscriber is ever on while the handler that would raise to it is
+        // not registered.
+        inventory_subscriber: enabled && inventory_module_enabled(config),
+        lure_subscriber: enabled && lure_module_enabled(config),
         enabled,
         message_key,
     }
 }
 
-/// The `[Messaging]` keys Q868 reads, from two modules that read them
-/// independently.
+/// `InventoryTransferModule.Initialise` (52-66 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a). Unlike the two modules above,
+/// `m_Enabled` starts **true** (48), so `AddRegion` 68-79 subscribes without
+/// any section at all and the question only arises once one is present: 58-60's
+/// `GetString` default is the module's own name, so an absent key passes and a
+/// key naming anything else turns the flag off at 62.
+fn inventory_module_enabled(config: &Config) -> bool {
+    matches!(
+        config.get("Messaging", "InventoryTransferModule"),
+        None | Some(INVENTORY_TRANSFER_MODULE)
+    )
+}
+
+/// The `[Messaging]` keys Q868 reads and Q907 adds two to, from modules that
+/// read them independently.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Messaging {
     /// `MessageTransferModule.Initialise` 74-80: the section absent, or
@@ -210,6 +244,22 @@ pub struct Messaging {
     /// caller while no packet goes out, because the subscriber that would send
     /// one is not subscribed.
     pub text_subscriber: bool,
+    /// `InventoryTransferModule.Initialise` 52-66's own gate, folded with
+    /// [`Self::enabled`] by that module's `RegionLoaded` 81-96, which logs
+    /// "[INVENTORY TRANSFER]: No Message transfer module found, transfers will
+    /// be local only" at 88 and drops the subscription 78 made at 93. True means
+    /// the inventory arm is subscribed and an offer or an answer arriving from
+    /// another region reaches the recipient's viewer; its flag starts true (48),
+    /// so this is off only when a section names another handler, or when the
+    /// transfer module is off.
+    pub inventory_subscriber: bool,
+    /// `LureModule.Initialise` 48-58's own gate, folded with [`Self::enabled`]
+    /// and with `lure_module_enabled`'s two transfer-module names by that
+    /// module's `RegionLoaded` 74-95, which unsubscribes at 92. Its flag starts
+    /// false (46), so this is on only when a `[Messaging]` section is present and
+    /// names `LureModule`: a region with no section at all moves no lure, the
+    /// shipped shape.
+    pub lure_subscriber: bool,
 }
 
 /// Resolved public settings. Deliberately no Debug: region_secret is private.
@@ -3680,6 +3730,12 @@ const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransfer
 /// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
 /// same key with an empty default, so the two never select together.
 const LURE_MODULE: &str = "LureModule";
+/// `[Messaging] InventoryTransferModule`'s selecting value. The comparison at
+/// 58-60 is against this literal twice and not against the module's own `Name`
+/// (113-116), which answers "InventoryModule" — a module loaded under one name
+/// and selected under another, so the two strings are not interchangeable and
+/// neither is derived from the other here.
+const INVENTORY_TRANSFER_MODULE: &str = "InventoryTransferModule";
 
 /// The `[Messaging]` section's two keys, as `LureModule` reads them: the
 /// section must exist, `LureModule` must be absent or `LureModule`
@@ -10859,17 +10915,25 @@ mod tests {
         let read = messaging_from;
         // The shipped region: no `[Messaging]` section at all, so the module is
         // on and holds no key, which is what makes 253-264's guard not run.
+        // `lure_subscriber` is the one field the absent section turns off: the
+        // second and third cases below carry it on.
         assert_eq!(
             read(""),
             Messaging {
                 enabled: true,
                 message_key: String::new(),
                 text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: false,
             }
         );
         // The section present and empty: 77's default passes and 82 reads an
         // absent key as `string.Empty`, so this is the same shape as no section
-        // at all and not the shape a disabled module has.
+        // at all and not the shape a disabled module has — on every field but
+        // `lure_subscriber`, which `LureModule.Initialise` 48-58 reaches only
+        // from inside a section and whose flag starts false (46). An empty
+        // `[Messaging]` section therefore moves lures and no section does not,
+        // and that difference is the pin's and not a fold made here.
         let empty_section = read("\n");
         assert_eq!(
             empty_section,
@@ -10877,9 +10941,26 @@ mod tests {
                 enabled: true,
                 message_key: String::new(),
                 text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: true,
             }
         );
-        assert_eq!(empty_section, read(""));
+        let no_section = read("");
+        assert!(!no_section.lure_subscriber && empty_section.lure_subscriber);
+        assert_eq!(
+            (
+                no_section.enabled,
+                no_section.text_subscriber,
+                no_section.inventory_subscriber,
+                no_section.message_key == empty_section.message_key,
+            ),
+            (
+                empty_section.enabled,
+                empty_section.text_subscriber,
+                empty_section.inventory_subscriber,
+                true,
+            )
+        );
         // The key absent and the name at its default: enabled, and no key.
         assert_eq!(
             read("MessageTransferModule=MessageTransferModule\n"),
@@ -10887,6 +10968,8 @@ mod tests {
                 enabled: true,
                 message_key: String::new(),
                 text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: true,
             }
         );
         // Both keys: the shape a grid that checks its regions sends.
@@ -10896,16 +10979,22 @@ mod tests {
                 enabled: true,
                 message_key: "secret".to_owned(),
                 text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: true,
             }
         );
         // A section naming another handler: 79 returns before 82, so the module
-        // is off and a key the file carries is not read.
+        // is off and a key the file carries is not read. The two subscribers Q907
+        // adds fold with `enabled`, so both go off through it and not through
+        // keys this section does not carry.
         assert_eq!(
             read("MessageTransferModule=OtherTransferModule\nMessageKey=secret\n"),
             Messaging {
                 enabled: false,
                 message_key: String::new(),
                 text_subscriber: false,
+                inventory_subscriber: false,
+                lure_subscriber: false,
             }
         );
     }
@@ -10934,6 +11023,8 @@ mod tests {
                 enabled: true,
                 message_key: String::new(),
                 text_subscriber: false,
+                inventory_subscriber: true,
+                lure_subscriber: true,
             }
         );
         // The key at its default beside a transfer key: the same shape as above
@@ -10964,5 +11055,73 @@ mod tests {
             messaging_from("MessageTransferModule=Other\nMessageKey=secret\n").message_key,
             String::new()
         );
+    }
+
+    /// The two gates Q907 adds, read on their own keys and folded the same way.
+    ///
+    /// `InventoryTransferModule.Initialise` (52-66 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is the mirror of the text
+    /// module's: its flag starts **true** (48), so the section absent and the
+    /// section present with no key both leave the arm subscribed and only a key
+    /// naming another handler turns it off at 62. `LureModule.Initialise` (48-58)
+    /// is the mirror of `MessageTransferModule`'s: its flag starts **false** (46),
+    /// so only a section that is present and names `LureModule` — or leaves the
+    /// key to `GetString`'s default, which is that name — turns it on.
+    ///
+    /// Each is folded with [`Messaging::enabled`] by its own `RegionLoaded`
+    /// (81-96 and 74-95), which asks the scene for an `IMessageTransferModule`
+    /// and unsubscribes when the answer is null, so the last two cases below are
+    /// off through the fold and not through their own keys.
+    #[test]
+    fn the_inventory_and_lure_gates_are_read_on_their_own_keys() {
+        // No section: the inventory arm is on by its field initial and the lure
+        // arm is off, which is the shipped region's shape.
+        let shipped = messaging_from("");
+        assert!(shipped.inventory_subscriber && !shipped.lure_subscriber);
+        // A section present with neither key: the inventory arm still on, and the
+        // lure arm on too, because `Initialise` 48-52 runs only inside a section.
+        let empty = messaging_from("\n");
+        assert!(empty.inventory_subscriber && empty.lure_subscriber);
+        // The inventory module's own key naming another handler: 62 returns, so
+        // `AddRegion` 68-79 adds no scene and makes no subscription, while the
+        // transfer module keeps its name and the text and lure arms stay on.
+        assert_eq!(
+            messaging_from("InventoryTransferModule=OtherInventoryModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+                inventory_subscriber: false,
+                lure_subscriber: true,
+            }
+        );
+        // The inventory key at its default beside the text module's: independent
+        // in the direction that matters, a region that turned offers off and left
+        // text on.
+        assert!(
+            messaging_from(
+                "InventoryTransferModule=InventoryTransferModule\nInstantMessageModule=Other\n"
+            )
+            .inventory_subscriber
+        );
+        // The lure module's own key naming another handler: 52's comparison fails
+        // and the flag stays false, so no invitation arrives while offers and text
+        // both do.
+        assert_eq!(
+            messaging_from("LureModule=OtherLureModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: false,
+            }
+        );
+        // The transfer module off folds all three subscribers off, each through
+        // its own `RegionLoaded`, and the lure module through `lure_module_enabled`
+        // reading the same key.
+        let no_transfer = messaging_from("MessageTransferModule=OtherTransferModule\n");
+        assert!(!no_transfer.inventory_subscriber && !no_transfer.lure_subscriber);
+        assert!(!no_transfer.text_subscriber);
     }
 }

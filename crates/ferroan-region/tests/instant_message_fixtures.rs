@@ -5,16 +5,18 @@
 //! Four kinds, and two stances. `wire` and `route` are recorded from a model of
 //! the pin, because the outbound send reaches services a fixture cannot supply.
 //! `inbound` and `deliver` are recorded from the pin's own assemblies: the
-//! recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's text
-//! module to the scene event manager the way `RegionLoaded` does, and puts a
-//! recording client on every seated root. This file recomputes all four from the
-//! port and compares, so the two stances are held to one standard and the second
-//! is a check on the first rather than a restatement of it.
+//! recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's three
+//! instant-message modules -- text, inventory transfer and lure -- to the scene
+//! event manager the way each one's `RegionLoaded` does, and puts a recording
+//! client on every seated root. This file recomputes all four from the port and
+//! compares, so the two stances are held to one standard and the second is a
+//! check on the first rather than a restatement of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
+use ferroan_region::grid_arms::{ANSWERS, INVITATIONS};
 use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
     RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
@@ -390,17 +392,38 @@ fn inbound_line(case: &Value) -> String {
     )
 }
 
+/// Whether one of the three subscriptions the pin holds at the point the loop
+/// raises would have taken `dialog`.
+///
+/// The first is [`on_incoming`]'s switch, and the other two are the dialog sets
+/// [`ANSWERS`] and [`INVITATIONS`] name, each of which is the set its own
+/// `OnGridInstantMessage` returns on. The three are disjoint, so no order of
+/// asking them changes the answer and the pin's event carries no order to
+/// observe.
+fn takes(incoming: &Incoming, dialog: u8) -> bool {
+    incoming.passed || ANSWERS.contains(&dialog) || INVITATIONS.contains(&dialog)
+}
+
 /// One deliver case, read back from the port.
 ///
 /// `filter` means something different on the two sides of this comparison, and
 /// the fixture is where the difference is settled. The recorder sets it from a
 /// recording `IClientAPI` that `MessageTransferModule.SendInstantMessage` 168 or
 /// 177 handed the packet to, so it witnesses the whole local delivery chain. The
-/// port does not deliver, so it sets it from the subscription's switch and the
-/// loop's raise count, which is the chain's first two links. On all eleven
-/// recorded cases the two agree, and that agreement is the claim; a mute, or a
-/// presence the chain cannot reach, would read `none` on both sides for a reason
-/// the port does not model.
+/// port does not deliver, so [`takes`] sets it from the subscriptions and the
+/// loop's raise count, which are the chain's first two links. On every recorded
+/// case the two agree, and that agreement is the claim; a mute, or a presence
+/// the chain cannot reach, would read `none` on both sides for a reason the port
+/// does not model.
+///
+/// Two of the pin's behaviours are no cases here, and `docs/found/Q907.md`
+/// records both in words rather than in this digest. An offer -- dialog 4 or 9 --
+/// has no arm in the port: `InventoryTransferModule` 429-471 returns without
+/// delivering when the inventory read answers null while 472-506 delivers whatever
+/// it answered, so the pin's two offer lines would agree with the port on neither.
+/// A `[Messaging]` module gate moves `filter` and nothing else, and answering one
+/// here would mean restating a rule that lives in the region's `config.rs` and
+/// that its own tests already drive.
 ///
 /// `unhandled` counts the event 412-422 raises, which the pin raises only when
 /// nothing raised, so it and `raise` cannot both be non-zero on one line.
@@ -429,7 +452,7 @@ fn deliver_line(case: &Value) -> String {
         } else {
             0
         },
-        if raised && incoming.passed {
+        if raised && takes(&incoming, report.dialog) {
             "pass"
         } else {
             "none"
@@ -469,7 +492,13 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
     );
     assert_eq!(digest_file["culture"], "en-US");
-    assert_eq!(digest_file["dialogs"], "0,19,25");
+    // The dialog members the recorder reads off the pinned enum, in the order it
+    // names them. The two offers are in that string although no case carries one:
+    // the enum is declared in the OpenMetaverse assembly and not anywhere in the
+    // pin's `Source/`, so a byte typed by hand into this assertion would be a guess
+    // the digest could not check, and the row that builds the offers is written
+    // against the numbers it fixes here.
+    assert_eq!(digest_file["dialogs"], "0,19,25,4,5,6,9,10,11,22,26");
     assert_eq!(digest_file["cases"], cases.len());
     let mut canonical = String::new();
     for case in &cases {
