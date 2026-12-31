@@ -1069,6 +1069,30 @@ struct Source {
 const USER_MANAGEMENT_BASIC: &str = "BasicUserManagementModule";
 const USER_MANAGEMENT_HG: &str = "HGUserManagementModule";
 
+/// The node id `OpenSim.Region.CoreModules.addin.xml` 44 gives
+/// `UserProfileModule`: `<RegionModule id="UserProfilesModule" …>`. It is the
+/// `<RegionModule>` element and not a `<SharedRegionModule>` one, so
+/// `RegionModulesControllerPlugin.cs` 114-119 files it in `m_nonSharedModules`
+/// and 348's loop is the one that constructs it — the loop whose 353-357 reads
+/// `Setup_UserProfilesModule` and `continue`s on the literal `disabled`.
+const USER_PROFILES_MODULE: &str = "UserProfilesModule";
+
+/// `RegionModulesControllerPlugin.cs` 353-357's skip for one node id: the
+/// non-shared loop reads `[Modules] Setup_<ID>` and drops the node when the text
+/// is exactly `disabled`, so the class is never constructed.
+///
+/// The comparison is against the literal and nothing else. A value that is not
+/// `disabled` reaches 360-366, which splits a `[port/][class]` form and takes the
+/// port as the constructor argument, so `Setup_UserProfilesModule=9001` and
+/// `Setup_UserProfilesModule=SomeOtherClass` both still construct the module.
+/// `CheckModuleEnabled` (256-284) is the *shared* loop's wider test and is not
+/// the one this id goes through.
+fn module_disabled(config: &Config, id: &str) -> bool {
+    config
+        .get("Modules", &format!("Setup_{id}"))
+        .is_some_and(|text| text == "disabled")
+}
+
 /// Whether `RegionLoaded` finds an `IUserManagement` to hold, which is the half of
 /// its 370-376 disable that is not the profile section's own.
 ///
@@ -1104,11 +1128,7 @@ fn user_management_seeded(config: &Config) -> bool {
     let named = config.get("Modules", "UserManagementModule");
     // 157-158: a node the loader skips is never instantiated, so its `Initialise`
     // never runs and the class it would have seeded is not held.
-    let skipped = |id: &str| {
-        config
-            .get("Modules", &format!("Setup_{id}"))
-            .is_some_and(|text| text == "disabled")
-    };
+    let skipped = |id: &str| module_disabled(config, id);
     // The basic class's default is its own `Name`, so an absent key enables it;
     // the hypergrid class's default is `null`, so only that value enables it.
     let basic =
@@ -1121,6 +1141,10 @@ impl ProfilesClient {
     /// `UserProfileModule.Initialise` (275-315): no `[UserProfiles]` section
     /// leaves the module off, and so does a section whose `ProfileServiceURL` is
     /// empty or absent — the pin's two `Enabled = false` returns at 284 and 293.
+    /// Ahead of both sits the loader's own disable, `[Modules]
+    /// Setup_UserProfilesModule=disabled`, which stops `Initialise` ever running
+    /// (`RegionModulesControllerPlugin.cs` 348-357) and so leaves the module off
+    /// whatever the section says.
     ///
     /// What follows is the syntax half of `new OSHTTPURI(ProfileServerUri, true)`
     /// (297, `GridInfo.cs` 57-102): a text `new Uri` throws on (96-101), a text
@@ -1156,12 +1180,30 @@ impl ProfilesClient {
     /// The body of [`Self::from_config`], with the trust anchors [`profile_client`]
     /// is given.
     fn build(config: &Config, roots: &[reqwest::Certificate]) -> Result<Self, RegionConfigError> {
-        // Read before the two early returns below, which leave the module off and
+        // Read before the three early returns below, which leave the module off and
         // so leave [`Self::subscribed`] false whatever this says. `allow_web_urls`
-        // is read before them for the same reason in reverse: 306 runs after both,
-        // so a module that is off keeps its field initializer `true` (65) and so
-        // does one of these two returns.
+        // is read before them for the same reason in reverse: 306 runs after all
+        // three, so a module that is off keeps its field initializer `true` (65)
+        // and so does one of them.
         let user_management = user_management_seeded(config);
+        // The loader's own disable, ahead of the section's: `RegionModulesControllerPlugin.cs`
+        // 348-357 `continue`s past the node before it constructs anything, so
+        // `UserProfileModule.Initialise` (275-315) never runs and neither does
+        // `RegionLoaded`'s 378 subscription. `Enabled` is therefore still the field
+        // default `false`, the four registrations at 433-445 never happen, and the
+        // region answers the (399) through `HandleUserInfoRequest`'s `else` at
+        // `LLClientView.cs` 9549-9553 with `SendUserInfoReply(false, true, "")` —
+        // the fixed triple and no service call. The section's own text is never
+        // read, so a `ProfileServiceURL` that would be refused below, or that
+        // [`Self::settle`] could not resolve, does not stop the region starting:
+        // at the pin there is no module to initialise and nothing to resolve.
+        if module_disabled(config, USER_PROFILES_MODULE) {
+            return Ok(Self {
+                user_management,
+                allow_web_urls: true,
+                ..Self::default()
+            });
+        }
         if !config.section_names().any(|name| name == "UserProfiles") {
             return Ok(Self {
                 user_management,

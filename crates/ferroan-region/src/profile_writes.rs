@@ -792,6 +792,27 @@ mod tests {
         ProfilesClient::from_config(&config).expect("the connector")
     }
 
+    /// [`registered`] with the loader's own disable: a valid `[UserProfiles]`
+    /// section pointing at a stub, basic user management seeded, and
+    /// `[Modules] Setup_UserProfilesModule=disabled`.
+    ///
+    /// `OpenSim.Region.CoreModules.addin.xml` 44 names `UserProfileModule` under
+    /// the id `UserProfilesModule` with a `<RegionModule>` element, so
+    /// `RegionModulesControllerPlugin.cs` 114-119 files it among the non-shared
+    /// nodes and 348's loop constructs it — the loop that reads `Setup_<ID>` at
+    /// 353 and `continue`s at 356-357 on the literal `disabled`. The class is
+    /// never instantiated, so its `Initialise` (275-315) never runs, `Enabled`
+    /// stays at its field default and `RegionLoaded`'s 378 never subscribes
+    /// `OnNewClient`.
+    fn module_disabled(addr: std::net::SocketAddr) -> ProfilesClient {
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+             [Modules]\nSetup_UserProfilesModule=disabled\n"
+        ))
+        .expect("the ini");
+        ProfilesClient::from_config(&config).expect("the connector")
+    }
+
     /// The account service's answer for an id no account holds. The live
     /// owner-lookups run records it (`fixtures/owner-lookups/README.md`: "An
     /// unknown id is `result` `null`"), and `grid.rs` 820-823 reads that as the
@@ -2440,6 +2461,93 @@ mod tests {
             calls.lock().expect("the calls").is_empty(),
             "no subscriber means no call: 1524's post was never made, so the \
              profiles stub saw nothing at all"
+        );
+    }
+
+    /// The loader's own disable, and the third way the module goes off: a valid
+    /// `[UserProfiles]` section, basic user management seeded, and
+    /// `Setup_UserProfilesModule=disabled`.
+    ///
+    /// `RegionModulesControllerPlugin.cs` 353-357 drops the node before it
+    /// constructs it, so `UserProfileModule.Initialise` (275-315) never runs and
+    /// neither does `RegionLoaded`'s 378 subscription. `Enabled` is still the
+    /// field default `false`, the four registrations at 433-445 never happen, and
+    /// `HandleUserInfoRequest` (`LLClientView.cs` 9546-9553) takes its `else` and
+    /// sends `SendUserInfoReply(false, true, "")` at 9552 — the same fixed triple
+    /// and the same silence as the test above, reached by a different route. The
+    /// stub answers with an `EMail` for the same reason it does there: the two are
+    /// told apart on the text.
+    #[tokio::test]
+    async fn a_disabled_profile_module_answers_the_fixed_preferences() {
+        let (addr, calls, _server) = stub(
+            r#"{"id":"1","jsonrpc":"2.0","result":{"UserId":"11111111-1111-4111-8111-111111111111","Visible":true,"EMail":"Someone@Example.invalid"}}"#,
+        )
+        .await;
+        let services = services(module_disabled(addr));
+        let registered = services.profiles().registered();
+        // The reply first, because it is the one the viewer sees: on an
+        // implementation that reads the section and not the loader's key, 1524's
+        // post runs and 1530 carries this `EMail` back, and the assertion below
+        // names it.
+        let answer = user_preferences_request(services, Uuid::from_u128(0x921a_0005));
+        assert_eq!(
+            preferences(answer).await,
+            (false, true, String::new()),
+            "9552's fixed reply, and not the account's own `EMail` 1530 would have \
+             carried back"
+        );
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "no subscriber means no call: 1516's `GetUserProfileServerURI` never \
+             ran, so the profiles stub saw nothing at all"
+        );
+        assert!(
+            !registered,
+            "the loader skipped the node, so there is no connector to register: \
+             284 and 293 never ran and neither did 314's `Enabled = true`"
+        );
+    }
+
+    /// The same `[Modules]` section with the key **absent** and a *different*
+    /// module disabled, which is the leg that keeps the test above from passing on
+    /// an implementation that turns the whole profiles area off whenever any
+    /// `Setup_*` key says `disabled`. `BasicProfileModule` is addin.xml 43's own
+    /// node, one line above `UserProfilesModule`, and 353-357 reads the key per
+    /// node id. The account service is not configured, so [`Services::endpoint`]
+    /// answers [`Endpoint::Local`] for every sender and the call lands on the stub
+    /// exactly as [`registered`] without the disable lands.
+    #[tokio::test]
+    async fn another_module_being_disabled_leaves_the_profile_module_on() {
+        let (addr, calls, _server) = stub(SUCCESS).await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+             [Modules]\nSetup_BasicProfileModule=disabled\n"
+        ))
+        .expect("the ini");
+        let profiles = ProfilesClient::from_config(&config).expect("the connector");
+        let services = services(profiles);
+        assert!(
+            services.profiles().subscribed(),
+            "a `[Modules]` section that disables a *different* node leaves this \
+             one constructed: 353-357 reads `Setup_UserProfilesModule` and nothing \
+             else"
+        );
+        let answer = user_preferences_request(services, Uuid::from_u128(0x921a_0006));
+        assert!(
+            matches!(answer, SceneAnswer::Waiting(_)),
+            "the module is subscribed, so 1516 runs and the (399) waits on the \
+             service rather than answering at 9552"
+        );
+        assert_eq!(
+            preferences(answer).await,
+            (false, false, String::new()),
+            "the account's own three preferences, which 1530 carries back"
+        );
+        assert_eq!(
+            calls.lock().expect("the calls").len(),
+            1,
+            "the stub was reached once, so the leg above is not passing on a \
+             handler that never calls"
         );
     }
 
