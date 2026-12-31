@@ -2380,10 +2380,7 @@ mod tests {
         assert_eq!(Physics::Jolt.fixture_regime(), Physics::Jolt);
         assert_eq!(Physics::Basic.fixture_regime(), Physics::Basic);
         assert_eq!(Physics::Shipped.fixture_regime(), Physics::Jolt);
-        for (leg, block) in [
-            (LoginLeg::First, &first),
-            (LoginLeg::Second, &second),
-        ] {
+        for (leg, block) in [(LoginLeg::First, &first), (LoginLeg::Second, &second)] {
             assert_eq!(
                 arrival_block(&fixture, leg, Physics::Shipped.fixture_regime()).unwrap(),
                 block,
