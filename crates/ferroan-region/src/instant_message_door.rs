@@ -437,7 +437,10 @@ fn store_undelivered(
             (success, reason)
         }
         // `WebUtil.cs` 1288-1292 rethrows and `DoSendIMviaXMLRPC`'s catch takes
-        // it, so the pin stores nothing and tells no one. `store` logged it.
+        // it, so the pin stores nothing, logs at 477 and sends no notice: the
+        // throw leaves `UndeliveredMessage` before 227 can run. `store` has
+        // reported the call at error level with its destination, and this return
+        // is what keeps the sender's notice suppressed.
         Store::Failed => return,
     };
     // 227: the notice is the sender's alone, and only for a dialog from an agent.

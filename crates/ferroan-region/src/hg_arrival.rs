@@ -256,6 +256,14 @@ impl OfflineImClient {
         }
     }
 
+    /// The endpoint [`Self::new`] built, so a caller reporting a failed call can
+    /// name the destination the way `WebUtil.cs` 1288–1292 names its
+    /// `requestUrl` and the caller cannot rebuild it without restating the
+    /// service path.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
     /// `OfflineIMServiceRemoteConnector.GetMessages` (82–119): `METHOD=GET`
     /// with the `PrincipalID`, and the reply's `RESULT`. A missing `RESULT`, a
     /// `NULL` spelled exactly so or a `false` in any case, and any non-map

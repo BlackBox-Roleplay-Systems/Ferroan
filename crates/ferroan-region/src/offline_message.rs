@@ -378,11 +378,19 @@ impl OfflineMessages {
                 reason,
             },
             // `WebUtil.cs` 1288-1292 rethrows, and nothing between here and
-            // `DoSendIMviaXMLRPC`'s catch handles it.
+            // `DoSendIMviaXMLRPC`'s catch handles it. The pin reports the throw
+            // twice, once naming the URL it was posted to at information level
+            // (1290) and once at error in the catch (477); Ferroan says it once,
+            // at the level the second uses, and carries the two things neither
+            // of the pin's lines can: the destination and the structured error.
+            // This is the readout an operator sees at a default log level, so a
+            // service that answers 503 no longer leaves the region silent.
             Err(error) => {
-                tracing::debug!(
-                    "ferroan-region: offline message: the store call for {} failed: {error}",
-                    message.to_agent_id
+                tracing::error!(
+                    endpoint = %self.client.endpoint(),
+                    to = %message.to_agent_id,
+                    error = %error,
+                    "ferroan-region: offline message: the store call failed"
                 );
                 Store::Failed
             }
