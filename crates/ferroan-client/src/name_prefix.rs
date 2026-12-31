@@ -356,8 +356,9 @@ mod tests {
     }
 
     /// Thirteen of the twenty-seven recorded cases replayed through the cache pass,
-    /// ids and all, and the fourteen left out named so the omission is a decision
-    /// and not an oversight.
+    /// ids and all, and the fourteen left out named in `NOT_CACHE_PASS` below, where
+    /// the test holds the list against the recording in both directions so the
+    /// omission is a decision and not a number a reader takes on trust.
     ///
     /// Left out: `the-account-pass-takes-what-the-service-answers` and
     /// `an-entry-the-account-pass-returned-is-not-duplicated`, where the account
@@ -369,9 +370,9 @@ mod tests {
     /// `no-modules-section-raises-out-of-initialise`, where no handler runs at all;
     /// `no-account-service-answers-the-empty-list-over-a-matching-cache`, where the
     /// guard at 278-279 answers the empty list before either pass and so a matching
-    /// entry is not searched; and the eight hypergrid cases, where
-    /// `HGUserManagementModule.AddAdditionalUsers` at 321 is a third pass this file
-    /// does not answer for.
+    /// entry is not searched; and the seven the recording runs under
+    /// `ProbeHGModule`, where `HGUserManagementModule.AddAdditionalUsers` at 321 is a
+    /// third pass this file does not answer for.
     #[test]
     fn the_recorded_cache_pass_replays_over_every_seed_it_decides_alone() {
         let recording = recording();
@@ -389,6 +390,28 @@ mod tests {
             "an-accented-name-in-the-other-spelling-under-a-query-in-this-one",
             "a-name-without-the-accent-under-an-accented-query",
             "an-accented-name-under-a-query-without-the-accent",
+        ];
+        // The fourteen the loop below does not replay, named once. Seven drive a pass
+        // this file does not answer for or never reach, and seven the recording runs
+        // under `ProbeHGModule`; the assertion at the end of the test requires this
+        // list and the names the recording leaves out to be the same set in both
+        // directions, so a case the fixture gains or loses reddens here and not only
+        // in the doc comment above.
+        const NOT_CACHE_PASS: &[&str] = &[
+            "the-account-pass-takes-what-the-service-answers",
+            "an-entry-the-account-pass-returned-is-not-duplicated",
+            "initialise-seeds-two-system-users-into-the-cache",
+            "no-scene-answers-the-empty-list-and-makes-no-lookup",
+            "a-disabled-module-subscribes-nothing-and-is-never-asked",
+            "no-modules-section-raises-out-of-initialise",
+            "no-account-service-answers-the-empty-list-over-a-matching-cache",
+            "the-hypergrid-module-finds-a-cached-person-of-another-grid",
+            "the-domain-form-lists-every-resident-of-the-grid-twice",
+            "an-address-that-is-not-two-parts-adds-nobody",
+            "a-url-the-framework-rejects-is-asked-of-nobody",
+            "a-url-already-marked-bad-is-not-asked-again",
+            "an-uncached-person-is-asked-of-the-other-world",
+            "the-other-world-which-does-not-answer-adds-nobody",
         ];
 
         let all = search_block(&recording, "cases");
@@ -429,6 +452,33 @@ mod tests {
             all.len(),
             "thirteen replayed and fourteen left out is the whole file"
         );
+
+        // The fourteen are a named set and not a remainder, and the two directions are
+        // held on their own with no length assertion between them, because one there
+        // would make the second unreachable: a length plus "every named entry is left
+        // out" already forces the two sets to be equal, so a name the recording no
+        // longer carries could never be the one that reddens. Each loop is therefore
+        // a mutation away from red alone — the first on a case the fixture gains that
+        // the list does not name, the second on an entry the list holds and the
+        // recording has lost.
+        let named: Vec<&str> = NOT_CACHE_PASS.to_vec();
+        let left_out: Vec<&str> = all
+            .iter()
+            .filter_map(|case| case["name"].as_str())
+            .filter(|name| !CASES.contains(name))
+            .collect();
+        for name in &named {
+            assert!(
+                left_out.contains(name),
+                "{name}: named as left out, and the recording replays it"
+            );
+        }
+        for name in &left_out {
+            assert!(
+                named.contains(name),
+                "{name}: left out by the recording, and not named above"
+            );
+        }
     }
 
     /// The two cases Q953's second item names, read out of the recording rather than
