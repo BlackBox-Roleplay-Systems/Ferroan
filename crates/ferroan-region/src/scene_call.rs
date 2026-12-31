@@ -934,7 +934,12 @@ pub(super) fn scene_call_with_address(
         // and builds the copy with `CreateAgentInventoryItemFromTask`
         // (1950-2023). All four read the store, so this arm carries the agent
         // the packet arrived on and the three ids and posts them, and the frame
-        // thread runs them. The answer is not this arm's either:
+        // thread runs them. It carries the circuit's own admission generation
+        // beside them (Q915's design, point 1): the pin queues this handler on
+        // the receiving client's `JobEngine` (`LLClientView.cs` 786, one engine
+        // per view at 555), and the frame — which cannot see the circuit — needs
+        // that identity to tell a drag of the seated circuit from one the
+        // departing circuit still handles. The answer is not this arm's either:
         // `MoveTaskInventoryItem`'s 2067 gives the copy to the inventory
         // worker, whose add owes the mover an `UpdateCreateInventoryItem`
         // (711-715) and whose completion the frame applies to run 2069's
@@ -944,7 +949,8 @@ pub(super) fn scene_call_with_address(
             local_id,
             item_id,
             folder_id,
-        } => queued(frame.move_task_inventory(agent, local_id, item_id, folder_id)),
+            generation,
+        } => queued(frame.move_task_inventory(agent, local_id, item_id, folder_id, generation)),
         // Q885's viewer profile row (P5.47d): the (169)
         // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
         // **not answer** this call, unlike Q758's four group requests and Q860's

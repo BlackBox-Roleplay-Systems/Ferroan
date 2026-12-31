@@ -763,14 +763,15 @@ pub struct MoveTaskItemJob {
     /// admission and freed when the frame applies the completion
     /// ([`MoveSlot`]). Not `Clone`.
     pub slot: MoveSlot,
-    /// The generation of the circuit that admitted this move, stamped from the
-    /// scene's `task_move_generation` at admission (Q915's review FIX). The
-    /// completion the worker posts carries it back and the frame drains the
-    /// viewer's deferred drags only while it still matches the entry's, so a
-    /// completion from a circuit that has closed — or that a re-arrival has
-    /// replaced — leaves the waiting queue alone, as the pin disposes the closed
+    /// The admission generation of the circuit that admitted this move: the `Uuid`
+    /// the region made for that circuit at admission (`simulation.rs` 1279-1345),
+    /// stamped into the 288 by the receiving circuit and carried here by the frame
+    /// (Q915's design, point 1). The completion the worker posts carries it back and
+    /// the frame re-runs the deferred drags of that circuit's queue only, so a
+    /// completion from a circuit that has closed — or that a re-arrival has replaced
+    /// — leaves the seated circuit's queue alone, as the pin disposes the closed
     /// circuit's queue with the circuit (`JobEngine.cs` 107, 123, 221).
-    pub generation: u64,
+    pub generation: Uuid,
 }
 
 /// One admitted operation's place in the bound `region.inventory-op-jobs`

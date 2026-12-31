@@ -26260,7 +26260,13 @@ async fn the_recorded_move_task_inventory_posts_the_prim_and_the_folder_it_names
     );
     assert_eq!(move_task.inventory_data.local_id, 0x0102_0304);
 
-    let expect = fill_expect();
+    let mut expect = fill_expect();
+    // A generation of the circuit's own, and not the nil `fill_expect` leaves:
+    // the post carries it (Q915's design, point 1) and an arm that stamped a
+    // constant, a nil or the packet's own ids would pass a nil comparison. The
+    // generation is not a packet field, so the splice and `valid_packet_ids`
+    // below read nothing of it.
+    expect.generation = Uuid::parse_str("00112233-4455-6677-8899-aabbccddfee2").unwrap();
     let mut bytes = recorded.clone();
     bytes[10..26].copy_from_slice(expect.agent_id.as_bytes());
     bytes[26..42].copy_from_slice(expect.session_id.as_bytes());
@@ -26298,6 +26304,7 @@ async fn the_recorded_move_task_inventory_posts_the_prim_and_the_folder_it_names
             local_id,
             item_id,
             folder_id,
+            generation,
         } => {
             assert_eq!(
                 *local_id, 0x0102_0304,
@@ -26310,6 +26317,13 @@ async fn the_recorded_move_task_inventory_posts_the_prim_and_the_folder_it_names
             assert_eq!(
                 *folder_id, folder,
                 "the packet's own `AgentData.FolderID`, at 42-58, and not the item's cell at 62-78"
+            );
+            assert_eq!(
+                *generation, expect.generation,
+                "the receiving circuit's own admission generation, stamped before the \
+                 post leaves the circuit: the pin queues this handler on the receiving \
+                 client's `JobEngine` (`LLClientView.cs` 786, one engine per view at \
+                 555) and the frame tells two circuits of one agent apart by it"
             );
         }
         other => panic!("expected a task-inventory move post, got {other:?}"),

@@ -4506,13 +4506,16 @@ pub(crate) enum Request {
     /// the viewer's deferred drags their turn, because the pin's per-circuit
     /// `JobEngine` (`JobEngine.cs` 75) ran this handler to 2069's removal before
     /// the next queued packet's handler looked the row up at 2098. `actor` names
-    /// the viewer whose queue that drain re-runs.
+    /// the viewer whose queue that drain re-runs, and `generation` the circuit
+    /// whose queue it is: the drain looks at that circuit's queue and at no
+    /// other's, so a completion of the departing circuit cannot reach the
+    /// replacement's (Q915's design, point 4).
     MoveTaskItemDone {
         actor: Uuid,
         local_id: u32,
         item_id: Uuid,
         slot: crate::inventory_ops::MoveSlot,
-        generation: u64,
+        generation: Uuid,
     },
     /// One admitted `MoveTaskInventory` (288, Q915) whose add **threw**: the pin
     /// rethrows at `Scene.Inventory.cs` 847 and 713 catches nothing, so the handler
@@ -4521,10 +4524,12 @@ pub(crate) enum Request {
     /// deferred queue exactly as [`Self::MoveTaskItemDone`] does — the row is left
     /// where it was and the next drag gets its turn against it — but runs no
     /// removal, there being no completion's answer to re-read at 2030-2036.
+    /// `generation` names the circuit whose queue the drain re-runs, as in
+    /// [`Self::MoveTaskItemDone`].
     MoveTaskItemThrew {
         actor: Uuid,
         slot: crate::inventory_ops::MoveSlot,
-        generation: u64,
+        generation: Uuid,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
@@ -8793,18 +8798,27 @@ impl TerrainFrame {
     /// answer is the worker's `UpdateCreateInventoryItem` and not anything
     /// posted here, so this is a post with no reply, as Q854's moves and
     /// Q855's removals are.
+    ///
+    /// `generation` is the circuit's own admission generation, which the caller
+    /// takes from the circuit and not from the scene (Q915's design, point 1):
+    /// the region reads it off the circuit's `CircuitExpect` and the frame
+    /// compares it against the generation it seated for `agent`, refusing a drag
+    /// from any other. A frame with no circuit behind it — a test, or a replay —
+    /// passes the generation it seated the viewer under, so the two agree.
     pub fn move_task_inventory(
         &self,
         agent: Uuid,
         local_id: u32,
         item_id: Uuid,
         folder_id: Uuid,
+        generation: Uuid,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::MoveTaskInventory {
             agent,
             local_id,
             item_id,
             folder_id,
+            generation,
         })
     }
 
@@ -9376,18 +9390,19 @@ impl TerrainFrame {
     /// buys follow) — and then re-runs any drag the viewer deferred while this job
     /// was out, as the pin's per-circuit `JobEngine` (`JobEngine.cs` 75) ran this
     /// handler to 2069's removal before the next queued packet's handler. `actor` is
-    /// the viewer whose queue that drain re-runs, and `generation` is the circuit's
-    /// task-move generation the move was admitted under: the drain lands only while
-    /// it still matches the entry's, so a completion from a circuit that has closed
-    /// or that a re-arrival has replaced leaves the waiting queue alone (Q915's
-    /// review FIX). A stopped frame refuses the post and the slot frees with it.
+    /// the viewer whose queue that drain re-runs, and `generation` is the admission
+    /// generation of the circuit the move was admitted from — the same `Uuid` the
+    /// 288 packet carried out of the circuit and the frame seated (Q915's design,
+    /// point 4). The drain re-runs that circuit's queue and no other's, so a
+    /// completion of the departing circuit cannot reach a replacement's. A stopped
+    /// frame refuses the post and the slot frees with it.
     pub fn move_task_item_done(
         &self,
         actor: Uuid,
         local_id: u32,
         item_id: Uuid,
         slot: crate::inventory_ops::MoveSlot,
-        generation: u64,
+        generation: Uuid,
     ) -> Result<(), TerrainError> {
         self.request(Request::MoveTaskItemDone {
             actor,
@@ -9406,15 +9421,14 @@ impl TerrainFrame {
     /// and re-runs the viewer's deferred drags exactly as
     /// [`Self::move_task_item_done`] does — the next drag gets its turn against the
     /// row left where it was — but posts no removal, there being no completion's
-    /// answer to re-read. `generation` ties the drain to the circuit that admitted
-    /// the move, as in [`Self::move_task_item_done`], so a completion from a closed
-    /// or replaced circuit leaves the waiting queue alone (Q915's review FIX). A
-    /// stopped frame refuses the post and the slot frees with it.
+    /// answer to re-read. `generation` names the circuit whose queue the drain
+    /// re-runs, as in [`Self::move_task_item_done`]. A stopped frame refuses the post
+    /// and the slot frees with it.
     pub fn move_task_item_threw(
         &self,
         actor: Uuid,
         slot: crate::inventory_ops::MoveSlot,
-        generation: u64,
+        generation: Uuid,
     ) -> Result<(), TerrainError> {
         self.request(Request::MoveTaskItemThrew {
             actor,
@@ -15727,6 +15741,24 @@ fn answer(
                 avatar.body.set_child(true);
                 avatar.body.set_actor(false);
                 avatar.owner = owner;
+                // Q915's design, point 3: the seat is changing hands, so the
+                // generation it is changing away from has no queue. The pin gives
+                // every circuit its own `JobEngine`, and stopping the departing
+                // circuit's processor disposes that engine's waiting queue
+                // (`LLClientView.cs` 637 → `JobEngine.cs` 107, 123, 221) while the
+                // replacement's is a different object. Dropping here and not at the
+                // drain is what gives the seated circuit a queue of its own bound:
+                // the departed circuit's waiting drags cannot stand between the
+                // replacement's first drag and the bound. A pose this generation
+                // seated leaves the queue alone, as the keep-branch above leaves the
+                // presence alone.
+                if scene
+                    .task_move_waits
+                    .get(&agent)
+                    .is_some_and(|wait| wait.generation != owner)
+                {
+                    scene.task_move_waits.remove(&agent);
+                }
                 let pose = avatar.pose;
                 presences.insert(agent, avatar);
                 let _ = reply.send(pose);
@@ -15921,14 +15953,20 @@ fn answer(
             // entry per live viewer, and a re-arrival stamps a fresh one over
             // the id the arrival reuses.
             scene.group_powers.remove(&agent);
-            // Q915's review FIX: a viewer's waiting task drags die with the
+            // Q915's design, point 3: a viewer's waiting task drags die with the
             // viewer, as the pin disposes the closed circuit's waiting queue
             // (`JobEngine.cs` 123) when its packet processor stops at
-            // `LLClientView.cs` 637. A move already in flight is not touched
-            // here — its completion still runs the removal at 2069 — but the
-            // drain that would submit the next drag is tied to the circuit's
-            // generation and leaves this entry alone, so a stale completion from
-            // the closed circuit builds nothing for the viewer that is gone.
+            // `LLClientView.cs` 637. The queue this removes is the one the seated
+            // generation owns; a queue of any other generation was already dropped
+            // when the seat changed (`Request::Pose` and `Request::ViewChild`
+            // above), so one agent holds at most one and this removes it whole. A
+            // move already in flight is not touched here — its completion still
+            // runs the removal at 2069 — but the drain that would submit the next
+            // drag looks at that circuit's generation and finds no queue, so a
+            // stale completion from the closed circuit builds nothing for the
+            // viewer that is gone. The owner check at the top of this arm refuses a
+            // departing circuit whose seat a replacement has taken, and that
+            // replacement's queue is left standing.
             scene.task_move_waits.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one
@@ -17062,6 +17100,22 @@ fn answer(
             avatar.body.set_child(true);
             avatar.body.set_actor(false);
             avatar.owner = owner;
+            // Q915's design, point 3, at the seat the region actually moves during
+            // an admission (`simulation.rs` 2149): the departing circuit's waiting
+            // drags are dropped here, at the moment the seat changes, and not left
+            // for the drain to discard. The pin disposes the closed circuit's own
+            // waiting queue with it (`LLClientView.cs` 637 → `JobEngine.cs` 123),
+            // so the seated circuit starts from an empty queue of its own bound of
+            // 16 and the departed circuit's cannot use it up. A same-generation
+            // re-seat leaves the queue alone, as it leaves the presence and the
+            // board entry alone above.
+            if scene
+                .task_move_waits
+                .get(&agent)
+                .is_some_and(|wait| wait.generation != owner)
+            {
+                scene.task_move_waits.remove(&agent);
+            }
             let stored = avatar.pose;
             scene.presences.insert(agent, avatar);
             let _ = reply.send(stored);
@@ -44155,7 +44209,6 @@ mod tests {
             take_waiting: Arc::new(AtomicUsize::new(0)),
             attach_copy_waits: HashMap::new(),
             task_move_waits: HashMap::new(),
-            task_move_generation: 0,
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -44667,8 +44720,23 @@ mod tests {
     }
 
     fn login(frame: &TerrainFrame, agent: Uuid, pose: Presence) -> Presence {
+        login_as(frame, agent, pose, Uuid::nil())
+    }
+
+    /// [`login`], seated by a circuit of its own admission generation rather than
+    /// the nil one [`login` leaves.
+    ///
+    /// `owner` is what the region's admission made for the circuit
+    /// (`simulation.rs` 1279-1345) and what the frame records on the presence
+    /// (`Request::Pose`'s arm). Q915's task moves read it as the seated circuit's
+    /// identity and refuse a drag from any other, so a case that exercises a 288
+    /// has to seat the viewer with the generation its drags carry — a nil seat and
+    /// nil drags would agree on everything and witness nothing. Nothing else in the
+    /// frame reads the field, which is why [`login`] can keep seating nil for the
+    /// cases that do not.
+    fn login_as(frame: &TerrainFrame, agent: Uuid, pose: Presence, owner: Uuid) -> Presence {
         frame
-            .post_login(agent, pose, Uuid::nil())
+            .post_login(agent, pose, owner)
             .unwrap()
             .blocking_wait()
             .unwrap()
@@ -69577,7 +69645,6 @@ mod tests {
             take_waiting: Arc::new(AtomicUsize::new(0)),
             attach_copy_waits: HashMap::new(),
             task_move_waits: HashMap::new(),
-            task_move_generation: 0,
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -102569,10 +102636,28 @@ mod tests {
         frame.set_propagate_permissions(world["propagate"].as_bool().expect("a propagate flag"));
         frame.set_bypass_permissions(false);
 
+        // Q915's design, point 1: each replay viewer is seated by a circuit of its
+        // own admission generation, and the 288 the case posts carries the same one.
+        // The region makes one per admission (`simulation.rs` 1279-1345), the
+        // circuit stamps it into the post and the frame refuses a drag whose
+        // generation is not the seated one, so a replay seated at the nil `login`
+        // leaves would agree with nil drags on everything and witness nothing.
+        let owner_generation = Uuid::from_u128(0x915_0070);
+        let stranger_generation = Uuid::from_u128(0x915_0071);
         let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
         let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
-        login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
-        login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+        login_as(
+            &frame,
+            owner,
+            pose_at([132.0, 64.0, 25.0]),
+            owner_generation,
+        );
+        login_as(
+            &frame,
+            stranger,
+            pose_at([136.0, 64.0, 25.0]),
+            stranger_generation,
+        );
         frame
             .arrive(owner, pose_at([132.0, 64.0, 25.0]), EAST)
             .unwrap()
@@ -102696,8 +102781,15 @@ mod tests {
         let mut inbox = frame
             .inventory_op_inbox()
             .unwrap_or_else(|| panic!("{name}: the inventory op inbox"));
+        // The 288 the case posts carries the generation of the circuit it is posted
+        // for, as the receiving circuit stamps it (Q915's design, point 1).
+        let agent_generation = if agent == owner {
+            owner_generation
+        } else {
+            stranger_generation
+        };
         frame
-            .move_task_inventory(agent, local_id, item_id, folder)
+            .move_task_inventory(agent, local_id, item_id, folder, agent_generation)
             .unwrap();
         wait_frames(&frame, 3);
 

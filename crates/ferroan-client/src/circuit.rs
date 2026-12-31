@@ -1617,10 +1617,24 @@ pub enum SceneCall {
     /// so `valid_packet_ids` checked both ids above and the handler runs no gate
     /// of its own; the one thing 288's layout has that 289's does not is
     /// `FolderID`, which travels inside `AgentData` and not in a block beside it.
+    ///
+    /// `generation` is not the packet's. It is the circuit's own identity — the
+    /// generation this region's admission made for it, the same [`CircuitExpect`]
+    /// field the estate delta carries — stamped here, before the post leaves the
+    /// circuit, because the pin's handler is queued on the *receiving* client's
+    /// own `JobEngine` (`LLClientView.cs` 786, one engine per view at 555) and a
+    /// closed circuit's engine is stopped and its queue disposed (637,
+    /// `JobEngine.cs` 123). The scene thread cannot recover that identity later:
+    /// a receive loop that was told to stop can still handle one buffered
+    /// datagram before it polls the stop again, so a drag posted after the seat
+    /// changed would otherwise be attributed to the circuit that took the seat.
+    /// The frame compares it against the generation it seated and refuses a drag
+    /// from any other (Q915's design, points 1 and 3).
     MoveTaskInventory {
         local_id: u32,
         item_id: Uuid,
         folder_id: Uuid,
+        generation: Uuid,
     },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
@@ -7880,6 +7894,12 @@ impl State {
                         local_id: move_task.inventory_data.local_id,
                         item_id: move_task.inventory_data.item_id,
                         folder_id: move_task.agent_data.folder_id,
+                        // This circuit's own admission generation, stamped where
+                        // the packet is handled and not where it is read: the
+                        // pin queues the handler on this client's `JobEngine`
+                        // (`LLClientView.cs` 786) and the frame must be able to
+                        // tell this circuit's drag from a replacement's.
+                        generation: expect.generation,
                     },
                 );
             }

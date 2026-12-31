@@ -54,12 +54,21 @@ const MOVE_GROUP: u128 = 0x915_0040;
 /// The viewer the membership cases drag as: neither the part's owner, nor an
 /// administrator, nor a member until a push names the group for them.
 const MOVE_STRANGER: u128 = 0x915_0050;
-/// The replacement circuit's seat owner (Q915's review FIX, the
-/// replacement-seat case): a view child seated for the same agent under this
-/// owner takes the seat from the departing circuit, so the departing circuit's
-/// owner-checked removal is refused and its waiting drags must not survive the
-/// ownership change.
+/// The replacement circuit's seat owner (Q915's design, points 2 and 3): a view
+/// child seated for the same agent under this owner takes the seat from the
+/// departing circuit, so the departing circuit's owner-checked removal is refused
+/// and the queue its drags were building leaves with the seat it belonged to.
 const MOVE_REPLACEMENT: u128 = 0x915_0060;
+/// The admission generation of the circuit a case's viewer is seated by, and the
+/// one its 288s carry (Q915's design, point 1). The region makes one per admission
+/// (`simulation.rs` 1279-1345), the receiving circuit stamps it into the post
+/// before it leaves and the frame compares it against the generation it seated,
+/// refusing a drag from any other. A literal in its own right for the reason
+/// [`TASK_MOVE_ROW_QUEUED`] is: a case that took the seated generation from the
+/// drags it posted could not see the comparison stop happening, because both sides
+/// would move together. A stale drag reuses this one — the generation that has left
+/// the seat is the one it still carries.
+const MOVE_CIRCUIT: u128 = 0x915_0070;
 
 /// 2034-2036's locked shape: Move and Transfer, no Copy. The completion's
 /// test reads exactly this bit, so the row's other words ride along with it
@@ -102,6 +111,17 @@ fn group_uuid() -> Uuid {
 
 fn stranger_uuid() -> Uuid {
     Uuid::from_u128(MOVE_STRANGER)
+}
+
+/// The admission generation of the circuit [`move_viewer`] seats and
+/// [`move_drag`] posts under (Q915's design, point 1).
+fn circuit_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_CIRCUIT)
+}
+
+/// The generation a replacement view child takes the seat under.
+fn replacement_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_REPLACEMENT)
 }
 
 /// One task-inventory row as the stored part carries it: `current` in the
@@ -203,10 +223,19 @@ fn move_stored_row(frame: &TerrainFrame, item_id: Uuid) -> Option<InventoryItem>
 
 /// One viewer attached, logged in and arrived on the frame, with the attach's
 /// and the login's own traffic drained — the replay's settle, so a case that
-/// reads the mover's alerts later reads them clean.
-fn move_viewer(frame: &TerrainFrame, agent: Uuid, seat: [f32; 3]) -> Arc<ViewerFeed> {
+/// reads the mover's alerts later reads them clean. `generation` is the admission
+/// generation of the circuit that carries the viewer's 288s (Q915's design,
+/// point 1): the frame seats the viewer under it and refuses a drag from any other,
+/// so a case that seated the viewer under the nil `login` leaves would agree with
+/// nil drags on everything and witness nothing.
+fn move_viewer(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    seat: [f32; 3],
+    generation: Uuid,
+) -> Arc<ViewerFeed> {
     let (_avatar, feed, _seeds) = attach(frame, agent);
-    login(frame, agent, pose_at(seat));
+    login_as(frame, agent, pose_at(seat), generation);
     frame
         .arrive(agent, pose_at(seat), EAST)
         .unwrap()
@@ -220,11 +249,13 @@ fn move_viewer(frame: &TerrainFrame, agent: Uuid, seat: [f32; 3]) -> Arc<ViewerF
 }
 
 /// One 288 over the production door — the same post the circuit's
-/// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) invokes — and the
+/// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) invokes — carrying
+/// `generation`, the admission generation of the circuit it is posted from, as that
+/// circuit stamps it before the post leaves (Q915's design, point 1) — and the
 /// frames it takes to run.
-fn move_drag(frame: &TerrainFrame, agent: Uuid, item_id: Uuid, folder: Uuid) {
+fn move_drag(frame: &TerrainFrame, agent: Uuid, generation: Uuid, item_id: Uuid, folder: Uuid) {
     frame
-        .move_task_inventory(agent, move_local(frame), item_id, folder)
+        .move_task_inventory(agent, move_local(frame), item_id, folder, generation)
         .expect("the frame is running");
     wait_frames(frame, 3);
 }
@@ -351,11 +382,11 @@ fn a_row_that_gains_copy_mid_flight_stays_in_the_part() {
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row = row_uuid();
 
-    move_drag(&frame, mover, row, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(jobs.len(), 1, "the drag admits one job");
 
@@ -396,11 +427,11 @@ fn a_row_that_loses_copy_mid_flight_leaves_the_part() {
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row = row_uuid();
 
-    move_drag(&frame, mover, row, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(jobs.len(), 1, "the drag admits one job");
 
@@ -445,7 +476,7 @@ fn a_group_grant_after_login_admits_the_strangers_drag() {
         false,
     );
     let stranger = stranger_uuid();
-    move_viewer(&frame, stranger, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, stranger, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row = row_uuid();
 
@@ -453,7 +484,7 @@ fn a_group_grant_after_login_admits_the_strangers_drag() {
     // null does and the drag is refused in silence — the refusal the replay's
     // `move-task-stranger-refused-ungrouped` records. The attach stored an empty
     // copy for the viewer, so this is the entry the push below replaces.
-    move_drag(&frame, stranger, row, folder_uuid());
+    move_drag(&frame, stranger, circuit_uuid(), row, folder_uuid());
     assert!(
         move_jobs(&mut inbox).is_empty(),
         "with no membership the gate refuses, as 546-560's null answer does"
@@ -467,7 +498,7 @@ fn a_group_grant_after_login_admits_the_strangers_drag() {
         BTreeMap::from([(group_uuid(), OBJECT_MANIPULATE)]),
     );
 
-    move_drag(&frame, stranger, row, folder_uuid());
+    move_drag(&frame, stranger, circuit_uuid(), row, folder_uuid());
     let jobs = move_jobs(&mut inbox);
     assert_eq!(
         jobs.len(),
@@ -495,7 +526,7 @@ fn a_group_revocation_after_login_refuses_again() {
         false,
     );
     let stranger = stranger_uuid();
-    move_viewer(&frame, stranger, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, stranger, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row = row_uuid();
 
@@ -504,7 +535,7 @@ fn a_group_revocation_after_login_refuses_again() {
         stranger,
         BTreeMap::from([(group_uuid(), OBJECT_MANIPULATE)]),
     );
-    move_drag(&frame, stranger, row, folder_uuid());
+    move_drag(&frame, stranger, circuit_uuid(), row, folder_uuid());
     let jobs = move_jobs(&mut inbox);
     assert_eq!(
         jobs.len(),
@@ -516,7 +547,7 @@ fn a_group_revocation_after_login_refuses_again() {
     // the group, as the pin's cache `Put` does when the service answers less.
     move_group_push(&frame, stranger, BTreeMap::new());
 
-    move_drag(&frame, stranger, row, folder_uuid());
+    move_drag(&frame, stranger, circuit_uuid(), row, folder_uuid());
     assert!(
         move_jobs(&mut inbox).is_empty(),
         "a revocation after login must refuse the stranger's drag again: the \
@@ -552,13 +583,13 @@ fn a_second_drag_while_the_first_is_out_does_not_build_a_second_item() {
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row = row_uuid();
 
     // The first drag admits and posts one job. The row carries no Copy, so the
     // completion's 2034-2036 test will take it out of the part.
-    move_drag(&frame, mover, row, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(jobs.len(), 1, "the first drag admits one job");
     let first = jobs.remove(0);
@@ -567,7 +598,7 @@ fn a_second_drag_while_the_first_is_out_does_not_build_a_second_item() {
     // so the row is still in the part. The pin's serialized circuit would find the
     // row gone at 2098 and build nothing; Ferroan defers the drag instead of
     // admitting a second job from the row the first has not taken.
-    move_drag(&frame, mover, row, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
     assert!(
         move_jobs(&mut inbox).is_empty(),
         "the second drag must queue behind the first: the pin's circuit runs 2098's \
@@ -616,19 +647,19 @@ fn a_full_task_move_queue_refuses_and_reports_the_bound() {
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row = row_uuid();
     let before = crate::parcels::limit_hits(ferroan_diag::REGION_TASK_MOVE_QUEUED, "refuse");
 
     // The first drag is in flight: it holds the queue's one place and posts the
     // one job. No completion runs, so it stays in flight for the rest of the case.
-    move_drag(&frame, mover, row, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
 
     // [`TASK_MOVE_ROW_QUEUED`] more drags stack behind it, each deferred in arrival
     // order, and a queue that is not yet full must not report the bound.
     for _ in 0..TASK_MOVE_ROW_QUEUED {
-        move_drag(&frame, mover, row, folder_uuid());
+        move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
     }
     assert_eq!(
         crate::parcels::limit_hits(ferroan_diag::REGION_TASK_MOVE_QUEUED, "refuse"),
@@ -638,7 +669,7 @@ fn a_full_task_move_queue_refuses_and_reports_the_bound() {
 
     // The seventeenth queued drag crosses the bound: refused in silence, and the id
     // moves by one carrying the configured and observed values its row documents.
-    move_drag(&frame, mover, row, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row, folder_uuid());
     assert_eq!(
         crate::parcels::limit_hits(ferroan_diag::REGION_TASK_MOVE_QUEUED, "refuse"),
         before + 1,
@@ -706,14 +737,14 @@ fn a_departure_discards_the_waiting_drag_and_the_completion_builds_nothing() {
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row_a = row_uuid();
     let row_b = Uuid::from_u128(MOVE_ROW_B);
 
     // The first drag admits and posts one job. The row carries no Copy, so the
     // completion's 2034-2036 test will take it out of the part.
-    move_drag(&frame, mover, row_a, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row_a, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(jobs.len(), 1, "the first drag admits one job");
     let first = jobs.remove(0);
@@ -721,7 +752,7 @@ fn a_departure_discards_the_waiting_drag_and_the_completion_builds_nothing() {
     // The second drag arrives while the first is still out and queues behind it,
     // against its own distinct row — the row the review's case needed for the
     // drain to have something to re-run.
-    move_drag(&frame, mover, row_b, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row_b, folder_uuid());
     assert!(
         move_jobs(&mut inbox).is_empty(),
         "the second drag queues behind the first: the pin's circuit runs 2098's \
@@ -760,28 +791,30 @@ fn a_departure_discards_the_waiting_drag_and_the_completion_builds_nothing() {
     );
 }
 
-/// The independent review's FIX (`codex-review-auto-20261230-2150.md`): a
-/// queued drag still runs when a replacement view child takes the departed
-/// circuit's seat first. The generation gate above ties a completion to the
-/// move, but not to the seat: the region seats the replacement during admission
-/// (`simulation.rs` 2149), the frame records the new owner at the `ViewChild`
-/// arm (`frame.rs` 17064), and the old circuit's owner-checked removal then
-/// returns early (`frame.rs` 15891) before it can discard the waiting drags
-/// (`frame.rs` 15932). The waiting entry survives with its generation still
-/// matching the old move, so the completion's drain submits the next drag for a
-/// circuit the region has already replaced. The pin has no such job: it stops
-/// the old circuit's processor (`LLClientView.cs` 637) and disposes its waiting
-/// queue (`JobEngine.cs` 123).
+/// The independent review's FIX (`codex-review-auto-20261230-2150.md`), and the
+/// case Q915's design, point 3, decides at the seat rather than at the drain: a
+/// queued drag must not run when a replacement view child takes the departed
+/// circuit's seat first. The region seats the replacement during admission
+/// (`simulation.rs` 2149) and the frame records the new owner at the `ViewChild`
+/// arm, but the old circuit's owner-checked removal then returns early and never
+/// reaches the drop beside it. Under this design the queue leaves at the seat
+/// change: the arm that writes the new owner drops any queue whose generation is
+/// not the one being seated, so the departed circuit's waiting drag is gone before
+/// the replacement could be given it. The drain's generation gate is the second
+/// lock on the same thing — a completion of the departed circuit's move finds no
+/// queue of its own to re-run. The pin has no such job: it stops the old circuit's
+/// processor (`LLClientView.cs` 637) and disposes that circuit's waiting queue
+/// (`JobEngine.cs` 123).
 ///
 /// This is the replacement ordering the region already exercises at
-/// `a_replaced_root_does_not_remove_the_view_child` (`main.rs` 21516), driven
-/// here at the frame's own door. Red on the code before the fix, over two
-/// distinct non-copy rows as the review checked it: the first drag's job is
-/// held, the second queues, a view child is seated under a different owner, the
-/// old owner's cleanup is refused by the owner check, and the first job's
-/// completion runs. The first row leaves the part, but the drain re-runs the
-/// second drag against its own row and posts a job the replaced circuit must
-/// not be given.
+/// `a_replaced_root_does_not_remove_the_view_child` (`main.rs` 21516), driven here
+/// at the frame's own door. Red on the code before either tie — the per-drag one
+/// this replaces, and the seat-derived one before it — over two distinct non-copy
+/// rows as the review checked it: the first drag's job is held, the second queues,
+/// a view child is seated under a different generation, the old circuit's cleanup
+/// is refused by the owner check, and the first job's completion runs. The first
+/// row leaves the part, but the drain re-runs the second drag against its own row
+/// and posts a job the replaced circuit must not be given.
 #[test]
 fn a_replacement_seat_discards_the_departed_circuits_waiting_drag() {
     let frame = move_frame(
@@ -794,14 +827,14 @@ fn a_replacement_seat_discards_the_departed_circuits_waiting_drag() {
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row_a = row_uuid();
     let row_b = Uuid::from_u128(MOVE_ROW_B);
 
     // The first drag admits and posts one job; the row carries no Copy, so the
     // completion's 2034-2036 test will take it out of the part.
-    move_drag(&frame, mover, row_a, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row_a, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(jobs.len(), 1, "the first drag admits one job");
     let first = jobs.remove(0);
@@ -809,34 +842,31 @@ fn a_replacement_seat_discards_the_departed_circuits_waiting_drag() {
     // The second drag arrives while the first is still out and queues behind it,
     // against its own distinct row — the row the review's case needed for the
     // drain to have something to re-run.
-    move_drag(&frame, mover, row_b, folder_uuid());
+    move_drag(&frame, mover, circuit_uuid(), row_b, folder_uuid());
     assert!(
         move_jobs(&mut inbox).is_empty(),
         "the second drag queues behind the first: the pin's circuit runs 2098's \
          lookup only after 2069's removal"
     );
 
-    // A replacement view child takes the seat under a different owner: the
-    // region seats it during admission and the frame records the new owner at
-    // the `ViewChild` arm. The seat's owner is no longer the departing
-    // circuit's, and the replacement admits no move of its own, so it stamps no
-    // generation either.
+    // A replacement view child takes the seat under a different generation: the
+    // region seats it during admission and the frame records the new owner at the
+    // `ViewChild` arm, which drops the departing circuit's queue at the moment the
+    // seat changes (Q915's design, point 3). The replacement admits no move of its
+    // own, so it opens no queue.
     frame
-        .seat_view_child(
-            mover,
-            pose_at([132.0, 64.0, 25.0]),
-            Uuid::from_u128(MOVE_REPLACEMENT),
-        )
+        .seat_view_child(mover, pose_at([132.0, 64.0, 25.0]), replacement_uuid())
         .expect("the frame is running")
         .blocking_wait()
         .expect("the view child seats");
 
-    // The old circuit's cleanup runs, but the owner check refuses it: the seat
-    // now belongs to the replacement, so the removal returns before it can
-    // discard the waiting drags. The pin disposes the closed circuit's waiting
-    // queue here instead (`JobEngine.cs` 123).
+    // The old circuit's cleanup runs, but the owner check refuses it: the seat now
+    // belongs to the replacement, so the removal returns before it can touch the
+    // seat or anything beside it. The waiting drags are already gone — the seat
+    // change took them — and the pin disposes the closed circuit's waiting queue
+    // here as well (`LLClientView.cs` 637 → `JobEngine.cs` 123).
     let leaving = frame
-        .remove_owned(mover, Uuid::nil())
+        .remove_owned(mover, circuit_uuid())
         .expect("the frame is running")
         .blocking_wait()
         .expect("the cleanup answers");
@@ -867,26 +897,28 @@ fn a_replacement_seat_discards_the_departed_circuits_waiting_drag() {
     );
 }
 
-/// The review's replacement-seat case from the other side: the drag the
-/// replacement circuit itself deferred must survive the departed circuit's
-/// completion. The review ties the waiting drags to the originating circuit —
-/// each drag carries the seat's owner it was deferred under — and the drain
-/// discards a drag whose circuit no longer seats the viewer while re-running one
-/// whose circuit does. Here the replacement takes the seat first, so the drag
-/// that arrives after it defers under the replacement's circuit; the departed
-/// circuit's first move completes, its in-flight removal finishes, and the drain
-/// must re-run the replacement's drag and post its job. The pin gives every
-/// circuit its own `JobEngine`, and the disposal at `JobEngine.cs` 123 takes the
-/// closed circuit's own waiting queue with it — the replacement's queue is a
-/// different object and stays.
+/// Q915's design, point 2, and the review's FIX A
+/// (`codex-review-auto-20261231-0019.md`): "a full queue from the departed
+/// circuit drops the replacement's first drag." The bound of 16 is **per circuit
+/// generation**, and a generation that has been replaced has no queue at all — the
+/// seat change drops the departed circuit's waiting drags at the moment it happens
+/// (`frame.rs`'s `Request::ViewChild` arm) — so the replacement starts from an
+/// empty queue and its first drag is admitted while the departed circuit's move is
+/// still out. Counting the bound over the agent's drags instead, which is the shape
+/// before this design: admission counted all 16 pending entries and the departed
+/// circuit's were discarded only when its in-flight move completed, so the
+/// replacement's first drag met a full queue it never filled and was refused in
+/// silence, and the viewer's replacement got nothing out of a prim the first
+/// circuit's move had already left.
 ///
-/// This is the edge a whole-entry circuit tie misses: one that reads the seat's
-/// owner once and discards the whole entry would drop the replacement's own drag
-/// beside the departed circuit's, where the per-drag tie keeps it. Red on the
-/// whole-entry state: the inbox comes back empty and the "re-runs and posts its
-/// job" assertion below fails.
+/// Red on the code before the fix: the departing circuit fills its queue to the
+/// bound on a second row before the replacement seats, and the replacement's drag
+/// on that row then posts no job — the inbox comes back empty and the
+/// "admitted at once" assertion below fails. Both rows are non-copy and distinct,
+/// as the review's cases are, so the departed circuit's completion has a row of its
+/// own to take and the replacement's row survives to be read back.
 #[test]
-fn a_replacement_circuits_own_waiting_drag_survives_the_departed_circuits_completion() {
+fn a_full_queue_of_the_departed_circuit_does_not_drop_the_replacements_first_drag() {
     let frame = move_frame(
         vec![
             move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED),
@@ -897,59 +929,79 @@ fn a_replacement_circuits_own_waiting_drag_survives_the_departed_circuits_comple
         true,
     );
     let mover = owner_uuid();
-    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
     let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
     let row_a = row_uuid();
     let row_b = Uuid::from_u128(MOVE_ROW_B);
 
-    // The departing circuit's first drag admits and posts one job; the row
-    // carries no Copy, so the completion's 2034-2036 test takes it out of the
-    // part.
-    move_drag(&frame, mover, row_a, folder_uuid());
+    // The departing circuit's first drag admits and posts one job; the row carries
+    // no Copy, so its completion's 2034-2036 test takes row A out of the part.
+    move_drag(&frame, mover, circuit_uuid(), row_a, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(jobs.len(), 1, "the first drag admits one job");
     let first = jobs.remove(0);
 
-    // A replacement view child takes the seat under a different owner before any
-    // further drag arrives: the region seats it during admission and the frame
-    // records the new owner at the `ViewChild` arm. The replacement admits no
-    // move of its own, so it stamps no generation.
+    // The departing circuit then fills its own queue to the bound, on a second row,
+    // and nothing posts: the pin's serialized circuit runs 2098's lookup only after
+    // 2069's removal, so these sixteen wait on the move in flight.
+    for _ in 0..TASK_MOVE_ROW_QUEUED {
+        move_drag(&frame, mover, circuit_uuid(), row_b, folder_uuid());
+    }
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the departing circuit's queue holds the drags behind its move in flight, \
+         and the bound has not been crossed yet"
+    );
+
+    // A replacement view child takes the seat: the region seats it during admission
+    // (`simulation.rs` 2149) and the frame records the new owner at the
+    // `ViewChild` arm, which drops the departed circuit's queue with it — the pin
+    // disposes the closed circuit's own waiting queue (`JobEngine.cs` 123) when its
+    // processor stops (`LLClientView.cs` 637).
     frame
-        .seat_view_child(
-            mover,
-            pose_at([132.0, 64.0, 25.0]),
-            Uuid::from_u128(MOVE_REPLACEMENT),
-        )
+        .seat_view_child(mover, pose_at([132.0, 64.0, 25.0]), replacement_uuid())
         .expect("the frame is running")
         .blocking_wait()
         .expect("the view child seats");
 
-    // The drag that arrives now belongs to the replacement circuit: it defers
-    // behind the departing circuit's first move, and the drain must tie it to the
-    // seat it was deferred under — the replacement's, not the departed circuit's.
-    move_drag(&frame, mover, row_b, folder_uuid());
-    assert!(
-        move_jobs(&mut inbox).is_empty(),
-        "the drag queues behind the departing circuit's first move"
-    );
-
-    // The old circuit's cleanup runs, but the owner check refuses it: the seat
-    // now belongs to the replacement.
+    // The old circuit's cleanup runs, but the owner check refuses it: the seat now
+    // belongs to the replacement, so the departing circuit cannot take its queue
+    // with it through the removal either.
     let leaving = frame
-        .remove_owned(mover, Uuid::nil())
+        .remove_owned(mover, circuit_uuid())
         .expect("the frame is running")
         .blocking_wait()
         .expect("the cleanup answers");
     assert!(
         leaving.is_none(),
-        "the old owner's cleanup must be refused: the replacement took the seat"
+        "the old circuit's cleanup must be refused: the replacement took the seat"
     );
 
-    // The departing circuit's first move completes. Its in-flight removal still
-    // finishes, so row A leaves the part at 2069; the departure discards the
-    // departed circuit's own waiting queue (`JobEngine.cs` 123), and the
-    // replacement circuit's queue is a different object, so the drag the
-    // replacement deferred re-runs and posts its job.
+    // The replacement's first drag is admitted at once. Its queue is its own and
+    // empty, so the departed circuit's full one stands between it and the bound not
+    // at all: the pin gives every circuit its own `JobEngine` (`LLClientView.cs`
+    // 555), and the disposal at `JobEngine.cs` 123 takes the closed circuit's own
+    // waiting queue with it and no other's.
+    move_drag(&frame, mover, replacement_uuid(), row_b, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(
+        jobs.len(),
+        1,
+        "the replacement's first drag must be admitted: the departed circuit's full \
+         queue is not its own, and a bound counted over the agent's drags refused \
+         this drag in silence"
+    );
+    assert_eq!(
+        move_job(jobs.remove(0)).item_id,
+        row_b,
+        "the admitted job is the replacement's drag, for row B"
+    );
+
+    // The departing circuit's move completes. Its in-flight removal still finishes,
+    // as the pin's running handler does, so row A leaves the part at 2069; the
+    // drain looks at that circuit's queue and finds none, so the sixteen drags it
+    // was holding left with the seat and post nothing. Row B stays in the part
+    // because the replacement's job has not completed.
     move_complete(&frame, first);
     assert!(
         move_stored_row(&frame, row_a).is_none(),
@@ -957,19 +1009,115 @@ fn a_replacement_circuits_own_waiting_drag_survives_the_departed_circuits_comple
     );
     assert!(
         move_stored_row(&frame, row_b).is_some(),
-        "the re-run drag built an item but its job has not completed: row B stays"
+        "the replacement's drag built an item but its job has not completed: row B \
+         stays in the part"
     );
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the departed circuit's waiting drags left with the seat and must not \
+         re-run: a completion of its move looks only at its own generation's queue"
+    );
+}
+
+/// Q915's design, points 1 and 3, and the review's FIX B
+/// (`codex-review-auto-20261231-0019.md`): "a late drag from the departing circuit
+/// can be attributed to the replacement." The circuit's identity never reached the
+/// frame before this design — the post carried the packet's three fields and
+/// nothing else, so the frame derived the owning circuit from the seat it had
+/// *now*, and a drag the departed circuit posted after the seat changed was
+/// recorded under the replacement and re-run by the replacement's drain. Admission
+/// signals the departing circuit to stop (`simulation.rs` 1256) and seats the
+/// replacement at 2149 without waiting for the old receive loop, which can still
+/// handle one buffered datagram before it polls the stop again. The pin has no such
+/// drag: the closed circuit's engine has ended its processing loop
+/// (`JobEngine.cs` 221), so its handler never runs at all.
+///
+/// The drag is therefore refused at admission, against the generation the receiving
+/// circuit stamped into the post, and the frame never derives a circuit from the
+/// seat. Red on the code before the fix twice over: the late drag is deferred under
+/// the replacement's seat and the departed circuit's completion re-runs it against
+/// row B and posts a job, and — with the drop at the seat change already in place —
+/// it is admitted at once and posts a job before any completion runs. Either way
+/// the "builds nothing" assertion below fails and row B leaves the object under a
+/// move the replacement's viewer never asked for.
+#[test]
+fn a_drag_of_the_departed_generation_is_refused_after_the_seat_changes() {
+    let frame = move_frame(
+        vec![
+            move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED),
+            move_row(MOVE_ROW_B, "scroll", owner_uuid(), LOCKED, LOCKED),
+        ],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row_a = row_uuid();
+    let row_b = Uuid::from_u128(MOVE_ROW_B);
+
+    // The seated circuit's first drag admits and posts one job, and the row it
+    // names is non-copy, so its completion takes row A out of the part.
+    move_drag(&frame, mover, circuit_uuid(), row_a, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the first drag admits one job");
+    let first = jobs.remove(0);
+
+    // A replacement view child takes the seat while that move is still out.
+    frame
+        .seat_view_child(mover, pose_at([132.0, 64.0, 25.0]), replacement_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the view child seats");
+
+    // A late drag of the departed circuit arrives, buffered before its receive loop
+    // polled the stop, and carries the generation it was admitted with rather than
+    // the seat's. It is refused at admission: no job, no item, and nothing to tell
+    // the viewer, as the pin's stopped engine has nothing to run.
+    move_drag(&frame, mover, circuit_uuid(), row_b, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the departed circuit's late drag is refused at admission and posts no job"
+    );
+    assert!(
+        move_stored_row(&frame, row_b).is_some(),
+        "the non-copy row the late drag named stays in the object: nothing was \
+         built from it"
+    );
+
+    // The departed circuit's move completes. Its in-flight removal still finishes,
+    // as the pin's running handler does, so row A leaves the part at 2069; the
+    // drain looks at that circuit's queue and finds none.
+    move_complete(&frame, first);
+    assert!(
+        move_stored_row(&frame, row_a).is_none(),
+        "the in-flight move still finishes: the non-copy row leaves the part (2069)"
+    );
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the departed circuit's completion must build nothing for the replacement: \
+         before this design the frame read the owning circuit off the seat, so the \
+         late drag was recorded under the replacement and the drain re-ran it here"
+    );
+    assert!(
+        move_stored_row(&frame, row_b).is_some(),
+        "the non-copy row stays in the object: the drag that named it was refused, \
+         so no completion of any move removes it"
+    );
+
+    // The seated circuit's own drag on the same row is admitted, which is what
+    // makes the refusal above the circuit's and not the row's.
+    move_drag(&frame, mover, replacement_uuid(), row_b, folder_uuid());
     let mut jobs = move_jobs(&mut inbox);
     assert_eq!(
         jobs.len(),
         1,
-        "the replacement's own deferred drag re-runs and posts its job: the \
-         departed circuit's disposal must not take the seated circuit's queue \
-         with it"
+        "the seated circuit's own drag on the same row is admitted"
     );
     assert_eq!(
         move_job(jobs.remove(0)).item_id,
         row_b,
-        "the re-run job is the replacement's drag, for row B"
+        "the admitted job is the seated circuit's drag, for row B"
     );
 }

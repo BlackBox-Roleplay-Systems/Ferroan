@@ -99,10 +99,12 @@
 use super::*;
 
 use super::scene_permission_facts::PermissionFacts;
+use super::scene_state::TaskMoveWait;
 use crate::client_flags::OBJECT_MANIPULATE;
 use crate::inventory_ops::{MoveSlot, MoveTaskItemJob, OpJob};
 use ferroan_diag::REGION_TASK_MOVE_QUEUED;
 use ferroan_types::PERM_COPY;
+use std::collections::VecDeque;
 
 /// What one `MoveTaskInventory` post came to, as
 /// [`Scene::apply_move_task_inventory`] answers it. The four arms are the pin's
@@ -135,7 +137,11 @@ impl Scene {
     /// circuit's authenticated agent — and is the `remoteClient.AgentId` every
     /// step below reads; nothing in the packet names an agent, and
     /// `valid_packet_ids` has already compared the packet's `AgentData.AgentID`
-    /// and `SessionID` against the circuit's own.
+    /// and `SessionID` against the circuit's own. `generation` is not the packet's
+    /// either: it is the admission generation the region made for the circuit this
+    /// drag arrived on, stamped into the post by that circuit before it left
+    /// (Q915's design, point 1), and it decides both which queue the drag joins and
+    /// whether it joins one at all.
     ///
     /// `LLClientView.HandleMoveTaskInventory` (10643-10650) reads
     /// `AgentData.FolderID`, `InventoryData.LocalID` and
@@ -151,7 +157,28 @@ impl Scene {
         local_id: u32,
         item_id: Uuid,
         folder: Uuid,
+        generation: Uuid,
     ) {
+        // The drag's circuit must be the circuit that seats the viewer, and the
+        // frame can only tell the two apart by this generation (Q915's design,
+        // points 1 and 3). The pin's handler is queued on the *receiving* client's
+        // own `JobEngine` (`LLClientView.cs` 786, one engine per view at 555), so
+        // the identity is the circuit's and not the packet's; Ferroan's circuit
+        // stamps it where the packet is handled and not where it is read. The frame
+        // cannot recover it later: admission signals the departing circuit to stop
+        // (`simulation.rs` 1256) and seats the replacement at 2149 without waiting
+        // for the old receive loop, which can still handle one buffered datagram
+        // before it polls the stop again. A drag whose generation is not the seated
+        // one — a late drag of the circuit that has just been replaced, or one of a
+        // viewer the scene does not hold — is refused here and builds nothing, in
+        // silence: the pin's closed circuit has ended its engine's processing loop
+        // (`JobEngine.cs` 221) and disposed its waiting queue (123), so its handler
+        // never runs at all and there is no alert to send. Reading the seated
+        // generation off the presence rather than off the packet is the whole of
+        // the check; nothing below derives a circuit from the seat.
+        if self.presences.get(&agent).map(|avatar| avatar.owner) != Some(generation) {
+            return;
+        }
         // The pin's per-circuit `JobEngine` (`JobEngine.cs` 75, concurrency one)
         // runs one `MoveTaskInventory` handler to 2069's removal before the next
         // queued packet's handler looks the row up at 2098, so a second drag out of
@@ -162,16 +189,17 @@ impl Scene {
         // (`region.task-move-queued`); the held drag then re-runs against the row
         // as the completion left it — gone for a non-copy row the first job took —
         // exactly as the pin's serialized handler's 2098 lookup would. The queue is
-        // per viewer and bounded, and a drag past the bound is refused in silence,
-        // the same answer a refused gate gives, because the pin's own queue is the
-        // circuit's packet buffer and not a Ferroan one.
+        // the seated circuit's own and bounded by 16, and a drag past the bound is
+        // refused in silence, the same answer a refused gate gives, because the
+        // pin's own queue is the circuit's packet buffer and not a Ferroan one.
         //
-        // The seat's owner the drag is deferred under (Q915's review FIX, the
-        // replacement-seat case): each pending drag carries it, and the drain
-        // discards a drag whose circuit no longer seats the viewer while leaving
-        // one whose circuit does, so a replacement view child that took the seat
-        // keeps its own queue and the departed circuit's drags leave with it.
-        let seat_owner = self.presences.get(&agent).map(|avatar| avatar.owner);
+        // One circuit's queue cannot use up another's (Q915's design, point 2), and
+        // not because the bound is counted per drag: the queue *is* the circuit's.
+        // A seat change drops the departed generation's waiting drags at the moment
+        // it happens (`frame.rs`'s `Pose` and `ViewChild` arms), so the replacement
+        // starts from an empty queue of its own 16 while the departed circuit's move
+        // is still out, and a drag of any other generation never reaches this bound
+        // at all — it is refused above.
         if let Some(wait) = self.task_move_waits.get_mut(&agent)
             && wait.in_flight
         {
@@ -185,8 +213,7 @@ impl Scene {
                 );
                 return;
             }
-            wait.pending
-                .push_back((local_id, item_id, folder, seat_owner));
+            wait.pending.push_back((local_id, item_id, folder));
             return;
         }
         // 2084-2086: `if (itemId.IsZero()) return;`, whose own comment is "Can't
@@ -329,20 +356,17 @@ impl Scene {
                 // move out, so the next drag admits and the queue is not opened;
                 // the refused job's own drop frees the place it reserved.
                 //
-                // The admission stamps the circuit's generation (Q915's review
-                // FIX): the scene-wide counter never resets, the job and the entry
-                // both carry the value, and the completion drains only while its
-                // own generation still matches the entry's. A departure drops the
-                // entry and a replacement circuit stamps a generation above every
-                // one already issued, so a completion from a circuit that has
-                // closed — or that a re-arrival has replaced — leaves the waiting
-                // queue alone, as the pin disposes the closed circuit's queue with
-                // the circuit (`JobEngine.cs` 107, 123, 221). The number is taken
-                // before the post, so a post the channel refuses spends one number
-                // and opens no queue; it is never reused, which is the point of a
-                // counter that does not reset.
-                self.task_move_generation += 1;
-                let generation = self.task_move_generation;
+                // The job and the queue it opens both carry the circuit's own
+                // admission generation (Q915's design, points 1 and 4), and neither
+                // carries a number this scene issued: the generation is the
+                // circuit's identity, made once at admission
+                // (`simulation.rs` 1279-1345) and never reused, so a completion of
+                // a circuit that has closed — or that a re-arrival has replaced —
+                // finds no queue of its own to drain, as the pin disposes the
+                // closed circuit's queue with the circuit (`JobEngine.cs` 107, 123,
+                // 221). The entry is taken rather than replaced when one already
+                // stands, because the drain re-runs a drag from inside it and the
+                // drags behind that one must survive.
                 if super::send_inventory_op(
                     OpJob::MoveTaskItem(MoveTaskItemJob {
                         actor: agent,
@@ -355,9 +379,15 @@ impl Scene {
                     }),
                     &self.inventory_op_tx,
                 ) {
-                    let wait = self.task_move_waits.entry(agent).or_default();
+                    let wait = self
+                        .task_move_waits
+                        .entry(agent)
+                        .or_insert_with(|| TaskMoveWait {
+                            generation,
+                            in_flight: false,
+                            pending: VecDeque::new(),
+                        });
                     wait.in_flight = true;
-                    wait.generation = generation;
                 }
             }
         }
@@ -429,7 +459,7 @@ impl Scene {
         self.offer_edit(&[Offer::Full(local_id)]);
     }
 
-    /// Give one viewer's deferred task drags their turn, run when the frame
+    /// Give one circuit's deferred task drags their turn, run when the frame
     /// applies the completion of the move that was in flight (Q915). The pin's
     /// per-circuit `JobEngine` (`JobEngine.cs` 75) ran that handler to 2069's
     /// removal before the next queued packet's handler, so the drag deferred behind
@@ -444,35 +474,34 @@ impl Scene {
     /// drain carry on to the one behind. The entry leaves once no drag is queued and
     /// none is out.
     ///
-    /// Two things decide what the drain does, and both are the pin's disposal of
-    /// the closed circuit's waiting queue (`JobEngine.cs` 107, 123, 221): a
-    /// waiting drag does not survive the closure of its viewer's circuit. The
-    /// first is the `generation`, the number the in-flight move was admitted
-    /// under; a completion whose generation is no longer the entry's belongs to an
-    /// older move with a newer one still out, so the drain leaves the entry alone.
-    /// The second is each drag's own circuit (Q915's review FIX, the
-    /// replacement-seat case): a replacement view child takes the seat under a new
-    /// owner without admitting a move of its own, so it stamps no generation, and
-    /// the departing circuit's `Remove` is refused by the owner check before it
-    /// drops the entry. The drain therefore discards a drag whose circuit no longer
-    /// seats the viewer and re-runs one whose circuit does, so the departed
-    /// circuit's drags leave with it while the replacement's own queue is
-    /// preserved. The in-flight move's own removal is gated by neither; it ran in
+    /// The drain looks at one circuit's queue and at no other's (Q915's design,
+    /// point 4): a move already in flight finishes, as the pin's running handler
+    /// does, and its completion re-runs the waiting drags of the generation it was
+    /// admitted under. `generation` is that circuit's admission generation, carried
+    /// by the job the worker answers; an entry whose generation is another's belongs
+    /// to a circuit this completion is not part of, and the drain leaves it alone —
+    /// which is also what happens when the seat has moved on and the departed
+    /// circuit's queue was dropped at the moment it did, so there is no entry to
+    /// drain. No drag carries a circuit of its own, because the whole queue belongs
+    /// to one: the re-run below passes this same generation back, and
+    /// [`Self::apply_move_task_inventory`] re-checks it against the seat. The
+    /// in-flight move's own removal is gated by neither; it ran in
     /// [`Self::apply_move_task_item_done`] before this, so the move still finishes.
     ///
     /// The completion's place in `region.inventory-op-jobs` is freed before this
     /// runs, so the first re-run that admits a job takes a freed place and not a
     /// full bound reporting `region.inventory-op-jobs` for a queue only draining.
-    pub(super) fn drain_queued_task_moves(&mut self, actor: Uuid, generation: u64) {
+    pub(super) fn drain_queued_task_moves(&mut self, actor: Uuid, generation: Uuid) {
         let Some(entry) = self.task_move_waits.get(&actor) else {
             return;
         };
-        // An older move's completion, with a newer one still out: leave the entry —
-        // and any replacement's queue — alone.
+        // Not this circuit's queue: a completion of a departed circuit, or of an
+        // older move with a newer one still out. Leave the entry — and any seated
+        // circuit's queue — alone.
         if entry.generation != generation {
             return;
         }
-        // The move that just landed is over: this viewer has no job out, so the
+        // The move that just landed is over: this circuit has no job out, so the
         // re-runs below admit rather than defer.
         if let Some(wait) = self.task_move_waits.get_mut(&actor) {
             wait.in_flight = false;
@@ -492,15 +521,10 @@ impl Scene {
                 wait.pending.pop_front()
             };
             match next {
-                Some((local_id, item_id, folder, circuit)) => {
-                    // The drag's circuit must still seat the viewer: a drag the
-                    // departed circuit deferred leaves with it, while a drag the
-                    // seated circuit deferred re-runs (Q915's review FIX, the
-                    // replacement-seat case).
-                    if self.presences.get(&actor).map(|avatar| avatar.owner) != circuit {
-                        continue;
-                    }
-                    self.apply_move_task_inventory(actor, local_id, item_id, folder);
+                Some((local_id, item_id, folder)) => {
+                    // The re-run is this circuit's own drag under this circuit's own
+                    // generation, which the admission re-checks against the seat.
+                    self.apply_move_task_inventory(actor, local_id, item_id, folder, generation);
                 }
                 None => {
                     self.task_move_waits.remove(&actor);
