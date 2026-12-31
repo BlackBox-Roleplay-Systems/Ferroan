@@ -234,22 +234,18 @@ impl AppearanceAttachments {
     /// [`Self::set_attachment`] refuses it (640–641) and the login replay goes
     /// through the same refusal.
     pub(super) fn detach_attachment(&mut self, item: Uuid) -> Option<i32> {
-        let Some((&point, _)) = self
+        let (&point, _) = self
             .points
             .iter()
-            .find(|(_, list)| list.iter().any(|record| record.item == item))
-        else {
-            return None;
-        };
+            .find(|(_, list)| list.iter().any(|record| record.item == item))?;
         // The key the search above found is still there — nothing runs
         // between the two reads — but `expect` is denied outside
         // `cfg(test)` (Cargo.toml 42, allowed only under test at
-        // lib.rs 85), and the `else` says the same thing without the
-        // lint. A miss here would mean the search above and this read
-        // disagree, which the frame loop's single owner forbids.
-        let Some(list) = self.points.get_mut(&point) else {
-            return None;
-        };
+        // lib.rs 85), and the `?` says the same thing without the lint:
+        // `None` is the answer the pin's caller reads as `changed == false`.
+        // A miss here would mean the search above and this read disagree,
+        // which the frame loop's single owner forbids.
+        let list = self.points.get_mut(&point)?;
         if let Some(index) = list.iter().position(|record| record.item == item) {
             list.remove(index);
         }
