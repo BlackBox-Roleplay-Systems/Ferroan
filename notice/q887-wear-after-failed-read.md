@@ -38,6 +38,17 @@ answers at 119 and 138, and the login's own `try` at 376 whose `catch` at
 691–696 fails it; the bound's neighbour is
 `Source/OpenSim.Framework/Constants.cs` 33, `MaxAgentAttachments` 38.
 
+Two more additions reproduce no C# body either. The arrival's replay
+(`AttachmentChanges::reconcile`) calls the frame's own model, so it reaches
+`SetAttachment` and `DetachAttachment` through the same two writes the wearer's
+doors made and adds no rule of its own. And the oracle's `operations` block
+(`tools/avatar-oracle/AppearanceCases.cs`) runs the pin's reader and writer over a
+set of stored fields — `ToAvatarAppearance` 398–412 and the
+`AvatarData(AvatarAppearance)` constructor 213–275, whose `_ap_` keys at 259–271
+are the ones cited above — and records what each of them produces, so
+`fixtures/avatar/appearance.json` carries the pin's observations and not a
+Ferroan restatement of them.
+
 One file is a port and the rest are not.
 `crates/ferroan-region/src/appearance_save.rs` already carries the OpenSimulator
 BSD-3-Clause notice from those sources with the paths and the Pin10 revision, and

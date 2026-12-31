@@ -1014,158 +1014,210 @@ mod tests {
             "and the look the job carries is still written"
         );
 
-        // Q887's third arc, read the way the next login reads it: the fields the
-        // worker posted are the fields the service stores and the next
-        // `getavatar` answers with, and the pin's reader is `ToAvatarAppearance`
-        // over them (`IAvatarService.cs` 398–412). A look-only save leaves the
-        // stored row standing, so the row it reads back still carries it.
-        let reread = relog(&posts[0]);
-        assert_eq!(
-            reread
-                .attachments
-                .get(&5)
-                .map(|rows| rows.iter().map(|row| row.item).collect::<Vec<_>>()),
-            Some(vec![held]),
-            "the next login still wears what the failed read hid"
-        );
+        // The read-back is not run here. Q887's review FIX 3 named this exact
+        // shape — the posted fields handed to Ferroan's own decoder — as the
+        // reason a broken relog path could still pass a closing test, and the
+        // decoder is the product under test rather than a witness of it. The
+        // look-only save's next login is witnessed instead by
+        // `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` in `main.rs`,
+        // where a real second admission reads the rows back out of what a real
+        // worker wrote and compares them against the pin's own `relog`
+        // observation for the same operation.
     }
 
-    /// Q887's first arc, whole: the login read failed, the wearer put something
-    /// on, the save fired and the resident logged in again. The job carries the
-    /// wear as an explicit change beside the `None`
-    /// (`crates/ferroan-scene/src/frame/attachment_changes.rs`), the worker
-    /// merges it into the rows it read at save time, and the row the next login
-    /// reads carries both — the stored one and the new one, in the order the
-    /// wearer made them, which is what `AppendAttachment` (582–605) leaves and
-    /// what the service's reader appends back (`IAvatarService.cs` 411).
+    /// The saved attachment rows for every operation Q887's deferred save can
+    /// make, each one compared against the pin's own observation of it.
     ///
-    /// Before the merge this write carried the stored row and nothing else, and
-    /// the wear was lost: the pin has no such write to make, because 1414 wrote
-    /// the presence's own appearance and 923 persisted that same object.
-    #[tokio::test]
-    async fn a_wear_after_a_failed_read_reaches_the_rows_the_next_login_reads() {
-        let held = worn_id(0xb5);
-        let put_on = worn_id(0xc1);
-        let job = AppearanceSave {
-            agent: uuid::Uuid::from_u128(UNREAD),
-            visual_params: vec![9, 8, 7],
-            height: 1.95,
-            attachments: None,
-            // 1413's append flag, which 1414 ORs onto the point: the wearer put
-            // it on beside what was already at Chest rather than instead of it.
-            changes: vec![AttachmentChange::worn(0x80 | 5, put_on)],
-        };
-        let (uri, stub, task) = spawn_stub(stored_at_5(held)).await;
-        save(&uri, &job).await.expect("the write is accepted");
-        task.abort();
-
-        let posts = stub
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .posts
-            .clone();
-        assert_eq!(posts.len(), 1, "one write arrives");
-        let expected = format!("{held},{put_on}");
-        assert_eq!(
-            field_of(&posts[0], "_ap_5").as_deref(),
-            Some(expected.as_str()),
-            "the wear appends beside the stored row it was merged into"
-        );
-
-        let reread = relog(&posts[0]);
-        assert_eq!(
-            items_at(&reread, 5),
-            vec![held, put_on],
-            "the next login wears both, in the order the wearer made them"
-        );
-    }
-
-    /// Q887's second arc, whole, and the one the row is named for: the login
-    /// read failed, the wearer took something off, the save fired and the item
-    /// must not come back at the next login. `DetachAttachment` (724–745) lifts
-    /// by item and not by point and takes the point's entry with it once the
-    /// list runs empty (736–738), so the written row carries no `_ap_5` at all.
+    /// Q887's review FIX 3 named the shape this replaces: these tests built
+    /// their jobs by hand, served rows of their own construction and read the
+    /// relog back through Ferroan's own decoder, so a worker that wrote the
+    /// wrong row — or none — could still pass. Every input and every
+    /// expectation here comes from `fixtures/avatar/appearance.json`'s
+    /// `operations`, which `cargo xtask avatar appearance-generate` records at
+    /// Pin10 `7dbaf74dd6` by running the pin's own reader
+    /// (`IAvatarService.ToAvatarAppearance` 398–412) and the pin's own writer
+    /// (`AvatarData(AvatarAppearance)` 213–275) over the same stored fields: the
+    /// fields the service holds before the operation, the form the write then
+    /// persists, and the appearance the next login reads back out of them. The
+    /// job is built from the recorded `kind`, `point` and `item` — which are
+    /// Ferroan's `AttachmentChange`'s own three fields, the append bit riding in
+    /// the point exactly as it does there — and not restated here, so no id or
+    /// point exists on only one side of the comparison.
     ///
-    /// The change's own point is not what the merge consults — the pin's lift
-    /// consults none either — and the stored row here puts the item at the point
-    /// the change names only so the two agree; an item the wearer took off from
-    /// another point is lifted from where it sits.
+    /// Three tests went with it, and the coverage they carried is the fixture's:
+    /// `a_wear_after_a_failed_read_reaches_the_rows_the_next_login_reads` and
+    /// `a_take_off_after_a_failed_read_does_not_come_back_at_the_relog` read the
+    /// relog back through the helper `relog`, which handed the posted fields to
+    /// Ferroan's own `AvatarData::to_appearance` — the round trip FIX 3 names —
+    /// and both operations are recorded here at the pin and walked for real in
+    /// `main.rs`; `a_wear_with_no_append_bit_replaces_the_whole_point` is the
+    /// fifth operation, "wear replacing the stored item", whose recorded fields
+    /// keep only the replacement at `_ap_5` where the stored pair held two
+    /// items. The helpers `stored_at_5`, `stored_at_points`, `field_of`,
+    /// `relog` and `items_at` went with them, each used by those three alone.
+    ///
+    /// What is compared is the attachment rows and nothing else. The rest of the
+    /// posted form — the wearable slots C# fills into the empty ones, the field
+    /// count, the reply bytes — is the connector capture's, compared term for
+    /// term by `a_save_posts_the_pinned_setavatar_form_and_takes_success`, and
+    /// restating it here would put a second copy of that observation in the
+    /// fixture for no new witness.
+    ///
+    /// The relog is not run here either: it needs a decoder, and the one this
+    /// crate has is the product under test. `main.rs`'s
+    /// `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` admits a real
+    /// second session, lets a real stub serve a real worker's write back, and
+    /// compares the rows that arrival reads against the pin's `relog` for the
+    /// same operation.
     #[tokio::test]
-    async fn a_take_off_after_a_failed_read_does_not_come_back_at_the_relog() {
-        let held = worn_id(0xb5);
-        let job = AppearanceSave {
-            agent: uuid::Uuid::from_u128(UNREAD),
-            visual_params: vec![9, 8, 7],
-            height: 1.95,
-            attachments: None,
-            changes: vec![AttachmentChange::taken_off(5, held)],
-        };
-        let (uri, stub, task) = spawn_stub(stored_at_5(held)).await;
-        save(&uri, &job).await.expect("the write is accepted");
-        task.abort();
+    async fn the_worker_writes_the_attachment_rows_the_pin_writes_for_each_operation() {
+        let fixture = appearance_fixture();
+        let operations = fixture["operations"]
+            .as_array()
+            .expect("the recorded operations");
+        assert_eq!(operations.len(), 6, "the six recorded operations");
+        for operation in operations {
+            let name = operation["name"].as_str().expect("an operation name");
+            let kind = operation["kind"].as_str().expect("an operation kind");
+            let point = operation["point"].as_i64().expect("an operation point") as i32;
+            let item = operation["item"].as_str();
+            // The three doors a wearer's packet reaches, as the pin recorded
+            // them. A look records no change at all: it is the save an unread
+            // presence that wore and took nothing off sends.
+            let changes = match kind {
+                "wear" => vec![AttachmentChange::worn(point, recorded_item(name, item))],
+                "take-off" => vec![AttachmentChange::taken_off(point, recorded_item(name, item))],
+                "look" => Vec::new(),
+                other => panic!("{name}: no door for the recorded kind {other}"),
+            };
+            let job = AppearanceSave {
+                agent: uuid::Uuid::from_u128(UNREAD),
+                visual_params: vec![9, 8, 7],
+                height: 1.95,
+                attachments: None,
+                changes,
+            };
+            let (uri, stub, task) = spawn_stub(stored_reply(&operation["stored"])).await;
+            save(&uri, &job)
+                .await
+                .unwrap_or_else(|error| panic!("{name}: the write was refused: {error:?}"));
+            task.abort();
 
-        let posts = stub
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .posts
-            .clone();
-        assert_eq!(posts.len(), 1, "one write arrives");
-        assert_eq!(
-            field_of(&posts[0], "_ap_5"),
-            None,
-            "the point's entry left with the record, so no row is written"
-        );
-
-        let reread = relog(&posts[0]);
-        assert!(
-            reread.attachments.is_empty(),
-            "the next login wears nothing, because the take-off reached the row"
-        );
-        assert_eq!(
-            field_of(&posts[0], "VisualParams").as_deref(),
-            Some("9,8,7"),
-            "and the look the job carries is still written"
-        );
+            let posts = stub
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .posts
+                .clone();
+            assert_eq!(posts.len(), 1, "{name}: one write arrives");
+            // Both directions, because the two take-offs and the look-only save
+            // differ from every other operation by a key the pin does not write
+            // at all: a row the pin posts must be there with its value, and a
+            // row it does not post must not be invented.
+            let written = rows_of(&posts[0]);
+            let expected = rows_of_object(operation["fields"].as_object().expect("the form"));
+            assert_eq!(
+                written, expected,
+                "{name} ({kind} at {point}): the saved attachment rows"
+            );
+        }
     }
 
-    /// The merge's replace branch, which neither arc above reaches: a wear whose
-    /// point carries no append bit is `SetAttachment` 675's other answer, and
-    /// 615 stores it through the indexer, so the point's whole list is dropped
-    /// and the record is left alone on it. Two stored records at 5 are the
-    /// difference between the two branches — an append would post three ids and
-    /// a replace posts the one — and the reader splits them back into one list
-    /// the same way (`IAvatarService.cs` 406–411).
-    #[tokio::test]
-    async fn a_wear_with_no_append_bit_replaces_the_whole_point() {
-        let first = worn_id(0xb5);
-        let second = worn_id(0xc2);
-        let put_on = worn_id(0xc1);
-        let job = AppearanceSave {
-            agent: uuid::Uuid::from_u128(UNREAD),
-            visual_params: vec![9, 8, 7],
-            height: 1.95,
-            attachments: None,
-            // 1413's flag off: the wearer put it on instead of what was there.
-            changes: vec![AttachmentChange::worn(5, put_on)],
-        };
-        let (uri, stub, task) = spawn_stub(stored_at_points(&[first, second])).await;
-        save(&uri, &job).await.expect("the write is accepted");
-        task.abort();
-
-        let posts = stub
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .posts
-            .clone();
-        assert_eq!(posts.len(), 1, "one write arrives");
-        let expected = put_on.to_string();
-        assert_eq!(
-            field_of(&posts[0], "_ap_5").as_deref(),
-            Some(expected.as_str()),
-            "615's indexer store took both stored records with the point"
+    /// The `fixtures/avatar/appearance.json` observations, with its pin: what the
+    /// pinned reader and the pinned writer do to a set of stored fields.
+    fn appearance_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/avatar/appearance.json"
         );
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        fixture
     }
 
+    /// The `getavatar` reply the stub serves for one recorded operation: the
+    /// stored fields the pin read before it, written the way the pinned handler
+    /// writes them — `AvatarServerPostHandler.GetAvatar` puts
+    /// `avatar.ToKeyValuePairs()` in a `result` element typed `List`. The rows
+    /// are the pin's own and not a Ferroan construction, which is the other half
+    /// of what FIX 3 asked for: the read the worker makes is the read the
+    /// service makes, over the fields the service was recorded as holding.
+    fn stored_reply(stored: &serde_json::Value) -> Stub {
+        let mut rows = String::new();
+        for pair in stored.as_array().expect("the stored fields") {
+            let key = pair[0].as_str().expect("a stored field name");
+            let value = pair[1].as_str().expect("a stored field value");
+            // `_ap_<point>` and nothing else. The rows are spliced into
+            // `STORED_XML` rather than written through
+            // `ferroan_http::build_xml_response`, which is the only writer that
+            // runs `encode_local_name` over a name, so a recorded key carrying a
+            // space or a colon would go out as an invalid element name, the
+            // reader's `catch` would answer the empty map and the save would
+            // fail on a read that looks like it succeeded. That is the shape
+            // `main.rs`'s `stored_avatar_xml` hit and this refuses by name
+            // instead.
+            assert!(
+                key.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "{key}: a stored key this reply cannot name without escaping"
+            );
+            rows.push('<');
+            rows.push_str(key);
+            rows.push('>');
+            rows.push_str(value);
+            rows.push_str("</");
+            rows.push_str(key);
+            rows.push('>');
+        }
+        Stub {
+            stored_reply: Some(STORED_XML.replace(
+                "</result></ServerResponse>",
+                &format!("{rows}</result></ServerResponse>"),
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// One recorded item id, with the operation's name in the panic: an id the
+    /// pin could not have parsed would otherwise surface further down as a
+    /// comparison against a row nothing wrote.
+    fn recorded_item(operation: &str, item: Option<&str>) -> uuid::Uuid {
+        let item = item.expect("a wear and a take-off each name an item");
+        uuid::Uuid::parse_str(item)
+            .unwrap_or_else(|error| panic!("{operation}: the recorded item {item:?} is not a uuid: {error}"))
+    }
+
+    /// The attachment rows of one posted form, in key order: every `_ap_` key
+    /// and its comma-joined ids, which is the whole of what the service stores
+    /// about what the avatar wears.
+    fn rows_of(post: &[(String, String)]) -> Vec<(String, String)> {
+        let mut rows: Vec<(String, String)> = post
+            .iter()
+            .filter(|(key, _)| key.starts_with("_ap_"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// The same rows read out of one recorded form.
+    fn rows_of_object(fields: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, String)> {
+        let mut rows: Vec<(String, String)> = fields
+            .iter()
+            .filter(|(key, _)| key.starts_with("_ap_"))
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value.as_str().expect("a recorded row").to_owned(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
     /// The merge's own two rules off the rows map and not off the wire, because
     /// one of them has no readout: a posted form cannot tell a point whose entry
     /// 736–738 took away from one left behind holding an empty list, since the
@@ -1201,64 +1253,6 @@ mod tests {
             "the wear lands in one list, not in two"
         );
         assert_eq!(rows.get(&5).map(|list| list[0].item), Some(put_on));
-    }
-
-    /// The stored reply `STORED_XML` carries with one attachment at point 5,
-    /// the shape both Q571g's and Q887's arcs read back.
-    fn stored_at_5(held: uuid::Uuid) -> Stub {
-        stored_at_points(&[held])
-    }
-
-    /// The same reply with `items` at point 5 in list order, which is the form
-    /// the pin's reader splits back into one list (`IAvatarService.cs` 406–411,
-    /// `crates/ferroan-services/src/avatar/appearance.rs`'s `finish`).
-    fn stored_at_points(items: &[uuid::Uuid]) -> Stub {
-        let ids = items
-            .iter()
-            .map(|item| item.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        Stub {
-            stored_reply: Some(STORED_XML.replace(
-                "</result></ServerResponse>",
-                &format!("<_ap_5>{ids}</_ap_5></result></ServerResponse>"),
-            )),
-            ..Default::default()
-        }
-    }
-
-    /// One field of one posted `setavatar` form, as the stub recorded it.
-    fn field_of(post: &[(String, String)], name: &str) -> Option<String> {
-        post.iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    }
-
-    /// The relog: the appearance the next login's `getavatar` builds out of the
-    /// fields the worker posted. The service stores those fields and
-    /// `ToAvatarAppearance` reads them back (`IAvatarService.cs` 274), so this
-    /// is the row as the resident's next session meets it and not as the
-    /// worker meant it.
-    fn relog(post: &[(String, String)]) -> ferroan_services::avatar::AvatarAppearance {
-        AvatarData {
-            avatar_type: 1,
-            fields: post.to_vec(),
-        }
-        .to_appearance()
-        .expect("the row is readable")
-        .expect("and carries a record")
-    }
-
-    /// What one point holds after the relog, as item ids in list order.
-    fn items_at(
-        appearance: &ferroan_services::avatar::AvatarAppearance,
-        point: i32,
-    ) -> Vec<uuid::Uuid> {
-        appearance
-            .attachments
-            .get(&point)
-            .map(|rows| rows.iter().map(|row| row.item).collect())
-            .unwrap_or_default()
     }
 
     /// A refused write (the `Failure` form) and a write reply with no `result`
