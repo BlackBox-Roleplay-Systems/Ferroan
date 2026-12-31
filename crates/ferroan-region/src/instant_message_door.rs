@@ -40,8 +40,15 @@
 //!    lookup, the region lookup, the `grid_instant_message` post and the
 //!    remembered region that 489-602 does. The route is optional: `None` is the
 //!    state Q847 shipped in, the message is counted on
-//!    [`ScriptInstantMessage::undelivered`] and dropped, and a region whose
-//!    grid services are not configured takes that path. The region's own
+//!    [`ScriptInstantMessage::undelivered`] and dropped, and `startup.rs` leaves
+//!    the seat `None` only where `[Messaging] MessageTransferModule` names
+//!    neither transfer module. An absent section is not that case — the pin's
+//!    `MessageTransferModule.Initialise` skips its `cnf != null` guard and leaves
+//!    the module enabled — so a shipped region carrying no `[Messaging]` section
+//!    gets a route even when its grid services are unconfigured, and its seat
+//!    misses go there. There the presence read fails, the message is counted on
+//!    the route's own undeliverable counter, and the answer to a caller that
+//!    there is one is `false`, no handler being installed. The region's own
 //!    decision core, [`crate::instant_message`], takes the presence pages and the
 //!    region lookup as caller-supplied state and answers its
 //!    [`SendReport`](crate::instant_message::SendReport) from them; that core's
