@@ -916,9 +916,13 @@ pub const EXPERIENCE_METADATA_BODY: &str = "region.experience-metadata-body";
 /// whole-region scan rather than one viewer packet.
 pub const REGION_EXPERIENCE_REVOKE_INFLIGHT: &str = "region.experience-revoke-inflight";
 /// The `experience_permissions_denied` posts the frame holds while the script
-/// thread's shared command queue is full (Q721's review FIX 5), bounded by
-/// `ferroan_scripting::COMMAND_QUEUE`'s own depth. The pin's `PostEvent`
-/// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded queue and
+/// thread's shared command queue is full (Q721's review FIX 5), and the high-water
+/// report a revocation walk makes when it ends holding more of them than
+/// `ferroan_scripting::COMMAND_QUEUE`'s own depth (Q721's review FIX on the denial
+/// bound). Nothing is refused: the figure is a report, the list's own bound is one
+/// held denial per item, and every grant the walk reached is cleared at 707-708
+/// whatever the queue did. The pin's `PostEvent` (`PhloxExecutionScheduler.cs` 757
+/// at Pin10) enqueues on an unbounded queue and
 /// cannot refuse, so it holds nothing and has no bound; the only depth it tests
 /// is the recipient script's own runtime queue at dequeue (1828), which is a
 /// different bound on a different thing.

@@ -174,10 +174,29 @@ pub(crate) struct DeniedPost {
 /// script thread's shared command queue is full, oldest first.
 ///
 /// 64 is [`ferroan_scripting::COMMAND_QUEUE`](ferroan_scripting::COMMAND_QUEUE)'s
-/// own depth, so the frame can hold one full queue's worth of denials and re-offer
-/// them as the thread drains it. A second consecutive saturation past that is a
-/// thread that is not running, and the newest denial is then refused and reported
-/// under `region.experience-denied-pending` rather than held.
+/// own depth. It is a **reporting** figure and not a capacity (Q721's review FIX
+/// on the denial bound): the held list grows past it rather than refusing at it,
+/// because a refusal here has only two ends and the pin reaches neither. Refuse
+/// the post and the post is lost for good — 707-708 have zeroed the item's two
+/// words and no later walk re-qualifies it. Refuse the *clear* instead, which is
+/// what this figure used to gate, and the grant stands with the script still
+/// holding the permission, the walk still answers `Walked` and the viewer still
+/// gets its 200. The pin does neither: `EndExperienceGrant` clears at 707-708 and
+/// posts at 712 unconditionally, and its `PostEvent`
+/// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded
+/// `Queue<PendingEvent>` that cannot refuse.
+///
+/// What 64 marks is the point at which the frame is holding more denials than one
+/// full command queue can take, which is a script thread that is not draining. A
+/// walk that ends past it reports the occupancy under
+/// `region.experience-denied-pending`; nothing is refused and no grant is left
+/// standing.
+///
+/// The list's own bound is not this figure but the number of items that can owe:
+/// [`Scene::hold_experience_denial`] holds at most one denial per item id, so the
+/// list is as long as the task-inventory rows the region holds, which
+/// `region.objects` (100,000 prims) and `object.task-items` (10,000 rows in one
+/// part) bound and which report under their own ids. This change adds no bound.
 pub(super) const EXPERIENCE_DENIED_PENDING: usize = 64;
 
 impl Scene {
@@ -263,10 +282,13 @@ impl Scene {
         // Nothing the walk writes changes either count, so one pass is finite work
         // and no pass can lengthen the next.
         //
-        // What a pass may **change** is bounded tighter than that: FIX C asks
-        // `region.experience-denied-pending` - 64 held denials - before 707-708's
-        // clear, so a pass that ends more than 64 leaves the rest standing for the
-        // avatar's next cause instead of clearing them and losing their posts.
+        // What a pass may **change** is bounded tighter than that, and the bound is
+        // on the posts and not on the clear (Q721's review FIX on the denial
+        // bound): every grant this pass reaches is cleared at 707-708 whatever the
+        // script thread's queue did, and a denial the queue refused is held rather
+        // than dropped. The held list is one denial per item, so a pass that ends
+        // 10,000 grants holds 10,000 rows and ends all 10,000, which is what
+        // `region.objects` and `object.task-items` bound.
         for root in self.objects.live_roots() {
             let Some((_root, parts)) = self.objects.group_parts(root) else {
                 continue;
@@ -316,6 +338,13 @@ impl Scene {
                 }
             }
         }
+        // Q721's review FIX on the denial bound: 698 is reached with every grant
+        // the pass found ended, so the only state a `Walked` can leave behind is a
+        // denial the script thread's queue has not taken yet. Report the occupancy
+        // when the frame is holding more of them than one full command queue can
+        // take. The two walks that stopped early above read and wrote nothing and
+        // owe no report: whatever the list holds then is the previous pass's.
+        self.report_experience_denials_held();
         RevokeWalk::Walked
     }
 
@@ -422,31 +451,27 @@ impl Scene {
         // 705, read before the clear.
         let revoked_mask = item.perms_mask;
         let experience = item.experience_id;
-        // Q721's review FIX C: the bound is asked **here**, ahead of the clear,
-        // and a full bound leaves this grant standing instead of clearing it and
-        // then throwing its denial away.
+        // Q721's review FIX on the denial bound: **nothing here waits on the
+        // script thread's queue.** The pin clears at 707-708 and posts at 712
+        // unconditionally, and no queue state leaves a grant standing there, so
+        // neither may a bound of Ferroan's. An earlier revision asked
+        // `denial_slot_free` ahead of the clear and returned when the 64 held
+        // denials were full; that left the grant's two words standing and
+        // `end_permissions` uncalled, so the script kept the permission, the walk
+        // still answered `Walked` and the PUT still turned only `NoLand` into an
+        // error, and the viewer got its 200 for a block that had not ended. The
+        // recovery that reason claimed — the avatar's next parcel entry or next
+        // block — is not true for an ordinary mask either: the 682 branch needs
+        // `via_agent` and the blocked id, so a parcel entry never reaches it, and
+        // only a second block of the same Experience would.
         //
-        // The pin clears at 707-708 and posts at 712 unconditionally, and its own
-        // recipient-depth check (`PhloxExecutionScheduler.cs` 1828) drops the
-        // event when the queue is full — so the pin at saturation also loses a
-        // notification. What it cannot lose is the *pairing*, because a dropped
-        // event still belongs to a grant that was cleared and whose script has
-        // been told the grant ended at 718. Ferroan's held list is a different
-        // shape: the denial it discards at the bound is the only record left that
-        // this item was ever denied, 705's words have just been overwritten with
-        // zeroes, and draining the script queue afterwards has nothing to
-        // re-offer. So the clear is the thing that waits, not the notification.
+        // What the bound does now is hold, never refuse. A post the queue refuses
+        // goes on [`Scene::experience_denials`] under one mark per item
+        // ([`Scene::hold_experience_denial`]) and is re-offered every tick by
+        // [`Scene::experience_denials_due`], so the notification survives and the
+        // grant does not; the list's bound is the number of items the region holds
+        // and not a figure that can turn a clear into a no-op.
         //
-        // A grant left standing is recoverable in a way a discarded denial is not:
-        // the next cause — the avatar's next parcel entry, or its next block —
-        // re-derives 666's intersection from the lists as they then stand, and by
-        // then the queue has usually drained. The divergence from the pin is
-        // recorded in the crate's entry and in
-        // `docs/limits/region.experience-denied-pending.md`.
-        if !self.denial_slot_free() {
-            self.refuse_experience_denial(item.item_id, agent);
-            return;
-        }
         // 707-708: the grant the pin's `EndExperienceGrant` clears. `set_item_grant`
         // is the one writer of the two words and Q809's is its only caller
         // today, so the clear and an answered request leave the item in the one
@@ -517,58 +542,26 @@ impl Scene {
         }
     }
 
-    /// Hold one denied post the script thread's command queue refused
-    /// temporarily, oldest first, bounded by
-    /// [`EXPERIENCE_DENIED_PENDING`](super::scene_experience_revoke::EXPERIENCE_DENIED_PENDING)
-    /// (Q721's review FIX 5).
+    /// Hold one denied post the script thread's command queue refused temporarily,
+    /// oldest first (Q721's review FIX 5), under **one mark per item** (Q721's
+    /// review FIX on the denial bound).
     ///
-    /// The **newest** is refused past the bound and not the oldest: everything
-    /// already held is a denial whose grant has been cleared and whose script
-    /// may still be running, so evicting the head would trade a certain delivery
-    /// for a probable one. The refusal is reported and not only logged, because a
-    /// denied post that never reaches a script is invisible to the viewer and to
-    /// the region log alike otherwise.
+    /// Nothing is refused here. An item that already owes a denial is not held a
+    /// second time, and that mark is what bounds the list: the walk cannot reach a
+    /// cleared item again, because 707-708 have zeroed the two words 675's mask
+    /// equality and 682's `PermsMask != 0` both read, so a second hold for one id
+    /// can only come from a grant re-established while the queue was still full,
+    /// and the item already owes its script one. The list is therefore as long as
+    /// the task-inventory rows the region holds — `region.objects` and
+    /// `object.task-items`, each reporting under its own id — and never as long as
+    /// the number of times a block was repeated.
     ///
-    /// On the walk's own path this check does not fire: [`Self::end_experience_grant`]
-    /// asks [`Self::denial_slot_free`] before it clears at 707-708 and leaves a
-    /// grant standing rather than reach it (Q721's review FIX C). It stays as the
-    /// backstop for any future caller of `post_experience_denied` that clears
-    /// first, and the readout it leaves is the same one.
-    /// Whether one more denial can be held (Q721's review FIX C).
-    ///
-    /// [`Self::end_experience_grant`] asks this **before** the clear at 707-708,
-    /// and the answer decides whether that grant is cleared at all. Nothing runs
-    /// between the ask and the push that follows it — the walk is on the frame
-    /// thread and `post_experience_denied` has one caller — so a walk that passes
-    /// this check cannot push past the bound, and the check in
-    /// [`Self::hold_experience_denial`] is the backstop rather than the rule.
-    fn denial_slot_free(&self) -> bool {
-        self.experience_denials.len() < EXPERIENCE_DENIED_PENDING
-    }
-
-    /// Report one denial the bound refused, and log it. The readout names the
-    /// count the list would have reached, exactly as `estate.experience-inflight`
-    /// names its own, and it fires once per refusal and not once per held row.
-    fn refuse_experience_denial(&self, item: Uuid, agent: Uuid) {
-        ferroan_diag::refuse(
-            ferroan_diag::REGION_EXPERIENCE_DENIED_PENDING,
-            ferroan_diag::Kind::Hard,
-            EXPERIENCE_DENIED_PENDING as u64,
-            (self.experience_denials.len() + 1) as u64,
-            "experience denied",
-        );
-        log::warn!(
-            "ferroan-scene: the script thread's command queue is full and \
-             {}/EXPERIENCE_DENIED_PENDING denials are already held, so the \
-             experience_permissions_denied for {item} and {agent} was refused \
-             and its grant was left standing",
-            self.experience_denials.len()
-        );
-    }
-
+    /// The words held are the first denial's and not the last. The pin's queue is
+    /// unbounded and would carry both, so this is a Ferroan divergence on
+    /// Ferroan's own state; it is recorded in
+    /// [docs/limits/region.experience-denied-pending.md](../../../../docs/limits/region.experience-denied-pending.md).
     fn hold_experience_denial(&mut self, item: Uuid, agent: Uuid, reason: i32) {
-        if !self.denial_slot_free() {
-            self.refuse_experience_denial(item, agent);
+        if !self.experience_denial_items.insert(item) {
             return;
         }
         self.experience_denials.push_back(DeniedPost {
@@ -576,6 +569,28 @@ impl Scene {
             agent,
             reason,
         });
+    }
+
+    /// Report the denials the frame is holding, once the held list crosses
+    /// [`EXPERIENCE_DENIED_PENDING`]'s high-water line (Q721's review FIX on the
+    /// denial bound).
+    ///
+    /// This is a report and not a refusal: the walk has ended every grant it
+    /// reached whatever the script thread did, and the post is held and re-offered
+    /// rather than dropped. What the readout says is that the frame is holding
+    /// more denials than one full command queue can take, which is a script thread
+    /// that is not draining, and it is the same occupancy signal every other soft
+    /// limit in `ferroan-diag` gives — once when the line is crossed and again
+    /// only after the list falls back below it. A walk that stopped at 658 or 662
+    /// reads and writes nothing and owes no report, so only the `Walked` exit
+    /// calls this.
+    fn report_experience_denials_held(&self) {
+        ferroan_diag::observe(
+            ferroan_diag::REGION_EXPERIENCE_DENIED_PENDING,
+            EXPERIENCE_DENIED_PENDING as u64,
+            self.experience_denials.len() as u64,
+            "experience denied",
+        );
     }
 
     /// Re-offer the denials [`Scene::post_experience_denied`] held while the
@@ -588,11 +603,11 @@ impl Scene {
     /// removed; one the closed thread refuses is removed and logged, since
     /// nothing re-delivers to a thread that has closed.
     ///
-    /// The bound is the list's own length and not a per-tick count, so a tick
-    /// offers at most [`EXPERIENCE_DENIED_PENDING`] posts and the queue's own
-    /// depth bounds how many of them can succeed. The pin has no counterpart to
-    /// this method: its `PostEvent` (757) cannot refuse, so there is no state in
-    /// which an event waits for a later offer.
+    /// The work a tick offers is bounded by the queue and not by the list: the
+    /// loop stops at the first refusal, so a tick hands over at most what the
+    /// queue took and the rest wait for the next one, however long the list is.
+    /// The pin has no counterpart to this method: its `PostEvent` (757) cannot
+    /// refuse, so there is no state in which an event waits for a later offer.
     pub(super) fn experience_denials_due(&mut self) {
         if self.experience_denials.is_empty() {
             return;
@@ -606,7 +621,9 @@ impl Scene {
         // The head, and nothing past it: a queue full again refuses the next one
         // too, so the walk stops and the rest wait for the tick after. Removing
         // the head slides the next one into its place, which is why the loop reads
-        // one index and never advances it.
+        // one index and never advances it. The mark goes with the row: an item
+        // whose denial has been delivered owes nothing, and keeping its id would
+        // stop the next block of the same Experience from being held at all.
         while !self.experience_denials.is_empty() {
             let held = self.experience_denials[0];
             match thread.post_experience_permissions_denied(
@@ -616,6 +633,7 @@ impl Scene {
             ) {
                 Ok(()) => {
                     self.experience_denials.pop_front();
+                    self.experience_denial_items.remove(&held.item);
                 }
                 Err(ferroan_scripting::ScheduleError::Backlog) => break,
                 Err(error) => {
@@ -624,6 +642,7 @@ impl Scene {
                          the script thread: {error}"
                     );
                     self.experience_denials.pop_front();
+                    self.experience_denial_items.remove(&held.item);
                 }
             }
         }

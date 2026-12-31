@@ -897,9 +897,13 @@ pub(super) struct Scene {
     pub(super) experience_module: bool,
     /// Denials the script thread's command queue refused temporarily (Q721's
     /// review FIX 5), oldest first, each one the three arguments 712-715's post
-    /// carries. Bounded by
-    /// [`EXPERIENCE_DENIED_PENDING`](super::scene_experience_revoke::EXPERIENCE_DENIED_PENDING)
-    /// and re-offered on the frame's tick by
+    /// carries. **Nothing is refused off it** (Q721's review FIX on the denial
+    /// bound): it grows past
+    /// [`EXPERIENCE_DENIED_PENDING`](super::scene_experience_revoke::EXPERIENCE_DENIED_PENDING),
+    /// which is the figure a walk reports when the frame is holding more denials
+    /// than one full command queue can take, and its own bound is the one denial
+    /// per item [`Self::experience_denial_items`] keeps. It is re-offered on the
+    /// frame's tick by
     /// [`Scene::experience_denials_due`](super::scene_experience_revoke::Scene::experience_denials_due).
     ///
     /// The pin cannot meet this state and so has no counterpart list: its
@@ -917,6 +921,27 @@ pub(super) struct Scene {
     /// bound and holds the event the pin would have accepted.
     pub(super) experience_denials:
         std::collections::VecDeque<super::scene_experience_revoke::DeniedPost>,
+    /// The item ids [`Self::experience_denials`] holds, so the list carries **at
+    /// most one denial per item** (Q721's review FIX on the denial bound).
+    ///
+    /// This is the owed mark the review names, and it is what bounds the list. The
+    /// walk cannot reach a cleared item twice — 707-708 zero the two words 675's
+    /// mask equality and 682's `PermsMask != 0` both read — so a second hold for
+    /// one id can only come from a grant re-established while the script thread's
+    /// queue was still full. Without the mark the list would be as long as the
+    /// number of times that happened; with it the list is as long as the number of
+    /// task-inventory rows the region holds, which `region.objects` (100,000 prims)
+    /// and `object.task-items` (10,000 rows in one part) bound and which report
+    /// under their own ids. The two collections are written in exactly two places,
+    /// [`Scene::hold_experience_denial`] and
+    /// [`Scene::experience_denials_due`](super::scene_experience_revoke::Scene::experience_denials_due),
+    /// and never anywhere else.
+    ///
+    /// The pin has no counterpart: its `PostEvent`
+    /// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded
+    /// `Queue<PendingEvent>`, so it holds two denials for one item when it holds
+    /// any, and the mark is a Ferroan bound on Ferroan's own state.
+    pub(super) experience_denial_items: std::collections::HashSet<Uuid>,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,

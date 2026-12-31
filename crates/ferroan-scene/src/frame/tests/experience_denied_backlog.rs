@@ -16,7 +16,7 @@
 //! longer answers 675's mask equality, so no later walk re-posts it, and a
 //! refusal that dropped the post would lose the event for good.
 //!
-//! The two runs below drive that arm through the production doors and nothing
+//! The runs below drive that arm through the production doors and nothing
 //! else. There is no call into `hold_experience_denial` or
 //! `post_experience_denied` — both are private to
 //! `frame/scene_experience_revoke.rs` and this file is not a descendant of it — so
@@ -54,29 +54,32 @@
 //!   leaves the list at one and the sink with the entry line and nothing else; a
 //!   re-offer that posted to a thread with no session says nothing either, and
 //!   both are failures the run reports rather than silence it reads as a pass;
-//! - the second run is the bound, and it is the review's own figure measured
-//!   rather than argued: **65** granted items on one part, no cache installed, so
-//!   666's intersection is empty and 677's test is true for every row, and one
-//!   walk ends all 65 and posts 65 times against a queue that refuses every one.
-//!   The list holds 64 — `EXPERIENCE_DENIED_PENDING`, which is
-//!   [`COMMAND_QUEUE`](ferroan_scripting::COMMAND_QUEUE)'s own depth — and the
-//!   **65th** is refused, which is witnessed by the held rows being exactly the
-//!   first 64 items in the order the walk visits them and the last item's
-//!   absence. An eviction that dropped the head instead would leave the same
-//!   length and a different set, so the set is read and not the count alone; and
-//!   a bound that was never enforced would leave 65.
+//! - the second run is the bound's figure, and it is the review's own shape
+//!   measured rather than argued: **65** granted items on one part, no cache
+//!   installed, so 666's intersection is empty and 677's test is true for every
+//!   row, and one walk ends all 65 and posts 65 times against a queue that
+//!   refuses every one. **All 65 denials are held** and **all 65 grants are
+//!   cleared**, the last one read back by name because it is the one an earlier
+//!   revision of this file left standing; the held rows are the first 65 items in
+//!   the order the walk visits them, so an eviction that dropped the head leaves
+//!   the wrong set and a hold that dropped the post leaves a shorter list. The
+//!   figure `EXPERIENCE_DENIED_PENDING` is crossed and reported, not enforced.
+//! - the third run is the mark that bounds the list: one item re-granted between
+//!   two walks and denied again is **not held twice**, which is what keeps the
+//!   list as long as the number of items the region holds and not as long as the
+//!   number of times a block was repeated while the thread was wedged.
 //!
-//! The refusal's readout is read as a delta of
-//! `ferroan_diag`'s `region.experience-denied-pending` counter, and the delta is
-//! sound here where it is not sound elsewhere: that id has exactly one reporter in
-//! the tree — `Scene::hold_experience_denial` — and exactly one caller, so no
-//! other test in this binary can move it. The two runs share the counter and only
-//! the second one reports to it, which is why the second reads `before + 1` and
-//! not an absolute. The held list itself is the scene's own and belongs to this
-//! run alone, which is the rule
-//! `frame/tests/script_end_post_replay.rs` states at its own head.
+//! The readout is read as a delta of `ferroan_diag`'s
+//! `region.experience-denied-pending` high-water counter, and the delta is sound
+//! here where it is not sound elsewhere: that id has exactly one reporter in the
+//! tree — `Scene::report_experience_denials_held`, called from the walk's `Walked`
+//! exit — and of the runs in this file only the second one holds past the figure
+//! `observe` warns at, so exactly one of them moves the counter. The runs share
+//! the counter, which is why the second reads `before + 1` and not an absolute.
+//! The held list itself is the scene's own and belongs to each run alone, which is
+//! the rule `frame/tests/script_end_post_replay.rs` states at its own head.
 //!
-//! What neither run witnesses is the pin's own depth. The pin's `PostEvent`
+//! What no run here witnesses is the pin's own depth. The pin's `PostEvent`
 //! (`PhloxExecutionScheduler.cs` 757 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) enqueues on an unbounded
 //! `Queue<PendingEvent>` and cannot refuse, so there is no state in which the pin
@@ -104,7 +107,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-// ---- The ids of the two runs ----
+// ---- The ids the runs share ----
 
 /// The ids of the runs, in Q721's 0x721 block and past every id
 /// `frame/tests/experience_revoke.rs` (0x7210_0001-0x7210_0051) and the region's
@@ -124,10 +127,10 @@ const OWNER: u128 = 0x3333;
 const FIRST_ITEM: u128 = 0x7210_0421;
 const FIRST_EXPERIENCE: u128 = 0x7210_0481;
 
-/// Where the avatar stands for both runs: the middle of the 256 m region, which
+/// Where the avatar stands for every run: the middle of the 256 m region, which
 /// `frame/tests/experience_revoke.rs`'s `STILL` doc works out lands in the **east**
-/// half. Neither run puts an access row in either half, so which half it is cannot
-/// change either answer — 662 reads the parcel and finds nothing in it, and 666's
+/// half. No run puts an access row in either half, so which half it is cannot
+/// change any answer — 662 reads the parcel and finds nothing in it, and 666's
 /// intersection is the estate's two lists, which are empty.
 const STANDING: [f32; 3] = [128.0, 128.0, 25.0];
 
@@ -183,9 +186,9 @@ fn agent() -> Uuid {
 /// cache is installed, which is the pin's 664 `ContainsKey` false branch and the
 /// state a region with no `[Experience]` section is in: 666's intersection is then
 /// empty, 677's test is true for every row, and **one walk ends every grant and
-/// posts once per item**. That is what makes the bound reachable from the walk
+/// posts once per item**. That is what makes the report reachable from the walk
 /// itself rather than from a private door — 65 rows, 65 ends, 65 posts, one
-/// queue — and it is why neither run below installs a stand-in cache the way
+/// queue — and it is why no run below installs a stand-in cache the way
 /// `experience_revoke.rs`'s nineteen cases do.
 fn granted_scene(count: u128) -> Scene {
     let mut part = crate::xml::blank_part();
@@ -207,7 +210,7 @@ fn granted_scene(count: u128) -> Scene {
     // 658 asks for the land under the presence's position and 662 dereferences
     // the `LandData` it answers, so both the presence and the map have to exist:
     // a scene with neither ends at 658 with [`RevokeWalk::NoPresence`] and posts
-    // nothing at all, which would make both runs pass on a walk that never ran.
+    // nothing at all, which would make every run pass on a walk that never ran.
     // No access row in either half means the estate's two lists are the whole of
     // what 666 can return, and they are empty.
     scene.parcels = Some(Arc::new(ParcelMap::test_east_west(
@@ -377,15 +380,16 @@ fn hear(
     }
 }
 
-/// The refusal count `region.experience-denied-pending` has reported so far.
+/// The high-water count `region.experience-denied-pending` has reported so far.
 ///
 /// A delta and not an absolute, for the reason this file's head states: the id
-/// has one reporter and one caller in the tree, so no other test in this binary
-/// moves it, but the count is process-global and an absolute would still be a
-/// figure this run did not choose.
+/// has one reporter in the tree, so no other test in this binary moves it, but the
+/// count is process-global and an absolute would still be a figure this run did
+/// not choose. The action is `high-water` and not `refuse` because nothing is
+/// refused any more — the frame holds the denial and reports the occupancy.
 fn limit_hits() -> u64 {
     let prefix = format!(
-        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"high-water\"}} ",
         ferroan_diag::REGION_EXPERIENCE_DENIED_PENDING
     );
     ferroan_diag::metrics()
@@ -511,30 +515,32 @@ fn a_denial_the_full_command_queue_refused_is_held_and_is_re_offered_once_it_dra
     );
 }
 
-/// Q721's review FIX 5, second half, and FIX C: the bound, which end of it is
-/// refused, and what the refused row is left in.
+/// Q721's review FIX 5, second half, and the review's FIX on the denial bound:
+/// the figure is a report and not a capacity, and **every grant a walk answered as
+/// done has ended**.
 ///
-/// 65 granted items, one walk, one queue that refuses every post. 64 are held and
-/// the **newest** is refused, which is the rule `hold_experience_denial` states
-/// and the one an eviction that dropped the head would break at the same length:
-/// the held rows below are compared as a set of items in the order the walk
-/// visits them, so a head eviction leaves the right count and the wrong rows.
+/// 65 granted items, one walk, one queue that refuses every post. All 65 denials
+/// are held — one per item, under the mark — and all 65 grants are cleared, the
+/// last one read back by name because it is the row an earlier revision of this
+/// file left standing while the walk still answered `Walked` and the PUT still
+/// answered 200.
 ///
-/// The refused row's grant then **stands** (FIX C). The bound is asked in
-/// `end_experience_grant` before the clear at 707-708 and not in
-/// `hold_experience_denial` after it, so the walk clears 64 and leaves the 65th
-/// with the words it started with rather than clearing it and discarding the only
-/// record left that it was ever denied.
+/// The mutations this reddens are three, and the middle one is the shape this file
+/// used to assert as correct. A hold that dropped the post instead of holding it
+/// fails the length and the set. An eviction that dropped the head leaves 64 rows
+/// and the wrong set, so the set is compared and not the count alone. And the
+/// bound asked **before** the clear — FIX C's shape — leaves the count and the set
+/// reading right for the first 64 while the 65th keeps the granter and mask it
+/// started with, which only `the_last_row` read below can see; the review's probe
+/// is exactly that, 65 items each of its own Experience, all 65 walks answered
+/// `Walked`, and the last item still holding the avatar after the queue had drained
+/// and a parcel entry had run.
 ///
-/// The mutations this reddens are three. Without the bound the list grows to 65
-/// and the first assertion fails; with an eviction it stays at 64 and the set
-/// comparison fails; and with the check put back after the clear — the shape FIX C
-/// replaced — the count and the set both still read right and only the refused
-/// row's two words fail. The readout is a fourth witness and not the first,
-/// because a refusal that logged and returned silently would pass every
-/// assertion above it.
+/// The readout is a fourth witness and not the first: a walk that reported nothing
+/// would pass every assertion above it, and a walk that reported 65 times for one
+/// pass would fail the delta.
 #[test]
-fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
+fn every_grant_the_walk_ended_is_cleared_and_every_refused_post_is_held() {
     let count = (EXPERIENCE_DENIED_PENDING + 1) as u128;
     let mut scene = granted_scene(count);
     let (thread, _notes) = held_thread(item_at(0));
@@ -546,16 +552,17 @@ fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
     assert_eq!(
         walked,
         RevokeWalk::Walked,
-        "the walk visited all {count} rows, so the list stopped at the bound and the walk did not"
+        "the walk ran to 698, so every grant it found is one it ended"
     );
     assert_eq!(
         scene.experience_denials.len(),
-        EXPERIENCE_DENIED_PENDING,
-        "the held list stops at {:?} and does not grow with the walk",
+        EXPERIENCE_DENIED_PENDING + 1,
+        "all {count} refused posts are held: the figure {:?} is what the walk \
+         reports past, and not a capacity that turns a clear into a no-op",
         EXPERIENCE_DENIED_PENDING
     );
 
-    // The held rows are the first 64 items, in the order the walk visits them.
+    // The held rows are all 65 items, in the order the walk visits them.
     // `StoredScene::live_roots` answers sorted local ids and `part.items` is
     // walked in order, so the order is the one `update_script_experience_perms`
     // offers the posts in.
@@ -564,17 +571,10 @@ fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
         .iter()
         .map(|row| row.item)
         .collect();
-    let expected: Vec<Uuid> = (0..EXPERIENCE_DENIED_PENDING as u128)
-        .map(item_at)
-        .collect();
+    let expected: Vec<Uuid> = (0..count).map(item_at).collect();
     assert_eq!(
         held, expected,
-        "the held denials are the first {:?} items and not some other 64 of them",
-        EXPERIENCE_DENIED_PENDING
-    );
-    assert!(
-        !held.contains(&item_at(count - 1)),
-        "the newest denial was held, so the bound refused the oldest instead"
+        "the held denials are all {count} items and not some shorter run of them"
     );
     assert!(
         scene
@@ -584,25 +584,8 @@ fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
         "every held row carries the same three words the walk posted"
     );
 
-    // The refusal left a readout, under the id its limits row names, and exactly
-    // one: 65 posts against a queue holding 64 refuse once and not 65 times, since
-    // only the row past the bound reaches the refuse call.
-    assert_eq!(
-        limit_hits(),
-        before + 1,
-        "the refused denial left no readout under region.experience-denied-pending, \
-         or left more than one for one refusal"
-    );
-
-    // Q721's review FIX C: the walk stops short of clearing the row whose denial
-    // cannot be held. The first 64 grants are cleared and their denials held; the
-    // 65th grant **stands** with the words it started with. A clear whose denial
-    // was discarded leaves nothing in the region that remembers the item was ever
-    // denied — 705's words have just been overwritten with zeroes — and draining
-    // the script queue afterwards has nothing to re-offer. A grant left standing
-    // is recoverable in a way that is not: the avatar's next parcel entry or next
-    // block re-derives 666's intersection from the lists as they then stand, and
-    // by then the queue has usually drained.
+    // Every grant is gone, the first row and the last one alike. 707-708 cleared
+    // each of them before 712 posted, and no queue state may leave one standing.
     let (first_granter, first_mask) = grant_of(&scene, 0);
     let (last_granter, last_mask) = grant_of(&scene, count - 1);
     assert_eq!(
@@ -612,9 +595,99 @@ fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
     );
     assert_eq!(
         (last_granter, last_mask),
+        (Uuid::nil(), 0),
+        "the last row's grant was cleared too: a walk answered as done ends every \
+         grant it reached, and the review's probe is the row this leaves standing \
+         when the bound is asked before the clear"
+    );
+
+    // The mark is what bounds the list, and it holds one row per item and no more.
+    assert_eq!(
+        scene.experience_denial_items.len(),
+        EXPERIENCE_DENIED_PENDING + 1,
+        "one mark per held denial"
+    );
+
+    // The figure was crossed and reported exactly once: `observe` warns on the
+    // crossing and not again until the list falls back below it, and one walk is
+    // one crossing.
+    assert_eq!(
+        limit_hits(),
+        before + 1,
+        "the walk left no readout under region.experience-denied-pending, or left \
+         more than one for one pass"
+    );
+
+    release.send(()).expect("the worker is released");
+}
+
+/// Q721's review FIX on the denial bound: the mark that keeps the held list as
+/// long as the number of items the region holds and not as long as the number of
+/// times a block was repeated while the script thread was wedged.
+///
+/// Two granted items, one walk that ends both and holds both, then the **first**
+/// item's grant re-established through the one writer 707-708's clear goes
+/// through — which is what an answered `llRequestPermissions` does — and a second
+/// walk that ends it again. The list is still two rows: the item already owed one,
+/// so the second denial is not held beside it. Without the mark the list would be
+/// three, and a script that repeated the cycle while the queue stayed full would
+/// grow it without limit.
+///
+/// The walk that ends the second grant is the one the review's recovery sentence
+/// claimed could not happen: an ordinary mask reaches 682 only with `via_agent`
+/// and the blocked id, but 675's mask equality carries neither, so the parcel
+/// entry's `false` and `UUID.Zero` reach it and re-derive the grant's end. That is
+/// the difference between this run and the one that made the old sentence true.
+#[test]
+fn an_item_that_already_owes_a_denial_is_not_held_a_second_time() {
+    let count: u128 = 2;
+    let mut scene = granted_scene(count);
+    let (thread, _notes) = held_thread(item_at(0));
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    let release = park_and_fill(&thread);
+
+    let walked = scene.update_script_experience_perms(agent(), false, Uuid::nil());
+    assert_eq!(walked, RevokeWalk::Walked, "the first walk ran to 698");
+    assert_eq!(
+        scene.experience_denials.len(),
+        2,
+        "both denials are held, one per item"
+    );
+
+    // The re-grant, through the one writer the clear at 707-708 uses.
+    let local = scene
+        .objects
+        .root_of_uuid(Uuid::from_u128(PART))
+        .expect("the stored part resolved");
+    scene
+        .objects
+        .set_item_grant(local, item_at(0), agent(), EXPERIENCE_GRANT_MASK)
+        .expect("the stored item carries a grant row");
+    let (granter, mask) = grant_of(&scene, 0);
+    assert_eq!(
+        (granter, mask),
         (agent(), EXPERIENCE_GRANT_MASK),
-        "the refused row's grant was cleared anyway, so the bound is asked after \
-         the clear at 707-708 and not before it (Q721's review FIX C)"
+        "the re-grant stands before the second walk, so 675's equality takes it"
+    );
+
+    let walked = scene.update_script_experience_perms(agent(), false, Uuid::nil());
+    assert_eq!(walked, RevokeWalk::Walked, "the second walk ran to 698");
+    assert_eq!(
+        scene.experience_denials.len(),
+        2,
+        "the item that already owed a denial is not held twice, so the list is as \
+         long as the items the region holds and not as long as the blocks repeated"
+    );
+    assert_eq!(
+        scene.experience_denial_items.len(),
+        2,
+        "the mark went with neither row: both items still owe their script one"
+    );
+    let (granter, mask) = grant_of(&scene, 0);
+    assert_eq!(
+        (granter, mask),
+        (Uuid::nil(), 0),
+        "the re-granted item was ended again, as 707-708 does whatever the queue did"
     );
 
     release.send(()).expect("the worker is released");

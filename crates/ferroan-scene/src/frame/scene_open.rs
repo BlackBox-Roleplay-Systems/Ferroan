@@ -533,6 +533,7 @@ impl TerrainFrame {
             // region installs it through `set_experience_module`.
             experience_module: false,
             experience_denials: std::collections::VecDeque::new(),
+            experience_denial_items: std::collections::HashSet::new(),
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),

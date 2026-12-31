@@ -8627,8 +8627,11 @@ impl ScriptThread {
     /// frame loop for the length of the walk. A full queue is
     /// [`ScheduleError::Backlog`], and the frame's caller does not drop it: Q721
     /// holds the post in `Scene::experience_denials` and re-offers it on the next
-    /// tick from `Scene::experience_denials_due` (`scene_experience_revoke.rs`
-    /// 491 and 530), under `region.experience-denied-pending`, because the walk
+    /// tick from `Scene::experience_denials_due` (`Scene::hold_experience_denial`
+    /// and `Scene::experience_denials_due` at `scene_experience_revoke.rs` 563
+    /// and 611), under `region.experience-denied-pending`, which reports the held
+    /// list's occupancy past `EXPERIENCE_DENIED_PENDING` as a soft high-water and
+    /// refuses nothing, because the walk
     /// has already cleared the item and a cleared item no longer qualifies on a
     /// later walk, so a denial dropped here is lost for good. The pin cannot
     /// refuse at this door and so has nothing to hold: `PostEvent`
