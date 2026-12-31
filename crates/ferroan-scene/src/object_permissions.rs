@@ -459,9 +459,14 @@ impl ActionPermissions<'_> {
     /// then the item's own Modify and Copy bits.
     ///
     /// The library fallback the branch tries between the administrator and the
-    /// mask (2096–2102) has no Ferroan counterpart — a region installs no
-    /// `ILibraryService`, so `LibraryRootFolder` is null and the branch falls
-    /// through to the item it was already handed. The prim-inventory branch
+    /// mask (2096–2102) is **not** here, and it is not unported: this function is
+    /// handed the item's four permission columns and nothing says which store
+    /// they came from, and a library row never reaches it at all. The region's
+    /// library is in-process, so the read that answers "Implicitly readable" runs
+    /// on the region's transfer worker beside the inventory read it follows
+    /// (`crates/ferroan-region/src/asset_transfer_drive.rs`, `fetch_item`), and
+    /// the frame's gate admits the row on `TransferItem::library` before it builds
+    /// an `ItemPerms`. The prim-inventory branch
     /// (2127–2161) is [`Self::can_edit_script_perms`], the same body behind
     /// `CanEditScript`'s fall-through (1432).
     pub fn can_view_script_in_inventory(&self, item: &ItemPerms) -> bool {

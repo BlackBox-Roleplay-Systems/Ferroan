@@ -32,12 +32,15 @@
 //      this worker runs off the frame thread; AssetReceived 13317-13379, the
 //      two reads' answer and the one refusal it makes on a direct script)
 //   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
-//     (CanGetAgentInventoryItem 1343-1389, the `GetItem` at 1345 this worker
-//      runs for the viewer's own inventory, and IsForeignUser 1392-1396, the
-//      retry `AssetReceived` 13328-13335 would take and never does)
+//     (CanGetAgentInventoryItem 1343-1389, the `GetItem` at 1345 and the library
+//      fallback at 1349-1355 this worker runs for the viewer's own inventory, and
+//      IsForeignUser 1392-1396, the retry `AssetReceived` 13328-13335 would take
+//      and never does)
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
 //     (CanViewScript 2083-2164 and CanViewNotecard 2174-2231's user-inventory
-//      arms, 2092-2126 and 2183-2201, which re-read the item the same way)
+//      arms, 2092-2126 and 2183-2201, which re-read the item the same way and
+//      answer a library row without reading a permission at 2096-2102 and
+//      2187-2193)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The gates themselves are `ferroan-scene`'s and this file reaches none of
 // them: it reads, it posts, and the frame decides. The C# sources are not
@@ -62,14 +65,15 @@
 //! Two jobs, two reads, and the worker answers the one it was handed:
 //!
 //! * [`TransferJob::Item`] asks the inventory service for one item of the
-//!   viewer's own inventory, `GetItem(remoteClient.AgentId, itemID)` at 1345.
-//!   The frame holds no copy of a viewer's inventory, so the item's four gate
-//!   columns come back with it and `CanGetAgentInventoryItem`'s view gate runs
-//!   on the frame when the answer lands. The pin's library fallback at
-//!   1349-1355 — `ILibraryService` and `LibraryRootFolder.FindItem` — is not
-//!   ported: Ferroan installs no library service, so that branch answers null
-//!   and falls straight through to the `return false` at 1355, and the pin logs
-//!   nothing there either.
+//!   viewer's own inventory, `GetItem(remoteClient.AgentId, itemID)` at 1345,
+//!   and on a null searches the region's library, `lib.LibraryRootFolder.FindItem
+//!   (itemID)` at 1349-1352 (Q939). The frame holds no copy of a viewer's
+//!   inventory and no library of its own, so both reads run here and the item's
+//!   gate columns come back with it — and with the fact of which store answered,
+//!   because the two view gates treat a library row as implicitly readable at
+//!   `PermissionsModule.cs` 2096-2102 and 2187-2193 and read no permission of
+//!   it. `CanGetAgentInventoryItem`'s view gate then runs on the frame when the
+//!   answer lands.
 //! * [`TransferJob::Asset`] asks the asset service for the id `MakeAssetRequest`
 //!   picked out of the packet's parameters (13295-13301) — which is the id the
 //!   **viewer** named on two of the three roads, and the region's covenant on
@@ -98,6 +102,7 @@ use ferroan_scene::TerrainFrame;
 use ferroan_scene::asset_transfer::{
     TransferAsset, TransferFetch, TransferInbox, TransferItem, TransferJob,
 };
+use ferroan_services::library::Library;
 use uuid::Uuid;
 
 use crate::inventory::InventoryClient;
@@ -105,9 +110,11 @@ use crate::remote_asset::AssetClient;
 
 /// Spawn the one transfer worker. The inbox comes from
 /// [`TerrainFrame::transfer_inbox`], and every job it takes back the frame's
-/// `region.transfer-jobs` slot; `assets` is the region's asset service client
-/// and `inventory` its inventory service client. The drain ends when the frame
-/// drops its sender, as every drive's does.
+/// `region.transfer-jobs` slot; `assets` is the region's asset service client,
+/// `inventory` its inventory service client and `library` the copy of the
+/// grid's library the region loaded at startup (`fetch_caps.rs`'s
+/// `library()`, the same handle the rez worker takes at `startup.rs` 1877). The
+/// drain ends when the frame drops its sender, as every drive's does.
 ///
 /// Both clients are needed and neither is optional: an asset job without the
 /// asset client would answer `SendAssetNotFound` for every request, and an item
@@ -115,14 +122,20 @@ use crate::remote_asset::AssetClient;
 /// every one. The startup stage spawns the worker only when both URIs resolve,
 /// and leaves the queue without a worker otherwise, so the frame's `Closed` arm
 /// logs and drops rather than answering a read the worker was never handed.
+///
+/// The library is not a client and is not optional in the same way: a region
+/// with no library file holds [`Library::absent`], whose `item` answers `None`
+/// for every id, and the fallback then behaves as the pin's does when
+/// `RequestModuleInterface<ILibraryService>` returns null (1351).
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: TransferInbox,
     assets: AssetClient,
     inventory: InventoryClient,
+    library: Library,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        run(frame, inbox, assets, inventory).await;
+        run(frame, inbox, assets, inventory, library).await;
     })
 }
 
@@ -131,11 +144,12 @@ async fn run(
     mut inbox: TransferInbox,
     assets: AssetClient,
     inventory: InventoryClient,
+    library: Library,
 ) {
     while let Some(job) = inbox.recv().await {
         let fetch = match &job {
             TransferJob::Item { claim, item } => {
-                TransferFetch::Item(fetch_item(&inventory, claim.agent, *item).await)
+                TransferFetch::Item(fetch_item(&inventory, &library, claim.agent, *item).await)
             }
             TransferJob::Asset { claim } => {
                 TransferFetch::Asset(fetch_asset(&assets, claim.fetch_asset).await)
@@ -147,17 +161,27 @@ async fn run(
     }
 }
 
-/// `CanGetAgentInventoryItem`'s read (1345): one item of the viewer's own
-/// inventory, with the four columns the view gate reads. Split out from the
-/// drain loop so a test can drive it against a service without a frame, as
-/// `notecard_drive`'s and `inventory_ops_drive`'s are.
+/// `CanGetAgentInventoryItem`'s two reads (1345 and the fallback at
+/// 1349-1352): one item of the viewer's own inventory with the four columns the
+/// view gate reads, and on a null the library's row for the same id. Split out
+/// from the drain loop so a test can drive it against a service without a frame,
+/// as `notecard_drive`'s and `inventory_ops_drive`'s are.
 ///
-/// `Ok(None)` is the service answering null, a refusal or an exception the
-/// connector catches, and `Err` a transport failure the caller treats the same
-/// way — which is what the pin does at 1354-1355 once the library fallback has
-/// also answered nothing. Both are the frame's 1347-1356 silence: no packet and
-/// no log line.
-async fn fetch_item(inventory: &InventoryClient, agent: Uuid, item: Uuid) -> Option<TransferItem> {
+/// The fallback runs on **every** miss, a refusal and a transport failure
+/// included, because the pin's connector catches the second and answers null
+/// with it: `XInventoryServicesConnector.cs` 536-561 at Pin10 wraps its
+/// `MakeRequest` in a `catch (Exception)` that logs and returns `null`, so
+/// `GetItem` hands 1347 a null either way and the library is searched. The pin
+/// logs an error there and this does not, as it does not for the refusal.
+///
+/// `None` out is the null at 1354-1355 — neither store holds the id — which is
+/// the frame's 1347-1356 silence: no packet and no log line.
+async fn fetch_item(
+    inventory: &InventoryClient,
+    library: &Library,
+    agent: Uuid,
+    item: Uuid,
+) -> Option<TransferItem> {
     match inventory.get_item(agent, item).await {
         Ok(Some(found)) => Some(TransferItem {
             asset_type: found.asset_type,
@@ -166,8 +190,23 @@ async fn fetch_item(inventory: &InventoryClient, agent: Uuid, item: Uuid) -> Opt
             current_permissions: found.current_permissions,
             group_id: found.group_id,
             group_permissions: found.group_permissions,
+            library: false,
         }),
-        _ => None,
+        // 1349-1352. `LibraryRootFolder.FindItem` searches the whole tree, and
+        // `Library::item` is the flat index over every row the reader took, so
+        // the two agree on which ids a library holds. The row's own columns come
+        // across untouched: 1379-1386 reads `AssetID` off it whichever store
+        // answered, and the four permission columns ride along because the view
+        // gate reads them for a row that is **not** a library's.
+        _ => library.item(item).map(|found| TransferItem {
+            asset_type: found.asset_type,
+            asset_id: found.asset_id,
+            owner_id: found.owner,
+            current_permissions: found.current_permissions,
+            group_id: found.group_id,
+            group_permissions: found.group_permissions,
+            library: true,
+        }),
     }
 }
 
@@ -214,6 +253,82 @@ mod tests {
     const ITEM_CURRENT: u32 = 0x1a2b_3c40;
     const ITEM_GROUP_PERMISSIONS: u32 = 0x0f1e_2d30;
     const ITEM_TYPE: i32 = ASSET_TYPE_NOTECARD;
+
+    /// The library's rows (Q939), each a fact the pin's own files carry.
+    ///
+    /// The first is the pin's **Welcome notecard**, verbatim from
+    /// `Source/OpenSim.Services.InventoryService/AppData/inventory/NotecardsLibrary/NotecardsLibraryItems.xml`
+    /// 13-22 at Pin10 `7dbaf74dd6` — the row the review names, and the reason the
+    /// fallback exists: a shipped grid's Welcome notecard is a library row and no
+    /// viewer's inventory holds it. The tree below writes the pin's keys and no
+    /// others, so the columns a read brings back are the reader's own defaults read
+    /// against the pin's archive. The pin's defaults are **not** one figure:
+    /// `LibraryService.cs` 74 and 77 give `currentPermissions` and `basePermissions`
+    /// `PermissionMask.AllAndExport`, 647168, while `:76` gives `GroupPermissions`
+    /// **0** and `:213` reads `basePermissions` into it with that default — so a row
+    /// carrying no permission keys comes back 647168, 647168 and **0**. The capture
+    /// of the pin's default library at the same pin records exactly that triple on
+    /// every row it sampled, and `place_marker` is one of them: its section in
+    /// `AnimationsLibrary/AnimationsLibraryItems.xml` 13-21 carries no permission
+    /// key at all, the same shape as the Welcome row, and the capture records
+    /// `current_permissions` 647168, `base_permissions` 647168 and
+    /// `group_permissions` 0 for it. `library.rs` 80 and 402-403 read the same
+    /// triple. `owner` is the library's own uuid and `group_id` nil
+    /// (`library.rs` 405-407, and the same two fields of the capture).
+    ///
+    /// The second row sits under [`ITEM`], the id the inventory mock serves, and
+    /// carries [`LIBRARY_OF_ITEM`] rather than [`ITEM_ASSET`]: the two stores
+    /// disagree about the asset id, so a read that brought back the library's row
+    /// for an id the inventory answered would say so in a column the assertion
+    /// reads. That disagreement is what makes the order of the two stores
+    /// observable rather than assumed.
+    const WELCOME_ITEM: &str = "00000000-0000-2222-4444-000000000001";
+    const WELCOME_ASSET: &str = "00000000-0000-2222-3333-000000000001";
+    const WELCOME_FOLDER: &str = "33cbd240-b9bf-11dc-95ff-0800200c9a66";
+    /// The library root `Library::open` pre-declares, and the parent of
+    /// [`WELCOME_FOLDER`] in the pin's own tree.
+    const LIBRARY_ROOT: &str = "00000112-000f-0000-0000-000100bba000";
+    /// The library's owner uuid: `Constants.cs` 84-85's `m_MrOpenSimID`, which
+    /// `LibraryService.cs` 50 holds as `libOwner` and 199-200 stamps on every row
+    /// it reads, `library.rs` 72's `OWNER_TEXT`, and the `owner` and `creator_id`
+    /// `fixtures/library/tree.json` records on all 123 items of the pin's default
+    /// library.
+    const LIBRARY_OWNER: &str = "11111111-1111-0000-0000-000100bba000";
+    /// `PermissionMask.AllAndExport`, 647168: the pin's default for
+    /// `currentPermissions` and for `basePermissions` (`LibraryService.cs` 74 and
+    /// 77), and the figure `fixtures/library/tree.json` records for both on every
+    /// row it sampled. It is **not** the default for `group_permissions`, which is
+    /// 0 at the pin and is [`LIBRARY_GROUP_PERMISSIONS`] below.
+    const LIBRARY_PERMISSIONS: u32 = 647168;
+    /// `LibraryService.cs` 76's `m_GroupPermissions`, the default `:213` reads
+    /// `basePermissions` into. Zero, and the reason a library row's group mask is
+    /// zero even when its current mask is not.
+    const LIBRARY_GROUP_PERMISSIONS: u32 = 0;
+    /// The second row's two permission keys, written explicitly so the reader's
+    /// mapping of them is witnessed on a row where they are present and not only
+    /// on one where they are absent. Zero for the current mask is the value that
+    /// would refuse this row on the user-inventory road, which is the point of
+    /// carrying it: a library row is admitted on the flag, not on the mask. The
+    /// base is a figure unlike [`LIBRARY_PERMISSIONS`], so the read of
+    /// `basePermissions` into `group_permissions` (`library.rs` 383-384, whose
+    /// default there is [`LIBRARY_GROUP_PERMISSIONS`] and not
+    /// [`LIBRARY_PERMISSIONS`]) cannot pass by coincidence.
+    const LIBRARY_ROW_CURRENT: u32 = 0;
+    const LIBRARY_ROW_BASE: u32 = 0x0d1c_2b30;
+    /// The asset id the library holds for [`ITEM`] under the item id the inventory
+    /// serves. Deliberately **not** [`ITEM_ASSET`].
+    const LIBRARY_OF_ITEM: Uuid = Uuid::from_u128(0x939_00b1);
+    /// The name the inventory mock gives [`ITEM`] (`item_row` below), carried to
+    /// the library's copy of the same row so the two trees agree on everything
+    /// the cases do not read.
+    const ITEM_NAME: &str = "the card";
+
+    /// One of the uuids above, parsed. A test constant from this file is not
+    /// external input, and a wrong one would fail the tree's own assertion below
+    /// rather than read as a miss.
+    fn uuid(text: &str) -> Uuid {
+        text.parse().expect("the constant is a uuid")
+    }
 
     /// The roads the inventory read takes, each the pin's own.
     #[derive(Clone, Copy)]
@@ -455,7 +570,7 @@ mod tests {
         let (base, recorded) = mock_services(ItemAnswer::Served, AssetAnswer::Missing).await;
         let (_assets, inventory) = clients(&base);
 
-        let fetched = fetch_item(&inventory, AGENT, ITEM).await;
+        let fetched = fetch_item(&inventory, &Library::absent(), AGENT, ITEM).await;
 
         assert_eq!(
             fetched,
@@ -466,6 +581,7 @@ mod tests {
                 current_permissions: ITEM_CURRENT,
                 group_id: ITEM_GROUP,
                 group_permissions: ITEM_GROUP_PERMISSIONS,
+                library: false,
             }),
             "the two view gates and the match at 1379 read these six and nothing else"
         );
@@ -484,7 +600,7 @@ mod tests {
         let (_assets, inventory) = clients(&base);
 
         assert_eq!(
-            fetch_item(&inventory, AGENT, ITEM).await,
+            fetch_item(&inventory, &Library::absent(), AGENT, ITEM).await,
             None,
             "a refusal is the null the frame answers with silence, not a failure"
         );
@@ -499,7 +615,7 @@ mod tests {
         let (_assets, inventory) = clients(&base);
 
         assert_eq!(
-            fetch_item(&inventory, AGENT, UNKNOWN).await,
+            fetch_item(&inventory, &Library::absent(), AGENT, UNKNOWN).await,
             None,
             "an id the service does not know is the null, which is what 1347-1356 answers"
         );
@@ -515,9 +631,214 @@ mod tests {
         let (_assets, inventory) = clients(&base);
 
         assert_eq!(
-            fetch_item(&inventory, AGENT, ITEM).await,
+            fetch_item(&inventory, &Library::absent(), AGENT, ITEM).await,
             None,
             "an outage is the null, not a fault the frame would answer"
+        );
+    }
+
+    /// A library tree on disk holding two rows, the only way in: `Library::open`
+    /// reads a shipped `DefaultLibrary` archive and no other constructor takes
+    /// items (`library.rs` 223-250). The shape is the one the inventory-edit
+    /// gates' own test writes (`inventory_ops_drive.rs` 4991-5069): a control file
+    /// naming two included files, the row's folder declared as a folder section
+    /// because `read_items` refuses a row whose folder the tree does not declare
+    /// (`library.rs` 378), and the folder's parent the library's own root, which
+    /// `open` pre-declares and which the pin's folder file also names.
+    ///
+    /// The first row is the pin's own **Welcome notecard**, written with the pin's
+    /// keys and the pin's values — `NotecardsLibraryItems.xml` 13-22 at Pin10
+    /// `7dbaf74dd6`, its folder from `NotecardsLibraryFolders.xml` 11-16 — and the
+    /// tree is those two files' rows and nothing added. Each section carries the
+    /// row's own name, which is what the pin's files do and what the reader
+    /// requires: a repeated section name keeps the first section, because Nini adds
+    /// the config before it reads the keys, so a second row sharing a name merges
+    /// into the first and its keys land on a discarded object while still being
+    /// validated (`library.rs` 950-953). The Welcome row carries no
+    /// `currentPermissions` and no `basePermissions` key, exactly as the pin's
+    /// does, so its two masks come back as the reader's defaults and the case
+    /// below witnesses those defaults against the pin's file rather than against a
+    /// figure this file wrote.
+    ///
+    /// The second row sits under [`ITEM`], the id the inventory mock serves, and
+    /// carries [`LIBRARY_OF_ITEM`] rather than [`ITEM_ASSET`]: the two stores
+    /// disagree about the asset id, so a read that brought back the library's row
+    /// for an id the inventory answered would say so by the asset id alone — which
+    /// is what makes the order of the two stores observable rather than assumed.
+    ///
+    /// The returned directory keeps the tree alive for as long as the library
+    /// holds it, which is the length of one case.
+    fn library_with_the_cards() -> (ferroan_testkit::TempDir, Library) {
+        let root = Library::root_only("OpenSim Library").root_id();
+        assert_eq!(
+            root,
+            uuid(LIBRARY_ROOT),
+            "the root `open` pre-declares is the parent the pin's own folder file \
+             names, so the folder section below hangs off it and the rows under it \
+             are read rather than skipped at `library.rs` 378"
+        );
+        let dir = ferroan_testkit::TempDir::new("ferroan-transfer-library");
+        std::fs::write(
+            dir.path().join("Libraries.xml"),
+            r#"<Nini><Section Name="root"><Key Name="RootVersion" Value="1"/></Section><Section Name="library"><Key Name="foldersFile" Value="folders.xml"/><Key Name="itemsFile" Value="items.xml"/></Section></Nini>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("folders.xml"),
+            format!(
+                r#"<Nini><Section Name="Notecards Library"><Key Name="folderID" Value="{folder}"/><Key Name="parentFolderID" Value="{root}"/><Key Name="name" Value="Notecards Library"/><Key Name="type" Value="7"/></Section></Nini>"#,
+                folder = WELCOME_FOLDER,
+                root = LIBRARY_ROOT,
+            ),
+        )
+        .unwrap();
+        let welcome = format!(
+            r#"<Section Name="Welcome notecard"><Key Name="inventoryID" Value="{item}"/><Key Name="assetID" Value="{asset}"/><Key Name="folderID" Value="{folder}"/><Key Name="description" Value="Welcome"/><Key Name="name" Value="Welcome"/><Key Name="assetType" Value="7"/><Key Name="inventoryType" Value="7"/></Section>"#,
+            item = WELCOME_ITEM,
+            asset = WELCOME_ASSET,
+            folder = WELCOME_FOLDER,
+        );
+        let second = format!(
+            r#"<Section Name="{name}"><Key Name="inventoryID" Value="{id}"/><Key Name="assetID" Value="{asset}"/><Key Name="folderID" Value="{folder}"/><Key Name="description" Value=""/><Key Name="name" Value="{name}"/><Key Name="assetType" Value="{asset_type}"/><Key Name="inventoryType" Value="7"/><Key Name="currentPermissions" Value="{current}"/><Key Name="basePermissions" Value="{base}"/></Section>"#,
+            name = ITEM_NAME,
+            id = ITEM,
+            asset = LIBRARY_OF_ITEM,
+            folder = WELCOME_FOLDER,
+            asset_type = ITEM_TYPE,
+            current = LIBRARY_ROW_CURRENT,
+            base = LIBRARY_ROW_BASE,
+        );
+        std::fs::write(
+            dir.path().join("items.xml"),
+            format!("<Nini>{welcome}{second}</Nini>"),
+        )
+        .unwrap();
+        let library = Library::open(&dir.path().join("Libraries.xml"), "OpenSim Library")
+            .expect("the library tree opens");
+        assert_eq!(
+            (
+                library.item(uuid(WELCOME_ITEM)).map(|row| row.asset_id),
+                library.item(ITEM).map(|row| row.asset_id),
+                library.item(UNKNOWN).map(|row| row.id),
+            ),
+            (Some(uuid(WELCOME_ASSET)), Some(LIBRARY_OF_ITEM), None,),
+            "both rows are in the tree the reader took, which is what distinct \
+             section names buy, and the third id is in neither store"
+        );
+        let second = library.item(ITEM).expect("the tree holds the second row");
+        assert_eq!(
+            (
+                second.current_permissions,
+                second.group_permissions,
+                second.asset_type,
+            ),
+            (LIBRARY_ROW_CURRENT, LIBRARY_ROW_BASE, ITEM_TYPE),
+            "permission keys written on a row are read as written, and \
+             `basePermissions` lands in `group_permissions` (`library.rs` 383-384 and \
+             402-403) — unlike the Welcome row, which leaves both to the defaults"
+        );
+        (dir, library)
+    }
+
+    /// 1349-1352's **hit** (Q939), on the pin's own row: the viewer's inventory
+    /// answers null for the Welcome notecard's item id and the library holds it,
+    /// so the read comes back with the library's columns and the flag that says
+    /// which store answered.
+    ///
+    /// Every column here is the reader's reading of the pin's file and no other:
+    /// the type is the `assetType` 7 the pin writes, the owner is the library's own
+    /// uuid and not the row's, `group_id` is nil, and the two masks come back as
+    /// the pin's defaults for a row carrying neither permission key — 647168 for
+    /// the current mask and **0** for the group one. That is the triple
+    /// `fixtures/library/tree.json` records for `place_marker`, whose section at
+    /// `AnimationsLibrary/AnimationsLibraryItems.xml` 13-21 is shaped exactly like
+    /// the Welcome row: no permission keys at all.
+    ///
+    /// A zero group mask is why the flag exists. The pin's view gates answer a
+    /// library row "Implicitly readable" at `PermissionsModule.cs` 2096-2102 and
+    /// 2187-2193 without reading any mask, and the frame's gate here admits the row
+    /// on `library` for the same reason; the masks are witnessed only as columns
+    /// that came back as the archive left them.
+    #[tokio::test]
+    async fn the_pins_welcome_notecard_row_answers_the_inventory_miss() {
+        let (base, recorded) = mock_services(ItemAnswer::Empty, AssetAnswer::Missing).await;
+        let (_assets, inventory) = clients(&base);
+        let (_dir, library) = library_with_the_cards();
+        let welcome = uuid(WELCOME_ITEM);
+
+        let fetched = fetch_item(&inventory, &library, AGENT, welcome).await;
+
+        assert_eq!(
+            fetched,
+            Some(TransferItem {
+                asset_type: ASSET_TYPE_NOTECARD,
+                asset_id: uuid(WELCOME_ASSET),
+                owner_id: library.owner(),
+                current_permissions: LIBRARY_PERMISSIONS,
+                group_id: Uuid::nil(),
+                group_permissions: LIBRARY_GROUP_PERMISSIONS,
+                library: true,
+            }),
+            "the pin's row as the reader took it — including the group mask the pin \
+             defaults to zero — and the flag that says which store answered"
+        );
+        assert_eq!(
+            library.owner(),
+            uuid(LIBRARY_OWNER),
+            "the owner uuid the pin's archive stamps every row with, and the one the \
+             read hands on as the item's owner"
+        );
+        assert_eq!(
+            recorded.bodies(),
+            [format!("METHOD=GETITEM&ID={welcome}&PRINCIPAL={AGENT}")],
+            "the inventory was asked first, at 1345, and the library is what answered \
+             after it"
+        );
+    }
+
+    /// The two stores are searched in the pin's order, and 1347's `is null` test
+    /// is what admits the fallback: an id the user inventory **does** hold is the
+    /// viewer's row even when a library holds one under the same id, which it
+    /// does here, under [`LIBRARY_OF_ITEM`] rather than [`ITEM_ASSET`].
+    #[tokio::test]
+    async fn an_inventory_hit_is_not_a_library_row() {
+        let (base, _recorded) = mock_services(ItemAnswer::Served, AssetAnswer::Missing).await;
+        let (_assets, inventory) = clients(&base);
+        let (_dir, library) = library_with_the_cards();
+
+        let fetched = fetch_item(&inventory, &library, AGENT, ITEM).await;
+
+        assert_eq!(
+            fetched,
+            Some(TransferItem {
+                asset_type: ITEM_TYPE,
+                asset_id: ITEM_ASSET,
+                owner_id: ITEM_OWNER,
+                current_permissions: ITEM_CURRENT,
+                group_id: ITEM_GROUP,
+                group_permissions: ITEM_GROUP_PERMISSIONS,
+                library: false,
+            }),
+            "1345 answered, so the fallback at 1349 never ran and the row is the \
+             viewer's own: the asset id is the inventory's and not the library's"
+        );
+    }
+
+    /// Neither store holds the id: 1354-1355's `return false`, which is the
+    /// frame's 1347-1356 silence. The library is loaded and holds two rows here,
+    /// so this is a miss in the library and not an absent one, and the two are
+    /// the same answer to 1354.
+    #[tokio::test]
+    async fn an_id_neither_store_holds_is_no_item() {
+        let (base, _recorded) = mock_services(ItemAnswer::Empty, AssetAnswer::Missing).await;
+        let (_assets, inventory) = clients(&base);
+        let (_dir, library) = library_with_the_cards();
+
+        assert_eq!(
+            fetch_item(&inventory, &library, AGENT, UNKNOWN).await,
+            None,
+            "an id the user inventory does not know and the library does not hold is \
+             the null 1354-1355 returns false on, and the frame answers it with silence"
         );
     }
 
@@ -612,7 +933,13 @@ mod tests {
         // this counting.
         let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(2));
         let inbox = TransferInbox::new(rx, Arc::clone(&waiting));
-        let worker = spawn(Arc::clone(&frame), inbox, assets, inventory);
+        let worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            inventory,
+            Library::absent(),
+        );
 
         tx.send(TransferJob::Item {
             claim: claim(ASSET),

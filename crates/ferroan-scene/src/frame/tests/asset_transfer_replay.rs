@@ -159,6 +159,15 @@ const ASKED_ASSET: Uuid = Uuid::from_u128(0x939b_0000_0000_0000_0000_0000_0000_0
 const MISSING_PRIM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_00fd);
 const MISSING_ITEM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_00fe);
 
+/// The owner a **library** row carries: `Constants.cs` 84-85's `m_MrOpenSimID`,
+/// which `LibraryService.cs` 50 holds as `libOwner` and 199-200 stamps on every
+/// row it reads, and which `fixtures/library/tree.json` records as `owner` and
+/// `creator_id` on all 123 of the pin's default library's items. A library row is
+/// owned by the grid's library and not by the viewer reading it, which is why the
+/// gate admits one on the flag (`PermissionsModule.cs` 2187-2193) and not on an
+/// owner branch.
+const LIBRARY_OWNER: Uuid = Uuid::from_u128(0x1111_1111_1111_0000_0000_0001_00bb_a000);
+
 /// The first of the five notecards [`a_notecard_owned_by_someone_else_is_read_on_the_group_branch`]
 /// seats, the other four running on from it.
 const GROUP_ITEM_BASE: u128 = 0x939c_0000_0000_0000_0000_0000_0000_0010;
@@ -604,6 +613,13 @@ impl Rig {
                     // selects it. Zero is the honest reading of a column the
                     // recording does not carry.
                     group_permissions: 0,
+                    // Every recorded row is a row of the viewer's own inventory:
+                    // the oracle's scene serves the item through its inventory
+                    // service, so 1345 answered and the library fallback at
+                    // 1349-1352 never ran. No recorded case stages a library row,
+                    // which is why none of the fifteen witnesses the gate's
+                    // library arm and the arm has its own case below.
+                    library: false,
                 },
             ));
         }
@@ -1516,6 +1532,136 @@ fn a_notecard_the_viewer_may_copy_but_not_modify_is_read_on_the_copy_alone_mask(
         0,
         "and the asset read the gate admitted was served, which is the difference between a refusal \
          and an answer that happens to send nothing"
+    );
+}
+
+/// A row the **library** answered (Q939), on the notecard arm. This is case 9's
+/// request with the fetched row turned into a library row and `PERM_COPY` taken
+/// off it — the mask `CanViewNotecard`'s user-inventory branch refuses on at
+/// 2197-2199 — so the only thing that can admit it is the flag. The library arm at
+/// 2187-2193 answers "Implicitly readable" before it reads any mask, and the row
+/// opens: the feed carries the recording's answer in full, (154) and two (17)s
+/// with the whole 900-byte asset.
+///
+/// **Not a fixture expectation as recorded** in its setup: no recorded case stages
+/// a library row, because the oracle's scene serves the item through its inventory
+/// service and 1345 answered in all fifteen. The **expectation** is the recording's
+/// all the same, and that is what makes the case worth writing. The gate's library
+/// arm is a short-circuit ahead of the mask, so removing it turns the feed into
+/// `VIEW_NOTECARD` and `compare_feed` fails here — and the same bit stripped off
+/// the viewer's own row instead of the library's is
+/// [`a_notecard_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_nothing`],
+/// which is that comparison failing.
+#[test]
+fn a_library_notecard_is_read_on_the_flag_alone_and_answered_as_recorded() {
+    let fixture = fixture();
+    let case = transfer_case(&fixture, "transfer_agent_item");
+    assert_eq!(
+        case.setup
+            .agent_item
+            .as_ref()
+            .expect("case 9 carries the viewer's own item")
+            .asset_type,
+        crate::notecard::ASSET_TYPE_NOTECARD,
+        "the arm under test is the notecard's, and case 9 is the one recorded case that carries it \
+         on the agent road"
+    );
+    let mut rig = Rig::recorded(case, uuid(&case.setup.agent));
+    let row = rig
+        .agent_item
+        .as_mut()
+        .expect("the recorded case carries the viewer's own item");
+    // The three columns a library row carries and the viewer's own row does not:
+    // the grid's library owns it (`LibraryService.cs` 199), its group is nil and
+    // its group mask is the zero `LibraryService.cs` 76 defaults to, and the flag
+    // says which store answered. `asset_id` stays the recorded one, which is what
+    // lets 1379-1386 pass below.
+    row.1.owner_id = LIBRARY_OWNER;
+    row.1.group_id = Uuid::nil();
+    row.1.group_permissions = 0;
+    row.1.current_permissions &= !ferroan_types::PERM_COPY;
+    row.1.library = true;
+    assert_eq!(
+        row.1.current_permissions & ferroan_types::PERM_COPY,
+        0,
+        "the Copy bit is off, so what admits this row is the flag and not a permission: the same \
+         bit on the viewer's own row alerts instead, in the case named at this test's head"
+    );
+    rig.post(&case.steps[0]);
+    let seen = rig.answer_queued();
+    compare_feed(&case.name, &case.steps[0].sent, &seen);
+    assert_eq!(
+        kinds(&seen),
+        ["transfer_info", "transfer_packet", "transfer_packet"],
+        "the recording's own answer and nothing else: a library row is readable by anyone who can \
+         name it, and no alert runs beside it"
+    );
+    assert_eq!(
+        rig.waiting(),
+        0,
+        "and the asset read the gate admitted at 13307 was served"
+    );
+}
+
+/// 1379-1386 is **not** waived by the library arm, and this is the case that says
+/// so. The row above with `PERM_COPY` taken off it **and** its asset id turned into
+/// one the packet did not name. Both halves are needed: with the flag the gate
+/// admits the row without reading the mask, and the comparison then finds the row's
+/// asset is not the one the request asked for, so the frame returns — nothing on
+/// the feed and no asset read posted.
+///
+/// The refusing mask is what makes this a witness of the order rather than of
+/// either check alone. Without the flag the same row is refused by the notecard
+/// gate at 2197-2199, and that refusal **alerts**: the feed carries `VIEW_NOTECARD`
+/// and this test's first assertion fails. So the empty feed says the library arm
+/// ran, and the unposted read says 1379 refused after it.
+///
+/// **Not a fixture expectation as recorded**, and no recorded case witnesses this
+/// refusal at all: all fifteen name the asset their own item holds. The pin writes
+/// a log line beside 1379-1386 (1380-1385) and no test in this repository reads a
+/// log, so the witness is the silence and the unposted read — which is also what
+/// makes it distinct from a refusal that happened to send nothing: the item read
+/// **was** answered, and the second read never entered the queue.
+#[test]
+fn a_library_row_whose_asset_is_not_the_one_asked_for_is_still_refused() {
+    let fixture = fixture();
+    let case = transfer_case(&fixture, "transfer_agent_item");
+    let mut rig = Rig::recorded(case, uuid(&case.setup.agent));
+    let row = rig
+        .agent_item
+        .as_mut()
+        .expect("the recorded case carries the viewer's own item");
+    row.1.owner_id = LIBRARY_OWNER;
+    row.1.group_id = Uuid::nil();
+    row.1.group_permissions = 0;
+    row.1.current_permissions &= !ferroan_types::PERM_COPY;
+    row.1.library = true;
+    assert_ne!(
+        row.1.asset_id, ASKED_ASSET,
+        "the case's own asset id is not the one this turns the row into, so the comparison below \
+         has something to find"
+    );
+    row.1.asset_id = ASKED_ASSET;
+
+    rig.post(&case.steps[0]);
+    let first = rig
+        .answer_one()
+        .expect("the item read was posted and answered");
+    assert!(
+        first.is_empty(),
+        "nothing on the feed, and in particular no alert: an empty feed is what the library arm \
+         buys, since the same refusing mask on a row without the flag sends 1374's sentence"
+    );
+    assert_eq!(
+        rig.answer_one(),
+        None,
+        "1379-1386 refused: the row's asset is not the one the packet named, so the frame \
+         returned before 13307 and no asset read was ever posted"
+    );
+    assert_eq!(
+        rig.waiting(),
+        0,
+        "and the queue is empty behind it, so the refusal is not a read still waiting"
     );
 }
 

@@ -470,6 +470,11 @@ impl Scene {
     /// always available". The gate answers `true` for one and sends no alert,
     /// because the pin does.
     ///
+    /// So does a row the library answered (Q939), by the two gates' own library
+    /// arms at 2096-2102 and 2187-2193, which return `true` before they read a
+    /// permission. The worker ran the two reads in the pin's order and says which
+    /// store answered.
+    ///
     /// The two alerts are the pin's own sentences and non-modal, so
     /// `SendAgentAlertMessage` (3232-3244) prepends the slash and the viewer
     /// reads them in the top right — which is `ferroan_client::agent_alert`'s
@@ -479,6 +484,22 @@ impl Scene {
     /// gate and applies to every asset type, so it stays with the caller
     /// alongside the read that produced the item.
     fn transfer_agent_item_gate(&self, agent: Uuid, item: &TransferItem) -> bool {
+        // 2096-2102 and 2187-2193, the library arm of both view gates: each
+        // re-reads the user inventory, finds a null, searches `LibraryRootFolder`
+        // and answers `true` on a hit with the comment "Implicitly readable",
+        // before it reads any permission mask. A library notecard or script is
+        // therefore readable by anyone who can name it, and the pin sends no
+        // alert beside it, so this returns before the masks are built and before
+        // the alert branch below can run. `TransferItem::library` is the fact of
+        // which store answered, set by the worker that ran both reads in the
+        // pin's order.
+        //
+        // The asset-id comparison at 1379-1386 is **not** waived by this and
+        // does not run here: it sits in the caller and reads `AssetID` off a
+        // library row exactly as it reads one off the user inventory.
+        if item.library {
+            return true;
+        }
         let perms = ItemPerms {
             owner_id: item.owner_id,
             current_permissions: item.current_permissions,
@@ -828,10 +849,13 @@ impl Scene {
             }
             (_, TransferFetch::Item(None)) => {
                 // 1347-1356: `GetItem` answered null and the library fallback
-                // found nothing either — Ferroan installs no `ILibraryService`,
-                // so `LibraryRootFolder` is null and the branch falls straight
-                // through to the `return false`. The pin logs nothing here, and
-                // neither does this.
+                // found nothing either, so the branch falls straight through to
+                // the `return false`. The worker ran both reads in the pin's
+                // order — the inventory at 1345 and `LibraryRootFolder.FindItem`
+                // at 1349-1352 — and a region with no library file holds
+                // `Library::absent`, whose `item` answers `None` for every id, so
+                // this arm is also the pin's null `ILibraryService` at 1351. The
+                // pin logs nothing here, and neither does this.
             }
             (TransferJob::Asset { claim }, TransferFetch::Asset(None)) => {
                 // 13339-13350: the asset service answered nothing.

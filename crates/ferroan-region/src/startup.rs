@@ -2168,6 +2168,13 @@ async fn stage_workers(
                             inbox,
                             assets,
                             inventory,
+                            // The library the rez worker reads (Q73) and the
+                            // inventory-edit gates read (Q912), handed here for
+                            // `CanGetAgentInventoryItem`'s fallback at
+                            // `InventoryAccessModule.cs` 1349-1352: a shipped
+                            // grid's Welcome notecard and its library scripts are
+                            // library rows, not rows of any viewer's inventory.
+                            fetch.library().clone(),
                         ));
                     }
                     _ => tracing::warn!(

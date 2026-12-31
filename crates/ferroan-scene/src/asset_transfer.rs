@@ -449,6 +449,39 @@ pub struct TransferItem {
     pub current_permissions: u32,
     pub group_id: Uuid,
     pub group_permissions: u32,
+    /// Whether the row came from the region's library and not from the viewer's
+    /// own inventory (Q939).
+    ///
+    /// `CanGetAgentInventoryItem` (`InventoryAccessModule.cs` 1345-1356 at Pin10)
+    /// reads the user inventory first and searches the library on a null:
+    ///
+    /// ```csharp
+    /// InventoryItemBase assetRequestItem = GetItem(remoteClient.AgentId, itemID);
+    /// if (assetRequestItem is null)
+    /// {
+    ///     ILibraryService lib = m_Scene.RequestModuleInterface<ILibraryService>();
+    ///     if (lib is not null)
+    ///         assetRequestItem = lib.LibraryRootFolder.FindItem(itemID);
+    ///     if (assetRequestItem is null)
+    ///         return false;
+    /// }
+    /// ```
+    ///
+    /// The two stores are not interchangeable once found, because both view gates
+    /// re-read the same way and answer a library row before they read any
+    /// permission: `CanViewScript` 2096-2102 and `CanViewNotecard` 2187-2193 each
+    /// run `if (assetRequestItem == null && LibraryRootFolder != null)` and then
+    /// `if (assetRequestItem is not null) // Implicitly readable  return true;`.
+    /// A library notecard or script is therefore readable by anyone who can name
+    /// it, whatever its `CurrentPermissions` say, and the four permission columns
+    /// above go unread for it.
+    ///
+    /// The asset-id comparison at 1379-1386 is **not** waived: it runs after both
+    /// gates and reads `assetRequestItem.AssetID` either way, so a library row
+    /// whose asset is not the one the packet named is refused with the pin's own
+    /// log line. `true` is thus a fact about the view gate alone, and the worker
+    /// sets it from which of the two stores answered.
+    pub library: bool,
 }
 
 /// One fetched asset. `data` is `None` where the document's `<Data>` carried
