@@ -1955,4 +1955,35 @@ mod tests {
             "the mesh offer names the two types the reference's map recognises: {first}"
         );
     }
+
+    /// The step table's two upload rows say what this module does and not what the
+    /// legacy UDP route did: the door is the capability this file posts to and the
+    /// transport is `http`, the value that column already allows for a capability.
+    /// They read `AssetUploadRequest, RequestXfer` on `udp`, which is the packet
+    /// the pin drops -- [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md)
+    /// line 104 records it as dropped at `LLClientView.cs` 10334 with the parity
+    /// route being the `NewFileAgentInventory` uploader URL -- so a row naming it
+    /// would send the next reader to a handler that does not exist. Nothing else in
+    /// the crate reads either column beyond a test that the transport is one of
+    /// three words, so this is the only thing that ties the table to the module.
+    /// The count at the end is what keeps the loop from being vacuous: a table with
+    /// neither row would pass every assertion above it.
+    #[test]
+    fn the_step_table_names_the_capability_the_uploads_actually_post_to() {
+        let mut found = 0;
+        for step in crate::first_hour::STEPS {
+            if step.id != "upload-texture" && step.id != "upload-mesh" {
+                continue;
+            }
+            found += 1;
+            assert!(
+                handled(step.id),
+                "{} is knocked on here and not handled",
+                step.id
+            );
+            assert_eq!(step.door, UPLOAD_CAP, "{}", step.id);
+            assert_eq!(step.transport, "http", "{}", step.id);
+        }
+        assert_eq!(found, 2, "both upload rows are in the step table");
+    }
 }

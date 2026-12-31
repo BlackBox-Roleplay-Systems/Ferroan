@@ -91,7 +91,8 @@ pub struct Step {
     pub id: &'static str,
     /// What the resident does, in the brief's words.
     pub label: &'static str,
-    /// The packet the viewer sends to knock on the door.
+    /// What the viewer knocks with: the packet, or for a step whose door is a
+    /// capability rather than a packet the capability's name.
     pub door: &'static str,
     /// The transport the door is on: `udp` for the region's circuit, `http`
     /// for a capability, `service` for a grid-side call the viewer makes
@@ -152,10 +153,15 @@ pub const KNOCKED: &[&str] = &[
 /// brief's; step 39 is the shirt edit Q931 adds to the clothes family, and it
 /// stays last so the first fifteen are the brief's first fifteen by position.
 ///
-/// The `door` column names the packet the viewer sends. Whether a running region
-/// answers it is decided by the pin's own handler dictionary,
-/// `LLClientView.cs` 8487-8752 at Pin10 `7dbaf74dd6`, whose 222 entries
-/// [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) surveys.
+/// The `door` column names what the viewer knocks with, a packet for every step
+/// but the two uploads, whose door is a capability and whose transport is
+/// therefore `http`. Whether a running region answers a packet is decided by the
+/// pin's own handler dictionary, `LLClientView.cs` 8487-8752 at Pin10
+/// `7dbaf74dd6`, whose 222 entries
+/// [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) surveys; a
+/// capability is outside that dictionary, which is why the uploads' door names
+/// `NewFileAgentInventory` and not the `AssetUploadRequest` the survey records as
+/// dropped at its line 104.
 pub const STEPS: &[Step] = &[
     Step::new("walk", "walk", "AgentUpdate, CompleteAgentMovement", "udp"),
     Step::new("fly", "fly", "AgentUpdate", "udp"),
@@ -297,17 +303,29 @@ pub const STEPS: &[Step] = &[
         "udp",
     ),
     Step::new("select-land", "select land", "ParcelSelectObjects", "udp"),
+    // The two uploads name the capability and not a packet, because an upload is
+    // not one: Q937 walks them through `NewFileAgentInventory`, an offer POST
+    // answering an `uploader` URL and then a raw-bytes POST to it, so the
+    // transport is `http` -- the value this column already allows for a
+    // capability. They used to name `AssetUploadRequest, RequestXfer` on `udp`,
+    // which is the legacy route the pin does not take:
+    // [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) line 104 records
+    // `AssetUploadRequest` as dropped at `LLClientView.cs` 10334 with the parity
+    // route being the `NewFileAgentInventory` uploader URL, and line 106 the same
+    // of `SendXferPacket` as "the legacy UDP upload-chunk route". A door column
+    // naming a packet the reference drops would have sent the next reader to a
+    // handler that does not exist.
     Step::new(
         "upload-texture",
         "upload a texture",
-        "AssetUploadRequest, RequestXfer",
-        "udp",
+        "NewFileAgentInventory",
+        "http",
     ),
     Step::new(
         "upload-mesh",
         "upload a mesh",
-        "AssetUploadRequest, RequestXfer",
-        "udp",
+        "NewFileAgentInventory",
+        "http",
     ),
     Step::new("log-out-in", "log out and in again", "LogoutRequest", "udp"),
     // Q931, the clothes family's second step. Last, so positions 1 to 15 stay
