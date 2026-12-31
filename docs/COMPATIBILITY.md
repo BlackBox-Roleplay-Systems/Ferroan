@@ -14,7 +14,7 @@ Ferroan must work on grids where the rest is still Tranquillity ([D2](DECISIONS.
 | Storage | Existing databases | Tranquillity's MySQL, PostgreSQL and SQLite schemas and applied migrations |
 | Archives | OAR and IAR files | The C# XML serialization of objects, shapes, inventory and terrain |
 | Scripts | Residents' scripts | Function results, event order and quirks, as the SLua engine plan's conformance suite checks them |
-| Configuration | Operators | Tranquillity's INI sections and keys. The grid server opens one listener per port its connector list names and serves each route only on the port of its own entry, so the shipped `GridServer.ini.example` starts with its ports unchanged |
+| Configuration | Operators | Tranquillity's INI sections and keys. The grid server opens one listener per port its connector list names and serves each route only on the port of its own entry, so the shipped `GridServer.ini.example` starts with its ports unchanged. Ferroan adds one section of its own that no C# module reads and no shipped ini carries, `[Ferroan]`: `AvatarPhysics = standin` keeps D38's walking stand-in for an avatar whatever `[Startup] physics` says, and any other value warns naming the key and then follows the engine rule (Q924, [D-Q924](decisions/D-Q924-avatar-physics-on-by-default.md)). The key is a way back for one release and Q196 removes it with the stand-in |
 
 ## How it is checked
 

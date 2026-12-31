@@ -15,11 +15,27 @@
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
+use uuid::Uuid;
 
 use super::Harness;
-use super::animations::STAND;
+use super::animations::{STAND, WALK};
 use super::observer::ObserverSession;
 use crate::world::{self, CONTROL_AT_NEG, CONTROL_AT_POS};
+
+/// The five movement states other than [`STAND`] and [`WALK`] that the pin's
+/// animator can put in a pack for an avatar this scenario drops from z = 30.
+/// `ScenePresenceAnimator.cs` 389-429 returns `FALLDOWN` while the character is
+/// airborne past `FALL_DELAY` below -3.0 m/s and `STAND` on the ground, and
+/// 494-530 returns `STANDUP` over 300f of impact velocity squared, `SOFT_LAND`
+/// over 160f and `LAND` below it, each holding for its own `m_animTickLand`
+/// before `STAND`. `UuidGatherer.cs` 132, 153, 155, 192-193 and 210 carry the
+/// same six ids the region looks up by name.
+const FALLDOWN: Uuid = Uuid::from_u128(0x666307d9_a860_572d_6fd4_c3ab8865c094);
+const STANDUP: Uuid = Uuid::from_u128(0x3da1d753_028a_5446_24f3_9c9b856d9422);
+const LAND: Uuid = Uuid::from_u128(0x7a17b059_12b2_41b1_570a_186368b6aa6f);
+const SOFT_LAND: Uuid = Uuid::from_u128(0xf4f00d6e_b9fe_9292_f4cb_0ae06ea58d57);
+/// Every state either avatar can be in during this scenario.
+const MOVEMENT: [Uuid; 6] = [STAND, WALK, FALLDOWN, STANDUP, LAND, SOFT_LAND];
 
 /// The harness home region. `LLLoginService` reads `uri:region&x&y&z`.
 const WEST: &str = "uri:Ferroan Test&64&128&30";
@@ -220,7 +236,18 @@ fn hidden(west: &ObserverSession) -> Result<(), String> {
 }
 
 /// The east viewer, inside the hidden parcel: the west avatar's full update,
-/// appearance and one `STAND` sequence 1, and no kill.
+/// appearance, animation packs and no kill.
+///
+/// The packs are the states the west avatar passed through since this viewer
+/// arrived, and not one login `STAND` sequence 1. The scenario drops both
+/// avatars from z = 30 onto terrain at about 8 m, so an engine that reports its
+/// character's velocity opens the pin's fall gate (`ScenePresenceAnimator.cs`
+/// 406-419) and sends `FALLDOWN`, the landing state and `STAND`
+/// (494-530). BasicPhysics never fills `BasicPhysicsActor.Velocity`
+/// (`BasicPhysicsActor.cs` 170) or `IsColliding` (90), so its gate never opens
+/// and its avatar sends the login `STAND` 1 alone. Both shapes are the pin's
+/// animator answering the engine in front of it, so what is read here is the
+/// states and the resting one, and not a count.
 fn visible(east: &ObserverSession) -> Result<(), String> {
     at("east", east.seen.position, 64.0)?;
     if !east.seen.saw_appearance() {
@@ -232,13 +259,34 @@ fn visible(east: &ObserverSession) -> Result<(), String> {
             east.seen.peer_kills()
         ));
     }
-    let packs = &east.seen.peer_animations;
-    if packs.len() != 1 || packs[0].as_slice() != [(STAND, 1)] {
+    resting("east", &east.seen.peer_animations)
+}
+
+/// Every pack is a numbered state from [`MOVEMENT`], and the last is the
+/// resting `STAND`: a viewer still watching an avatar in flight or still getting
+/// up has not been shown the state the border walk then moves it out of.
+fn resting(side: &str, packs: &[Vec<(Uuid, i32)>]) -> Result<(), String> {
+    if packs.is_empty() {
         return Err(format!(
-            "the east viewer's animation packs for the west avatar were {packs:?}"
+            "the {side} viewer was sent no animation pack for the other avatar"
         ));
     }
-    Ok(())
+    if let Some(list) = packs.iter().find(|list| {
+        list.is_empty()
+            || list
+                .iter()
+                .any(|(id, sequence)| !MOVEMENT.contains(id) || *sequence < 1)
+    }) {
+        return Err(format!(
+            "the {side} viewer's animation pack for the other avatar is not a numbered movement state: {list:?}"
+        ));
+    }
+    match packs.last() {
+        Some(list) if list.len() == 1 && list[0].0 == STAND => Ok(()),
+        other => Err(format!(
+            "the {side} viewer's last animation pack for the other avatar is {other:?}, not a resting STAND"
+        )),
+    }
 }
 
 fn at(side: &str, position: Option<Vec3>, x: f32) -> Result<(), String> {
