@@ -1554,10 +1554,7 @@ mod tests {
                 .iter()
                 .map(|(name, _, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            cases
-                .iter()
-                .map(|(name, ..)| *name)
-                .collect::<Vec<_>>(),
+            cases.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
             "the recording and the test's cases are not the same list"
         );
         for (name, recipient, about, rows) in &cases {
@@ -1634,9 +1631,7 @@ mod tests {
             circuit_code: 1,
             region_id: Uuid::nil(),
         };
-        state
-            .send_avatar_groups_reply(&expect, &profile)
-            .unwrap();
+        state.send_avatar_groups_reply(&expect, &profile).unwrap();
 
         assert!(
             state.pending_task.is_empty(),
