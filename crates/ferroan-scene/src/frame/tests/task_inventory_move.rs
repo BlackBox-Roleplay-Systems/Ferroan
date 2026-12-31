@@ -45,6 +45,13 @@ const MOVE_ROW_A: u128 = 0x915_0010;
 /// first move did not take would otherwise find its own row gone and post nothing,
 /// hiding the job the departed viewer must not be given.
 const MOVE_ROW_B: u128 = 0x915_0011;
+/// The third distinct row, the one the seated circuit defers behind its own move
+/// while the departed circuit's move is still out (Q915's design, point 4). It is
+/// a third row and not [`MOVE_ROW_B`] again because the case turns on the deferred
+/// drag *surviving* a completion that is not its own: a drag deferred against a
+/// row some other completion removes would find its own row gone at 2098 either
+/// way and post nothing, hiding the difference.
+const MOVE_ROW_C: u128 = 0x915_0012;
 const MOVE_ASSET: u128 = 0x915_0020;
 const MOVE_FOLDER: u128 = 0x915_0030;
 /// The group the membership cases deed the part to: 2292-2293 answers only a
@@ -1119,5 +1126,118 @@ fn a_drag_of_the_departed_generation_is_refused_after_the_seat_changes() {
         move_job(jobs.remove(0)).item_id,
         row_b,
         "the admitted job is the seated circuit's drag, for row B"
+    );
+}
+
+/// Q915's design, point 4: "a move already in flight finishes, as the pin's
+/// running handler does; its completion looks only at its own generation's queue."
+/// The drain's generation gate is the second lock on that and it is reachable — a
+/// seat change drops the departed circuit's queue and does not recall its move, so
+/// the seated circuit can open a queue of its own and then have the departed
+/// circuit's completion arrive against it.
+///
+/// Without the gate the stale completion pops the seated circuit's deferred drag
+/// and the admission check below refuses it, because the drag carries the seated
+/// circuit's generation and the check compares against the seat: the drag is
+/// dropped rather than left waiting, and the seated circuit's own completion then
+/// finds an empty queue. The viewer loses a drag to a circuit that is gone. The
+/// gate keeps it, and the seated circuit's own completion re-runs it.
+///
+/// The pin gives every circuit its own `JobEngine` (`LLClientView.cs` 555) and
+/// disposes only the closed circuit's own waiting queue (`JobEngine.cs` 123), so
+/// the seated circuit's drag waits on its own move's completion and no other's.
+///
+/// Red on the code without the gate: the departed circuit's completion drains the
+/// seated circuit's queue, the deferred drag is refused at admission and lost, and
+/// the seated circuit's completion posts nothing — the "re-runs its own deferred
+/// drag" assertion below fails on an empty inbox.
+#[test]
+fn a_departed_circuits_completion_does_not_drain_the_seated_circuits_queue() {
+    let frame = move_frame(
+        vec![
+            move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED),
+            move_row(MOVE_ROW_B, "scroll", owner_uuid(), LOCKED, LOCKED),
+            move_row(MOVE_ROW_C, "note", owner_uuid(), LOCKED, LOCKED),
+        ],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0], circuit_uuid());
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row_a = row_uuid();
+    let row_b = Uuid::from_u128(MOVE_ROW_B);
+    let row_c = Uuid::from_u128(MOVE_ROW_C);
+
+    // The first circuit's drag admits and posts one job on row A, and the row is
+    // non-copy, so its completion takes row A out of the part.
+    move_drag(&frame, mover, circuit_uuid(), row_a, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the first drag admits one job");
+    let departed = jobs.remove(0);
+
+    // A replacement takes the seat, which drops that circuit's queue. Its own drag
+    // then opens a queue of its own on row B, and a second drag defers behind it on
+    // a third row — the pin's serialized circuit runs 2098's lookup only after
+    // 2069's removal, so this one waits on its own circuit's move.
+    frame
+        .seat_view_child(mover, pose_at([132.0, 64.0, 25.0]), replacement_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the view child seats");
+    move_drag(&frame, mover, replacement_uuid(), row_b, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(
+        jobs.len(),
+        1,
+        "the seated circuit's drag admits while the departed circuit's move is \
+         still out: its queue is its own"
+    );
+    let seated = jobs.remove(0);
+    move_drag(&frame, mover, replacement_uuid(), row_c, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the seated circuit's second drag defers behind its own move in flight"
+    );
+
+    // The departed circuit's move completes. A seat change does not recall it, so
+    // it is still out; its removal is gated by no generation, so row A leaves the
+    // part at 2069, and its drain looks at its own generation's queue and finds
+    // none — the queue standing is the seated circuit's.
+    move_complete(&frame, departed);
+    assert!(
+        move_stored_row(&frame, row_a).is_none(),
+        "the in-flight move still finishes: the non-copy row leaves the part (2069)"
+    );
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the departed circuit's completion must not drain the seated circuit's \
+         queue: it looks only at its own generation's"
+    );
+    assert!(
+        move_stored_row(&frame, row_c).is_some(),
+        "the seated circuit's deferred drag is still waiting on its own move"
+    );
+
+    // The seated circuit's own completion finishes its move — row B leaves the part
+    // at 2069 — and then re-runs its own deferred drag, which finds row C where it
+    // was and admits against it.
+    move_complete(&frame, seated);
+    assert!(
+        move_stored_row(&frame, row_b).is_none(),
+        "the seated circuit's in-flight move still finishes: row B leaves (2069)"
+    );
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(
+        jobs.len(),
+        1,
+        "the seated circuit's own completion re-runs its own deferred drag: a \
+         completion of another circuit's move must not take the drag with it"
+    );
+    assert_eq!(
+        move_job(jobs.remove(0)).item_id,
+        row_c,
+        "the re-run job is the seated circuit's deferred drag, for row C"
     );
 }
