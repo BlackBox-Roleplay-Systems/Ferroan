@@ -739,7 +739,7 @@ mod tests {
     /// false and `owed` is what says the second of those is not a failure. The
     /// pair the handler reads is therefore `(true, false, true)` and not the
     /// `(true, false, false)` above, and the difference is the whole of the pin's
-    /// `TRUE` at `InventoryTransferModule.cs` 409 surviving the port.
+    /// `TRUE` at `MessageTransferModule.cs` 409 surviving the port.
     #[test]
     fn a_subscription_that_owes_its_delivery_is_reported_owed_and_not_delivered() {
         let only = Recorder::new(Outcome::Owed);
