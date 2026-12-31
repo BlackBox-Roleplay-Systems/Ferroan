@@ -293,9 +293,12 @@ async fn map(
 /// zero count, which is what the pin's `FolderData.Length` loop wants when there is
 /// no calling-card module to write into.
 ///
-/// The friendship is left behind in the grid's friends store by this step and removed
-/// by `end-friendship`, the next step of the same walk, so a second run of the walk
-/// starts from the same state and gives the same table.
+/// `end-friendship`, the next step of the walk, severs the pair this makes, so the
+/// walk does not leave a friendship behind for the run after it to find. That the
+/// pin's delete succeeded is not this step's question, and cannot be made one by its
+/// answer: `RemoveFriendship` echoes the termination whatever the delete did (812 at
+/// Pin10). What witnesses the round trip is the run -- two runs of the whole walk
+/// gave the same table.
 async fn friendship(
     owner: &mut Session,
     chat: &mut Session,
