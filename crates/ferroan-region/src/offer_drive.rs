@@ -34,8 +34,8 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendBulkUpdateInventory 2843-2853 and the two doors it splits an
 //      InventoryNodeBase into: SendBulkUpdateInventoryItem 2855-2859 for an item
-//      and SendBulkUpdateInventoryFolder 2692-2724 for a folder, and
-//      SendBulkUpdateInventoryFolderRecursive 2726-2780, the walk whose 2730 adds
+//      and SendBulkUpdateInventoryFolder 2693-2718 for a folder, and
+//      SendBulkUpdateInventoryFolderRecursive 2726-2776, the walk whose 2730 adds
 //      the folder's block before the read at 2738 and whose recursion into the
 //      subfolders 2771-2775 is what the walk collects)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
@@ -100,7 +100,7 @@
 //!   [`ferroan_scene::iar::item_event`] over the row read back, with the random
 //!   transaction `EventQueueGetHandlers.cs` 474 draws because 451 and 461 pass
 //!   none;
-//! * a **folder** takes `SendBulkUpdateInventoryFolder` 2692-2724's door — the
+//! * a **folder** takes `SendBulkUpdateInventoryFolder` 2693-2718's door — the
 //!   recursive walk's `BulkUpdateInventory` packets, which is the same walk
 //!   [`crate::iar_drive`] runs for an IAR load and runs here through its own
 //!   [`fetch_tree`](crate::iar_drive::fetch_tree) and
@@ -527,13 +527,13 @@ async fn read(inventory: &InventoryClient, recipient: Uuid, target: Target) -> R
     }
 }
 
-/// `SendBulkUpdateInventoryFolder` 2692-2724's packets for one folder, or `None`
+/// `SendBulkUpdateInventoryFolder` 2693-2718's packets for one folder, or `None`
 /// when the walk was refused at 215-216 or a ceiling refused it. A contents read
 /// that *failed* is not one of the two: the connector answers the empty collection
 /// and the folder's block goes out with nothing in it.
 ///
 /// The walk is [`crate::iar_drive`]'s and not a second copy of it: the pin's
-/// `SendBulkUpdateInventoryFolderRecursive` 2726-2780 is the same recursion the
+/// `SendBulkUpdateInventoryFolderRecursive` 2726-2776 is the same recursion the
 /// IAR load's push runs, the same `GetFolderContent` per folder, and the same two
 /// counts a region has to bound because the packets accumulate in one `Vec` before
 /// the frame seats them. Those counts report `iar.walk-folders` and

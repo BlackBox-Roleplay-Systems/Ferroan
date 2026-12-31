@@ -2695,7 +2695,7 @@ pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// same reason. One job is one offer and not one read: a folder offer's walk of
 /// the folder's contents is one job, bounded by the same `iar.walk-folders` and
 /// `iar.walk-items` ceilings the IAR push of the same walk (`LLClientView.cs`
-/// 2692-2780) reports, because it is the same walk. The worker is one long-lived
+/// 2726-2776) reports, because it is the same walk. The worker is one long-lived
 /// task and takes jobs in order, so two offers to one recipient keep the order
 /// the grid sent them in. A full queue refuses the offer before any service call:
 /// the message is answered `FALSE` with a warning naming the dialog and the
