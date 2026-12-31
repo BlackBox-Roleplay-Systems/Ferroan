@@ -390,9 +390,15 @@ mod tests {
     /// One test and not two, for the reason the pose sampler's own test gives: the
     /// counter is process-global and libtest runs a crate's tests on several
     /// threads, so two tests reading deltas of the same id would each measure the
-    /// other's refusals inside their own bracket.
+    /// other's refusals inside their own bracket. That keeps two **readers** apart
+    /// and not a reader from a driver, which is what `scenario::bound_guard` is
+    /// for: two tests in `first_hour` drive this id's refusal without reading it,
+    /// and either landing in this bracket reddens the delta below with a refusal it
+    /// did not cause. Measured and not reasoned -- the guard's own note carries the
+    /// figures.
     #[test]
     fn the_known_prim_drain_counts_prims_and_refuses_past_its_bound() {
+        let _bound = crate::scenario::bound_guard();
         let mut known = held(KNOWN_PRIMS - 2);
         let before = refusals();
 

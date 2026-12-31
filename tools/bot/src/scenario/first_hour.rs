@@ -4111,6 +4111,10 @@ mod tests {
     /// with it the claim that a full set stops the walk working.
     #[test]
     fn a_walk_at_its_prim_bound_stops_recording_and_says_so() {
+        // A driver of this id's counter, so it takes the guard and keeps out of
+        // `edit_transform`'s delta bracket. What is measured here is not the
+        // refusal; the guard is what stops the measurement reaching that test.
+        let _bound = crate::scenario::bound_guard();
         let bound = usize::try_from(crate::scenario::edit_transform::KNOWN_PRIMS)
             .expect("the bound fits a usize");
 
@@ -4323,6 +4327,11 @@ mod tests {
     /// just accepted and was still waiting on.
     #[test]
     fn crossing_the_prim_bound_keeps_the_accepted_prims_place() {
+        // The second driver of this id's counter, and the one this round added. It
+        // crosses the bound on purpose, so the refusal it records is the thing
+        // under test and cannot be avoided; the guard is what keeps it out of
+        // `edit_transform`'s delta bracket.
+        let _bound = crate::scenario::bound_guard();
         let bound =
             usize::try_from(crate::scenario::edit_transform::KNOWN_PRIMS).expect("it fits a usize");
         let mut built = Built {
