@@ -12,6 +12,17 @@ static class AppearanceCases
     static UUID Id(int n) => UUID.Parse($"00000000-0000-4000-8000-{n:x12}");
     static string Pair(int n) => $"{Id(n)}:{Id(n + 100)}";
 
+    /// The stored fields one appearance holds: one `_ap_<point>` key per point
+    /// and its item ids comma-joined, which is the form the writer emits
+    /// (`AvatarData` 271) and the reader splits back into one clear and one
+    /// append per id (`IAvatarService.ToAvatarAppearance` 398–412). The asset ids
+    /// are not stored, which is why every record a read of these fields builds
+    /// carries `UUID.Zero` for its asset.
+    static (string, string)[] Stored(params (int point, int[] items)[] rows) => rows
+        .Select(row => ("_ap_" + row.point,
+            string.Join(",", row.items.Select(item => Id(item).ToString()))))
+        .ToArray();
+
     static object Snapshot(AvatarAppearance a) => a == null ? null : new
     {
         serial = a.Serial,
@@ -98,12 +109,95 @@ static class AppearanceCases
         constructed.SetAttachment(7 | 128, Id(8), Id(108));
         constructed.SetAttachment(3, Id(3), Id(103));
         Write("constructed", constructed);
-        var json = JsonSerializer.Serialize(new { pin, reads, writes }, new JsonSerializerOptions { WriteIndented = true })
+
+        // The deferred save's own chain, one operation at a time, and the
+        // observations `crates/ferroan-region/src/appearance_save.rs` compares
+        // its saved rows against (Q887's review FIX 3). Each is the whole chain
+        // the worker reproduces: an appearance read off the fields the service
+        // stores, one change to it, the form the write then persists, and the
+        // appearance the next login reads back out of those same fields. The pin
+        // supplies every step — its reader is `ToAvatarAppearance` (398–412) and
+        // its writer is `AvatarData(AvatarAppearance)` (213–275) — so no test
+        // needs a Ferroan decoder to witness what the resident's next session
+        // meets. The stored rows carry no asset id, which is the form a real
+        // `getavatar` reply carries (271 writes only the item ids) and the reason
+        // `SetAttachment`'s already-attached refusal (661–665) cannot fire here.
+        var operations = new List<object>();
+        // `kind`, `point` and `item` are recorded next to the observations and
+        // are also what drives the change, so a number appears once: the Rust
+        // side reads them back to build the `AttachmentChange` its worker merges
+        // and never restates a point or an id of its own. A wear's `point`
+        // carries `0x80` when the wearer appended, which is the form Ferroan's
+        // `AttachmentChange` records and the form `SetAttachment` takes; a
+        // take-off's point is only what the record was lifted from, which the
+        // pin's `DetachAttachment` (724–745) does not read.
+        void Operation(string name, string kind, int point, string item, (string, string)[] stored)
+        {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            var appearance = new AvatarData
+            {
+                Data = stored.ToDictionary(f => f.Item1, f => f.Item2)
+            }.ToAvatarAppearance();
+            switch (kind)
+            {
+                case "wear":
+                    appearance.SetAttachment(point, UUID.Parse(item), UUID.Zero);
+                    break;
+                case "take-off":
+                    appearance.DetachAttachment(UUID.Parse(item));
+                    break;
+                case "look":
+                    appearance.VisualParams = new byte[] { 9, 8, 7 };
+                    appearance.SetSize(new Vector3(.45f, .6f, 1.95f));
+                    break;
+                default:
+                    throw new InvalidOperationException("unknown operation kind " + kind);
+            }
+            var written = new AvatarData(appearance);
+            operations.Add(new
+            {
+                name,
+                kind,
+                point,
+                item,
+                stored = stored.Select(f => new[] { f.Item1, f.Item2 }),
+                type = written.AvatarType,
+                fields = written.Data,
+                relog = Snapshot(written.ToAvatarAppearance())
+            });
+        }
+
+        Operation("wear at a free point", "wear", 5, Id(1).ToString(), Stored());
+        Operation("wear appended beside the stored item", "wear", 5 | 128, Id(2).ToString(),
+            Stored((5, new[] { 1 })));
+        Operation("take off one of two at the point", "take-off", 5, Id(1).ToString(),
+            Stored((5, new[] { 1, 2 })));
+        Operation("look only", "look", 0, null, Stored((5, new[] { 2 })));
+
+        // The four above chain: each one's written `_ap_5` is the next one's
+        // stored `_ap_5`, which is the order the deferred save meets them in and
+        // what `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` drives.
+        // The look changes no record, so its stored field is the take-off's
+        // written one and its written field is that same one.
+
+        // The two the chain does not reach, each standing for a rule the wire
+        // alone cannot show. A replace stores two records at the point so the
+        // difference between 675's two branches is one field: an append would
+        // post three ids and this posts one. A take-off of the point's only
+        // record posts no `_ap_5` key at all, which is the row the service's
+        // delete-every-row write then removes.
+        Operation("wear replacing the stored item", "wear", 5, Id(3).ToString(),
+            Stored((5, new[] { 1, 2 })));
+        Operation("take off the stored item", "take-off", 5, Id(1).ToString(),
+            Stored((5, new[] { 1 })));
+
+        var json = JsonSerializer.Serialize(new { pin, reads, writes, operations }, new JsonSerializerOptions { WriteIndented = true })
             .ReplaceLineEndings("\n") + "\n";
         if (action == "generate") File.WriteAllText(path, json);
         else if (action != "verify" || File.ReadAllText(path).ReplaceLineEndings("\n") != json)
             throw new InvalidOperationException("appearance observations differ");
-        Console.WriteLine($"appearance: {reads.Count} reads and {writes.Count} independent writes match Pin8");
+        Console.WriteLine($"appearance: {reads.Count} reads, {writes.Count} independent writes " +
+            $"and {operations.Count} save operations match the pin");
         return 0;
     }
 }
