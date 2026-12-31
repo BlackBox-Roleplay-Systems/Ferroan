@@ -2086,9 +2086,9 @@ mod tests {
     use crate::session::Agent;
     use crate::world;
     use ferroan_protocol::msgs::{
-        AvatarPropertiesReply, ChatFromSimulator, ImprovedInstantMessage as InstantMessagePacket,
-        ObjectUpdate, RezObject, UpdateCreateInventoryItem, object_update,
-        update_create_inventory_item,
+        AvatarPropertiesReply, ChatFromSimulator, DeRezObject,
+        ImprovedInstantMessage as InstantMessagePacket, ObjectUpdate, RezObject,
+        UpdateCreateInventoryItem, object_update, update_create_inventory_item,
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer, parse_packet};
     use glam::Vec3;
@@ -4267,10 +4267,15 @@ mod tests {
     /// The create is on the wire before [`knock`] runs because this step's wait is
     /// inside the arm and not behind it -- the reason `built_local` exists -- and
     /// a loopback datagram is not necessarily in the kernel's queue when `send_to`
-    /// returns. What the packet itself carries is measured in
-    /// `first_hour_objects::tests::the_take_asks_for_a_take_of_one_object`; what is
-    /// measured here is that the arm sends that packet, runs its own wait and hands
-    /// the id it found to the state behind it.
+    /// returns. The packet's own fields are measured in
+    /// `first_hour_objects::tests::the_take_asks_for_a_take_of_one_object`, which
+    /// hands `take` a local id of its own choosing; what is measured here is the
+    /// join, and it is measured on the wire rather than on the [`Knock::Heard`] the
+    /// arm returns: the `DeRezObject` that went out names the prim the build rezzed
+    /// and asks for a take and not for a take copy. Pre-planting the create is what
+    /// lets the arm's own wait be measured at all, and it is also what made this
+    /// test blind -- the planted create answers a take that named any local id, or
+    /// that never went out, so the request is now read back off the region's socket.
     #[tokio::test]
     async fn the_take_step_answers_with_an_item_and_leaves_it_for_the_rez() {
         let (mut owner, region) = loopback().await;
@@ -4278,9 +4283,11 @@ mod tests {
         let peer = owner.local_addr().unwrap();
         let harness = harness();
         let item = Uuid::from_u128(0x17);
+        // The prim the build rezzed, whose local id the take has to name.
+        let local = 4u32;
         let mut built = Built {
             first: Some(Rezzed {
-                local: 4,
+                local,
                 at: HERE + Vec3::Y * 2.0,
             }),
             ..Default::default()
@@ -4329,6 +4336,29 @@ mod tests {
             Some(item),
             "the item the region numbered did not reach the state the rez step reads"
         );
+
+        let agent = owner.agent();
+        let request = request_of(&region, DeRezObject::ID).await;
+        let de_rez: DeRezObject = request
+            .decode()
+            .expect("the request the arm sent is a DeRezObject");
+        assert_eq!(
+            de_rez.agent_block.destination, 4,
+            "not `DeRezAction.Take` (IScene.cs 47-55 at Pin10 7dbaf74dd6): a take copy \
+             leaves the object standing and sends no KillObject"
+        );
+        assert_eq!(de_rez.agent_block.packet_count, 1);
+        assert_eq!(
+            de_rez.object_data.len(),
+            1,
+            "the take named other than the one object the build rezzed"
+        );
+        assert_eq!(
+            de_rez.object_data[0].object_local_id, local,
+            "the take did not name the prim the build rezzed"
+        );
+        assert_eq!(de_rez.agent_data.agent_id, agent.agent_id);
+        assert_eq!(de_rez.agent_data.session_id, agent.session_id);
     }
 
     /// A create addressed to another agent is a wrong answer and not this step's,
