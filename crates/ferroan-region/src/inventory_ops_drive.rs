@@ -1792,7 +1792,8 @@ async fn finish_create(inventory: &InventoryClient, mut item: InvItem) -> Create
     // item ended in.
     //
     // Q911 finding 3, and Q912 FIX 2 before it: the three roads stay three.
-    // `Ok(true)` is the item made, `Ok(false)` the service's own refusal at
+    // `added()` is the item made — `Added`, and the `Moved` 661 earns, both
+    // being answers 664 returns true for — `Refused` the service's own refusal at
     // 1779 and the only road to the alert, and `Err` a throw out of the
     // connector's `MakePostDicRequest` (847), which 1775 has no `catch` for and
     // `LLClientView.HandleCreateInventoryItem` (10411-10427) does not either —
@@ -1803,8 +1804,8 @@ async fn finish_create(inventory: &InventoryClient, mut item: InvItem) -> Create
     // second add and a create that landed somewhere the packet never asked
     // for.
     match add_inventory_item(inventory, &mut item).await {
-        Ok(true) => CreateEnd::Made(item),
-        Ok(false) => CreateEnd::Refused(item),
+        Ok(outcome) if outcome.added() => CreateEnd::Made(item),
+        Ok(_) => CreateEnd::Refused(item),
         Err(error) => {
             tracing::error!(
                 "ferroan-region: the add of item {} for {} failed: {error}; the pin rethrows at 847 and neither 1775 nor the packet handler at 10417 catches, so this create ends with no reply and the fallback folders behind it are not asked for",
@@ -10559,6 +10560,7 @@ mod tests {
             &frame,
             agent,
             ferroan_scene::GodController::default().with_user_level(crate::staff::GOD_USER_LEVEL),
+            Uuid::nil(),
         )
         .await;
         let mock = MockCreate::new();
