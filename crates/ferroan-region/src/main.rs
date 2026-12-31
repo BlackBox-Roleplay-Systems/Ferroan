@@ -5656,9 +5656,10 @@ mod tests {
 
         // The page as it stood before the edit: a (169) for the asker's own id,
         // which is what 1626 asks about, so the entry 171 writes is the one 1662
-        // finds if the flush does not run. 1631-1636's two early returns are the null
-        // id and the fixed system person and not a viewer asking about itself, so
-        // this is 1660's miss and 1700's push.
+        // finds if the flush does not run. The reader's three returns before the
+        // cache are the null id at 1631-1636, `MR_OPEN_SIM` at 1638-1646 and the
+        // NPC presence at 1647-1655, and a viewer asking about itself takes none of
+        // them, so this is 1660's miss, 1692's new entry and 1700's push.
         properties_request(&socket, &owner, owner.agent_id, 3).await;
         let (raw_before, raw_before_interests, _) = reply_pair(&socket).await;
         let before_packet = parse_packet(&raw_before).expect("the (169)'s (171) arrived");

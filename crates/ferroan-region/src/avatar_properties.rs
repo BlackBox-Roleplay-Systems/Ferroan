@@ -500,8 +500,12 @@ pub(super) fn avatar_properties_update(
 ///
 /// The refresh at 1626 is `RequestAvatarProperties(remoteClient,
 /// remoteClient.AgentId)`, so this returns the (169)'s own `SceneAnswer` for the
-/// reason the (174) above gives, and the viewer's page after editing their
-/// interests is the page 1665's cache hit answers.
+/// reason the (174) above gives — and it is a **miss** and not the cache hit at
+/// 1665: the flush above nulled `props` at 1622, so 1662's test is false, 1683's
+/// `else` admits the asker to a fresh waiting set at 1689 and 1700 pushes a second
+/// fetch. The page the viewer reads back is therefore the service's answer to the
+/// edit and not the page the cache held before it, which is what makes the flush
+/// observable at all.
 ///
 /// 1597 discards `GetUserProfileServerURI`'s bool and reads only the `out`, as
 /// 1761 does, so what decides here is 1598-1599's blank test and not locality: a
