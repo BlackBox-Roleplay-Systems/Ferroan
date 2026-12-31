@@ -1094,23 +1094,26 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // marked below as not having been read.
         let mut queued_before = 0;
         let mut settled_before = 0;
-        // Q917 FIX 6: three facts are taken around the read and not after it,
-        // because the read answers none of them.
+        // Q917 FIX 6: two figures are taken around the read and the retained outfit
+        // after it, and none of the three is answered by the read itself.
         //
-        // The retained outfit is taken **before** the read and again after it, and
-        // the second sample is the one the admission acts on. Taken before, it is
-        // the entry the departing session left standing: the save worker settles
-        // its last job the moment the write's HTTP call returns
-        // (`appearance_save.rs`'s `run`, into `settled`), and `settled` takes a
-        // departed entry with it. An admission that looked *only* afterwards could
-        // find nothing, conclude the write had landed before the service copied the
-        // row, and be right about the landing and wrong about the row. Taken again
-        // after, it answers the question the first sample cannot: has the entry
-        // gone, so the row now in hand is the settled record and there is nothing
-        // left to lay over it? The worker stamps the resolved asset into the entry
-        // (`outfit_window.rs`'s `resolve`) before it raises the counter and before
-        // `settled` takes the entry, so an entry still standing after a counter
-        // that moved is the stamped one.
+        // The retained outfit is taken **once**, below the read, and that one sample
+        // is the one the admission acts on. An earlier version took it before the
+        // read as well, and this paragraph argued the first sample was the one that
+        // saw the departing session's entry; the review's second run read the code
+        // instead of the paragraph and found the first sample was discarded either
+        // way — overwritten under `if stale` below, and unread when `stale` is false,
+        // both of its consumers being guarded by `stale`. It cost a lock on the
+        // window and a clone of every retained layer on each admission that met a
+        // queued write, which is the common case for a relogin. The question the
+        // first sample was argued to answer is the second one's together with the
+        // re-read below: the save worker settles its last job the moment the write's
+        // HTTP call returns (`appearance_save.rs`'s `run`, into `settled`) and
+        // `settled` takes a departed entry with it, so an entry still standing after
+        // a counter that moved is the stamped one (`outfit_window.rs`'s `resolve`
+        // stamps before it raises the counter), and an admission that finds none
+        // re-reads the row rather than concluding from the landing that the record
+        // is what the first read held.
         //
         // The count and the settle counter are both taken at the two ends of the
         // read, and between them they say whether the row is a read of the record
@@ -1129,18 +1132,15 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // ran out a moment before the write settled is not stale.
         let mut retained = None;
         if let Some(frame) = terrain.as_deref() {
-            let crossed =
-                ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
-                    .await;
+            // The wait is the bound `region.appearance-save-wait` describes and its
+            // own readout is raised inside the call. What it answers decides nothing
+            // at this site: the two figures the admission acts on are the two below,
+            // and the entry is sampled once and after the read.
+            ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
+                .await;
             let writes = frame.pending_writes();
             queued_before = writes.queued(agent.expect.agent_id);
             settled_before = writes.settles(agent.expect.agent_id);
-            // A crossing is the admission that can meet a retained entry, and the
-            // count is the other way in: the two are the same fact read a moment
-            // apart, and either one alone is enough to go and look.
-            if crossed || queued_before > 0 {
-                retained = frame.outfit_window().retained(agent.expect.agent_id);
-            }
         }
         let (mut avatar, mut stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
@@ -1156,17 +1156,17 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 || writes.settles(agent.expect.agent_id) != settled_before;
         }
         if stale && let Some(frame) = terrain.as_deref() {
-            // Q917 FIX 6: taken again, and this second sample is the one the
-            // lay-over below reads. The entry taken before the read holds the
-            // asset leg the departing viewer's packet carried, which is the zero —
-            // `now_wearing::Wearing` has no asset field — and the write that would
-            // have named the asset (`SetAppearanceAssets` 921, ahead of the store
-            // at 923) can both start and finish inside the read, which the depth
-            // cannot see and the counter above can. Laying that first clone over
-            // the reply is the review's finding: the returning presence carries the
-            // item with the zero asset. Re-sampled here the entry is either the
-            // stamped one or gone, and gone means the branch below reads the
-            // settled row rather than overwriting it with what the packet held.
+            // Q917 FIX 6: the one sample, and the one the lay-over below reads. An
+            // entry taken before the read would hold the asset leg the departing
+            // viewer's packet carried, which is the zero — `now_wearing::Wearing`
+            // has no asset field — and the write that would have named the asset
+            // (`SetAppearanceAssets` 921, ahead of the store at 923) can both start
+            // and finish inside the read, which the depth cannot see and the counter
+            // above can. Laying that clone over the reply is the review's finding:
+            // the returning presence carries the item with the zero asset. Sampled
+            // here the entry is either the stamped one or gone, and gone means the
+            // branch below reads the settled row rather than overwriting it with
+            // what the packet held.
             retained = frame.outfit_window().retained(agent.expect.agent_id);
         }
         // Q917 finding 6, reading (b): the outfit the departing viewer left
@@ -1182,7 +1182,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // entry holds nothing in — are the ones it answers and every other keeps
         // what the service holds.
         //
-        // A stale admission whose **second** sample finds no entry to lay over
+        // A stale admission whose sample finds no entry to lay over
         // reads the row **once more**, which is the review's other half: the write
         // may have settled after the service copied the row, and the second read is
         // the one that sees it land. One read and not a loop, because the bound above

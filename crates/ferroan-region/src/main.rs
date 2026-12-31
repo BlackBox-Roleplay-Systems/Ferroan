@@ -21000,28 +21000,28 @@ mod tests {
     /// has taken the departed entry with it.
     ///
     /// What the admission must then do is read the row **again** and lay nothing over
-    /// it, and what it must not do is lay over the reply the clone it took *before*
-    /// the read. That clone holds the asset leg the departing viewer's packet
-    /// carried, which is the zero — `now_wearing::Wearing` has no asset field — and
-    /// the write that would have named the asset (`SetAppearanceAssets` 921, ahead of
-    /// the store at 923) finished inside the read. The depth cannot see that write:
-    /// it stands above zero when the frame raised it and at zero when the worker
-    /// lowered it, so a write that does both between two samples reads as no write at
-    /// all. The settle counter is what sees it — raised by `finish` after the POST
-    /// returned and never lowered — so a counter that moved across the read says a row
-    /// was written inside it however short the gap was (Q917 FIX 6).
+    /// it, and what it must not do is lay over the reply the clone the departing
+    /// session left standing. That clone holds the asset leg the departing viewer's
+    /// packet carried, which is the zero — `now_wearing::Wearing` has no asset field
+    /// — and the write that would have named the asset (`SetAppearanceAssets` 921,
+    /// ahead of the store at 923) finished inside the read. The depth cannot see
+    /// that write: it stands above zero when the frame raised it and at zero when the
+    /// worker lowered it, so a write that does both between two samples reads as no
+    /// write at all. The settle counter is what sees it — raised by `finish` after
+    /// the POST returned and never lowered — so a counter that moved across the read
+    /// says a row was written inside it however short the gap was (Q917 FIX 6).
     ///
     /// Nine seconds, every step a fact the code states. The count stands from the
     /// first instant, so `after_queued_writes` runs its whole `WAIT_BOUND` and the
-    /// crossing is real. The retained entry is taken at the fifth second, before the
-    /// read, and the read is issued and held. The write settles at the seventh: the
-    /// row the service holds becomes the one the write carried, the counter is
-    /// raised, and the entry goes. The reply arrives at the ninth, stale.
+    /// crossing is real, and the read is issued and held once that has run. The write
+    /// settles at the seventh: the row the service holds becomes the one the write
+    /// carried, the counter is raised, and the entry goes. The reply arrives at the
+    /// ninth, stale, and the entry is sampled after it and finds nothing.
     ///
     /// The witness is the shirt's **asset** and not only its item, which is the half
     /// the review found this probe did not check. Both the departing packet's item and
     /// the settled row's are the recording's own `…0911`, so an admission that laid
-    /// the pre-read clone over the reply carries the right item at the zero asset and
+    /// the departing packet's clone over the reply carries the right item at the zero asset and
     /// an admission that read the settled row carries the same item at `…0918`. The
     /// item alone cannot tell the two apart, which is why the assertion below names
     /// the asset and the read count names the order.
@@ -21208,8 +21208,8 @@ mod tests {
 
         // The state the previous session left behind: a write still inside the
         // service, and the outfit that write was writing retained for it. The shirt is
-        // at the nil asset the viewer's packet carried, which is what the clone taken
-        // before the read holds and what the write is meant to replace.
+        // at the nil asset the viewer's packet carried, which is what the retained
+        // entry holds and what the write is meant to replace.
         frame.pending_writes().begin(agent);
         let mut departed =
             vec![ferroan_services::avatar::WearableLayers::default(); shirt_slot + 1];
