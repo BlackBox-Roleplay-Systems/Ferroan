@@ -57,9 +57,22 @@
 //! Nothing here builds a second path to a viewer. The packet is
 //! [`ferroan_scene::instant_message::viewer_message`], the port of
 //! `LLClientView.SendInstantMessage` (1167-1256) that Q847's script door already
-//! writes, and it rides [`TerrainFrame::send_instant_message`] with a place
+//! writes, and it rides [`TerrainFrame::deliver_instant_message`] with a place
 //! taken from this module's per-recipient budget — the same permit Q754's group
-//! chat fan-out rides, and the frame never waits for it.
+//! chat fan-out rides, and the frame's loop gives it back in the iteration that
+//! put the packet on the recipient's feed or gave the delivery up on.
+//!
+//! Both ends of a delivery are bound to a circuit and neither is looked up by
+//! agent id when it is sent. `MessageTransferModule.cs` 160 selects the presence
+//! and 168 writes through the `ControllingClient` that presence holds, in one
+//! statement sequence on one thread, so the frame reads the presence and the
+//! viewer in one iteration and answers `None` when either half is missing; and
+//! `InstantMessageModule.cs` 181 replies to the client that raised
+//! `OnInstantMessage`, so [`PrivateMessage::accept`] takes the sender's feed at
+//! the post and carries it to [`PrivateMessage::answer`]. The second is Q368's
+//! text-box shape (`ferroan_scene`'s `dialog_seats` 28-38): a uuid resolved again
+//! at the answer names whichever viewer holds the key then, and a sender who
+//! relogged while this packet sat in the queue holds a different one by then.
 //!
 //! Two divergences from the pin are deliberate and are recorded in
 //! [docs/found/Q943.md](../../../docs/found/Q943.md). The first is the sender's
@@ -85,7 +98,8 @@ use uuid::Uuid;
 use ferroan_client::{PrivateMessagePacket, is_answered_dialog, is_private_dialog};
 use ferroan_diag::{Kind, drop_bound, refuse};
 use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
-use ferroan_scene::{Seat, TerrainFrame};
+use ferroan_scene::terse::ViewerFeed;
+use ferroan_scene::{AvatarPacket, Pending, TerrainFrame};
 
 /// How many private-message packets one recipient may have under way in the
 /// region (Q943): posted, and not yet on that recipient's feed or dropped. The
@@ -232,6 +246,16 @@ impl PrivateMessage {
     /// owed no answer to its own packet. The reply the pin's callback writes for a
     /// message it could not deliver is [`Self::answer`]'s, and it belongs to
     /// [`Self::deliver`] and not to this.
+    ///
+    /// The post is also where the sender's feed is taken, and not where the reply
+    /// is written. `InstantMessageModule.cs` 181 at Pin10 writes the reply to the
+    /// `LLClientView` that raised `OnInstantMessage`, and between the post and
+    /// the reply this module sits in a queue and spends two frame round trips, so
+    /// a sender who relogs in that window has a different client by the time the
+    /// reply is built. Asking the frame here and carrying the answer is the shape
+    /// Q368's text box uses for the same deferral (`ferroan_scene`'s
+    /// `dialog_seats` 28-38): the feed is taken at the call, and a uuid resolved
+    /// again at the answer names whichever viewer holds the agent's key then.
     pub fn accept(&self, packet: PrivateMessagePacket) -> Option<Accepted> {
         if !is_private_dialog(packet.dialog) {
             // 146-156 returns before the offline byte is cleared and before the
@@ -239,16 +263,33 @@ impl PrivateMessage {
             return None;
         }
         let place = self.take_place(packet.to_agent)?;
+        // The request is posted before the packet is queued and never waited on
+        // here: the frame answers it in the order it was asked, so a viewer that
+        // relogs after this post is a relog the frame applies after the feed has
+        // been handed back. A refused request is the region stopping, and the
+        // reply is then owed to nobody.
+        let origin = self.frame.seated_feed(packet.from_agent).ok();
         Some(Accepted {
             module: self.clone(),
             packet,
             place,
+            origin,
         })
     }
 
     /// Run one accepted message: 146-190 in the pin's own order, then the
     /// hand-over's two local arms and the reply the callback owes.
-    async fn deliver(&self, packet: PrivateMessagePacket, place: Place) -> Outcome {
+    ///
+    /// `origin` is the sender's feed, taken at the post by [`Self::accept`], and
+    /// it is spent on the reply alone. A delivery that reaches the recipient does
+    /// not read it, and the [`Pending`] is dropped unwaited: the frame has
+    /// already answered, so nothing is left held.
+    async fn deliver(
+        &self,
+        packet: PrivateMessagePacket,
+        place: Place,
+        origin: Option<Pending<Option<Arc<ViewerFeed>>>>,
+    ) -> Outcome {
         // 143-144: `if (m_TransferModule == null) return;`. Ferroan's transfer
         // module is the frame and a region always has one, so this is never the
         // refusal; `InstantMessageModule.RegionLoaded` (77-97) logs "No message
@@ -279,30 +320,16 @@ impl PrivateMessage {
             return Outcome::NoRecipient;
         }
 
-        // 153-173: a root avatar here first, `scene.GetScenePresence(toAgentID)`
-        // at 160 with the `IsDeleted` skip at 161; the remembered child at 164 is
-        // the same answer read for `IsChildAgent`, and 174-180 is its send.
-        let Some(seat) = self.seat(packet.to_agent).await else {
-            // 183: `SendGridInstantMessageViaXMLRPC`. Q944 is the send to another
-            // region and it is not here, so with no presence-service entry and no
-            // undelivered handler installed (Q869), `HandleUndeliverableMessage`
-            // (186-205) falls through to `result(false)` at 204, and the callback
-            // at 166-189 answers the sender when the dialog is one of the two it
-            // answers.
-            let answered = is_answered_dialog(packet.dialog);
-            if answered {
-                self.answer(&packet);
-            }
-            return Outcome::NotHere { answered };
-        };
-
         // `GridInstantMessage.cs` 97, the estate parent the scene constructor
         // stamps. The pin reads it per message and not per region start, because
         // `LLClientView.cs` 9135 builds one message per line, so this asks the
         // frame per message and an estate whose parent changes is followed on the
-        // next one. Ferroan asks it only once the message is going out and not
-        // before the nil-recipient and seat tests, which is a later read of the
-        // same value and no divergence in what the packet carries.
+        // next one. It is read before the presence and not after it, which is the
+        // pin's order as well: 9135 stamps the message from the client's own scene
+        // and 9148 then raises `OnInstantMessage`, whose transfer module runs the
+        // presence loop at `MessageTransferModule.cs` 153-173. An earlier pass of
+        // this row read it after the seat and before the send, which left the
+        // presence and the destination two round trips apart.
         let parent_estate_id = match self.parent_estate().await {
             Some(id) => id,
             None => {
@@ -336,18 +363,64 @@ impl PrivateMessage {
         // C# standalone's own capture witnesses
         // (`fixtures/trailing/improved-instant-message.bin`).
         let outbound = viewer_message(&message);
+        // The presence and the feed the packet goes to are read in one iteration
+        // of the frame's loop, as 160 reads `GetScenePresence` and 168 writes
+        // through the client that presence holds. Two requests would leave those
+        // two reads a round trip apart, and a recipient whose circuit closed and
+        // came back in between would be reported delivered to a presence this
+        // packet never reached.
+        //
         // The place rides the request as an opaque guard and the frame's loop
-        // gives it back once the packet is on the recipient's feed, the permit
-        // Q754's fan-out rides. An `Err` here consumes the request and so gives
-        // it back at once, which is the closed frame's case: nothing is left held
-        // by a region that is stopping.
-        match self.frame.send_instant_message(
+        // gives it back once the packet is on the recipient's feed — or once the
+        // delivery has been given up on, since a packet that reached nobody is not
+        // sent again — the permit Q754's fan-out rides. An `Err` here consumes the
+        // request and so gives it back at once, which is the closed frame's case:
+        // nothing is left held by a region that is stopping.
+        let seat = match self.frame.deliver_instant_message(
             packet.to_agent,
             Box::new(outbound),
             Some(Box::new(place) as Box<dyn Send>),
         ) {
-            Ok(()) => Outcome::Delivered { child: seat.child },
-            Err(_) => Outcome::Stopped,
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: the private message to {} was not posted, the frame's \
+                     channel is closed: {error}",
+                    packet.to_agent
+                );
+                return Outcome::Stopped;
+            }
+        };
+        // 153-173: a root avatar here first, `scene.GetScenePresence(toAgentID)`
+        // at 160 with the `IsDeleted` skip at 161; the remembered child at 164 is
+        // the same answer read for `IsChildAgent`, and 174-180 is its send.
+        match seat.wait().await {
+            Ok(Some(seat)) => Outcome::Delivered { child: seat.child },
+            // No presence here, or a presence with no viewer to write to; either
+            // way the packet reached nobody.
+            //
+            // 183: `SendGridInstantMessageViaXMLRPC`. Q944 is the send to another
+            // region and it is not here, so with no presence-service entry and no
+            // undelivered handler installed (Q869), `HandleUndeliverableMessage`
+            // (186-205) falls through to `result(false)` at 204, and the callback
+            // at 166-189 answers the sender when the dialog is one of the two it
+            // answers.
+            Ok(None) => {
+                let answered = is_answered_dialog(packet.dialog);
+                if answered {
+                    self.answer(packet.from_agent, packet.to_agent, origin)
+                        .await;
+                }
+                Outcome::NotHere { answered }
+            }
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: the frame did not answer the delivery of a private message \
+                     to {}: {error}",
+                    packet.to_agent
+                );
+                Outcome::Stopped
+            }
         }
     }
 
@@ -372,14 +445,19 @@ impl PrivateMessage {
     /// it could not reach — `region.avatar-packets` (4,096 waiting packets per
     /// viewer) on the sender's own feed — which is the bound this send reports
     /// through and not a new one.
-    fn answer(&self, packet: &PrivateMessagePacket) {
+    async fn answer(
+        &self,
+        from_agent: Uuid,
+        to_agent: Uuid,
+        origin: Option<Pending<Option<Arc<ViewerFeed>>>>,
+    ) {
         let reply = OutboundMessage {
             // 182: `new UUID(im.fromAgentID)` — the sender's own id, on a packet
             // the sender's own client receives. See the file header.
-            from_agent_id: packet.from_agent,
+            from_agent_id: from_agent,
             from_agent_name: ferroan_client::SYSTEM_NAME.to_owned(),
             // 183: `new UUID(im.toAgentID)` — the recipient who was not here.
-            to_agent_id: packet.to_agent,
+            to_agent_id: to_agent,
             dialog: ferroan_client::DIALOG_BUSY_AUTO_RESPONSE,
             from_group: false,
             message: ferroan_client::UNDELIVERED_TEXT.to_owned(),
@@ -398,50 +476,32 @@ impl PrivateMessage {
             // eight-argument constructor passes as `true` at 110.
             timestamp: unix_seconds(),
         };
-        // 181-187: `client.SendInstantMessage(...)`, and `client` is the sender.
+        // 181-187: `client.SendInstantMessage(...)`, and `client` is the circuit
+        // that posted. Its feed was taken at the post and carried here
+        // ([`Self::accept`]), and the agent's id is not looked up again: a sender
+        // who relogged while this packet was queued holds a different client by
+        // now, and 181 writes to the one that raised the event and not to
+        // whichever one holds the key when the reply is built.
         let sender = reply.from_agent_id;
         let outbound = viewer_message(&reply);
-        if let Err(error) = self
-            .frame
-            .send_instant_message(sender, Box::new(outbound), None)
-        {
+        let Some(feed) = (match origin {
+            Some(pending) => pending.wait().await.ok().flatten(),
+            None => None,
+        }) else {
+            // The post could not ask, or the sender's circuit was already gone
+            // when the frame answered. The pin's client is closed in that case and
+            // its send writes nowhere, so the reply is dropped here rather than
+            // handed to the circuit that replaced it.
             tracing::debug!(
                 "ferroan-region: the not-logged-in answer for a private message from {sender} was \
-                 not posted: {error}"
+                 not written: the sender's circuit is gone"
             );
-        }
-    }
-
-    /// The recipient's seat, or `None` when there is no presence here.
-    ///
-    /// `Request::Seat` answers `None` for an id the frame holds no presence for
-    /// and for one it has removed, which is the pin's `GetScenePresence`
-    /// returning null and `IsDeleted` at `MessageTransferModule.cs` 160-161. A
-    /// refusal of the request itself is a different case and the caller cannot
-    /// tell it from "not here": the frame's request channel is closed for one
-    /// reason only, the region stopping, and the pin has no case for a stopping
-    /// region because it reads the scene it is standing in. Both refusals are
-    /// logged and both read as `None`.
-    async fn seat(&self, agent: Uuid) -> Option<Seat> {
-        let pending = match self.frame.seated(agent) {
-            Ok(pending) => pending,
-            Err(error) => {
-                tracing::debug!(
-                    "ferroan-region: the seat of {agent} was not asked, the frame's channel is \
-                     closed: {error}"
-                );
-                return None;
-            }
+            return;
         };
-        match pending.wait().await {
-            Ok(seat) => seat,
-            Err(error) => {
-                tracing::debug!(
-                    "ferroan-region: the frame did not answer the seat of {agent}: {error}"
-                );
-                None
-            }
-        }
+        // Written from here and not through the frame, which is what Q368's
+        // `ViewerDoor::deliver_to` does with the feed it holds at the call: the
+        // send wakes the circuit and runs under no lock the frame thread takes.
+        feed.send_avatar_packet(AvatarPacket::InstantMessage(Box::new(outbound)));
     }
 
     /// `GridInstantMessage.cs` 97, `scene.RegionInfo.EstateSettings.ParentEstateID`.
@@ -527,17 +587,19 @@ impl PrivateMessage {
     }
 }
 
-/// One accepted private message: the packet, and its viewer's place already
-/// taken.
+/// One accepted private message: the packet, its viewer's place already taken,
+/// and the sender's feed already asked for.
 ///
 /// [`Lane`] holds one of these per queued post and its worker runs them in the
 /// order they were posted. The place is taken at the post site and not by the
-/// worker, for the reason [`PrivateMessage::accept`] gives, so what the worker
-/// holds is a packet and a guard and nothing it has to wait for.
+/// worker, for the reason [`PrivateMessage::accept`] gives, and so is the feed
+/// the failure reply is written to: both are bound to the circuit that posted,
+/// and the worker runs later, after a queue and two frame round trips.
 pub struct Accepted {
     module: PrivateMessage,
     packet: PrivateMessagePacket,
     place: Place,
+    origin: Option<Pending<Option<Arc<ViewerFeed>>>>,
 }
 
 impl Accepted {
@@ -548,8 +610,9 @@ impl Accepted {
             module,
             packet,
             place,
+            origin,
         } = self;
-        module.deliver(packet, place).await
+        module.deliver(packet, place, origin).await
     }
 }
 

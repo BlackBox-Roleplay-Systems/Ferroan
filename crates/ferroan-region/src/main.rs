@@ -5782,9 +5782,9 @@ mod tests {
     /// Q943 end to end over the region harness: a seated viewer's
     /// `MessageFromAgent` rides UDP into the region's circuit, the circuit's
     /// dialog switch posts it as one `SceneCall::PrivateMessage`,
-    /// `private_message_post` queues the module's lane, the worker reads the
-    /// recipient's seat off the frame and sends through
-    /// `TerrainFrame::send_instant_message`, and the packet comes back out of
+    /// `private_message_post` queues the module's lane, the worker asks the
+    /// frame for the recipient's presence and feed in one request through
+    /// `TerrainFrame::deliver_instant_message` and the packet comes back out of
     /// the *other* viewer's socket.
     ///
     /// This is the only test in the row that crosses all four of those. The

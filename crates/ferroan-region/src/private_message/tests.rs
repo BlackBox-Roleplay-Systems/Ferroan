@@ -59,7 +59,7 @@ use uuid::Uuid;
 
 use super::{
     Accepted, DELIVERY_QUEUE, Lane, MAX_UNDER_WAY_PER_RECIPIENT, MAX_VIEWERS_TRACKED, Outcome,
-    PrivateMessage,
+    PrivateMessage, run_deliveries,
 };
 
 /// The sender. Attached, and the id the circuit would stamp.
@@ -118,8 +118,14 @@ async fn attached(frame: &TerrainFrame, agent: u128) -> Arc<ViewerFeed> {
 
 /// [`attached`] for an id that is not a `u128`, which is what the recording's
 /// own agent ids are.
-async fn attached_id(frame: &TerrainFrame, id: Uuid) -> Arc<ViewerFeed> {
-    let feed = frame.new_feed();
+/// Seat a presence for `id` and attach no viewer to it.
+///
+/// The arrival is the half `Request::Seat` answers from and the pin's
+/// `GetScenePresence` reads at `MessageTransferModule.cs` 160; the attach is the
+/// half `Scene::send` reads. [`attached`] does both, and this does the first
+/// alone, which is the state a recipient is in between the two — and the state a
+/// delivery used to report as delivered with nothing on any feed.
+async fn arrived(frame: &TerrainFrame, id: Uuid) {
     frame
         .arrive(
             id,
@@ -136,6 +142,11 @@ async fn attached_id(frame: &TerrainFrame, id: Uuid) -> Arc<ViewerFeed> {
         .wait()
         .await
         .expect("the frame seated the viewer");
+}
+
+async fn attached_id(frame: &TerrainFrame, id: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    arrived(frame, id).await;
     let link = ViewerLink {
         feed: Arc::clone(&feed),
         seeds_sent: Arc::new(AtomicBool::new(false)),
@@ -532,6 +543,119 @@ async fn a_recipient_who_is_not_here_is_answered_only_for_the_two_dialogs_that_a
             );
         }
     }
+}
+
+/// A presence the scene holds no viewer for is a recipient the pin's loop cannot
+/// write to. `MessageTransferModule.cs` 160 selects `sp = GetScenePresence(id)`
+/// and 168 writes through `sp.ControllingClient`, and Ferroan holds the presence
+/// (`Scene.presences`) and the viewer whose feed is that client
+/// (`Scene.viewers`) in two maps. Reading them in two frame round trips let a
+/// recipient whose viewer was gone while its presence lingered be reported
+/// `Delivered` with nothing on any feed and the sender owed no answer at all.
+///
+/// The witness is the sender's own feed, and nothing here is a race:
+/// [`arrived`] is awaited before the post, so the delivery always reads the
+/// presence and always misses the viewer.
+#[tokio::test]
+async fn a_presence_with_no_viewer_is_answered_and_not_reported_delivered() {
+    let frame = frame();
+    let sender = attached(&frame, SENDER).await;
+    arrived(&frame, Uuid::from_u128(RECIPIENT)).await;
+
+    let accepted = module(&frame)
+        .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
+        .expect("a recipient here takes a place");
+    assert_eq!(
+        accepted.deliver().await,
+        Outcome::NotHere { answered: true },
+        "a presence with no viewer was reported delivered although the packet reached nobody"
+    );
+
+    let answered = heard(&sender, 1).await;
+    assert_eq!(
+        answered.len(),
+        1,
+        "166-189 owes the sender an answer for a message that reached nobody, and {} packet(s) \
+         arrived",
+        answered.len()
+    );
+    assert_eq!(
+        answered[0].message_block.dialog, DIALOG_BUSY_AUTO_RESPONSE,
+        "184's dialog"
+    );
+    assert_eq!(
+        ferroan_protocol::field_to_string(&answered[0].message_block.message),
+        UNDELIVERED_TEXT,
+        "185's text"
+    );
+}
+
+/// The answer belongs to the circuit that posted. `InstantMessageModule.cs` 181
+/// at Pin10 writes it to the `LLClientView` that raised `OnInstantMessage`, and a
+/// Ferroan delivery sits in a queue and spends two frame round trips before the
+/// answer is built, so a sender who relogs in that window holds a different
+/// client by then. Looking the agent's id up again at that point handed the
+/// previous circuit's answer to the replacement one.
+///
+/// The worker is left unstarted so the relog lands wholly inside the window: the
+/// post is queued, the posting circuit's feed is taken at the post, and only then
+/// does the delivery run and build the answer. The expectation is the pin's — the
+/// answer reaches the client that raised the event — and the pin's own client,
+/// closed by then, writes it nowhere.
+#[tokio::test]
+async fn a_sender_who_relogged_is_answered_on_the_circuit_that_posted() {
+    let frame = frame();
+    let first = attached(&frame, SENDER).await;
+    let (lane, inbox) = Lane::queued(module(&frame));
+    // ABSENT holds no presence and no viewer, so 153-173 finds nothing and
+    // 166-189 owes the sender its answer.
+    lane.post(packet(ABSENT, DIALOG_MESSAGE_FROM_AGENT));
+
+    // The sender relogs while the packet is still queued: the viewer goes, and a
+    // new one takes the same agent id with a feed of its own.
+    frame
+        .remove(Uuid::from_u128(SENDER))
+        .expect("the open frame takes the departure")
+        .wait()
+        .await
+        .expect("the frame took the viewer out");
+    let replacement = attached(&frame, SENDER).await;
+
+    // Now the worker runs. Dropping the lane closes the queue, so it drains this
+    // one post and ends, and the await is the whole of the wait.
+    drop(lane);
+    run_deliveries(inbox).await;
+
+    // A probe through the frame's own request channel, which is answered in the
+    // order it was asked. The answer's send was posted before this one, so the
+    // frame has applied it by the time the probe returns and neither assertion
+    // below races the frame's loop. Without the probe the first one runs
+    // whenever the loop gets to it: on the code before the fix the misrouted
+    // packet had landed or not landed by then, and a witness that only
+    // sometimes witnesses the misrouting is not one.
+    let _probe = frame
+        .seated(Uuid::from_u128(SENDER))
+        .expect("the open frame answers the probe")
+        .wait()
+        .await
+        .expect("the frame answered the probe");
+
+    assert!(
+        instant_messages(&replacement).is_empty(),
+        "the answer reached the circuit that replaced the one that posted, so a relog moved a \
+         previous session's reply onto the new one"
+    );
+    let answered = heard(&first, 1).await;
+    assert_eq!(
+        answered.len(),
+        1,
+        "181 owes the answer to the circuit that posted, and {} packet(s) arrived on it",
+        answered.len()
+    );
+    assert_eq!(
+        answered[0].message_block.dialog, DIALOG_BUSY_AUTO_RESPONSE,
+        "184's dialog"
+    );
 }
 
 /// A nil recipient returns before any callback (143-144), so nothing is
@@ -1242,11 +1366,13 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
 /// and it is polled because the frame's loop is its own thread.
 ///
 /// What this does not witness is where inside that iteration the drop falls —
-/// after `scene.send` and not before it. `send_instant_message` posts and
+/// after the send and not before it. `deliver_instant_message` posts and
 /// returns and the frame's loop is the only thing that drops the guard, so no
 /// test can hold the window open; the order is read off `frame.rs`'s
-/// `Request::InstantMessageSend` arm, where the `drop(guard)` sits beside the
-/// send it follows.
+/// `Request::InstantMessageDelivery` arm, where the `drop(guard)` sits between
+/// the send it follows and the answer it precedes, so a place is spent until the
+/// packet is on the feed and is not spent twice by the reply the failure answer
+/// may still owe.
 #[tokio::test]
 async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
     let frame = frame();
