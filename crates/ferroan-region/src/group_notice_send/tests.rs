@@ -2630,3 +2630,83 @@ fn the_fan_out_builds_the_message_q767_ported() {
         u64::from(ferroan_region::group_notice_delivery::DIALOG_GROUP_INVITATION)
     );
 }
+
+// --------------------------------------------- the arm's own, not recorded below
+
+/// 458-475: the bucket's first byte claims an item and the document past the
+/// fifteen-byte prefix does not decode, so 471 catches and 474 returns — no alert,
+/// nothing stored and no fan-out.
+///
+/// **Not recorded.** Every case the fixture holds either claims nothing — case 4's
+/// nineteen-byte bucket starts with the zero flag byte 458 tests, so it never
+/// reaches 462 — or decodes to a map, cases 1c, 1d and 6 — and no case puts a
+/// document 467 cannot cast in front of the arm. The two shapes below are the two
+/// throws inside that one `try`, read off the pin's branch and not off a recording:
+/// 465's `binBucket.Substring(15)` running past the end of a short text, and 467's
+/// `DeserializeLLSDXml` answering undef where the `(OSDMap)` cast then throws.
+///
+/// The prefix is the length the fixture measures — `env bucket_prefix_length`, 15,
+/// which [`the_bucket_this_builds_is_the_recorded_one`] holds to the recorded hex —
+/// and the group is case 5's five rows with all five seated, the fifth being the
+/// sender. So a region that decoded the document, stored the notice and walked 515
+/// would deliver to three of them and this test would fail rather than pass on an
+/// empty group.
+#[tokio::test]
+async fn a_bucket_that_does_not_decode_stores_nothing_and_reaches_no_member() {
+    let sender = rig_sender();
+    let region = Region::open(FAN_OUT, None, Some(Answer::Null)).await;
+    let mut feeds = Vec::new();
+    for index in 0..5 {
+        let agent = member_agent(index);
+        let feed = region.seat(agent).await;
+        feeds.push((agent, feed));
+    }
+    assert!(
+        feeds.iter().any(|(agent, _)| *agent == sender),
+        "case 5's fifth row is the sender, so the alert leg has a feed to read"
+    );
+
+    let mut not_llsd = vec![b'A'; env_value("bucket_prefix_length") as usize];
+    not_llsd.extend_from_slice(b"this is not an LLSD document");
+    for (name, bucket) in [
+        ("467's document is not a map", not_llsd),
+        ("465's Substring(15) runs past the end", vec![1u8, 2, 3]),
+    ] {
+        let outcome = region.send(sender, packet(&body(), bucket)).await;
+        assert_eq!(outcome, Outcome::Undecodable, "{name}");
+    }
+
+    assert!(
+        region.calls().is_empty(),
+        "480 and 485 sit past 471's catch, so the inventory service was never \
+         asked, got {:?}",
+        region.calls()
+    );
+    assert!(region.stored().await.is_empty(), "503 was never reached");
+
+    // Both readers below drain the feed, so one read serves both: a test that called
+    // [`alerts`] and then [`messages`] on the same feed would find the second empty
+    // whatever the arm did, and the negative assertion would witness nothing.
+    for (agent, feed) in &feeds {
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let mut alert = Vec::new();
+        let mut message = 0;
+        for packet in &packets {
+            match packet {
+                AvatarPacket::AgentAlertModal(text, modal) => alert.push((text.clone(), *modal)),
+                AvatarPacket::InstantMessage(_) => message += 1,
+                _ => {}
+            }
+        }
+        assert!(
+            alert.is_empty(),
+            "{agent}: 474 returns and 473 is a debug line, so none of the four \
+             alert texts went out, got {alert:?}"
+        );
+        assert_eq!(
+            message, 0,
+            "{agent}: 515 never ran, so no member was reached"
+        );
+    }
+    region.finish().await;
+}
