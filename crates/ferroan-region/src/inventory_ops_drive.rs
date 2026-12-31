@@ -1462,10 +1462,16 @@ async fn perform_create(
                 // 368-374: the service answered an id of its own, and 218 reads
                 // that one and not the drawn one.
                 Ok(Some(id)) => stored = id,
-                // 362-365's `string.Empty`, which is what `AssetService.Store`
-                // answers when its database would not take the document. The pin
-                // is silent here and so is this line's subject: the item names
-                // the id it was drawn with.
+                // 362-365's `string.Empty`, which is what the store answers when
+                // the service had nothing to say. Two roads reach it and 362 reads
+                // them the same way: 357-360's `catch` sets `newID` to null, and
+                // so does the deserializer's own null result for a `<string>`
+                // element marked `xsi:nil="true"` — `WebUtil.cs` 1674 and 1712
+                // answer null without throwing — which is why the nil probe of
+                // `codex-review-auto-20261230-2211.md` lands here and not at
+                // `Ok(Some)`. 362's `string.IsNullOrEmpty` returns at 364 and
+                // never reaches 372, so the pin is silent here and so is this
+                // line's subject: the item names the id it was drawn with.
                 Ok(None) => tracing::warn!(
                     "ferroan-region: the landmark asset {} of {} was refused by the service; the item still names it, as 215's discarded answer leaves it",
                     asset.id,
@@ -5322,6 +5328,18 @@ mod tests {
         /// before Q911 finding 1, and the one the review measured against the
         /// pinned serializer.
         Namespaced(Uuid),
+        /// A `<string>` carrying an id of the service's own, written in UTF-16LE
+        /// with no byte-order mark under a declaration naming `utf-16`. This is
+        /// the review's first probe body: `WebUtil.cs` 1712 deserializes the
+        /// response stream and .NET's reader takes the encoding from the
+        /// document, so 372 assigns the id however the bytes are written.
+        Utf16(Uuid),
+        /// A `<string>` marked `xsi:nil="true"` and carrying an id of the
+        /// service's own, which is the review's second probe body. The reference
+        /// answers null from it, 362 reads that as `string.IsNullOrEmpty` and
+        /// returns `string.Empty`, and 372 assigns nothing — so the item keeps
+        /// the drawn id and not the one inside the element.
+        Nil(Uuid),
     }
 
     /// The creator Q911's tests use. Distinct from [`MOVER`] and from
@@ -5539,28 +5557,32 @@ mod tests {
                     lock(&mock.assets).push(decoded.asset.clone());
                     // The answers `AssetServicesConnector.Store` can read, each
                     // in the document `AssetServerPostHandler.cs` 108-112 writes
-                    // for it — and one that is not that document at all, whose
-                    // whole point is a reply the pin's serializer throws on.
+                    // for it — and the three that are not that document at all,
+                    // whose whole point is a reply the pin's serializer reads
+                    // differently or throws on.
                     let (status, body) = match lock(&mock.asset_answer).clone() {
                         AssetAnswer::Echo => (
                             axum::http::StatusCode::OK,
-                            crate::remote_asset::serializer_document(&decoded.asset.id.to_string()),
+                            crate::remote_asset::serializer_document(&decoded.asset.id.to_string())
+                                .into_bytes(),
                         ),
                         AssetAnswer::Replaced(id) => (
                             axum::http::StatusCode::OK,
-                            crate::remote_asset::serializer_document(&id.to_string()),
+                            crate::remote_asset::serializer_document(&id.to_string()).into_bytes(),
                         ),
                         AssetAnswer::Zero => (
                             axum::http::StatusCode::OK,
-                            crate::remote_asset::serializer_document(&Uuid::nil().to_string()),
+                            crate::remote_asset::serializer_document(&Uuid::nil().to_string())
+                                .into_bytes(),
                         ),
                         AssetAnswer::Garbage => (
                             axum::http::StatusCode::OK,
-                            crate::remote_asset::serializer_document("not-a-uuid"),
+                            crate::remote_asset::serializer_document("not-a-uuid").into_bytes(),
                         ),
-                        AssetAnswer::Outage => {
-                            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new())
-                        }
+                        AssetAnswer::Outage => (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            Vec::new(),
+                        ),
                         // The namespaced root `XmlSerializer(typeof(string))`
                         // refuses, carrying an id that is valid and would
                         // otherwise be assigned at 372.
@@ -5568,7 +5590,27 @@ mod tests {
                             axum::http::StatusCode::OK,
                             format!(
                                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            )
+                            .into_bytes(),
+                        ),
+                        // The review's first probe: the same document the pin's
+                        // writer writes, encoded UTF-16LE under a declaration
+                        // naming `utf-16`, with no byte-order mark. The builder
+                        // is `remote_asset`'s and the bytes it writes are tied to
+                        // the recorded row by
+                        // `the_fixture_carries_the_two_bodies_the_review_names`.
+                        AssetAnswer::Utf16(id) => (
+                            axum::http::StatusCode::OK,
+                            crate::remote_asset::utf16le(&crate::remote_asset::probe_utf16_document(
+                                &id.to_string(),
+                            )),
+                        ),
+                        // The review's second probe: a UTF-8 `<string>` marked
+                        // `xsi:nil="true"`, carrying an id that is valid and
+                        // would otherwise be assigned at 372.
+                        AssetAnswer::Nil(id) => (
+                            axum::http::StatusCode::OK,
+                            crate::remote_asset::probe_nil_document(&id.to_string()).into_bytes(),
                         ),
                     };
                     (status, body).into_response()
@@ -6140,6 +6182,88 @@ mod tests {
             create_update_item(&made).asset_id,
             made.asset_id,
             "and 1777's 267 carries it too, the block copying the item's own field"
+        );
+    }
+
+    /// The review's first probe, over the landmark path: a replacement UUID
+    /// serialized as a UTF-16 string document.
+    ///
+    /// `WebUtil.cs` 1712 hands the response stream to
+    /// `XmlSerializer(typeof(string)).Deserialize`, and .NET's reader takes the
+    /// encoding from the document — the byte-order mark, failing that the
+    /// declaration's `encoding` name, failing that a null-byte sniff — so the
+    /// connector's 355 sees the id, 368 finds it differs and 372 assigns it. The
+    /// expectation is the pin's own reader over the served bytes, and those bytes
+    /// are `fixtures/asset/store-replies.json`'s
+    /// `utf16le-declaration-no-mark-replacement` row: the builder below writes
+    /// them and `the_fixture_carries_the_two_bodies_the_review_names` in
+    /// `remote_asset.rs` ties the builder to the row.
+    #[tokio::test]
+    async fn a_landmark_create_names_the_id_a_utf16_reply_replaces() {
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        mock.answer_asset_with(AssetAnswer::Utf16(REPLACED_ASSET));
+        let (client, assets) = create_service(mock.clone()).await;
+        let made = match perform_create(&create(12, 3, 0), facts(), &client, Some(&assets)).await {
+            CreateEnd::Made(item) => item,
+            CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
+            CreateEnd::Nothing => panic!("a landmark create always makes an item"),
+        };
+        assert_eq!(
+            made.asset_id, REPLACED_ASSET,
+            "the encoding of the reply does not change what 372 assigns"
+        );
+        assert_ne!(
+            made.asset_id,
+            mock.stored_asset().id,
+            "the asset that was stored carries the drawn id, and the item does not name it"
+        );
+        let added = form_fields(&mock.of_method("ADDITEM")[0]);
+        assert_eq!(
+            values(&added, "AssetID"),
+            [REPLACED_ASSET.to_string()],
+            "1775's add carries the replacement"
+        );
+    }
+
+    /// The review's second probe, over the landmark path: a UTF-8 `<string>`
+    /// marked `xsi:nil="true"` and carrying a UUID.
+    ///
+    /// The reference answers null from it, which the connector reads at 362's
+    /// `string.IsNullOrEmpty(newID)` and returns `string.Empty` for without
+    /// reaching 368 or 372 — so 218 leaves the item on the id `CreateAsset` drew
+    /// and not on the one inside the element. Recorded in
+    /// `fixtures/asset/store-replies.json` as `nil-replacement`, which
+    /// `remote_asset.rs`'s nil builder writes and
+    /// `the_fixture_carries_the_two_bodies_the_review_names` ties to that row,
+    /// and the value rule beside it: `nil="1"` is the same answer and
+    /// `nil="false"` is not.
+    #[tokio::test]
+    async fn a_landmark_create_keeps_the_drawn_id_when_the_reply_element_is_nil() {
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        mock.answer_asset_with(AssetAnswer::Nil(REPLACED_ASSET));
+        let (client, assets) = create_service(mock.clone()).await;
+        let made = match perform_create(&create(12, 3, 0), facts(), &client, Some(&assets)).await {
+            CreateEnd::Made(item) => item,
+            CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
+            CreateEnd::Nothing => panic!("a landmark create always makes an item"),
+        };
+        assert_eq!(
+            made.asset_id,
+            mock.stored_asset().id,
+            "218 reads the id the asset still carries, which is the drawn one"
+        );
+        assert_ne!(
+            made.asset_id, REPLACED_ASSET,
+            "a nil element assigns nothing at 372, however valid the id inside it is"
+        );
+        assert_ne!(made.asset_id, Uuid::nil(), "not `UUID.Zero`");
+        let added = form_fields(&mock.of_method("ADDITEM")[0]);
+        assert_eq!(
+            values(&added, "AssetID"),
+            [made.asset_id.to_string()],
+            "1775's add carries the drawn id"
         );
     }
 
