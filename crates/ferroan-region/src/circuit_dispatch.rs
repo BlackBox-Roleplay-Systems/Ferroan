@@ -275,6 +275,34 @@ pub(super) async fn dispatch_circuits(
                 region_id: config.id,
             },
         );
+        // Q943: a viewer's private message. Built here and not inside the
+        // login-scene closure below for the reason `group_chat` is: that closure
+        // is `move`, and the module is one handle every packet spends from. The
+        // region id is the configured one for the same reason the comment above
+        // gives `Identity`'s, and the estate parent is read per message off the
+        // frame and not here.
+        //
+        // The lane started here carries the region's one delivery worker, and it
+        // lives as long as this closure and the sender with it: the worker ends
+        // when the last sender goes, so a stopped region's queued deliveries are
+        // dropped and not run against a frame that is leaving.
+        //
+        // Built only when `[Messaging] InstantMessageModule` selects this module
+        // (`RegionConfig::instant_message_module`), because the pin's own
+        // `Initialise` (`InstantMessageModule.cs` 54-64) leaves `m_enabled` false
+        // when the key names another module and `RegionLoaded` (76-79) then
+        // returns before the subscription at 95 — so `OnClientConnect` (110-112)
+        // never registers `OnInstantMessage` and no viewer packet reaches the
+        // module at all. Not building it is that: the arm below answers `Applied`
+        // with nothing posted, so a delivery, a typing indicator and the
+        // not-logged-in reply are all off together and no place is taken for one.
+        // A region with no `[Messaging]` section keeps the module, as 56's own
+        // guard does.
+        let private_message = config.instant_message_module.then(|| {
+            ferroan_region::private_message::Lane::start(
+                ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id),
+            )
+        });
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -416,6 +444,29 @@ pub(super) async fn dispatch_circuits(
             // pin gives the viewer no answer to read either.
             if let SceneCall::GroupChat(packet) = call {
                 return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
+            }
+            // Q943: a viewer's private message, the two typing indicators and
+            // object mail — `ImprovedInstantMessage` dialogs 0, 19, 20, 41 and
+            // 42, which `InstantMessageModule.OnInstantMessage` (141-190) admits
+            // and `GroupsMessagingModule` leaves to it. The pin raises the module
+            // on the client's own packet worker and runs it to completion there
+            // (`LLClientView.cs` 555, 786, 8546; `JobEngine.cs` 71, 225, 246);
+            // the circuit posts this fire-and-forget, so the delivery rides the
+            // region's lane and the recipient's place is taken before the packet
+            // is queued (`private_message_post`). The viewer reads no answer to
+            // this packet on either server: what it can read is the reply the
+            // pin's callback writes to the sender's own feed when the delivery
+            // fails, and that comes back on the feed and not as this answer.
+            if let SceneCall::PrivateMessage(packet) = call {
+                return match private_message.as_ref() {
+                    Some(lane) => private_message_post(lane, packet),
+                    // 54-64 left the module disabled, so 78-79 returned before
+                    // the subscription at 95 and no client ever raised
+                    // `OnInstantMessage`. The post is still answered `Applied`,
+                    // as the pin's handler is void and the viewer is owed no
+                    // answer to its own packet.
+                    None => SceneAnswer::Ready(Ok(SceneReply::Applied)),
+                };
             }
             // Q758: the (368), (237), (351) and (375) join the same bridge and
             // the same module test, each answering from the connector and not

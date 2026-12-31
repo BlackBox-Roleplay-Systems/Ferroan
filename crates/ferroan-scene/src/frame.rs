@@ -4256,6 +4256,34 @@ pub(crate) enum Request {
         policy: crate::persist::BackupPolicy,
         reply: oneshot::Sender<()>,
     },
+    /// [`Self::InstantMessageSend`] with the presence the pin's loop reads in
+    /// the same step as the client it writes to (Q943).
+    ///
+    /// `MessageTransferModule.SendInstantMessage` (153-180 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes `sp =
+    /// scene.GetScenePresence(toAgentID)` at 160 and writes through
+    /// `sp.ControllingClient` at 168 or 177 in the same statement sequence, on
+    /// one thread, with nothing between them able to change either. Ferroan
+    /// holds the presence (`Scene.presences`) and the viewer whose feed is that
+    /// presence's controlling client (`Scene.viewers`) in two maps, so the two
+    /// reads have to be in one iteration of the loop or the packet can reach a
+    /// viewer the presence check never selected.
+    ///
+    /// The answer is the seat, or `None` when either half is missing: no
+    /// presence is the pin's null `GetScenePresence`, and a presence with no
+    /// viewer is Ferroan's own case — the pin's `ControllingClient` is never
+    /// null, so there is no client to write to and the message reaches nobody.
+    /// Nothing is sent in that second case, and the caller answers the sender
+    /// rather than reporting a delivery that did not happen.
+    ///
+    /// `guard` rides the request and the loop drops it at the end of the arm
+    /// either way, as [`Self::InstantMessageSend`] does.
+    InstantMessageDelivery {
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
+        reply: oneshot::Sender<Option<Seat>>,
+    },
     /// Install the instant-message door (Q369), or remove it with `None`.
     InstantMessageDoor {
         door: Option<Arc<dyn InstantMessageDoor>>,
@@ -5400,6 +5428,26 @@ pub(crate) enum Request {
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
+    },
+    /// The feed one agent's circuit writes to, taken out of the scene's registry
+    /// at the call and carried back to the caller (Q943).
+    ///
+    /// This is [`crate::dialog_seats`]'s text-box shape applied to a reply: the
+    /// module that raises the send holds the feed the circuit that *posted* had,
+    /// and a later lookup by agent id names whichever viewer holds the key when
+    /// the send runs. `dialog_seats.rs` 28-38 records what that costs — "a
+    /// uuid resolved again on the answer names whichever viewer holds the key
+    /// then" — and the same deferral sits between a viewer's packet and the
+    /// answer to it, because the answer is built after a queue and two frame
+    /// round trips. `InstantMessageModule.cs` 181 at Pin10 replies to the
+    /// `LLClientView` that raised `OnInstantMessage`, so the reply belongs to
+    /// the circuit that posted and to no other.
+    ///
+    /// `None` is an agent the scene holds no viewer for, which is the pin's
+    /// client already closed: the reply is built and written nowhere.
+    SeatedFeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
     },
     /// `ResourceCostSelected`'s three sums (Q919): the costs of one of the two
     /// lists the request named, over the ids the capability already cut. The
@@ -7599,6 +7647,34 @@ impl TerrainFrame {
             message,
             guard: Some(Box::new(permit)),
         })
+    }
+
+    /// [`Self::send_instant_message`] for a caller that must know whether the
+    /// packet reached anyone (Q943).
+    ///
+    /// The answer is [`Seat`] when the region holds both a presence for `to` and
+    /// a viewer to write to, and `None` otherwise; the packet goes out only in
+    /// the first case. Unlike [`Self::send_instant_message`] this one answers, so
+    /// it is for a caller outside the loop — a scene-call handler runs inside the
+    /// loop that would answer it — and the caller waits on the [`Pending`].
+    ///
+    /// `guard` rides the request and the loop drops it once the packet is on the
+    /// recipient's feed or the delivery has been given up on, so a place this
+    /// call was holding comes back either way (Q754, Q943).
+    pub fn deliver_instant_message(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
+    ) -> Result<Pending<Option<Seat>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InstantMessageDelivery {
+            to,
+            message,
+            guard,
+            reply,
+        })?;
+        Ok(answer)
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -11708,6 +11784,30 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The feed `agent`'s circuit writes to, or `None` when the scene holds no
+    /// viewer for it (Q943).
+    ///
+    /// Ask this at the call and carry the answer, as Q368's text box carries the
+    /// feed it took out of the seat registry at the call
+    /// ([`crate::dialog_seats`] 28-38). Asking it at the answer names whichever
+    /// viewer holds the agent's key by then, and for a reply that is a different
+    /// circuit from the one that posted: `InstantMessageModule.cs` 181 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a` writes to the `LLClientView`
+    /// that raised `OnInstantMessage`, and a viewer that relogged in between has
+    /// a new one.
+    ///
+    /// The returned [`Arc`] may be written to off the frame thread, which is what
+    /// [`crate::dialog_seats::ViewerDoor`] does with the feed it holds; the send
+    /// wakes the circuit and runs under no lock the frame thread takes.
+    pub fn seated_feed(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<Arc<ViewerFeed>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SeatedFeed { agent, reply })?;
+        Ok(answer)
+    }
+
     /// An arrival. An existing record keeps its x and y and gets a physics actor
     /// at rest; with no record, `pose` is stored with one. Either way the record's
     /// own z ends it as the arrival centre where the region lifts one -- or, where
@@ -15159,6 +15259,46 @@ fn answer(
             scene.backup = policy;
             let _ = reply.send(());
         }
+        Request::InstantMessageDelivery {
+            to,
+            message,
+            guard,
+            reply,
+        } => {
+            // The two halves in one iteration, as `MessageTransferModule.cs`
+            // 160-177 reads them in one statement sequence: the presence at 160
+            // and `sp.ControllingClient` at 168. The feed is taken out of
+            // `Scene.viewers` rather than through `Scene::send`, which reads the
+            // same map and would borrow all of `scene` while `presences` borrows
+            // one field of it.
+            let seat = presences.get(&to).map(|avatar| Seat {
+                pose: avatar.pose,
+                child: avatar.body.child_agent(),
+                actor: avatar.body.has_actor(),
+                camera: avatar.body.view().camera_center,
+            });
+            let feed = scene
+                .viewers
+                .get(&to)
+                .map(|viewer| Arc::clone(&viewer.link.feed));
+            // Both halves or neither. A presence with no viewer is a viewer that
+            // arrived and has not attached, or one whose circuit closed while
+            // its presence lingered; the pin has no such case, because a
+            // `ScenePresence` always carries a `ControllingClient`, so there is
+            // no client to write to and the packet reaches nobody. Sending
+            // nothing and answering `Some` would report a delivery the region
+            // never made, so both halves missing answers `None` and the caller
+            // gives the sender the pin's not-logged-in reply.
+            let delivered = seat.is_some() && feed.is_some();
+            if delivered && let Some(feed) = feed {
+                feed.send_avatar_packet(AvatarPacket::InstantMessage(message));
+            }
+            // Given back here and not before, and on the miss too: the place
+            // this delivery held is spent either way, since a packet that reached
+            // nobody is still a packet the region will not send again (Q943).
+            drop(guard);
+            let _ = reply.send(if delivered { seat } else { None });
+        }
         Request::InstantMessageDoor { door, reply } => {
             scene.instant_message = door;
             let _ = reply.send(());
@@ -16318,6 +16458,19 @@ fn answer(
                 camera: avatar.body.view().camera_center,
             });
             let _ = reply.send(seat);
+        }
+        Request::SeatedFeed { agent, reply } => {
+            // The registry `Scene::send` reads, so the feed handed back is the
+            // one a delivery to this agent writes to and not a second copy of
+            // it. `Request::Remove` takes the viewer out in the same iteration
+            // that unseats Q368's dialog seat, so an agent whose circuit closed
+            // answers `None` and a relog answers the replacement's feed — which
+            // is why the caller asks at the post and not at the answer.
+            let feed = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| Arc::clone(&viewer.link.feed));
+            let _ = reply.send(feed);
         }
         Request::SelectedCosts { list, ids, reply } => {
             // Q919: `ResourceCostSelected`'s two lists, the pin's else-if at

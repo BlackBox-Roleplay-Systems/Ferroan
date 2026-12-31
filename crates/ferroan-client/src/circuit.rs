@@ -842,7 +842,8 @@ pub enum SceneCall {
     /// `ImprovedInstantMessage` whose dialog is `InventoryOffered` (4)
     /// (Q625). One post, no answer. The module's other dialogs are
     /// [`Self::InventoryResponse`] (Q665), the group chat session's four are
-    /// [`Self::GroupChat`] (Q753) and the rest post nothing, as the pin's
+    /// [`Self::GroupChat`] (Q753), the five private-message dialogs are
+    /// [`Self::PrivateMessage`] (Q943) and the rest post nothing, as the pin's
     /// `switch` falls through for them.
     InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket),
     /// `ImprovedInstantMessage` whose dialog is one of the module's other
@@ -925,6 +926,14 @@ pub enum SceneCall {
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
     /// the viewer is two event-queue elements, and neither is a packet.
     GroupChat(crate::group_chat::Packet),
+    /// `ImprovedInstantMessage` whose dialog is one of the five
+    /// `InstantMessageModule.OnInstantMessage` admits — `MessageFromAgent` (0),
+    /// `MessageFromObject` (19), `BusyAutoResponse` (20), `StartTyping` (41) or
+    /// `StopTyping` (42) (Q943). One post, no answer: the module's only reply is
+    /// the `BusyAutoResponse` packet it puts on the *sender's* feed when the
+    /// message could not be delivered, and that is a packet and not a scene
+    /// reply.
+    PrivateMessage(crate::private_message::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -6393,10 +6402,10 @@ impl State {
             // check, which is what `LLClientView.ValidIDs` does, so the sender
             // is `expect.agent_id` and the packet's own agent id is the same
             // value. The offer (Q625), the module's three other arms
-            // (Q665: accept 5, decline 6, task accept 10, task decline 11) and
-            // a group chat session's four (Q753) have a Ferroan path; the
-            // remaining dialogs post nothing, as the pin's `switch` falls
-            // through for them.
+            // (Q665: accept 5, decline 6, task accept 10, task decline 11), a
+            // group chat session's four (Q753) and the five private-message
+            // dialogs (Q943) have a Ferroan path; the remaining dialogs post
+            // nothing, as the pin's `switch` falls through for them.
             if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
                 let dialog = block.dialog;
@@ -6510,6 +6519,43 @@ impl State {
                     // the reason is `ForwardFriendshipOffer` (702-703), which
                     // overwrites both before anything reads them.
                     self.request_friendship_offer(expect, block)?;
+                } else if crate::private_message::is_private_dialog(dialog) {
+                    // Q943: a viewer's private message, the typing indicators and
+                    // object mail — the five `InstantMessageModule.OnInstantMessage`
+                    // (141-190) admits. The pin builds its `GridInstantMessage` at
+                    // 9135-9146 and raises `OnInstantMessage` at 9148, and the two
+                    // modules that subscribe are told apart by the dialog byte
+                    // alone, so this arm and the three above it read the same block
+                    // with the same four text reads.
+                    //
+                    // `from_agent` is `expect.agent_id` and not a field of the
+                    // packet, for the reason the group chat arm above gives:
+                    // `MessageBlock` carries no agent id, and `valid_packet_ids`
+                    // has already matched `AgentData.AgentID` against this
+                    // circuit, which is what makes 9136's `im.fromAgentID` the
+                    // sender and not a claim. `from_agent_name` is the claimed
+                    // name and the pin sends it unchanged: `OnViewerInstantMessage`,
+                    // which would replace it with the client's own first and last
+                    // name, is commented out at `InstantMessageModule.cs` 134-140.
+                    // The region measures it rather than trusting it
+                    // (`docs/found/Q943.md`).
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::PrivateMessage(crate::private_message::Packet {
+                            dialog,
+                            from_agent: expect.agent_id,
+                            to_agent: block.to_agent_id,
+                            session: block.id,
+                            from_agent_name: ferroan_protocol::field_to_string(
+                                &block.from_agent_name,
+                            ),
+                            from_group: block.from_group,
+                            message: message_str(&block.message),
+                            offline: u8::from(block.offline != 0),
+                            position: block.position.to_array(),
+                            bucket: block.binary_bucket.clone(),
+                        }),
+                    );
                 }
             }
         } else if packet.id == AcceptFriendship::ID {
@@ -12935,6 +12981,10 @@ mod tests {
                 // Q753's group chat session dialogs are posts too: the module
                 // answers them on the event queue, not with a scene reply.
                 | SceneCall::GroupChat(_)
+                // Q943's private messages are posts too: the module's only reply
+                // is a packet the sender's own feed carries, and it comes back on
+                // the feed and not as this answer.
+                | SceneCall::PrivateMessage(_)
                 | SceneCall::EstateChangeInfo(_)
                 // Q726's estate commands answer Applied too: the restart is the
                 // pin's void delegate, and the home and kick raises answer

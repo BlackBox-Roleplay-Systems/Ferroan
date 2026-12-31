@@ -52,9 +52,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
-    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage,
-    SceneAgentData, SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage,
-    TerrainTextureMessage, UserName,
+    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, PrivateMessagePacket,
+    RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneRefused, SceneReply,
+    TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -1597,6 +1597,48 @@ fn group_chat_post(
         let _place = place;
         let _outcome = group_chat.on_instant_message(agent, &packet).await;
     });
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`) for
+/// one viewer packet: the dialog's delivery, and the one packet the pin's
+/// callback puts on the sender's feed when the delivery fails.
+///
+/// The pin raises this from `HandlerImprovedInstantMessage`
+/// (`LLClientView.cs` 9126-9149) on the client's own packet worker — 8546 marks
+/// the packet async and 786 queues it on the engine 555 builds per client — and
+/// that worker runs one action to completion before taking the next
+/// (`JobEngine.cs` 71, 225, 246), so one sender's flood is only what its own
+/// queue lets through. Ferroan's delivery is async — the frame's request channel
+/// refuses nothing while its loop lives — and the circuit posts this
+/// fire-and-forget, so the work rides the region's lane and not a task of its
+/// own: one queue and one worker per region, taking the accepted packets in the
+/// order they were posted, which is what keeps a viewer's stop-typing ahead of
+/// the text that follows it. The delivery queue's room is reserved **before** the
+/// recipient's place is taken, so a packet the queue refuses costs the frame
+/// nothing: the sender's feed is looked up only once room exists, and the frame's
+/// request channel is unbounded and refuses nothing while its loop lives
+/// (`crates/ferroan-scene/src/frame/scene_open.rs` 297). A packet with no place
+/// for its recipient costs one map lookup and one readout and never reaches the
+/// queue, which is what keeps `im.viewer-under-way` the count between a flood and
+/// the requests it names; a region queueing past `DELIVERY_QUEUE` refuses with
+/// `im.delivery-queue`'s readout and drops the packet, as the pin drops one past
+/// its own 5000 (`JobEngine.cs` 187, 205-215). Where both bounds would fire the
+/// queue's reports and the recipient's does not, because the queue is reached
+/// first.
+///
+/// The answer is `Applied` whether the message was delivered, refused a place,
+/// queued past the bound, answered as not logged in or dropped by a stopping
+/// frame, because the viewer reads no answer to this packet on either server:
+/// what it can read is the reply the callback writes to the sender's own feed,
+/// and that comes back on the feed and not as this answer. The sender's identity
+/// is not read here — the circuit stamps `from_agent` off its own connection and
+/// not off the packet, so a claimed id never reaches the module.
+fn private_message_post(
+    lane: &ferroan_region::private_message::Lane,
+    packet: PrivateMessagePacket,
+) -> SceneAnswer {
+    lane.post(packet);
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
@@ -6595,6 +6637,516 @@ mod tests {
         drop(on);
         drop(off);
         scratch.assert_removed();
+    }
+
+    /// True when no `ImprovedInstantMessage` (139) leaves `socket` within three
+    /// seconds. Every other datagram is passed by, as [`replies_heard`] passes
+    /// its own by: an arrival leaves plenty on a circuit and the sender's socket
+    /// is not quiet, so the one thing worth waiting over is a second instant
+    /// message. `InstantMessageModule.cs` 168-169 is `if (success || client ==
+    /// null) return;`, so a delivered message is answered with nothing and a
+    /// false here is the pin's failure reply arriving where the pin sends none.
+    async fn instant_message_silent(socket: &tokio::net::UdpSocket) -> bool {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+        let mut bytes = [0; 65536];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                return true;
+            };
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == ImprovedInstantMessage::ID => return false,
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => return true,
+            }
+        }
+    }
+
+    /// Q943 end to end over the region harness: a seated viewer's
+    /// `MessageFromAgent` rides UDP into the region's circuit, the circuit's
+    /// dialog switch posts it as one `SceneCall::PrivateMessage`,
+    /// `private_message_post` queues the module's lane, the worker asks the
+    /// frame for the recipient's presence and feed in one request through
+    /// `TerrainFrame::deliver_instant_message` and the packet comes back out of
+    /// the *other* viewer's socket.
+    ///
+    /// This is the only test in the row that crosses all four of those. The
+    /// client's test drives the same decode against a scene that only records
+    /// the post, and the module's tests build a frame of their own and call
+    /// `deliver` directly, so nothing in either crossed the dispatch closure,
+    /// the circuit's seat of a recipient it had never been told about, or the
+    /// frame's own write of the packet to a second viewer's feed.
+    ///
+    /// The fields asserted are the ones two different sites could each have got
+    /// wrong: `AgentData.AgentID` is the sender's validated id and not a claim
+    /// (`LLClientView.cs` 9136, and the session id beside it is the zero 1183
+    /// always writes), `FromAgentName` is the name the sender's packet claimed
+    /// and the pin sends through unmodified — `OnViewerInstantMessage`, which
+    /// would replace it with the client's own first and last name, is commented
+    /// out at `InstantMessageModule.cs` 134-140 — `Offline` arrives 0 because
+    /// `OnInstantMessage` clears it at 158-159 even though the viewer sent 2,
+    /// and `ID` is the session the sender named (9142) rather than a fresh xor.
+    ///
+    /// `Timestamp` is the region's and not the sender's, and the block does carry
+    /// one on the wire (`message_template.msg` 5664's `{ Timestamp U32 }`), so the
+    /// sender puts a stale value in it and what the recipient decodes has to be
+    /// neither that value nor anything outside an interval this test measures with
+    /// `SystemTime` directly. Measured through the helper production stamps with,
+    /// both ends of that interval move with a wrong clock and the check passes on
+    /// yesterday's stamp, which is what the review found; the module's own stamp
+    /// test measures the same way for the same reason.
+    ///
+    /// The sender's own socket is then watched for three seconds: a delivered
+    /// message is answered with nothing, and the pin's "not logged in" reply is
+    /// for the recipient who is not here.
+    #[tokio::test]
+    async fn a_viewer_s_private_message_reaches_the_other_viewer_over_the_wire() {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+
+        let (sender, sender_socket) = seated_viewer(&harness).await;
+        // The second root in the region, and the recipient. `admit_other` names
+        // an agent of its own, so the two seats cannot stand for each other and
+        // a delivery to the sender instead of to it would fail.
+        let recipient = harness.admit_other().await;
+        let recipient_socket = open(&harness, recipient).await;
+        movement(&recipient_socket, recipient, 2).await;
+        wait_arrival(&recipient_socket).await;
+
+        let session = Uuid::from_u128(0x943_0006);
+        let mut packet = ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = sender.agent_id;
+        packet.agent_data.session_id = sender.session_id;
+        packet.message_block.to_agent_id = recipient.agent_id;
+        packet.message_block.id = session;
+        packet.message_block.region_id = sender.region_id;
+        packet.message_block.dialog = ferroan_client::DIALOG_MESSAGE_FROM_AGENT;
+        packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+        packet.message_block.message = b"a private message\0".to_vec();
+        packet.message_block.from_group = true;
+        packet.message_block.offline = 2;
+        packet.message_block.position.x = 96.0;
+        packet.message_block.position.y = 128.0;
+        packet.message_block.position.z = 20.0;
+        packet.message_block.binary_bucket = b"Object Mail\0".to_vec();
+        // The viewer's own timestamp field, sent as a value no server stamp could
+        // be (Q943's review FIX 2): `HandlerImprovedInstantMessage` builds the
+        // `GridInstantMessage` with `addTimestamp: true`
+        // (`LLClientView.cs` 9135-9146), `GridInstantMessage.cs` 101-102 stamps
+        // `(uint)Util.UnixTimeSinceEpoch()` there and `LLClientView.cs` 1204 writes
+        // it four bytes into the datagram, so the field the sender put in the block
+        // is never carried through. The field is on the wire — `message_template.msg`
+        // 5664's `{ Timestamp U32 }`, written and read by the generated block — so
+        // the stale value really does arrive at the circuit and is really dropped
+        // there. One second past midnight on the first of January 2000 is old
+        // enough to be unmistakable and off by one from a round number, so nothing
+        // else in this test can produce it by accident.
+        const STALE_WIRE_STAMP: u32 = 946_684_801;
+        packet.message_block.timestamp = STALE_WIRE_STAMP;
+
+        // Both ends of the interval are read from `SystemTime` directly and not
+        // through either crate's `unix_seconds`, so they do not move with a clock
+        // the production code reads through a helper.
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32
+        };
+        let before_send = now();
+        send(&sender_socket, &packet, 3).await;
+
+        let received =
+            only_packet::<ImprovedInstantMessage>(&recipient_socket, ImprovedInstantMessage::ID)
+                .await;
+        let after_recv = now();
+        let block = received.message_block;
+        assert_eq!(
+            received.agent_data.agent_id, sender.agent_id,
+            "the recipient's packet names the sender the circuit validated, not \
+             a name the sender put in the block"
+        );
+        assert_eq!(
+            received.agent_data.session_id,
+            Uuid::nil(),
+            "1183 writes the agent block's session id as zero on this packet"
+        );
+        assert_eq!(
+            block.dialog,
+            ferroan_client::DIALOG_MESSAGE_FROM_AGENT,
+            "the dialog the sender named is the dialog the recipient reads"
+        );
+        assert_eq!(
+            block.to_agent_id, recipient.agent_id,
+            "the message reached the recipient and not the sender"
+        );
+        assert_eq!(
+            block.id, session,
+            "imSessionID is MessageBlock.ID (9142), carried through and not \
+             re-xored"
+        );
+        assert_eq!(
+            block.from_agent_name,
+            b"Claimed\0".to_vec(),
+            "the claimed name goes out as the pin sends it, cut at the first NUL \
+             by the sender's own handler and written back with one"
+        );
+        assert_eq!(
+            block.message,
+            b"a private message\0".to_vec(),
+            "the text arrives whole, with the one trailing NUL the pin writes"
+        );
+        assert!(
+            block.from_group,
+            "im.fromGroup is MessageBlock.FromGroup (9140)"
+        );
+        assert_eq!(
+            block.offline, 0,
+            "OnInstantMessage clears the offline byte at 158-159, so the viewer's \
+             2 never reaches the recipient"
+        );
+        assert_eq!(
+            (block.position.x, block.position.y, block.position.z),
+            (96.0, 128.0, 20.0),
+            "im.Position is the sender's, read at 9144"
+        );
+        assert_eq!(
+            block.binary_bucket,
+            b"Object Mail\0".to_vec(),
+            "im.binaryBucket is carried byte for byte (9145)"
+        );
+        assert_eq!(
+            block.region_id, sender.region_id,
+            "the region stamps its own id, as GridInstantMessage.cs 96-99 does \
+             from the scene the message came from"
+        );
+        assert_ne!(
+            block.timestamp, STALE_WIRE_STAMP,
+            "the timestamp the sender put in the block was carried through to the \
+             recipient, and the handler stamps the region's own instead"
+        );
+        assert!(
+            (before_send..=after_recv).contains(&block.timestamp),
+            "the recipient was given {}, outside the {before_send}..{after_recv} \
+             interval the delivery ran in, so the stamp is not this region's clock \
+             at the moment the message was built",
+            block.timestamp
+        );
+        assert_eq!(
+            received.estate_block.estate_id, 0,
+            "SendInstantMessage writes four zero bytes after the bucket"
+        );
+
+        assert!(
+            instant_message_silent(&sender_socket).await,
+            "the sender was answered for a message the recipient took"
+        );
+
+        harness.finish().await.unwrap();
+        drop(harness);
+    }
+
+    /// Q943: the same seated viewer's `MessageFromAgent` rides UDP into two
+    /// regions that differ by the one key `[Messaging] InstantMessageModule`
+    /// carries, and only the region whose value is the module's own name
+    /// delivers it.
+    ///
+    /// `InstantMessageModule.Initialise` (`InstantMessageModule.cs` 54-64 at
+    /// Pin10 `7dbaf74dd6`) reads `config.Configs["Messaging"].GetString(
+    /// "InstantMessageModule", "InstantMessageModule")` and returns without
+    /// reaching `m_enabled = true` (64) when the value is not the module's own
+    /// name, so `RegionLoaded` (76-79) returns before the `OnNewClient`
+    /// subscription at 95 and `OnClientConnect` (110-112) never registers
+    /// `OnInstantMessage`. A region with no `[Messaging]` section at all keeps
+    /// the module, because the whole selection sits inside the pin's own
+    /// `if (config.Configs["Messaging"] != null)` at 56.
+    ///
+    /// `RegionConfig::instant_message_module` is the verdict and
+    /// `the_instant_message_module_follows_the_messaging_section` pins it against
+    /// the section's shapes. This is the consequence over the wire, and it is a
+    /// second region rather than one region read twice for the reason
+    /// [`a_group_chat_session_start_reaches_the_module_over_the_wire`] gives: a
+    /// quiet socket in a region whose delivery was never seen to work proves
+    /// nothing, so the on-region is read first and its packet is in hand before
+    /// the off-region's window is opened.
+    ///
+    /// The off-region's quiet is both sockets. With no handler registered the
+    /// pin's own `HandlerImprovedInstantMessage` has nothing to raise, so the
+    /// recipient is given nothing and the sender is answered with nothing
+    /// either — not the "not logged in" reply at `InstantMessageModule.cs`
+    /// 181-187, which is the callback's and not the module's, and which needs a
+    /// delivery that never happened to have failed.
+    #[tokio::test]
+    async fn a_region_that_named_another_instant_message_module_serves_none() {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        let frame_on = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let frame_off = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut on = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame_on)),
+            GodAccount::plain(),
+            String::new(),
+        )
+        .await;
+        let mut off = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame_off),
+            GodAccount::plain(),
+            "[Messaging]\n    InstantMessageModule = SampleInstantMessageModule\n".to_string(),
+        )
+        .await;
+
+        // The same pair of seats and the same packet in both regions, so the one
+        // difference between the two deliveries is the key.
+        let (sender, sender_socket) = seated_viewer(&on).await;
+        let recipient = on.admit_other().await;
+        let recipient_socket = open(&on, recipient).await;
+        movement(&recipient_socket, recipient, 2).await;
+        wait_arrival(&recipient_socket).await;
+
+        let (sender_off, sender_socket_off) = seated_viewer(&off).await;
+        let recipient_off = off.admit_other().await;
+        let recipient_socket_off = open(&off, recipient_off).await;
+        movement(&recipient_socket_off, recipient_off, 2).await;
+        wait_arrival(&recipient_socket_off).await;
+
+        let packet = |from: &CircuitExpect, to: Uuid, session: Uuid| {
+            let mut packet = ImprovedInstantMessage::default();
+            packet.agent_data.agent_id = from.agent_id;
+            packet.agent_data.session_id = from.session_id;
+            packet.message_block.to_agent_id = to;
+            packet.message_block.id = session;
+            packet.message_block.dialog = ferroan_client::DIALOG_MESSAGE_FROM_AGENT;
+            packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+            packet.message_block.message = b"a private message\0".to_vec();
+            packet.message_block.offline = 2;
+            packet
+        };
+
+        send(
+            &sender_socket,
+            &packet(&sender, recipient.agent_id, Uuid::from_u128(0x943_0006)),
+            3,
+        )
+        .await;
+        send(
+            &sender_socket_off,
+            &packet(
+                &sender_off,
+                recipient_off.agent_id,
+                Uuid::from_u128(0x943_0007),
+            ),
+            3,
+        )
+        .await;
+
+        let received =
+            only_packet::<ImprovedInstantMessage>(&recipient_socket, ImprovedInstantMessage::ID)
+                .await;
+        assert_eq!(
+            received.message_block.to_agent_id, recipient.agent_id,
+            "the region with no `[Messaging]` section took the module, as 56's \
+             guard leaves it"
+        );
+        assert_eq!(
+            received.message_block.id,
+            Uuid::from_u128(0x943_0006),
+            "the session the sender named is carried through"
+        );
+
+        assert!(
+            instant_message_silent(&recipient_socket_off).await,
+            "the region that named another instant message module delivered \
+             anyway, so `m_enabled` was reached at 64 and the subscription at 95 \
+             was made"
+        );
+        assert!(
+            instant_message_silent(&sender_socket_off).await,
+            "the region that named another instant message module answered the \
+             sender, and the reply at 181-187 is the callback's and needs a \
+             delivery that never happened"
+        );
+
+        on.finish().await.unwrap();
+        off.finish().await.unwrap();
+        drop(on);
+        drop(off);
+    }
+
+    /// The next `count` `ImprovedInstantMessage` datagrams off `socket`, in the
+    /// order they arrived, every other datagram passed by.
+    ///
+    /// [`only_packet`] returns the first of an id and so cannot witness an order,
+    /// and [`instant_message_silent`] waits for one not to come and so cannot
+    /// witness one that does. A sequence has to be read as a sequence, and a short
+    /// read fails on the count it got rather than on a timeout alone.
+    async fn instant_messages_in_order(
+        socket: &tokio::net::UdpSocket,
+        count: usize,
+    ) -> Vec<ferroan_protocol::msgs::ImprovedInstantMessage> {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+        let mut heard = Vec::with_capacity(count);
+        let mut bytes = vec![0; 65536];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while heard.len() < count {
+            let short = || {
+                panic!(
+                    "only {} of the {count} instant messages the sender posted arrived",
+                    heard.len()
+                )
+            };
+            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                short()
+            };
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == ImprovedInstantMessage::ID => {
+                        heard.push(packet.decode::<ImprovedInstantMessage>().unwrap())
+                    }
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => short(),
+            }
+        }
+        heard
+    }
+
+    /// Q943: six numbered packets one viewer sends reach the recipient in the
+    /// order the viewer sent them, a typing indicator among them.
+    ///
+    /// The pin raises `HandlerImprovedInstantMessage` on the sender's own worker
+    /// (`LLClientView.cs` 555, 786, 8546 at Pin10 `7dbaf74dd6`) and that worker
+    /// runs one action at a time (`JobEngine.cs` 75, 191, 225, 246), so the
+    /// viewer's second packet is not taken before its first is finished. The
+    /// region spawned one task per accepted packet and the six were free to finish
+    /// in whatever order the runtime put them on: on the reviewed SHA a run of six
+    /// arrived 0, 2, 1, 3, 4, 5, and the recipient read the text before the
+    /// stop-typing that preceded it.
+    ///
+    /// The witness is the recipient's own socket and the order the datagrams come
+    /// off it, because that is what a viewer reads and the only place the two
+    /// orders can be told apart. Each text carries its own number and the typing
+    /// indicator is told from a text by its dialog byte, so a reordering fails on
+    /// the sequence and not on a count. The six are sent six times over, because
+    /// one round of six reorders on the shape above about twice in five and a
+    /// test that fails two runs in five is not a regression test.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn six_numbered_packets_from_one_viewer_reach_the_recipient_in_order() {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        /// How many packets one viewer sends in one round. Six is what the review
+        /// ran and saw reorder, and it stays under the recipient's eight places
+        /// so every packet of a round is delivered and none is refused at the
+        /// gate: a refusal would end the round as a missing packet and not as a
+        /// reordering, and this test is about the order.
+        const COUNT: usize = 6;
+        /// The one packet of a round that is a typing indicator and not a text.
+        const TYPING: u32 = 2;
+        /// Rounds. One round reorders about twice in five on the shape this
+        /// replaces — each accepted packet went to its own task and the six were
+        /// free to finish in whatever order the runtime put them on — so a single
+        /// round is a witness and not a proof. Six rounds make a reordering round
+        /// near-certain on that shape and cost a fraction of a second, and every
+        /// round has to come out in order for the test to pass.
+        const ROUNDS: usize = 6;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+
+        let (sender, sender_socket) = seated_viewer(&harness).await;
+        let recipient = harness.admit_other().await;
+        let recipient_socket = open(&harness, recipient).await;
+        movement(&recipient_socket, recipient, 2).await;
+        wait_arrival(&recipient_socket).await;
+
+        let dialog_of = |n: u32| {
+            if n == TYPING {
+                ferroan_client::DIALOG_STOP_TYPING
+            } else {
+                ferroan_client::DIALOG_MESSAGE_FROM_AGENT
+            }
+        };
+        let expected: Vec<(u8, String)> = (0..COUNT as u32)
+            .map(|n| (dialog_of(n), format!("packet {n}")))
+            .collect();
+        // 1 and 2 are the sequences `seated_viewer` already spent on this socket
+        // — `open` sends `UseCircuitCode` and `movement` sends an agent update —
+        // so the first packet here is 3 and every sequence after it is one more.
+        let mut sequence = 3;
+        let mut sent = 0u32;
+        for round in 0..ROUNDS {
+            for n in 0..COUNT as u32 {
+                let mut packet = ImprovedInstantMessage::default();
+                packet.agent_data.agent_id = sender.agent_id;
+                packet.agent_data.session_id = sender.session_id;
+                packet.message_block.to_agent_id = recipient.agent_id;
+                packet.message_block.id = Uuid::from_u128(0x943_0010 + u128::from(sent));
+                packet.message_block.dialog = dialog_of(n);
+                packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+                packet.message_block.message = format!("packet {n}\0").into_bytes();
+                send(&sender_socket, &packet, sequence).await;
+                sequence += 1;
+                sent += 1;
+            }
+
+            let heard = instant_messages_in_order(&recipient_socket, COUNT).await;
+            let read: Vec<(u8, String)> = heard
+                .iter()
+                .map(|im| {
+                    (
+                        im.message_block.dialog,
+                        String::from_utf8_lossy(&im.message_block.message)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                read, expected,
+                "round {round}: the recipient read the {COUNT} packets in a different \
+                 order from the one the sender posted them: the pin's worker runs one \
+                 action at a time (JobEngine.cs 75, 191, 225, 246), so a stop-typing \
+                 posted before a text has to reach the recipient before it"
+            );
+        }
+
+        harness.finish().await.unwrap();
+        drop(harness);
     }
 
     /// One stored notice as the (59) carries it: the six columns

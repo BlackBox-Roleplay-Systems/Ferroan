@@ -2574,6 +2574,51 @@ pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
 /// `message` in an `ImprovedInstantMessage` the region writes to a viewer
 /// (`im.viewer-message-bytes`).
 pub const IM_VIEWER_MESSAGE_BYTES: &str = "im.viewer-message-bytes";
+/// Private-message packets one recipient may have under way in a region
+/// (`im.viewer-under-way`, Q943). `InstantMessageModule.OnInstantMessage`
+/// (`InstantMessageModule.cs` 141-190 at Pin10 `7dbaf74dd6`) hands every admitted
+/// dialog to `MessageTransferModule.SendInstantMessage` on the caller's own
+/// thread and bounds nothing (`MessageTransferModule.cs` 140-184 at the same pin),
+/// so on the pin one sender's flood is only what `LLUDPServer`'s own read loop
+/// lets through. A Ferroan region queues a post on one worker per region and the
+/// frame's request channel refuses nothing while its loop lives, so this is the
+/// only count between that flood and the requests it names: the slot is keyed on
+/// `MessageBlock.ToAgentID`, the recipient, and not on the sender, so what it
+/// counts is how much one recipient's feed can be given, and a flood aimed at one
+/// recipient spends that recipient's window and no other's. Eight is the count
+/// `region.group-chat-posts` gives a group chat session's lines in flight. A ninth
+/// is refused with this readout, the packet is dropped and no task starts, and the
+/// sender is owed no answer for it. The `BusyAutoResponse` the pin writes for a
+/// message it could not deliver belongs to `deliver`'s answer for a recipient who
+/// is not here, and not to a refusal.
+pub const IM_VIEWER_UNDER_WAY: &str = "im.viewer-under-way";
+/// Recipients a region holds a private-message place budget for at once
+/// (`im.viewers-tracked`, Q943 — the id keeps the word viewers and is not renamed,
+/// and the key below is the recipient). The key of that budget is
+/// `MessageBlock.ToAgentID`, an id from outside, so a region that kept one entry
+/// per id it had ever seen would hold an unbounded map for the lifetime of the
+/// process, and the per-recipient bound above bounds the depth of each entry and
+/// not the count of them. A recipient past the bound is refused the way a
+/// recipient past `im.viewer-under-way` is refused: `accept` returns `None`, the
+/// packet is dropped and none is queued, while the post is still answered
+/// `Applied`. The map empties itself as recipients' last packets land, so the
+/// bound is on concurrency and not on how many recipients a region has served.
+pub const IM_VIEWERS_TRACKED: &str = "im.viewers-tracked";
+/// Accepted private-message deliveries one region may hold before a post is
+/// refused (`im.delivery-queue`, Q943). At the pin the handler is raised on the
+/// sending client's own packet worker — `LLClientView.cs` 555 builds
+/// `AsyncInUDP-{m_agentId}` and 8546 marks `ImprovedInstantMessage` async, so
+/// 786 queues it — that worker runs one action at a time (`JobEngine.cs` 71,
+/// 225, 246) and its queue is bounded at 5000 per client (`JobEngine.cs` 66,
+/// 187), dropping the job past that behind one log line (205-215). Ferroan's
+/// region has one worker for every circuit and not one per client, so this queue
+/// carries the whole region's deliveries and is bounded far below the pin's
+/// per-client 5000. A post past the bound is refused with this readout, the
+/// packet is dropped, and the post is still answered `Applied`, for the reason
+/// `im.viewer-under-way` gives. The pin drops past its own bound too, and the
+/// two bounds are reached in order: a packet with no place for its recipient is
+/// refused before it can reach this queue.
+pub const IM_DELIVERY_QUEUE: &str = "im.delivery-queue";
 
 /// Floats one body-create descriptor carries that must be usable.
 pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";

@@ -664,6 +664,18 @@ pub(super) fn scene_call_with_address(
             // answer is the post's own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
+        SceneCall::PrivateMessage(_) => {
+            // Q943: the same routing, and the same shape of absence. The pin's
+            // first line in `OnInstantMessage` is the null transfer-module guard
+            // (143-144): with no `IMessageTransferModule` the module returns,
+            // nothing is delivered and the sender is given nothing, which
+            // `InstantMessageModule.RegionLoaded` (77-97) logs once as "No
+            // message transfer module, IM will not work!". Ferroan's transfer
+            // module is the frame and a region always has one, so reaching this
+            // arm means the dispatch closure did not route the post, and the
+            // answer is the post's own: accepted, nothing to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
         // Q758's four group requests take the same routing as the 386 above:
         // the login-scene closure answers them from the groups bridge, which is
         // where the pin's `GroupsModule` does it too, and the frame holds no
