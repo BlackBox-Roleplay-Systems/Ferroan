@@ -1150,6 +1150,32 @@ pub const GROUPS_FIND_QUERY_BYTES: &str = "groups.find-query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
+/// The durable group creates one region's store runs at once, shared by every
+/// circuit (Q759 FIX 7, row P5.24c). `GroupsService.CreateGroup` stores the group
+/// row and then its three roles and its founder's membership as six separate
+/// statements with no transaction around them (`GroupsService.cs` 197-212 at
+/// Pin10 `7dbaf74dd6`; the pin's `SQLiteGroupsData` has none either), so a create
+/// whose circuit has gone away is waited out across the write and not cancelled
+/// inside it: dropping it between two statements leaves the name taken with no
+/// founder in it and every later create of that name refused as a duplicate.
+/// Every circuit gets its own worker and its own in-flight count
+/// (`spawn_group_requests`, bounded per circuit by `client.group-requests`), so
+/// waiting one out per departed circuit retains one worker and one admitted
+/// request each with no aggregate figure over them. The shared place is that
+/// figure: a driver takes one before the write begins and gives it back when the
+/// write returns, so a worker is retained only while its driver holds one and at
+/// most `MAX_CREATE_WRITE_SLOTS` workers can be retained for the whole region.
+/// Everything in front of the place — the duplicate-name read, the level gate and
+/// the wait for the place itself — is cancelled with the driver, so a circuit that
+/// leaves during any of them writes nothing and retains nothing. The pin bounds
+/// none of this path: its `JobEngine` runs one job per client (`JobEngine.cs` 71,
+/// 75-81) over a 5000-job collection whose overflow is dropped with a warning
+/// (182-215), and its SQLite store serialises writers itself, so this is Ferroan's
+/// own bound under AGENTS.md section 6. A create past the figure **waits and is
+/// not refused** — the pin admits every create its gates allow, and refusing one
+/// here would refuse what the reference accepts — so the kind is soft and the
+/// action a delay: the configured figure and the places held when the wait began.
+pub const GROUPS_CREATE_WRITE_SLOTS: &str = "groups.create-write-slots";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";

@@ -1876,13 +1876,23 @@ mod tests {
             // Q759's sixth FIX: the hold the worker waits on, given up by the
             // driver the moment the durable write ends and not when the driver
             // finishes. A circuit that goes away is waited out only across the
-            // write.
+            // write. Q759's seventh FIX narrowed the window further: the hold
+            // begins in `Pending` and the driver marks itself `Writing` only
+            // once it holds one of the region's shared places, so the reads in
+            // front of the write are cancellable like an unmarked driver's.
             let (release, hold) = WriteHold::channel();
             let driver = async move {
                 // The witness rides the future and not its completion, so it
                 // rises when the worker drops the driver and not when the
                 // writes are done.
                 let _dropped = Released::new(dropped);
+                // Q759's seventh FIX: one of the region's shared places was
+                // taken before here, with no await between the two, and the
+                // driver is marked writing across exactly the span below —
+                // `group_bridge.rs` takes the place, marks, runs
+                // `GroupsService.CreateGroup`, gives the place back and then
+                // gives the hold up.
+                release.begin();
                 // `GroupsService.cs` 197: the group row is stored.
                 writes.lock().unwrap().push("group");
                 // 199-212: the three roles and the founder's membership are four
@@ -2043,10 +2053,16 @@ mod tests {
             let writes = Arc::clone(&recorded);
             let dropped = Arc::clone(&dropped);
             // The hold the worker waits on, given up by the driver the moment the
-            // durable write ends and not when the driver finishes (Q759 FIX 6).
+            // durable write ends and not when the driver finishes (Q759 FIX 6),
+            // and begun only once the driver holds one of the region's shared
+            // places (Q759 FIX 7).
             let (release, hold) = WriteHold::channel();
             let driver = async move {
                 let _dropped = Released::new(dropped);
+                // The place was taken before here with no await between, and the
+                // driver is marked writing across the five statements below and
+                // nothing else.
+                release.begin();
                 // `GroupsService.cs` 197-212: the group row, the three roles and
                 // the founder's membership, the durable write.
                 writes.lock().unwrap().push("group");
@@ -2134,6 +2150,334 @@ mod tests {
             0,
             "the released request lowers the count, so the figure ends where it began"
         );
+    }
+
+    /// Q759's seventh FIX at the worker: a local create's driver is cancellable up
+    /// to the moment the durable write begins, and a circuit that goes away during
+    /// the reads in front of it drops the driver instead of waiting it out.
+    ///
+    /// The sixth FIX took the mark before the driver ran, so a create stalled in
+    /// the duplicate-name read (`GroupsModule.cs` 972-976) or the level gate
+    /// (981-988) — or waiting for one of the region's shared places — was waited
+    /// out across a read that had written nothing, and once per departed circuit at
+    /// that. The driver below parks in those reads with its hold still in its first
+    /// phase; the circuit goes; the witness is the driver's own [`Released`] flag,
+    /// which rises when the worker drops it. On the shape the sixth FIX left the
+    /// flag never rises while the gate stays closed, which is the
+    /// worker-per-departed-circuit the seventh FIX removes.
+    #[tokio::test]
+    async fn a_create_held_in_its_preliminary_read_is_dropped_when_its_circuit_goes() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        // What the driver has reached: the preliminary read it is parked in, and
+        // the write it has not begun.
+        let reached: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&reached);
+        // The driver's own witness, which rises when the worker drops it rather
+        // than when the driver finishes, which it never does here.
+        let driver_dropped = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::clone(&driver_dropped);
+        // The places this region's store offers. None is taken: the driver is
+        // parked in front of the one it would take, and the budget staying empty
+        // is the second half of the witness.
+        let places = Arc::new(CreateWriteSlots::with_total(1));
+        let budget = Arc::clone(&places);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            let (parts, parts_rx) = tokio::sync::mpsc::channel::<SceneResult>(GROUP_ANSWER_PARTS);
+            let gate = Arc::clone(&held);
+            let recorded = Arc::clone(&recorded);
+            let dropped = Arc::clone(&dropped);
+            let budget = Arc::clone(&budget);
+            // The hold the worker waits on, which stays in its first phase until
+            // the driver holds a place and is about to write (Q759 FIX 7).
+            let (release, hold) = WriteHold::channel();
+            let driver = async move {
+                let _dropped = Released::new(dropped);
+                // 972-976's duplicate-name read and 981-988's level gate, both
+                // reads and neither a write, held the way a stalled store holds
+                // them. The gate is never granted, so the driver ends only by
+                // being dropped.
+                recorded.lock().unwrap().push("read");
+                let _permit = gate.acquire().await;
+                // The place, and the mark that says the write has begun. Neither
+                // is reached while the read is held, and no await sits between
+                // the two.
+                let _place = budget.take().await;
+                release.begin();
+                recorded.lock().unwrap().push("writing");
+                release.release();
+                for _ in 0..GROUP_ANSWER_PARTS {
+                    if parts.send(Ok(SceneReply::Applied)).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            SceneAnswer::parts_holding_writes(driver, parts_rx, hold)
+        });
+        let (mut state, answers, expect) = worker_on(scene);
+
+        state
+            .request_group(
+                &expect,
+                SceneCall::CreateGroup {
+                    name: "Test".to_owned(),
+                    settings: SceneGroupSettings {
+                        charter: String::new(),
+                        show_in_list: true,
+                        insignia_id: Uuid::nil(),
+                        membership_fee: 0,
+                        open_enrollment: false,
+                        allow_publish: false,
+                        mature_publish: false,
+                    },
+                },
+                |_| None,
+            )
+            .expect("a circuit with a scene and a worker admits it");
+        assert!(
+            settles(
+                || reached.lock().unwrap().contains(&"read"),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the create is parked in its preliminary read and has written nothing"
+        );
+        assert_eq!(
+            places.held(),
+            0,
+            "a preliminary read holds no place, which is what makes it cancellable"
+        );
+
+        // The circuit goes while the read is still held.
+        let GroupRequests { jobs, inflight } =
+            state.group_requests.take().expect("the worker is armed");
+        drop(jobs);
+        drop(answers);
+
+        assert!(
+            settles(
+                || driver_dropped.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the driver is dropped with the circuit and not waited out across a \
+             read that wrote nothing"
+        );
+        assert_eq!(
+            reached.lock().unwrap().as_slice(),
+            ["read"],
+            "the write was never begun"
+        );
+        assert_eq!(places.held(), 0, "and no place was taken for it");
+        assert_eq!(
+            inflight.load(Ordering::SeqCst),
+            0,
+            "the released request lowers the count, so the figure ends where it began"
+        );
+    }
+
+    /// Q759's seventh FIX, the review's verification: the shared figure witnessed
+    /// with writes held across **several** circuits at once.
+    ///
+    /// The finding is an aggregate one. Every circuit gets its own worker and its
+    /// own in-flight count (`spawn_group_requests`, bounded per circuit by
+    /// `client.group-requests` at eight), so a driver waited out per departed
+    /// circuit retains one worker and one admitted request each and no figure over
+    /// them ever sees their combined total: a busy store could retain one per
+    /// circuit that left. The places are that figure.
+    ///
+    /// Three circuits below ask to write through one budget of two — the `Arc` the
+    /// region holds inside its local groups source and clones for every circuit —
+    /// with the driver shape `group_bridge.rs` builds: a read that writes nothing,
+    /// a shared place taken immediately before the write, the mark, and the write
+    /// held inside it. Two are inside the durable write and the third is parked in
+    /// front of a place having written nothing. All three circuits then go: the two
+    /// inside the write are retained, which is Q759's fifth and sixth FIX unchanged,
+    /// and the third is dropped — and its cancelled wait for a place costs the
+    /// budget nothing, the two places still held being the two writes. Granting the
+    /// first gate gives one place back and the second gives the last.
+    #[tokio::test]
+    async fn writes_held_across_several_circuits_are_bounded_by_the_shared_places() {
+        // One budget for all three, and two places in it.
+        let places = Arc::new(CreateWriteSlots::with_total(2));
+        // Each circuit's own gate, standing in for the store's own write, its own
+        // witness for the driver's going, and its own record of what the driver
+        // reached.
+        let gates: Vec<Arc<tokio::sync::Semaphore>> = (0..3)
+            .map(|_| Arc::new(tokio::sync::Semaphore::new(0)))
+            .collect();
+        let dropped: Vec<Arc<AtomicBool>> =
+            (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        let reached: Vec<Arc<Mutex<Vec<&'static str>>>> =
+            (0..3).map(|_| Arc::new(Mutex::new(Vec::new()))).collect();
+
+        // One circuit, put together the way `worker_on` puts one together.
+        let circuit = |index: usize| {
+            let places = Arc::clone(&places);
+            let gate = Arc::clone(&gates[index]);
+            let flag = Arc::clone(&dropped[index]);
+            let recorded = Arc::clone(&reached[index]);
+            let scene: LoginScene = Arc::new(move |_agent, _call| {
+                let (parts, parts_rx) =
+                    tokio::sync::mpsc::channel::<SceneResult>(GROUP_ANSWER_PARTS);
+                let places = Arc::clone(&places);
+                let gate = Arc::clone(&gate);
+                let flag = Arc::clone(&flag);
+                let recorded = Arc::clone(&recorded);
+                let (release, hold) = WriteHold::channel();
+                let driver = async move {
+                    let _dropped = Released::new(flag);
+                    // The duplicate-name read and the level gate, which write
+                    // nothing and are cancellable.
+                    recorded.lock().unwrap().push("read");
+                    // One of the region's shared places, taken immediately before
+                    // the write with no await between the two.
+                    let place = places.take().await.expect("a place is given");
+                    release.begin();
+                    recorded.lock().unwrap().push("writing");
+                    // `GroupsService.cs` 197-212, held inside the write.
+                    let _permit = gate.acquire().await;
+                    drop(place);
+                    release.release();
+                    for _ in 0..GROUP_ANSWER_PARTS {
+                        if parts.send(Ok(SceneReply::Applied)).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                SceneAnswer::parts_holding_writes(driver, parts_rx, hold)
+            });
+            worker_on(scene)
+        };
+        // One (339), which is all three circuits ask.
+        let create = |name: &'static str| SceneCall::CreateGroup {
+            name: name.to_owned(),
+            settings: SceneGroupSettings {
+                charter: String::new(),
+                show_in_list: true,
+                insignia_id: Uuid::nil(),
+                membership_fee: 0,
+                open_enrollment: false,
+                allow_publish: false,
+                mature_publish: false,
+            },
+        };
+
+        let (mut first, first_answers, first_expect) = circuit(0);
+        let (mut second, second_answers, second_expect) = circuit(1);
+        let (mut third, third_answers, third_expect) = circuit(2);
+
+        // The first two circuits ask and are held inside the write, which fills
+        // the budget.
+        first
+            .request_group(&first_expect, create("First"), |_| None)
+            .expect("a circuit with a scene and a worker admits it");
+        assert!(
+            settles(
+                || reached[0].lock().unwrap().contains(&"writing"),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the first circuit is inside the durable write"
+        );
+        second
+            .request_group(&second_expect, create("Second"), |_| None)
+            .expect("a circuit with a scene and a worker admits it");
+        assert!(
+            settles(
+                || reached[1].lock().unwrap().contains(&"writing"),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the second circuit is inside the durable write too"
+        );
+        assert_eq!(places.held(), 2, "the budget is full");
+
+        // The third asks and is parked in front of a place, having written nothing.
+        third
+            .request_group(&third_expect, create("Third"), |_| None)
+            .expect("the queue has room for a third");
+        assert!(
+            settles(
+                || reached[2].lock().unwrap().contains(&"read"),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the third circuit reached its preliminary read"
+        );
+        assert!(
+            !reached[2].lock().unwrap().contains(&"writing"),
+            "and no place was free for it, so its write has not begun"
+        );
+        assert_eq!(places.held(), 2, "the budget is still the two writes");
+
+        // All three circuits go, as they do when their serve loops return.
+        let GroupRequests {
+            jobs: first_jobs,
+            inflight: first_count,
+        } = first.group_requests.take().expect("the worker is armed");
+        let GroupRequests {
+            jobs: second_jobs,
+            inflight: second_count,
+        } = second.group_requests.take().expect("the worker is armed");
+        let GroupRequests {
+            jobs: third_jobs,
+            inflight: third_count,
+        } = third.group_requests.take().expect("the worker is armed");
+        drop(first_jobs);
+        drop(second_jobs);
+        drop(third_jobs);
+        drop(first_answers);
+        drop(second_answers);
+        drop(third_answers);
+
+        // The third is dropped: it was waiting for a place and had written nothing.
+        // The two inside the write are retained, which is the fifth and sixth FIX
+        // and not this one.
+        assert!(
+            settles(|| dropped[2].load(Ordering::SeqCst), Duration::from_secs(5)).await,
+            "the circuit waiting for a place is released and its driver dropped"
+        );
+        assert!(
+            !dropped[0].load(Ordering::SeqCst) && !dropped[1].load(Ordering::SeqCst),
+            "the two circuits inside the write are retained across the going"
+        );
+        assert_eq!(
+            places.held(),
+            2,
+            "the cancelled wait for a place leaked none of the budget"
+        );
+        assert_eq!(
+            third_count.load(Ordering::SeqCst),
+            0,
+            "the released request lowers the count, so the figure ends where it began"
+        );
+
+        // The two writes are finished one at a time, and each gives its place back.
+        gates[0].add_permits(1);
+        assert!(
+            settles(|| places.held() == 1, Duration::from_secs(5)).await,
+            "the first write's place is given back when its write returns"
+        );
+        gates[1].add_permits(1);
+        assert!(
+            settles(|| places.held() == 0, Duration::from_secs(5)).await,
+            "and the second's with it, so the budget ends where it began"
+        );
+        assert!(
+            settles(
+                || dropped[0].load(Ordering::SeqCst) && dropped[1].load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "both retained drivers are let go once their writes are over"
+        );
+        assert_eq!(
+            first_count.load(Ordering::SeqCst),
+            0,
+            "the first circuit's request is released too"
+        );
+        assert_eq!(second_count.load(Ordering::SeqCst), 0, "and the second's");
     }
 
     /// The seven (340) cases whose message the field carries whole: the

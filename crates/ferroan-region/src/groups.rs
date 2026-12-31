@@ -142,6 +142,7 @@ use crate::{
     grid::GridError,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ferroan_client::CreateWriteSlots;
 use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap, FormOptions, parse_xml_response, post_form_with_client_text};
 use ferroan_services::{
@@ -208,6 +209,16 @@ struct Remote {
 #[derive(Clone)]
 struct Local {
     service: Arc<GroupsService>,
+    /// The region's shared places for the durable group creates it has begun
+    /// (Q759's seventh FIX). One `Arc` for every clone of this client, so every
+    /// circuit of the region spends from the same figure and not from one each:
+    /// a circuit's worker retains its create's driver only while that driver
+    /// holds one of these places, and the figure is what bounds what a busy store
+    /// can retain across the circuits that have gone away. It lives here and not
+    /// on the client beside [`create_writes_here`](GroupsClient::create_writes_here)
+    /// so the two cannot disagree — a source that is not local has no places to
+    /// spend, and one that is has exactly this budget.
+    writes: Arc<CreateWriteSlots>,
 }
 
 /// The agent's active group as `GroupsModule.SendDataUpdate` copies it: the
@@ -379,6 +390,11 @@ impl GroupsClient {
                         .await
                         .map_err(RegionConfigError::Groups)?,
                 ),
+                // Q759's seventh FIX: one budget for the whole region's local
+                // store, held inside the source every clone of this client
+                // shares, so the creates of every circuit spend from the same
+                // figure and not from one each.
+                writes: Arc::new(CreateWriteSlots::new()),
             })),
             source => source,
         };
@@ -467,8 +483,43 @@ impl GroupsClient {
     /// [`create_group`](Self::create_group) answers an error and writes nothing.
     /// A caller reads this only after [`registered`](Self::registered), which
     /// both connectors that can write answer true.
+    ///
+    /// Since the seventh FIX the bridge itself asks
+    /// [`create_write_slots`](Self::create_write_slots) rather than this, because
+    /// the answer it needs is the budget and not the yes; the two agree by
+    /// construction, each matching `Source::Local` alone, and
+    /// `only_a_local_creates_driver_is_marked_as_holding_writes` holds the boolean
+    /// half while `every_circuit_spends_from_one_regions_shared_create_places`
+    /// holds the budget half.
     pub fn create_writes_here(&self) -> bool {
         matches!(self.source, Some(Source::Local(_)))
+    }
+
+    /// The region's shared places for the durable group creates it has begun, or
+    /// `None` when a create made through this client does not write into the
+    /// store this process owns (Q759's seventh FIX).
+    ///
+    /// `Some` exactly when [`create_writes_here`](Self::create_writes_here) is
+    /// true, and the same `Arc` for every clone of this client: the region holds
+    /// one budget inside its local source and the circuits each hold a clone of
+    /// the client, so every circuit of the region spends from that one figure and
+    /// not from one each. That is what the figure is for. A circuit's worker
+    /// retains a create's driver only while the driver is inside the durable
+    /// write, and a driver cannot be inside it without holding one of these
+    /// places, so the workers a busy store retains for the circuits that have
+    /// gone away are bounded by this budget and not by the count of circuits that
+    /// left — `client.group-requests`' eight is per circuit and never sees their
+    /// combined total.
+    ///
+    /// The driver takes a place immediately before `GroupsService.CreateGroup`
+    /// and gives it back when that call returns, so everything in front of the
+    /// write — the duplicate-name read, the level gate and the wait for the place
+    /// itself — stays cancellable with the driver and writes nothing.
+    pub fn create_write_slots(&self) -> Option<Arc<CreateWriteSlots>> {
+        match &self.source {
+            Some(Source::Local(local)) => Some(Arc::clone(&local.writes)),
+            None | Some(Source::PendingLocal) | Some(Source::Remote(_)) => None,
+        }
     }
 
     /// `GroupsModule.m_levelGroupCreate` (`GroupsModule.cs` 57, read at 89),

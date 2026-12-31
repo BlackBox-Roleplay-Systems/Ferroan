@@ -28,7 +28,7 @@
 
 use super::*;
 use ferroan_client::{
-    GROUP_ANSWER_PARTS, SceneGroupMembership, SceneGroupProfile, SceneGroupReply,
+    CreateWriteSlots, GROUP_ANSWER_PARTS, SceneGroupMembership, SceneGroupProfile, SceneGroupReply,
     SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold,
     WriteHoldRelease,
 };
@@ -458,14 +458,33 @@ pub(super) fn group_create(
     // seconds. The hold below is given up by the driver the moment the durable
     // write returns, so a circuit that goes away is waited out only across the
     // store's own statements and the reply-only reads after them are cancelled
-    // with the driver. The read is taken before `groups` moves into the driver.
-    let writes_here = groups.create_writes_here();
-    let (hold_release, hold) = match writes_here {
-        true => {
-            let (release, hold) = WriteHold::channel();
-            (Some(release), Some(hold))
-        }
-        false => (None, None),
+    // with the driver.
+    //
+    // Q759's seventh FIX narrows it in the other direction. The sixth FIX still
+    // took the mark before the driver ran, and a create's driver opens with the
+    // duplicate-name read (`GroupsModule.cs` 972-976) and the level gate
+    // (981-988), either of which can stall on the store; a circuit that went away
+    // during one was waited out across a read that had written nothing. The mark
+    // below is therefore not a claim that the write has begun but a claim that the
+    // driver *may* begin one here, and the hold carries the phase that says when
+    // it has: `create_parts` takes one of the region's shared write places
+    // immediately before `GroupsService.CreateGroup` and gives it back when that
+    // call returns, marking the driver writing across exactly that span. The
+    // reads in front of the place and the wait for the place itself are cancelled
+    // with the driver, and so are the reply-only reads behind it.
+    //
+    // The places are also what bounds the retention across circuits. Every
+    // circuit gets its own worker and its own in-flight count, so a driver waited
+    // out per departed circuit retains one worker each with no aggregate figure
+    // over them; a driver is now retained only while it holds one of these places,
+    // and there are four of them for the whole region's store. Both reads are
+    // taken before `groups` moves into the driver.
+    let write_slots = groups.create_write_slots();
+    let (hold_release, hold) = if write_slots.is_some() {
+        let (release, hold) = WriteHold::channel();
+        (Some(release), Some(hold))
+    } else {
+        (None, None)
     };
     let driver = create_parts(
         parts,
@@ -475,6 +494,7 @@ pub(super) fn group_create(
         agent,
         name,
         settings,
+        write_slots,
         hold_release,
     );
     match hold {
@@ -486,6 +506,17 @@ pub(super) fn group_create(
 /// The driver behind [`group_create`], in the pin's order and with the pin's
 /// stopping points: every return below is a place `CreateGroup` (968-1022)
 /// sends its (340) and stops.
+///
+/// Q759's seventh FIX puts one of the region's shared write places between the
+/// level gate and `create_group`, and gives it back when that call returns: the
+/// driver is marked writing across exactly that span and no wider, so a circuit
+/// that goes away during the duplicate-name read at 972-976, the level gate at
+/// 981-988 or the wait for the place is cancelled with this driver and has
+/// written nothing. The places are also the aggregate bound the per-circuit
+/// in-flight count cannot give: at most `MAX_CREATE_WRITE_SLOTS` drivers can be
+/// retained for the whole region's store, whichever number of circuits left.
+/// Every return above the write leaves the hold unreleased, and dropping the half
+/// resolves a waiting worker the same way.
 ///
 /// A refusal the frame made — a connector that errored — is pushed as
 /// [`SceneRefused`] rather than returned, because the parts shape has one
@@ -511,6 +542,7 @@ async fn create_parts(
     agent: Uuid,
     name: String,
     settings: SceneGroupSettings,
+    write_slots: Option<Arc<CreateWriteSlots>>,
     hold: Option<WriteHoldRelease>,
 ) {
     // 972-976: a name the store already answers refuses before anything else is
@@ -578,6 +610,37 @@ async fn create_parts(
     }
     // 990-1000's funds test is unreachable with the shipped connector and is
     // not ported; the doc above says why.
+    //
+    // Q759's seventh FIX: one of the region's shared places is taken here and
+    // here alone, at the last point before the store is written, and the driver
+    // is marked writing across exactly that span. Everything above it — the
+    // duplicate-name read at 972-976, the level gate at 981-988 and the wait for
+    // the place — is cancellable with the circuit and has written nothing, which
+    // is what the sixth FIX could not say of its own mark: that mark was taken
+    // before this driver ran, so a circuit that went away during either read was
+    // waited out across a read that had written nothing, and once per departed
+    // circuit at that. The place is the aggregate figure the per-circuit
+    // in-flight count never sees.
+    let place = match write_slots.as_ref() {
+        Some(slots) => match slots.take().await {
+            Some(place) => Some(place),
+            None => {
+                tracing::error!(
+                    "ferroan-region: the group create write-slot budget is closed and gave no place; the create runs unmarked and is cancelled with its circuit rather than retained without a place the figure does not bound"
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    // A create that could not take a place runs unmarked and not without one: the
+    // driver is retained only while it holds a place, and a retention the figure
+    // did not authorise is not a retention the figure bounds.
+    if place.is_some() {
+        if let Some(hold) = &hold {
+            hold.begin();
+        }
+    }
     let created = groups
         .create_group(
             agent,
@@ -592,6 +655,10 @@ async fn create_parts(
             agent,
         )
         .await;
+    // The place goes back first, so the fact the worker waits on — the driver is
+    // no longer inside the write — is witnessed by the figure and not by the hold
+    // alone.
+    drop(place);
     // Q759's sixth FIX: the durable write is over whatever it answered — the
     // group row and the three roles and the founder's membership are in the
     // store (`GroupsService.cs` 197-212) — so the hold is given up here and not
@@ -762,7 +829,7 @@ pub(super) fn group_accept_notices(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_client::NameFuture;
+    use ferroan_client::{MAX_CREATE_WRITE_SLOTS, NameFuture};
     use ferroan_config::Config;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -1505,6 +1572,133 @@ mod tests {
             vec![Uuid::nil(), owners],
             "209-212: TB331 — the dead second membership call leaves the founder \
              holding Everyone and Owners and not Officers"
+        );
+        scratch.dir.assert_removed();
+    }
+
+    /// Q759's seventh FIX, the region's half: the places are one region's and not
+    /// one circuit's, and a create waits for one rather than writing without it.
+    ///
+    /// The review's finding is that the retention was unbounded in aggregate. Every
+    /// circuit gets its own worker and its own in-flight count, so waiting one
+    /// create out per departed circuit retains one worker and one admitted request
+    /// each and the eight-request figure never sees their combined total. The
+    /// places are that figure — and they are only that figure if every clone of the
+    /// client spends from the same one, because `circuit_dispatch.rs` hands each
+    /// circuit a clone of the region's [`GroupsClient`] and a clone that built a
+    /// second budget would bound nothing.
+    ///
+    /// Both halves are witnessed here over the real seeded store. The first is the
+    /// pointer: a clone's budget is the same `Arc` as the region's, and the remote
+    /// connector — which writes another grid's store — has none. The second is
+    /// behavioural: with every place held, a real [`group_create`] driven to its end
+    /// does not reach the store and answers nothing, and the same create driven
+    /// again once the places are given back writes the group and leaves the budget
+    /// empty. The worker's half — what a circuit going away costs a create waiting
+    /// for a place — is in `circuit_groups.rs`'s
+    /// `writes_held_across_several_circuits_are_bounded_by_the_shared_places`.
+    #[tokio::test]
+    async fn every_circuit_spends_from_one_regions_shared_create_places() {
+        let (scratch, groups) = seeded(None).await;
+        let places = groups
+            .create_write_slots()
+            .expect("the local connector's create writes this region's store");
+        assert_eq!(
+            places.total(),
+            MAX_CREATE_WRITE_SLOTS,
+            "the region's budget is the figure `docs/limits/groups.create-write-slots.md` names"
+        );
+        // A clone, which is what every circuit after this one holds.
+        let clone = groups.clone();
+        let cloned = clone
+            .create_write_slots()
+            .expect("a clone of the local connector is the local connector too");
+        assert!(
+            Arc::ptr_eq(&places, &cloned),
+            "a circuit's client spends from the region's budget and not from one of \
+             its own, which would bound nothing"
+        );
+
+        // The remote connector, which posts one request to another grid. The
+        // `registered` assert is what keeps the negative below from passing for the
+        // wrong reason — an unopened client answers none too.
+        let (remote, task) = stub_robust(|_| NO_RECORD.to_owned()).await;
+        assert!(
+            remote.registered(),
+            "the remote connector registered, so its none below is about locality \
+             and not about a client that never opened"
+        );
+        assert!(
+            remote.create_write_slots().is_none(),
+            "another grid's create is finished by that grid's own engine"
+        );
+        task.abort();
+
+        // Every place held, the way four circuits inside their writes would hold it.
+        let mut held = Vec::new();
+        for _ in 0..places.total() {
+            held.push(
+                places
+                    .take()
+                    .await
+                    .expect("a place is given while the budget is open"),
+            );
+        }
+        assert_eq!(places.held(), places.total());
+
+        // A real create over the real store, driven to its end while every place is
+        // held. It cannot reach `GroupsService.CreateGroup`, so it answers nothing.
+        let blocked = group_create(
+            groups.clone(),
+            names(),
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        );
+        let outcome = tokio::time::timeout(Duration::from_millis(500), parts_of(blocked)).await;
+        assert!(
+            outcome.is_err(),
+            "a create with no place to take does not reach the store"
+        );
+        assert_eq!(
+            places.held(),
+            places.total(),
+            "and the wait for a place leaked none of the budget"
+        );
+
+        // The places are given back, and the same create driven again writes the
+        // group and leaves the budget empty.
+        drop(held);
+        assert_eq!(places.held(), 0);
+        let parts = parts_of(group_create(
+            clone,
+            names(),
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        ))
+        .await;
+        let group_id = match &parts[0] {
+            Ok(SceneReply::CreateGroup(reply)) => {
+                assert!(reply.success, "1013: a create that took answered false");
+                reply.group_id
+            }
+            other => panic!("1013: a create that took answered {other:?}"),
+        };
+        assert!(
+            groups
+                .group_record(Uuid::nil(), group_id, Some("New Group"))
+                .await
+                .expect("the seeded store answers a record")
+                .is_some(),
+            "197: the create the places let through stored its group row"
+        );
+        assert_eq!(
+            places.held(),
+            0,
+            "and gave its place back when the write returned"
         );
         scratch.dir.assert_removed();
     }

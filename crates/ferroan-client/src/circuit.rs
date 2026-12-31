@@ -156,7 +156,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -2517,52 +2517,90 @@ pub struct SceneRefused;
 
 pub type SceneResult = Result<SceneReply, SceneRefused>;
 
-/// A marked driver's hold on its circuit's worker (Q759 FIX 6).
+/// Where a marked driver stands with the durable write (Q759 FIX 7).
 ///
-/// The fifth FIX marked a local create's whole driver, which is wider than the
-/// writes it protects. `create_parts` answers the (340) at `GroupsModule.cs`
-/// 1013 and then reads the founder's group data and the membership rows behind
-/// it (`SendAgentGroupDataUpdate` 1529-1556), and the account read inside the
-/// first of those carries a 30-second timeout on the configured account service
-/// (`names.rs`'s `account`, through `grid.rs`'s `account_name`). A circuit that
-/// went away therefore retained its worker — one worker and one admitted request
-/// per departed circuit, and every circuit gets a fresh worker and counter
-/// (`spawn_group_requests`), so `client.group-requests`' eight bound nothing
-/// aggregate — solely to build a reply no viewer would read.
+/// The fifth FIX marked a local create's whole driver and the sixth narrowed the
+/// mark to the write, but both left the mark **on from the moment the driver was
+/// built**, which is wider than the write in the other direction: a create's
+/// driver opens with the duplicate-name read (`GroupsModule.cs` 972-976) and the
+/// level gate (981-988), and either can stall on the store. A circuit that went
+/// away during one of them was waited out across a read that had written nothing,
+/// retaining a worker and an admitted request for a write that never came.
 ///
-/// The hold is the durable write and nothing after it. The driver holds the
-/// releasing half ([`WriteHoldRelease`]) and gives it up the moment
-/// `GroupsService.CreateGroup`'s last statement returns (`GroupsService.cs`
-/// 197-212): the group row and the three roles and the founder's membership are
-/// then in the store and readable, and a circuit that goes away drops the driver
-/// there and not after the reply-only reads. Before that moment the worker waits,
-/// because cancelling between two of the store's statements leaves the name taken
-/// with no founder in it (FIX 5). Across circuits the retention is therefore
-/// bounded by the durable write itself — the store's own statements, with no
-/// external service inside them — and the reply preparation, the part that could
-/// reach 30 seconds, is not retained at all.
+/// The phase is what tells the two apart. A driver is `WritePhase::Pending`
+/// until it has taken one of the region's shared [`CreateWriteSlots`] places and
+/// entered `GroupsService.CreateGroup`, and it is `WritePhase::Writing` only
+/// while it holds that place. Pending is cancellable: the preliminary reads and
+/// the wait for a place have written nothing, so a circuit that goes away takes
+/// the driver with it. Writing is waited out, because dropping it between two of
+/// the store's six statements leaves the name taken with no founder in it
+/// (`GroupsService.cs` 197-212). Done is cancellable again — the write is in the
+/// store and the rest only prepares a reply for a viewer who is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WritePhase {
+    /// Before the durable write: a preliminary read, the level gate, or the wait
+    /// for a shared place. A circuit that goes away cancels the driver.
+    Pending,
+    /// Inside the durable write, holding one shared place. A circuit that goes
+    /// away waits it out.
+    Writing,
+    /// The write returned and its place is given back. Cancellable again.
+    Done,
+}
+
+/// A marked driver's hold on its circuit's worker (Q759 FIX 6, narrowed by FIX 7).
+///
+/// The sixth FIX's problem was the reply-only reads: `create_parts` answers the
+/// (340) at `GroupsModule.cs` 1013 and then reads the founder's group data and
+/// the membership rows behind it (`SendAgentGroupDataUpdate` 1529-1556), and the
+/// account read inside the first of those carries a 30-second timeout on the
+/// configured account service (`names.rs`'s `account`, through `grid.rs`'s
+/// `account_name`). A circuit that went away therefore retained its worker — one
+/// worker and one admitted request per departed circuit, and every circuit gets a
+/// fresh worker and counter (`spawn_group_requests`), so `client.group-requests`'
+/// eight bound nothing aggregate — solely to build a reply no viewer would read.
+///
+/// The hold is the durable write and nothing around it: not the reads in front of
+/// it and not the reply behind it. The driver holds the releasing half
+/// ([`WriteHoldRelease`]), marks itself `WritePhase::Writing` the moment it
+/// takes one of the region's shared [`CreateWriteSlots`] places, and gives the
+/// hold up when `GroupsService.CreateGroup`'s last statement returns
+/// (`GroupsService.cs` 197-212). A circuit that goes away cancels the driver
+/// while it is `WritePhase::Pending`, waits it out only while it is
+/// `WritePhase::Writing`, and cancels it again once it is
+/// `WritePhase::Done`.
+///
+/// What bounds the retention across circuits is therefore not this hold — one per
+/// driver, and one driver per circuit — but the shared places it must take before
+/// it may write: a worker is retained only while its driver holds one, and there
+/// are [`CreateWriteSlots::total`] of them for the whole region. See that type
+/// and `groups.create-write-slots`.
 ///
 /// A `watch` and not a bare flag or a `Notify`, so a worker already waiting wakes
 /// the moment the write ends and one that arrives after it reads the settled
 /// value instead of missing a notification.
 pub struct WriteHold {
-    /// `true` while the durable write runs; the driver's half sends `false` when
-    /// it finishes, and dropping that half — a driver refused before its write,
-    /// which never fires — resolves a waiting [`WriteHold::wait`] the same way.
-    state: watch::Receiver<bool>,
+    /// Where the driver stands. The driver's half sends `WritePhase::Writing`
+    /// when it takes a place and `WritePhase::Done` when the write returns, and
+    /// dropping that half — a driver refused before its write, which never marks
+    /// itself — resolves a waiting [`WriteHold::wait`] the same way.
+    state: watch::Receiver<WritePhase>,
 }
 
 impl WriteHold {
-    /// The pair a marked driver and its circuit's worker share, holding from the
-    /// moment the driver is built.
+    /// The pair a marked driver and its circuit's worker share. The driver starts
+    /// `WritePhase::Pending`: it has written nothing yet, and a circuit that
+    /// goes away before it does cancels it (Q759 FIX 7).
     pub fn channel() -> (WriteHoldRelease, Self) {
-        let (state, receiver) = watch::channel(true);
+        let (state, receiver) = watch::channel(WritePhase::Pending);
         (WriteHoldRelease { state }, Self { state: receiver })
     }
 
-    /// Whether the driver's durable write is still running.
+    /// Whether the driver holds one of the region's shared write places and is
+    /// inside the durable write — the only phase a circuit that goes away is
+    /// waited out across.
     pub fn holding(&self) -> bool {
-        *self.state.borrow()
+        matches!(*self.state.borrow(), WritePhase::Writing)
     }
 
     /// Resolve when the hold is given up, or when the driver ends without giving
@@ -2574,7 +2612,7 @@ impl WriteHold {
     pub async fn wait(hold: &mut Option<Self>) {
         let Some(hold) = hold.as_mut() else { return };
         loop {
-            if !*hold.state.borrow_and_update() {
+            if matches!(*hold.state.borrow_and_update(), WritePhase::Done) {
                 return;
             }
             // A send wakes this, and a dropped releasing half ends it; either
@@ -2586,20 +2624,151 @@ impl WriteHold {
     }
 }
 
-/// The driver's half of a [`WriteHold`]: it gives the hold up when the durable
-/// write finishes, and dropping it — a driver that ends before it ever writes —
-/// resolves a waiting [`WriteHold::wait`] so the worker is never held on a write
-/// that will not come.
+/// The driver's half of a [`WriteHold`]: it marks the driver as writing when it
+/// takes a shared place, gives the hold up when the durable write finishes, and
+/// resolving a waiting [`WriteHold::wait`] when it is dropped — a driver that
+/// ends before it ever writes — so the worker is never held on a write that will
+/// not come.
 pub struct WriteHoldRelease {
-    state: watch::Sender<bool>,
+    state: watch::Sender<WritePhase>,
 }
 
 impl WriteHoldRelease {
-    /// The durable write has finished. The circuit may already be gone, which is
-    /// not an error: nothing is left waiting on a hold no circuit reads, and the
-    /// send's own receiver may be dropped with it.
+    /// The driver has taken one of the region's shared [`CreateWriteSlots`]
+    /// places and is inside `GroupsService.CreateGroup`. From here a circuit that
+    /// goes away is waited out across the write.
+    ///
+    /// Takes the half by reference and not by value: the same half gives the hold
+    /// up when the write returns, and a driver that is refused before it writes
+    /// drops it instead, which resolves a waiting [`WriteHold::wait`] the same
+    /// way. The circuit may already be gone, which is not an error — nothing is
+    /// left reading a phase no circuit reads.
+    pub fn begin(&self) {
+        let _ = self.state.send(WritePhase::Writing);
+    }
+
+    /// The durable write has finished and the place is given back. The circuit
+    /// may already be gone, which is not an error: nothing is left waiting on a
+    /// hold no circuit reads, and the send's own receiver may be dropped with it.
     pub fn release(self) {
-        let _ = self.state.send(false);
+        let _ = self.state.send(WritePhase::Done);
+    }
+}
+
+/// How many durable group creates one region's store runs at once (Q759 FIX 7).
+///
+/// Four, against the store pool's eight connections (`db.pool`,
+/// `crates/ferroan-db/src/limits.rs`): enough that a create behind a busy store
+/// still makes progress while three others run, and few enough that the workers a
+/// region retains for circuits that have gone away are bounded at four and not at
+/// one per circuit. The figure is Ferroan's own under AGENTS.md section 6 — the
+/// pin bounds none of this path, its `JobEngine` running one job per client
+/// (`JobEngine.cs` 71, 75-81) over a 5000-job collection whose overflow is dropped
+/// with a warning (182-215) while its SQLite store serialises writers itself.
+pub const MAX_CREATE_WRITE_SLOTS: usize = 4;
+
+/// One region's shared places for the durable group creates it has begun
+/// (Q759 FIX 7).
+///
+/// A create against the local connector writes the group and then its three roles
+/// and its founder's membership as six separate statements with no transaction
+/// around them (`GroupsService.cs` 197-212), so a driver cancelled between two of
+/// them leaves the name taken with no founder in it and every later create of
+/// that name refused as a duplicate. A circuit that goes away is therefore waited
+/// out across the write — but waiting one out per departed circuit retains one
+/// worker and one admitted request each, and every circuit gets a fresh worker
+/// and a fresh counter (`spawn_group_requests`, `client.group-requests`), so the
+/// eight-request figure never sees their combined total.
+///
+/// The places are that combined total. A driver takes one **before** it begins
+/// the durable write and gives it back when the write returns, so a worker is
+/// retained only while its driver holds a place and at most [`total`](Self::total)
+/// workers can be retained across every circuit of the region. Everything in
+/// front of the place — the duplicate-name read, the level gate, and the wait for
+/// the place itself — stays cancellable, so a circuit that goes away during any of
+/// them costs nothing and writes nothing.
+///
+/// The budget is shared by cloning the `Arc` around it and not by building a
+/// second one: the region holds that `Arc` inside its local groups source, so
+/// every clone of the client — one per circuit — spends from the same figure and
+/// not from one each.
+///
+/// A create past the figure **waits and is not refused**: the pin admits every
+/// create its gates allow, and refusing one here would refuse what the reference
+/// accepts. The wait is reported under `groups.create-write-slots` when it
+/// happens, which is what makes a busy store visible rather than silent.
+pub struct CreateWriteSlots {
+    slots: Arc<Semaphore>,
+    /// The configured figure, which a semaphore does not answer with: the report
+    /// names the bound it was given and the places held when it was crossed.
+    total: usize,
+}
+
+impl CreateWriteSlots {
+    /// The region's budget: [`MAX_CREATE_WRITE_SLOTS`] places.
+    pub fn new() -> Self {
+        Self::with_total(MAX_CREATE_WRITE_SLOTS)
+    }
+
+    /// A budget of `total` places. The test door, and the only reason `total` is
+    /// a field and not read off the semaphore.
+    pub fn with_total(total: usize) -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(total)),
+            total,
+        }
+    }
+
+    /// The configured figure.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    /// How many places are held now, which is the observed figure the report
+    /// names beside the configured one.
+    pub fn held(&self) -> usize {
+        self.total.saturating_sub(self.slots.available_permits())
+    }
+
+    /// One place, waiting for one when every place is held and reporting that
+    /// wait under `groups.create-write-slots`.
+    ///
+    /// `None` only when the semaphore has been closed, which nothing in this
+    /// process does: the region's budget is built when the local store opens and
+    /// lives as long as the `Arc` the client holds. This crate has no logger of
+    /// its own, so the caller logs the fact where a logger is wired and answers
+    /// the create as an unmarked one — cancelled with its circuit rather than
+    /// retained without a place, the figure not bounding a retention it did not
+    /// authorise.
+    ///
+    /// The wait is cancel-safe: a driver dropped while it waits for a place, its
+    /// circuit having gone, gives up its claim and leaks none. That is what makes
+    /// the wait cancellable at all, and it is the whole of Q759's seventh FIX
+    /// taken here — everything in front of the durable write costs nothing when
+    /// the circuit leaves.
+    pub async fn take(&self) -> Option<OwnedSemaphorePermit> {
+        if let Ok(permit) = self.slots.clone().try_acquire_owned() {
+            return Some(permit);
+        }
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::GROUPS_CREATE_WRITE_SLOTS,
+            kind: ferroan_diag::Kind::Soft,
+            configured: self.total as u64,
+            observed: self.held() as u64,
+            action: ferroan_diag::Action::Delay,
+            route: "group-create",
+            agent_id: None,
+        });
+        match self.slots.clone().acquire_owned().await {
+            Ok(permit) => Some(permit),
+            Err(_) => None,
+        }
+    }
+}
+
+impl Default for CreateWriteSlots {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -2629,21 +2798,26 @@ pub enum SceneAnswer {
     /// sends no packet rather than one part of three.
     ///
     /// The third field says what a circuit that goes away costs the driver
-    /// (Q759's fifth FIX, narrowed by its sixth). `None` cancels it with the
-    /// worker, which is what [`spawn_group_requests`] has done since its first
-    /// FIX and what a driver reaching another grid over HTTP must keep being:
-    /// such a driver can hang for as long as that grid takes, and a task retained
-    /// per disconnected circuit is the leak the one queue was built to end.
-    /// `Some` carries a [`WriteHold`] marking a driver whose writes have already
-    /// begun in the store this process owns, so cancelling it between two of them
-    /// leaves the store holding what no viewer asked for.
-    /// [`spawn_group_requests`] releases the queue either way; it then waits a
-    /// marked driver out only until the hold is given up — the durable write's
-    /// end (`GroupsService.cs` 197-212) — and drops it there, so the reply-only
-    /// reads after the write are cancelled with it and not retained for a viewer
-    /// who is gone. The pin's engine lets a running action finish because it has
-    /// no other choice (`JobEngine.cs` 225, 246); the hold is how much of that
-    /// finish Ferroan owes a disconnected circuit.
+    /// (Q759's fifth FIX, narrowed by its sixth and seventh). `None` cancels it
+    /// with the worker, which is what [`spawn_group_requests`] has done since its
+    /// first FIX and what a driver reaching another grid over HTTP must keep
+    /// being: such a driver can hang for as long as that grid takes, and a task
+    /// retained per disconnected circuit is the leak the one queue was built to
+    /// end. `Some` carries a [`WriteHold`] marking a driver whose writes belong to
+    /// the store this process owns, so cancelling it between two of them leaves
+    /// the store holding what no viewer asked for.
+    ///
+    /// The mark is not a claim that the write has begun (Q759's seventh FIX). It
+    /// says the driver *may* begin one here, and the hold carries the phase that
+    /// says when it has: [`spawn_group_requests`] releases the queue either way
+    /// and then waits the driver out only while the phase is the write itself —
+    /// not during the duplicate-name read or the level gate in front of it, and
+    /// not during the reply-only reads behind it — dropping it at either end. The
+    /// pin's engine lets a running action finish because it has no other choice
+    /// (`JobEngine.cs` 225, 246); the hold is how much of that finish Ferroan owes
+    /// a disconnected circuit, and the shared [`CreateWriteSlots`] places the
+    /// driver must take before it may write are what bound that debt across every
+    /// circuit of the region.
     Parts(
         std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
         mpsc::Receiver<SceneResult>,
@@ -2672,10 +2846,10 @@ impl SceneAnswer {
         Self::Parts(Box::pin(driver), parts, None)
     }
 
-    /// Build a [`SceneAnswer::Parts`] whose driver has begun writes in the store
-    /// this process owns, and which a circuit that goes away must therefore be
-    /// allowed to finish the write before it is dropped (Q759's fifth FIX,
-    /// narrowed by its sixth).
+    /// Build a [`SceneAnswer::Parts`] whose driver writes into the store this
+    /// process owns and which a circuit that goes away must therefore be allowed
+    /// to finish that write before it is dropped (Q759's fifth FIX, narrowed by
+    /// its sixth and seventh).
     ///
     /// The pin's stopped engine has no branch of its own here: `Stop()` cancels
     /// the token its worker waits on and disposes the collection the jobs are on
@@ -2688,15 +2862,23 @@ impl SceneAnswer {
     /// taken with no founder in it, and the next create of that name is refused
     /// as a duplicate forever after.
     ///
-    /// The hold the worker waits on is given up the moment that last statement
-    /// returns, and not when the driver ends: what follows the write is the
-    /// reply-only reads — the founder's group data and the membership rows — and
-    /// a circuit that has gone away has no viewer to read them. The worker drops
-    /// the driver there, cancelling the account read behind them with it. The
-    /// hold costs the circuit no bound of its own: the worker releases the queue
-    /// behind the request the moment the circuit goes, marked or not, so what is
-    /// retained is one driver this region began, for as long as the store's own
-    /// write takes and not one read longer.
+    /// The hold the worker waits on spans the write and nothing around it. The
+    /// driver is built `WritePhase::Pending` and marks itself writing only when
+    /// it takes one of the region's shared [`CreateWriteSlots`] places, so a
+    /// circuit that goes away during the duplicate-name read or the level gate in
+    /// front of the write — or while waiting for a place — cancels the driver
+    /// instead of retaining it across a read that wrote nothing. The hold is given
+    /// up the moment that last statement returns, and not when the driver ends:
+    /// what follows the write is the reply-only reads — the founder's group data
+    /// and the membership rows — and a circuit that has gone away has no viewer to
+    /// read them. The worker drops the driver there, cancelling the account read
+    /// behind them with it.
+    ///
+    /// What the wait costs across circuits is the places, and not the drivers:
+    /// the worker releases the queue behind the request the moment the circuit
+    /// goes, marked or not, and a driver is retained only while it holds one of
+    /// them, so at most [`CreateWriteSlots::total`] workers are retained for the
+    /// whole region and not one per departed circuit.
     pub fn parts_holding_writes(
         driver: impl std::future::Future<Output = ()> + Send + 'static,
         parts: mpsc::Receiver<SceneResult>,
@@ -3291,6 +3473,20 @@ enum Row {
 /// already gone and no new request is admitted, so across circuits the retention
 /// is bounded by the durable write and not by an account service's patience.
 /// `docs/found/Q759.md` records the change.
+///
+/// The wait begins at the durable write's beginning and not at the driver's
+/// either (Q759 FIX 7). The sixth FIX's mark still ran from the moment the driver
+/// was built, and a create's driver opens with the duplicate-name read
+/// (`GroupsModule.cs` 972-976) and the level gate (981-988) before it writes
+/// anything, either of which can stall on the store; a circuit that went away
+/// during one was waited out across a read that had written nothing. It now waits
+/// out only a driver that is *inside* the write, which is a phase the driver
+/// reports and not a property of the answer — and a driver cannot be inside the
+/// write without holding one of the region's shared [`CreateWriteSlots`] places,
+/// so the workers retained across every departing circuit are bounded by that
+/// figure (`groups.create-write-slots`) and not by the count of circuits that
+/// left. The preliminary reads and the wait for a place are cancellable with the
+/// driver.
 fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<GroupRequest>) {
     let (answers, answers_rx) = mpsc::channel(MAX_GROUP_REQUESTS);
     let (jobs, mut queue) = mpsc::channel::<GroupJob>(MAX_GROUP_REQUESTS);
@@ -3355,90 +3551,116 @@ fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<Gro
             match scene(agent, call) {
                 SceneAnswer::Parts(mut driver, mut parts, mut hold) => {
                     // Set the moment the circuit goes, so the queue is released
-                    // once and the arms below know whether an answer still has
-                    // anywhere to leave to.
+                    // once and the branch below knows whether an answer still
+                    // has anywhere to leave to.
                     let mut went = false;
-                    // Whether the driver holds writes this region began (Q759's
-                    // fifth FIX). Read once, before the loop, so the gone arm
-                    // below decides without borrowing the hold the wait arm
-                    // holds for the length of the select.
-                    let marked = hold.is_some();
+                    // Two selects and not one. Waiting a driver out borrows the
+                    // hold mutably and the branch that decides whether to wait
+                    // for it reads the same hold, and one select cannot hold both
+                    // borrows at once; splitting them by what the circuit has done
+                    // costs nothing, and it is what makes the read fresh. A figure
+                    // taken *above* a select is the driver's state before that
+                    // select polled it, which is not the state a circuit going away
+                    // finds: the select parks with the driver inside its write and
+                    // is re-polled when the circuit goes, and nothing between the
+                    // two polls recomputes a figure declared above it. Read inside
+                    // the arm the figure is taken when the arm is selected —
+                    // `biased` polls the gone arm first, so the driver has not been
+                    // polled since, and it is the driver's own last state.
                     loop {
+                        if went {
+                            tokio::select! {
+                                biased;
+                                // Q759's sixth FIX: the durable write finished
+                                // after the circuit went — or had already finished
+                                // when it went. The group row and the three roles
+                                // and the founder's membership are in the store
+                                // (`GroupsService.cs` 197-212) and readable;
+                                // everything the driver does next only prepares a
+                                // reply for a viewer who is no longer there, behind
+                                // an account read that can wait 30 seconds. The
+                                // driver is dropped here and that read cancelled
+                                // with it. A hold already given up resolves at once
+                                // rather than stalling.
+                                _ = WriteHold::wait(&mut hold) => break,
+                                part = parts.recv() => {
+                                    // A part behind a circuit that has gone has
+                                    // nowhere to leave to, and `None` is the region
+                                    // closing the channel behind a driver that has
+                                    // ended.
+                                    if part.is_none() {
+                                        break;
+                                    }
+                                }
+                                // The driver ran to its end, which ends the wait
+                                // with it: it owns the half that sends, so ending it
+                                // closed the channel, and what it left buffered is
+                                // read out here rather than left behind.
+                                _ = &mut driver => {
+                                    while parts.recv().await.is_some() {}
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         tokio::select! {
                             biased;
-                            // The circuit went while the region was still
-                            // working. The queue behind this request is
-                            // released at once and not with the driver, which
-                            // is the order the pin's engine has: `Stop()`
-                            // cancels the token and disposes the collection the
-                            // jobs are on (`JobEngine.cs` 110-124) while
-                            // `currentJob.Action()` runs on to its end (225,
-                            // 246). What the driver then costs depends on what
-                            // it has written. An unmarked driver is dropped with
-                            // the worker that holds it — the shape this worker's
-                            // first FIX bought, and the one a driver reaching
-                            // another grid must keep, because that grid's own
-                            // engine finishes its own `CreateGroup` whatever
-                            // this region does with the request and waiting
-                            // here would retain a task per disconnected viewer.
-                            // A marked driver has begun writing in this
-                            // region's own store, and the pin lets it finish the
-                            // write, so the arm below waits it out only until
-                            // the hold is given up.
-                            _ = gone.as_mut(), if !went => {
+                            // The circuit went while the region was still working.
+                            // The queue behind this request is released at once and
+                            // not with the driver, which is the order the pin's
+                            // engine has: `Stop()` cancels the token and disposes
+                            // the collection the jobs are on (`JobEngine.cs`
+                            // 110-124) while `currentJob.Action()` runs on to its
+                            // end (225, 246). What the driver then costs depends on
+                            // what it has written. A driver that has not begun the
+                            // durable write is dropped with the worker that holds
+                            // it: the shape this worker's first FIX bought for an
+                            // unmarked one reaching another grid, whose own engine
+                            // finishes its own `CreateGroup` whatever this region
+                            // does with the request, and the one Q759's seventh FIX
+                            // widens to every driver — a local create's
+                            // duplicate-name read (`GroupsModule.cs` 972-976), its
+                            // level gate (981-988) and its wait for one of the
+                            // region's shared `CreateWriteSlots` places have all
+                            // written nothing, and retaining a worker per departed
+                            // circuit across any of them is the aggregate figure
+                            // `client.group-requests` never sees. Only a driver
+                            // inside the write is waited out, and it is waited out
+                            // only until the hold is given up.
+                            _ = gone.as_mut() => {
                                 went = true;
                                 release_queued(&mut queue, &inflight);
-                                if !marked {
+                                if !hold.as_ref().is_some_and(WriteHold::holding) {
                                     cancelled = true;
                                     break;
                                 }
                             }
-                            // Q759's sixth FIX: the durable write finished after
-                            // the circuit went — or had already finished when it
-                            // went. The group row and the three roles and the
-                            // founder's membership are in the store
-                            // (`GroupsService.cs` 197-212) and readable;
-                            // everything the driver does next only prepares a
-                            // reply for a viewer who is no longer there, behind
-                            // an account read that can wait 30 seconds. The
-                            // driver is dropped here and that read cancelled with
-                            // it. Polled only after the circuit went, so a live
-                            // circuit still reads every part, and a hold already
-                            // given up resolves at once rather than stalling.
-                            _ = WriteHold::wait(&mut hold), if went => {
-                                break;
-                            }
                             part = parts.recv() => match part {
                                 Some(result) => {
-                                    if !went {
-                                        queue_group_answer(&mut answers, answer(result)).await;
-                                    }
+                                    queue_group_answer(&mut answers, answer(result)).await;
                                 }
-                                // The region closed the parts channel and
-                                // every part behind it has been read, which
-                                // is the last one.
+                                // The region closed the parts channel and every
+                                // part behind it has been read, which is the last
+                                // one.
                                 None => break,
                             },
-                            // The driver ran to its end. It owns the half
-                            // that sends, so ending it closed the channel,
-                            // and what it left buffered is read out here
-                            // rather than left behind. This branch is
-                            // taken at most once — it ends the loop — so a
-                            // finished driver, which stays ready, is never
-                            // selected over a part again.
+                            // The driver ran to its end. It owns the half that
+                            // sends, so ending it closed the channel, and what it
+                            // left buffered is read out here rather than left
+                            // behind. This branch is taken at most once — it ends
+                            // the loop — so a finished driver, which stays ready, is
+                            // never selected over a part again.
                             _ = &mut driver => {
                                 while let Some(result) = parts.recv().await {
-                                    if !went {
-                                        queue_group_answer(&mut answers, answer(result)).await;
-                                    }
+                                    queue_group_answer(&mut answers, answer(result)).await;
                                 }
                                 break;
                             }
                         }
                     }
-                    // A driver waited out has finished the writes it began, so
-                    // this request is over either way and the worker ends with
-                    // the circuit that asked for it.
+                    // A driver waited out has finished the writes it began, so this
+                    // request is over either way and the worker ends with the
+                    // circuit that asked for it.
                     if went {
                         cancelled = true;
                     }
