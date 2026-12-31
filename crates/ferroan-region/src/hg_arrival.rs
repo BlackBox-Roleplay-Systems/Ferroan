@@ -208,12 +208,35 @@ pub enum ArrivalFetchError {
     Decode(#[from] ParseFailure),
 }
 
-/// The pin's `OfflineIMServiceRemoteConnector` (56–176), its `GET` path only:
-/// `STORE` and `DELETE` stay with P6.50, and so does the connector's
+/// The pin's `OfflineIMServiceRemoteConnector` (56–176), its `GET` and `STORE`
+/// paths: `DELETE` stays with P6.50, and so does the connector's
 /// `BasicHttpAuthentication` — the shipped route does not read it.
 #[derive(Clone)]
 pub struct OfflineImClient {
     endpoint: String,
+}
+
+/// What `OfflineIMServiceRemoteConnector.StoreMessage` (121–147) answers.
+///
+/// The connector's own `ret == null` branch (126–130), whose reason is
+/// `"Bad response from server"`, is dead at the pin and is not a variant here.
+/// `MakeRequest` answers `ServerUtils.ParseXmlResponse(reply)` (173), which
+/// returns an empty dictionary for an empty or undecodable body
+/// (`ServerUtils.cs` 509–526) and never null; a transport failure or a non-2xx
+/// status **throws** at `WebUtil.cs` 1278 and 1288–1292 instead of answering
+/// anything. So the call has exactly three outcomes and the third is the
+/// [`Err`](Result::Err) this returns, which the caller sees as the pin's
+/// throw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreReply {
+    /// `reason = string.Empty; return true;` (145–146). Reached by a `RESULT`
+    /// the dictionary does not hold — which is what an empty or undecodable
+    /// reply gives — and by any string that is neither `NULL` nor `false`.
+    Saved,
+    /// `return false` with the reason at 137–141: `RESULT` is `NULL` or
+    /// `false`, case-insensitively, and `REASON` carries the service's words or
+    /// the connector's own `"Unknown error"`.
+    Refused(String),
 }
 
 impl OfflineImClient {
@@ -275,6 +298,38 @@ impl OfflineImClient {
             // string, answer the empty list.
             _ => Vec::new(),
         })
+    }
+
+    /// `OfflineIMServiceRemoteConnector.StoreMessage` (121–147), reached from
+    /// `OfflineIMRegionModule.UndeliveredMessage` 225 (Q869): the thirteen
+    /// fields of [`StoredMessage::to_fields`] with `METHOD=STORE` appended by
+    /// `MakeRequest` (164), posted to the URL the `GET` posts to, and the
+    /// reply's `RESULT` read the same way — `NULL` and `false`
+    /// (case-insensitive) are the two refusals, and a `RESULT` that is neither
+    /// a string nor absent falls through to [`StoreReply::Saved`] exactly as
+    /// `o.ToString()` does on a value that is not the string `"NULL"`.
+    ///
+    /// The `Err` is the pin's throw, not a fourth answer: see [`StoreReply`].
+    /// The reply bound is the region's existing service-call allowance
+    /// (`crate::grid::service_form`), as the `GET`'s is.
+    pub async fn store_message(&self, message: &StoredMessage) -> Result<StoreReply, GridError> {
+        let mut fields = message.to_fields();
+        fields.insert("METHOD".to_string(), Field::Str("STORE".to_string()));
+        let reply = service_form(&self.endpoint, &fields).await?;
+        let refused = match reply.get("RESULT") {
+            Some(Field::Str(result)) => result == "NULL" || result.eq_ignore_ascii_case("false"),
+            // A missing `RESULT`, and a result that is not a string: 132's
+            // `TryGetValue` fails on the first and 134's `ToString` gives
+            // something else on the second, and neither is the pin's refusal.
+            _ => false,
+        };
+        if !refused {
+            return Ok(StoreReply::Saved);
+        }
+        Ok(StoreReply::Refused(match reply.get("REASON") {
+            Some(Field::Str(text)) => text.clone(),
+            _ => "Unknown error".to_string(),
+        }))
     }
 }
 

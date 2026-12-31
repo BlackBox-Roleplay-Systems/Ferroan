@@ -189,9 +189,22 @@ impl StoredMessage {
         Ok(message)
     }
 
-    /// `OfflineIMDataUtils.GridInstantMessage(GridInstantMessage)`, the
-    /// thirteen strings the `METHOD=GET` reply carries.
-    pub(crate) fn to_fields(&self) -> FieldMap {
+    /// `OfflineIMDataUtils.GridInstantMessage(GridInstantMessage)`
+    /// (`IOfflineIMService.cs` 100-119 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), the thirteen strings the
+    /// pin writes twice: into the `METHOD=GET` reply a `GetMessages` answers
+    /// (`ServerUtils.BuildQueryString` never sees this one, it is the handler's
+    /// `RESULT` map) and into the request body a region's `STORE` posts
+    /// (`OfflineIMServiceRemoteConnector.cs` 123, Q869). One writer serves both
+    /// because the pin has one: the same call builds the dictionary either way,
+    /// and `MakeRequest` 164 adds `METHOD` afterwards, so the region's client
+    /// appends it to what this answers rather than writing a fourteenth field.
+    ///
+    /// The order is the pin's insertion order and `FieldMap` is an `IndexMap`,
+    /// so a caller that posts these as a form puts them on the wire in that
+    /// order and `fixtures/instant-message`'s recorded `STORE` body agrees with
+    /// it byte for byte.
+    pub fn to_fields(&self) -> FieldMap {
         let mut fields = FieldMap::new();
         fields.insert(
             "BinaryBucket".to_string(),
