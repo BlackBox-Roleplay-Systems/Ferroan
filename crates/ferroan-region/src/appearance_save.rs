@@ -235,11 +235,27 @@ pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// it can no longer be written back over the write it waited for.
 ///
 /// The crossing is not by itself the mark, though (Q917 FIX 6). What marks a row
-/// is a write still in flight when the read is served, which the caller reads off
-/// `region.appearance-save-wait`'s own count at both ends of the read: a crossing
-/// whose write settled a moment before the read started is a read of the record
-/// and is not marked, and a crossing whose write settles inside the read's flight
-/// is. This function reports the bound and warns; the admission decides.
+/// is a row write the service had not copied before this login's read was served,
+/// and the caller reads **two** figures at both ends of that read and not one:
+/// `PendingWrites::queued`, the depth `region.appearance-save-wait` bounds, and
+/// `PendingWrites::settles`, the per-agent counter `region.appearance-settles`
+/// bounds and `docs/limits/region.appearance-settles.md` explains.
+///
+/// The depth alone cannot mark every case it looks for, and the first version of
+/// this paragraph said it could. A count above zero when the read starts is a
+/// write the service had not taken; a count above zero when it ends is one queued
+/// inside the read's flight. But a write that **both** starts and finishes inside
+/// the flight leaves the depth at zero at either end, and is then
+/// indistinguishable from a row that was always fresh. The counter is raised once
+/// by every row write the worker settles and never lowered, so a counter that
+/// moved across the read says a row was written inside it however short the gap
+/// was; and a counter that did not move, with the depth at zero at both ends, is
+/// the write having landed before the service copied the row — which the worker's
+/// own order guarantees, it raising the counter after `save`'s POST returned.
+///
+/// This function reports the bound and warns; the admission decides, and the two
+/// figures it decides from are sampled around the avatar read in
+/// `crates/ferroan-region/src/circuit_dispatch.rs`.
 pub async fn after_queued_writes(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid) -> bool {
     let writes = frame.pending_writes();
     // `timeout` answers `Ok(())` when the count reached zero inside the bound and
