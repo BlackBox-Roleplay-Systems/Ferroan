@@ -510,6 +510,11 @@ pub struct RegionConfig {
     pub script_engine_choice: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
+    /// `[Modules] UserManagementModule` (Q920, row P6.46), which decides whether
+    /// the region has a picker at all and whether the hypergrid module's
+    /// `AddAdditionalUsers` is the third pass. [`UserManagementModule::read`]
+    /// carries the four shapes and the two C# details behind them.
+    pub user_management: UserManagementModule,
     /// `[AuthenticationService] AuthenticationServerURI`, the section and key
     /// `AuthenticationServicesConnector.Initialise` reads (61-81) and the one
     /// `GridCommon.ini.example` 176-180 ships pointed at
@@ -1318,6 +1323,7 @@ impl RegionConfig {
         let script_engine_choice = boolean_or(server, "Startup", "ScriptEngineChoice", true)?;
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
+        let user_management = UserManagementModule::read(server);
         // The pin's base connector throws on a missing section or on an absent
         // or empty URI (AuthenticationServicesConnector.cs 63-68 and 73-77),
         // and the module that loads it answers only the first itself: it logs
@@ -1378,6 +1384,7 @@ impl RegionConfig {
             script_editors,
             script_engine_choice,
             user_account_server_uri,
+            user_management,
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
@@ -3515,6 +3522,95 @@ impl StaffPermissions {
             Ok(Self::Enforce)
         } else {
             Ok(Self::Bypass)
+        }
+    }
+}
+
+/// Which user-management module `[Modules] UserManagementModule` selects, and
+/// whether it selects one at all (Q920, row P6.46).
+///
+/// The pin has two modules and one key. Each reads it in its own `Initialise`
+/// and turns itself on only when the value equals **its own** `Name`:
+/// `UserManagementModule.cs` 97-104 against `Name` at 111-114
+/// (`"BasicUserManagementModule"`), and `HGUserManagementModule.cs` 46-55
+/// against 57-60 (`"HGUserManagementModule"`). Both are at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Two details decide the four
+/// answers below and both were measured over the pinned stack rather than
+/// reasoned about:
+///
+/// * the two defaults differ. The base module passes its own `Name` as the
+///   default at 97, so an **absent key enables it**; the hypergrid module passes
+///   `null` at 48, so the same absent key leaves it off. `Standalone.ini`'s
+///   `[Modules]` block (7-33) carries no `UserManagementModule` key at all, and
+///   that is the shipped standalone region's answer: the base module, on.
+/// * an absent **section** is a throw, not a default. `Configs["Modules"]`
+///   answers null for a section the file does not hold — Nini 0.9.2.16's
+///   `IniConfigSource`, the source the pin loads with (`ServerBase.cs` 536,
+///   `Util.cs` 2302) — and 97 dereferences it with no null test, so `Initialise`
+///   throws a `NullReferenceException`. `DotNetCorePluginLoader.cs` 169-194
+///   catches every exception per plugin, logs "Failed to load registered plugin"
+///   and moves on, so the module never reaches `m_Enabled = true` at 100 and the
+///   region starts without it.
+///
+/// The value itself arrives unquoted: Nini strips a value's surrounding double
+/// quotes, measured over the pinned `nini-core` 0.9.2.16 package, and
+/// `ferroan-config`'s reader does the same (`crates/ferroan-config/src/parse.rs`
+/// 400-434, the quote consumed at 409-415 and not stored), so the two shipped
+/// hypergrid configurations that spell the key `"HGUserManagementModule"`
+/// (`StandaloneHypergrid.ini` 28, `GridHypergrid.ini` 32) name the module on
+/// both sides. The comparison is ordinal, as C#'s `==` on strings is, so a value
+/// in another case selects nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserManagementModule {
+    /// No `[Modules]` section, so both modules throw in `Initialise` and neither
+    /// is ever enabled.
+    NoSection,
+    /// The base module: the key absent, which its own default at 97 reads as its
+    /// `Name`, or the key naming it. [`Self::hypergrid`] is false, so
+    /// `AddAdditionalUsers` (321) is the empty base method (262-264).
+    Basic,
+    /// The hypergrid module, which enables itself and leaves the base one off, so
+    /// `AddAdditionalUsers` is `HGUserManagementModule.cs` 64-156.
+    Hypergrid,
+    /// The key names neither module — `Disabled`, or any other value — so both
+    /// stay off and nothing subscribes `OnAvatarPickerRequest` (194).
+    Disabled,
+}
+
+impl UserManagementModule {
+    /// Whether any module is enabled, and so whether `AddRegion` (121-136) adds
+    /// the scene and subscribes `OnNewClient` (133) and `EventManager_OnNewClient`
+    /// (190-195) subscribes `OnAvatarPickerRequest` (194). False here means the
+    /// region has **no subscriber** for a (26): no service call, no name-cache
+    /// scan and no (28), which is what the review of 30 December observed on a
+    /// local UDP probe against `[Modules] UserManagementModule=Disabled`.
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::NoSection | Self::Disabled)
+    }
+
+    /// Whether the enabled module is the hypergrid one, and so whether
+    /// `AddAdditionalUsers` (321) is the override at
+    /// `HGUserManagementModule.cs` 64-156 and not the empty base at
+    /// `UserManagementModule.cs` 262-264.
+    pub fn hypergrid(self) -> bool {
+        matches!(self, Self::Hypergrid)
+    }
+
+    /// `[Modules] UserManagementModule`, read the way the two modules read it.
+    pub(crate) fn read(config: &Config) -> Self {
+        // 97 dereferences `Configs["Modules"]` with no null test, and Nini
+        // answers null for a section the file does not hold, so the section's
+        // absence is its own answer and not the base module's default.
+        if !config.section_names().any(|name| name == "Modules") {
+            return Self::NoSection;
+        }
+        match config.get("Modules", "UserManagementModule") {
+            // 97 with 113: the base module's default is its own name, so an
+            // absent key enables it, and 48 with 59: the hypergrid module's
+            // default is null, so the same key leaves it off.
+            None | Some("BasicUserManagementModule") => Self::Basic,
+            Some("HGUserManagementModule") => Self::Hypergrid,
+            Some(_) => Self::Disabled,
         }
     }
 }
@@ -8421,6 +8517,115 @@ mod tests {
                 "{value:?} names the class the pin registers at 279"
             );
         }
+    }
+
+    /// Q920 finding 1, row P6.46: which user-management module
+    /// `[Modules] UserManagementModule` selects, and whether it selects one at all.
+    ///
+    /// Four answers, each read off the pinned C# rather than guessed. An absent
+    /// **section** is its own answer and not the base module's default, because Nini
+    /// answers null for a section the file does not hold and
+    /// `UserManagementModule.cs` 97 dereferences it with no null test — the
+    /// `NullReferenceException` TB427 records — which
+    /// `DotNetCorePluginLoader.cs` 169-194 catches per plugin, so neither module
+    /// reaches `m_Enabled = true` at 100 and the region starts without a picker. An
+    /// absent **key** inside a present section enables the base module and only it,
+    /// because 97 passes the module's own `Name` (111-114) as the default while
+    /// `HGUserManagementModule.cs` 48 passes `null` against its own `Name` (57-60).
+    /// A value naming neither leaves both off, and the comparison is ordinal as
+    /// C#'s `==` on strings is, so a value in another case selects nothing.
+    ///
+    /// The quoted row is the two shipped hypergrid configurations:
+    /// `StandaloneHypergrid.ini` 28 and `GridHypergrid.ini` 32 both spell the key
+    /// `"HGUserManagementModule"`, and Nini 0.9.2.16 strips a value's surrounding
+    /// double quotes — measured over the pinned `nini-core` package — so the value
+    /// arrives unquoted on both sides. `ferroan-config` does the same
+    /// (`crates/ferroan-config/src/parse.rs` 400-434, the quote consumed at
+    /// 409-415), and a reading that kept it would answer `Disabled` for the
+    /// configuration the pin ships.
+    #[test]
+    fn the_user_management_module_key_selects_the_module_or_none() {
+        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                    [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                    [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                    [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                    [Map]\nGenerateMaptiles=false\n";
+        let selected = |modules: &str| {
+            let text = if modules.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}[Modules]\n{modules}\n")
+            };
+            let config = RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+                .expect("a configuration the pin reads");
+            (config.user_management, config.user_management.enabled())
+        };
+
+        // No `[Modules]` section: both modules throw in `Initialise`.
+        assert_eq!(
+            selected(""),
+            (UserManagementModule::NoSection, false),
+            "97 dereferences Configs[\"Modules\"] with no null test"
+        );
+        // A section carrying other keys and not this one, which is the shipped
+        // standalone region's `[Modules]` block (`Standalone.ini` 7-33).
+        assert_eq!(
+            selected(
+                "Setup_SceneCommandsModule = SceneCommandsModule\n\
+                      Setup_TreePopulatorModule = TreePopulatorModule"
+            ),
+            (UserManagementModule::Basic, true),
+            "97's own-Name default enables the base module when the key is absent"
+        );
+        // The key naming a module, and the same value as both shipped
+        // hypergrid configurations spell it.
+        for (value, want) in [
+            (
+                "BasicUserManagementModule",
+                (UserManagementModule::Basic, true),
+            ),
+            (
+                "HGUserManagementModule",
+                (UserManagementModule::Hypergrid, true),
+            ),
+            (
+                "\"HGUserManagementModule\"",
+                (UserManagementModule::Hypergrid, true),
+            ),
+        ] {
+            assert_eq!(
+                selected(&format!("UserManagementModule = {value}")),
+                want,
+                "{value}"
+            );
+        }
+        // A value naming neither module. The compare is `==` on strings and not a
+        // `Contains` or a case-folded one, so the fully qualified name — the
+        // mistake an operator's old ini makes, and the shape
+        // `RegionModulesControllerPlugin.cs` 271-279 has to strip a port and a
+        // namespace from — selects nothing here, as it does there.
+        for value in [
+            "Disabled",
+            "disabled",
+            "HGUSERMANAGEMENTMODULE",
+            "BasicUserManagement",
+            "OpenSim.Region.CoreModules.Framework.UserManagement.UserManagementModule",
+        ] {
+            assert_eq!(
+                selected(&format!("UserManagementModule = {value}")),
+                (UserManagementModule::Disabled, false),
+                "{value} names neither module's Name"
+            );
+        }
+        // The key present and empty. Nini answers `""` and not the default, so
+        // `"" == Name` is false at 98 and at 49 and both modules stay off; a
+        // reading that treated an empty value as an absent key would enable the
+        // base module here and put a (28) on the wire the pin leaves silent.
+        assert_eq!(
+            selected("UserManagementModule ="),
+            (UserManagementModule::Disabled, false),
+            "an empty value is present, and 97's default answers only for an absent key"
+        );
     }
 
     /// `CheckModuleEnabled`'s split at 271-277 walked directly, where a config
