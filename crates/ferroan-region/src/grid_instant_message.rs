@@ -940,6 +940,18 @@ mod tests {
     /// `MessageTransferModule.cs` 243-251 tests each by name and casts none, so
     /// the dialog is the only thing the two bodies differ in.
     fn body_over_dialog(dialog: &str) -> String {
+        body_over_dialog_from_group(dialog, "TRUE")
+    }
+
+    /// [`body_over_dialog`] with the `from_group` member set to `from_group`.
+    /// 738's `msg.fromGroup == true` is the arm's filter, and the cast at
+    /// `instant_message.rs` 514 reads it as `== Some("TRUE")`, so `"FALSE"` is the
+    /// body a group did not send: the dialog the switch at 743 admits and the
+    /// member the filter reads disagreeing. The fixture's inbound grid cases are
+    /// all `from_group=1` and the arm's own false case lives behind fakes in
+    /// `group_notice_delivery`'s tests; what `"FALSE"` drives here is the mapping
+    /// through `receive` and the handler's reply, which no fake reaches.
+    fn body_over_dialog_from_group(dialog: &str, from_group: &str) -> String {
         let members = [
             ("from_agent_id", SENDER.to_string()),
             ("to_agent_id", RECIPIENT.to_string()),
@@ -948,7 +960,7 @@ mod tests {
             ("from_agent_name", "Remote Sender".to_owned()),
             ("message", "hello from the next region over".to_owned()),
             ("dialog", dialog.to_owned()),
-            ("from_group", "TRUE".to_owned()),
+            ("from_group", from_group.to_owned()),
             ("offline", "AA==".to_owned()),
             ("parent_estate_id", "4".to_owned()),
             ("position_x", "1".to_owned()),
@@ -1342,6 +1354,268 @@ mod tests {
             !captured.contains("no subscription took it"),
             "the loss left that line behind and nothing was delivered; the message \
              was forwarded here, so the line must be gone: {captured:?}"
+        );
+    }
+
+    /// A [`crate::group_chat::Delivery`] that refuses the way a spent budget does:
+    /// `Err` at the seam and nothing on any feed. The shape is
+    /// `group_notice_delivery::tests`' `FakeDelivery::refusing`, which is private
+    /// to that module, and the error is [`crate::group_chat::DeliveryError::NoPermit`]
+    /// because the region here is running and not stopping.
+    struct RefusingDelivery;
+
+    impl crate::group_chat::Delivery for RefusingDelivery {
+        fn send(
+            &self,
+            _to: Uuid,
+            _message: &ferroan_scene::instant_message::OutboundMessage,
+        ) -> Result<(), crate::group_chat::DeliveryError> {
+            Err(crate::group_chat::DeliveryError::NoPermit)
+        }
+    }
+
+    /// Q942's self-review round, finding 5, the `NotSent` arm: a dialog-32 group
+    /// notice whose forward the delivery refuses. `GroupNoticeSubscriber::receive`
+    /// maps `Forwarded::NotSent` to `Outcome::Undelivered` — taken, and no
+    /// delivery entered the frame — and `taken && !delivered` is the one case the
+    /// handler answers otherwise than with the presence search's answer. The pin
+    /// has no case for this at 748, whose `SendInstantMessage` returns void on a
+    /// client the walk found, so the `FALSE` is Ferroan's, as the `Undelivered`
+    /// doc says. Flipping the mapping to `Refused` reddens this test twice over:
+    /// the reply becomes `TRUE` and the line becomes the untaken one. The forward
+    /// test above witnesses `Sent => Outcome::Taken` from the other side, and the
+    /// from-no-group test below witnesses the reply side of `Refused`.
+    #[tokio::test]
+    async fn a_group_notice_whose_delivery_refuses_answers_false_through_the_handler() {
+        let (frame, feed) = seated().await;
+        let groups = registered_groups();
+        let delivery: Arc<dyn crate::group_chat::Delivery> = Arc::new(RefusingDelivery);
+        let subscriber =
+            super::group_subscriber(&groups, &Some(Arc::clone(&frame)), Some(delivery))
+                .expect("a registered connector, a frame and a handle build the subscription");
+        let handler = Handler::new(
+            Some(Arc::clone(&frame)),
+            ControlPlaneAccess::default(),
+            String::new(),
+            true,
+            true,
+            Some(subscriber),
+        );
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let log = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(log);
+
+        let body = body_over_dialog("IA==");
+        let reply = handler
+            .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into())
+            .await;
+        assert_eq!(
+            reply,
+            refusal(),
+            "the subscription took the message and no delivery entered the frame, \
+             which is the one case the handler answers FALSE for and not with the \
+             presence search's TRUE"
+        );
+
+        // The refusal never reaches a feed, read over the whole window the forward
+        // test reads its own: the handle refused at the seam and the viewer holds
+        // nothing.
+        let mut delivered = 0;
+        let deadline = Instant::now() + QUIET;
+        while Instant::now() < deadline {
+            for packet in feed.take_avatar_packets(64) {
+                if let AvatarPacket::InstantMessage(_) = packet {
+                    delivered += 1;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            delivered, 0,
+            "the handle refused before the frame saw a post"
+        );
+
+        let captured =
+            String::from_utf8_lossy(&lines.lock().unwrap_or_else(|poison| poison.into_inner()))
+                .to_string();
+        assert!(
+            captured.contains("reached the frame and was not posted"),
+            "the taken-but-not-delivered line is the handler's record of the arm's \
+             `NotSent`: {captured:?}"
+        );
+        assert!(
+            !captured.contains("no subscription took it"),
+            "the message was taken, and the untaken line belongs to `!taken`: {captured:?}"
+        );
+    }
+
+    /// Q942's self-review round, finding 5, the `Refused` arm: a dialog-32 body
+    /// that is not from a group. 738's `msg.fromGroup == true` fails, the arm
+    /// returns `Forwarded::Refused`, and `receive` maps `Refused` to
+    /// `Outcome::Refused` — the raise reads nothing back, the reply is the
+    /// presence search's own at 409, and the untaken line is the only record a
+    /// refusal leaves. Flipping the `Refused | NoRoot` mapping to `Undelivered`
+    /// reddens this test twice over: the reply becomes `FALSE` and the line
+    /// becomes the not-posted one. The `NoRoot` half of the same arm is witnessed
+    /// at the raise by the test below, which the handler cannot reach: a recipient
+    /// whose presence is a child or absent gives the search at 402-411 no raise,
+    /// so the subscription is never invoked.
+    #[tokio::test]
+    async fn a_group_notice_from_no_group_is_refused_and_answers_the_presence_answer() {
+        let (frame, feed) = seated().await;
+        let groups = registered_groups();
+        let delivery: Arc<dyn crate::group_chat::Delivery> =
+            Arc::new(crate::group_chat::FrameDelivery::new(Arc::clone(&frame)));
+        let subscriber =
+            super::group_subscriber(&groups, &Some(Arc::clone(&frame)), Some(delivery))
+                .expect("a registered connector, a frame and a handle build the subscription");
+        let handler = Handler::new(
+            Some(Arc::clone(&frame)),
+            ControlPlaneAccess::default(),
+            String::new(),
+            true,
+            true,
+            Some(subscriber),
+        );
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let log = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(log);
+
+        let body = body_over_dialog_from_group("IA==", "FALSE");
+        let reply = handler
+            .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into())
+            .await;
+        assert_eq!(
+            reply,
+            super::success_reply(true),
+            "738 declined before 745's walk and the raise reads nothing back, so \
+             the reply is the presence search's own at 409"
+        );
+
+        // The real handle would have delivered a from-group notice to the seated
+        // root over the whole window; the filter must have refused before 748.
+        let mut delivered = 0;
+        let deadline = Instant::now() + QUIET;
+        while Instant::now() < deadline {
+            for packet in feed.take_avatar_packets(64) {
+                if let AvatarPacket::InstantMessage(_) = packet {
+                    delivered += 1;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(delivered, 0, "the arm forwarded nothing past 738");
+
+        let captured =
+            String::from_utf8_lossy(&lines.lock().unwrap_or_else(|poison| poison.into_inner()))
+                .to_string();
+        assert!(
+            captured.contains("no subscription took it"),
+            "the untaken line is the only record a refusal leaves: {captured:?}"
+        );
+        assert!(
+            !captured.contains("reached the frame and was not posted"),
+            "nothing was taken, so nothing was taken-and-lost: {captured:?}"
+        );
+    }
+
+    /// Q942's self-review round, finding 5, the `NoRoot` arm at the raise: 745's
+    /// walk finding no active root answers null at 747, and `receive` maps
+    /// `Forwarded::NoRoot` to `Outcome::Refused` beside `Refused` — one arm, one
+    /// mapping. The handler cannot reach it, which is why this test drives
+    /// `Dispatch::trigger` with the real subscription as the finding names: a
+    /// recipient whose presence is a child or absent gives the search at 402-411
+    /// no raise, `report.raises()` is zero and the subscription is never invoked.
+    /// The pair is the mapping's whole effect on the raise — `invoked` 1, `taken`
+    /// false, `delivered` false — and flipping `NoRoot` to `Undelivered` sets
+    /// `taken` and reddens it. The reply the handler gives on `Outcome::Refused`,
+    /// the presence answer, is witnessed by the from-no-group test above through
+    /// `Handler::reply`.
+    #[tokio::test]
+    async fn a_group_notice_to_an_agent_with_no_root_here_is_refused_by_the_subscription() {
+        let frame = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None)
+                .expect("a frame with no stored objects"),
+        );
+        let delivery: Arc<dyn crate::group_chat::Delivery> =
+            Arc::new(crate::group_chat::FrameDelivery::new(Arc::clone(&frame)));
+        let subscriber = super::group_subscriber(
+            &registered_groups(),
+            &Some(Arc::clone(&frame)),
+            Some(delivery),
+        )
+        .expect("a registered connector, a frame and a handle build the subscription");
+        let mut dispatch = Dispatch::new();
+        dispatch.subscribe(subscriber);
+
+        // 744-745's message: dialog 32, from a group, to an agent this region
+        // holds no root for. The frame is bare, so 745's walk answers null at 747
+        // and nothing is forwarded; the real handle is never reached.
+        let mut message = crate::instant_message::GridInstantMessage::new(SENDER, RECIPIENT);
+        message.dialog = ferroan_client::DIALOG_GROUP_NOTICE;
+        message.from_group = true;
+        message.im_session_id = SESSION;
+
+        let triggered = dispatch.trigger(&mut message, None).await;
+        assert_eq!(
+            triggered,
+            crate::incoming_message::Triggered {
+                invoked: 1,
+                taken: false,
+                delivered: false,
+            },
+            "747's null is the arm's walk finding nobody, and Refused leaves the \
+             raise reading nothing back"
+        );
+    }
+
+    /// Q942's self-review round, finding 4: the gate is the connector's
+    /// registration and nothing else. `group_subscriber` answers `None` on
+    /// `!groups.registered()` — `GroupsModule.RegionLoaded` 130-131's
+    /// `m_groupsEnabled` — before it reads the frame or the handle, so the shipped
+    /// default connector builds no subscription even with both seams present. The
+    /// four `[Messaging]` tests in `tests/grid_instant_message.rs` pass the
+    /// default connector **and** no delivery handle, so they answer `None` on the
+    /// second clause either way and cannot tell the gate from the missing handle.
+    /// This test holds the two seams fixed and moves only the connector, so
+    /// deleting the gate reddens it; the registered half is the same two seams
+    /// with the connector that answers, which is 177's `+=`.
+    #[test]
+    fn the_group_notice_subscription_gate_is_the_connector_registration() {
+        let frame = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None)
+                .expect("a frame with no stored objects"),
+        );
+        let delivery: Arc<dyn crate::group_chat::Delivery> =
+            Arc::new(crate::group_chat::FrameDelivery::new(Arc::clone(&frame)));
+
+        assert!(
+            super::group_subscriber(
+                &crate::groups::GroupsClient::default(),
+                &Some(Arc::clone(&frame)),
+                Some(Arc::clone(&delivery)),
+            )
+            .is_none(),
+            "130-131 answers before the seams are read: the shipped default \
+             connector registers no source and builds nothing"
+        );
+
+        let registered = registered_groups();
+        assert!(
+            super::group_subscriber(&registered, &Some(Arc::clone(&frame)), Some(delivery))
+                .is_some(),
+            "177's `+=` on a registered connector, over the same two seams the \
+             `None` above carried"
         );
     }
 }

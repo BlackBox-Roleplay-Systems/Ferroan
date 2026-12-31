@@ -647,6 +647,67 @@ async fn listen(item: Answer) -> (String, Arc<Inventory>) {
     (base, book)
 }
 
+/// The listener [`listen`] builds, except that the first form it is handed waits
+/// on a one-shot before its answer goes out. The call is recorded first, so a
+/// test can see the arm arrive at 485's `GetItem` and park there, and the
+/// returned sender is the door that lets it on. A second form behind the first
+/// answers at once, so one parked call cannot wedge the listener.
+async fn listen_held(item: Answer) -> (String, Arc<Inventory>, tokio::sync::oneshot::Sender<()>) {
+    let book = Arc::new(Inventory {
+        calls: Mutex::new(Vec::new()),
+        item,
+    });
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let gate = Arc::new(Mutex::new(Some(rx)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let base = format!("http://{}", listener.local_addr().expect("the address"));
+    let state = Arc::clone(&book);
+    let app = axum::Router::new().route(
+        "/xinventory",
+        axum::routing::post(move |request: axum::extract::Request| {
+            let state = Arc::clone(&state);
+            let gate = Arc::clone(&gate);
+            async move {
+                let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                    .await
+                    .expect("the form reads");
+                let body = String::from_utf8_lossy(&bytes).into_owned();
+                let method = form_field(&body, "METHOD");
+                state
+                    .calls
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(method);
+                // The guard ends with the `let` and not across the await: the
+                // park is the one wait in this listener and it holds no lock.
+                let pending = gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(pending) = pending {
+                    let _ = pending.await;
+                }
+                let reply = match state.item {
+                    Answer::Null => result_reply(false),
+                    Answer::Item {
+                        permissions,
+                        asset_type,
+                    } => item_row(permissions, asset_type),
+                };
+                (axum::http::StatusCode::OK, reply)
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .await
+            .expect("the service serves");
+    });
+    (base, book, tx)
+}
+
 fn result_reply(success: bool) -> String {
     format!(
         "<?xml version=\"1.0\"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>",
@@ -693,6 +754,8 @@ struct Region {
     frame: Arc<TerrainFrame>,
     notices: GroupNoticeSend,
     inventory: Option<Arc<Inventory>>,
+    /// The parked listener's release door, `Some` only for [`Region::open_held`].
+    park: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl Region {
@@ -725,11 +788,37 @@ impl Region {
         item: Option<Answer>,
         budget: DeliveryBudget,
     ) -> Region {
+        Self::open_inner(sql, notices, item, budget, false).await
+    }
+
+    /// The same as [`Region::open`], except the inventory listener holds its
+    /// answer until [`Region::release_park`] sends. The arm parks inside 485's
+    /// `GetItem` with the call recorded and the reply not sent, which is the door
+    /// [`the_hold_stays_marked_while_the_driver_is_parked_midway_through_the_arm`]
+    /// holds the driver open behind.
+    async fn open_held(sql: &str, notices: Option<&str>, item: Option<Answer>) -> Region {
+        Self::open_inner(sql, notices, item, DeliveryBudget::new(), true).await
+    }
+
+    async fn open_inner(
+        sql: &str,
+        notices: Option<&str>,
+        item: Option<Answer>,
+        budget: DeliveryBudget,
+        held: bool,
+    ) -> Region {
         let seeded = Seeded::new(sql, notices).await;
+        let mut park = None;
         let (inventory, book) = match item {
             None => (None, None),
             Some(answer) => {
-                let (base, book) = listen(answer).await;
+                let (base, book) = if held {
+                    let (base, book, tx) = listen_held(answer).await;
+                    park = Some(tx);
+                    (base, book)
+                } else {
+                    listen(answer).await
+                };
                 let http = reqwest::Client::builder()
                     .timeout(Duration::from_secs(10))
                     .build()
@@ -759,6 +848,16 @@ impl Region {
             frame: Arc::clone(&frame),
             notices,
             inventory: book,
+            park,
+        }
+    }
+
+    /// Let the parked listener answer, the door the mid-arm witness opens. A
+    /// region opened without [`Region::open_held`] holds no door and this does
+    /// nothing.
+    fn release_park(&mut self) {
+        if let Some(tx) = self.park.take() {
+            let _ = tx.send(());
         }
     }
 
@@ -2491,6 +2590,111 @@ async fn the_post_bound_spends_eight_places_and_reports_the_ninth() {
         0,
         "the post that got a place reported nothing"
     );
+    region.finish().await;
+}
+
+/// Q942's self-review round, finding 6: the hold stays marked across the whole
+/// arm, and the midpoint is witnessed and not only the post. The mutation this
+/// test exists for moves `notice_arm`'s `hold.release()` above the
+/// `on_instant_message` await — giving the wait up before the work runs — which
+/// every other test in the change leaves green while a viewer who sends a notice
+/// and logs out has the notice cancelled halfway through the store or the member
+/// walk, the exact caution both READMEs and `region.group-notice-posts.md` claim
+/// is handled. The rig drives the region's own `group_notice_post` answer with
+/// the connector parked inside 485's `GetItem`: the call is recorded, the reply
+/// is held, and the hold is read at the midpoint. The client-side ordering test
+/// substitutes a hand-built copy of the answer shape and cannot see this, and the
+/// post tests above await the driver themselves and can only read the hold at the
+/// post.
+///
+/// The packet carries the rig's attachment bucket and not an empty one, because
+/// 485 is only reached on the attachment path: 458's test fails on a bucket that
+/// claims nothing and the arm never asks, which
+/// [`a_bucket_with_no_claim_stores_no_attachment`] already records. An empty
+/// bucket here would leave the listener never called, so the arrival wait below
+/// would time out on an arm that had run to its end without ever parking — the
+/// first form of this test, and the reason the wait is a witness and not a formality.
+#[tokio::test]
+async fn the_hold_stays_marked_while_the_driver_is_parked_midway_through_the_arm() {
+    let sender = rig_sender();
+    let mut region = Region::open_held(
+        &member(&sender.to_string(), &role_send().to_string(), true),
+        None,
+        Some(Answer::Null),
+    )
+    .await;
+    region.seat(sender).await;
+    let posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
+
+    let answer = group_notice_post(
+        &region.notices,
+        &posts,
+        sender,
+        packet(&body(), attachment_bucket(rig_item(), rig_sender())),
+    );
+    let SceneAnswer::Parts(mut driver, mut parts, hold) = answer else {
+        panic!("an accepted post answers the shape the worker drives");
+    };
+    assert!(
+        hold.as_ref().is_some_and(WriteHold::holding),
+        "the hold is marked with the post, as the bound test reads it"
+    );
+
+    // The worker plays the circuit's group worker: the driver runs on its own
+    // task so the test can read the hold at the midpoint, the way a circuit that
+    // goes away mid-arm would find it.
+    let worker = tokio::spawn(async move { driver.as_mut().await });
+    // The arrival wait is bounded by wall time and not by a count of polls. A
+    // count is a bound that moves with the host — each poll costs its sleep plus a
+    // scheduling turn — and this arm's first two steps are a store read and a
+    // connect to the listener, both of which a loaded box stretches. Ten seconds is
+    // far past what those cost on an idle one, so a timeout here is a real failure
+    // and not a slow host.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut arrived = false;
+    while std::time::Instant::now() < deadline {
+        if !region.calls().is_empty() {
+            arrived = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(
+        arrived,
+        "the driver never reached 485's GetItem inside the ten-second bound, so \
+         the midpoint below would witness nothing"
+    );
+
+    // The midpoint: the driver is parked inside the arm's await, 503's write is
+    // not reached and the arm's end has not been left. A hold released before
+    // the work ran reads `false` here, and that read is the mutation.
+    assert!(
+        hold.as_ref().is_some_and(WriteHold::holding),
+        "the hold is still marked while the driver is parked part-way through \
+         on_instant_message: the mark spans the whole arm, so a circuit that goes \
+         away now still has the store write and the member walk waited out"
+    );
+    assert!(
+        region.stored().await.is_empty(),
+        "503's write is past the parked call and not reached"
+    );
+    assert!(
+        parts.try_recv().is_err(),
+        "the arm's end is the one part and it has not been left"
+    );
+
+    region.release_park();
+    worker.await.expect("the driver's task runs to its end");
+    assert!(
+        matches!(parts.recv().await, Some(Ok(SceneReply::Applied))),
+        "the driver leaves the arm's end as the one part, after the release"
+    );
+    assert!(
+        !hold.as_ref().is_some_and(WriteHold::holding),
+        "the hold is given up after the work and not before"
+    );
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1, "503's write ran after the release");
     region.finish().await;
 }
 
