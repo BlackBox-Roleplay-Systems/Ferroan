@@ -29,7 +29,7 @@
 use super::*;
 use ferroan_client::{
     GROUP_ANSWER_PARTS, SceneGroupMembership, SceneGroupProfile, SceneGroupReply,
-    SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult,
+    SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold, WriteHoldRelease,
 };
 
 /// `GroupsModule.ActivateGroup` (788-799) for one (368): the choice stored
@@ -449,12 +449,36 @@ pub(super) fn group_create(
     // engine finishes its own create, and waiting on a request to it would
     // retain a task per disconnected viewer. The read is taken before `groups`
     // moves into the driver.
+    //
+    // Q759's sixth FIX narrows what the mark holds. The fifth FIX marked the
+    // whole driver, which is wider than the writes: `create_parts` answers the
+    // (340) and then reads the founder's group data and the membership rows
+    // behind it, and the account read inside the first of those can wait 30
+    // seconds. The hold below is given up by the driver the moment the durable
+    // write returns, so a circuit that goes away is waited out only across the
+    // store's own statements and the reply-only reads after them are cancelled
+    // with the driver. The read is taken before `groups` moves into the driver.
     let writes_here = groups.create_writes_here();
-    let driver = create_parts(parts, groups, names, frame, agent, name, settings);
-    if writes_here {
-        SceneAnswer::parts_holding_writes(driver, answers)
-    } else {
-        SceneAnswer::parts(driver, answers)
+    let (hold_release, hold) = match writes_here {
+        true => {
+            let (release, hold) = WriteHold::channel();
+            (Some(release), Some(hold))
+        }
+        false => (None, None),
+    };
+    let driver = create_parts(
+        parts,
+        groups,
+        names,
+        frame,
+        agent,
+        name,
+        settings,
+        hold_release,
+    );
+    match hold {
+        Some(hold) => SceneAnswer::parts_holding_writes(driver, answers, hold),
+        None => SceneAnswer::parts(driver, answers),
     }
 }
 
@@ -477,6 +501,7 @@ pub(super) fn group_create(
 /// (340) and the 387. Neither answers nothing, because by then the group is
 /// stored and the charge spent either way, and silence about a create that took
 /// is the one answer the pin cannot give.
+#[allow(clippy::too_many_arguments)]
 async fn create_parts(
     parts: mpsc::Sender<SceneResult>,
     groups: GroupsClient,
@@ -485,6 +510,7 @@ async fn create_parts(
     agent: Uuid,
     name: String,
     settings: SceneGroupSettings,
+    hold: Option<WriteHoldRelease>,
 ) {
     // 972-976: a name the store already answers refuses before anything else is
     // read or written.
@@ -551,7 +577,7 @@ async fn create_parts(
     }
     // 990-1000's funds test is unreachable with the shipped connector and is
     // not ported; the doc above says why.
-    let (group_id, reason) = match groups
+    let created = groups
         .create_group(
             agent,
             &name,
@@ -564,8 +590,20 @@ async fn create_parts(
             settings.mature_publish,
             agent,
         )
-        .await
-    {
+        .await;
+    // Q759's sixth FIX: the durable write is over whatever it answered — the
+    // group row and the three roles and the founder's membership are in the
+    // store (`GroupsService.cs` 197-212) — so the hold is given up here and not
+    // after the reply-only reads below. A circuit that has gone away is waited
+    // out only across the write; the account lookup `agent_group_data` enters
+    // next, which carries a 30-second timeout, is cancelled with the driver when
+    // the hold is released after that circuit went. A refusal above this point —
+    // a duplicate name, a level gate — returned without releasing, and dropping
+    // the half resolves a waiting hold the same way.
+    if let Some(hold) = hold {
+        hold.release();
+    }
+    let (group_id, reason) = match created {
         Ok(created) => created,
         Err(error) => {
             tracing::error!("ferroan-region: group create failed: {error}");
@@ -725,6 +763,8 @@ mod tests {
     use super::*;
     use ferroan_client::NameFuture;
     use ferroan_config::Config;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     /// A name source that knows nobody, so `agent_group_update` takes the
     /// fallback at 1634-1638 and the tests read `Unknown`/`Unknown`. Nothing
@@ -735,6 +775,52 @@ mod tests {
     impl NameSource for Unknown {
         fn account(&self, _id: Uuid) -> NameFuture {
             Box::pin(std::future::ready(None))
+        }
+
+        fn grid_user(&self, _id: Uuid) -> NameFuture {
+            Box::pin(std::future::ready(None))
+        }
+    }
+
+    /// A name source whose account read is held open, the shape the configured
+    /// account service can be for: `agent_group_data` reaches it through
+    /// `names.account` and `grid.rs`'s `account_name` gives it a 30-second
+    /// timeout. This is the reply-only read Q759's sixth FIX cancels on a
+    /// disconnect, and the one the driver is held in while the durable write is
+    /// already finished.
+    ///
+    /// Two flags witness it. `entered` rises when the read begins, so a test can
+    /// drive the create to the point the driver parks. `released` rides the read
+    /// and not its completion, so it rises when the driver is dropped mid-read —
+    /// which is what a circuit that went away does — and not when the account
+    /// service answers, which the gate never lets it.
+    struct HeldNames {
+        gate: Arc<tokio::sync::Semaphore>,
+        entered: Arc<AtomicBool>,
+        released: Arc<AtomicBool>,
+    }
+
+    impl NameSource for HeldNames {
+        fn account(&self, _id: Uuid) -> NameFuture {
+            let gate = Arc::clone(&self.gate);
+            let entered = Arc::clone(&self.entered);
+            let released = Arc::clone(&self.released);
+            Box::pin(async move {
+                // The witness rides the read and not its completion, so it rises
+                // when the read is dropped and the account service never answers.
+                struct Rise(Arc<AtomicBool>);
+                impl Drop for Rise {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _rise = Rise(released);
+                entered.store(true, Ordering::SeqCst);
+                // Held open: the gate is never granted, so this read ends only
+                // by being dropped with the driver holding it.
+                let _permit = gate.acquire().await;
+                None
+            })
         }
 
         fn grid_user(&self, _id: Uuid) -> NameFuture {
@@ -816,10 +902,12 @@ mod tests {
     /// has already begun, which is what tells the circuit's worker to wait a
     /// disconnected create out rather than drop it (Q759's fifth FIX). Read off
     /// the answer and not off the connector, because the mark is the bridge's to
-    /// make and the worker's to read.
+    /// make and the worker's to read. Since the sixth FIX the mark carries a
+    /// [`WriteHold`] the driver gives up at the durable write's end, so a marked
+    /// driver is one holding `Some` and an unmarked one `None`.
     fn holds_writes(answer: &SceneAnswer) -> bool {
         match answer {
-            SceneAnswer::Parts(_, _, holds) => *holds,
+            SceneAnswer::Parts(_, _, hold) => hold.is_some(),
             other => panic!("the bridge did not answer in parts: {other:?}"),
         }
     }
@@ -1416,6 +1504,151 @@ mod tests {
             vec![Uuid::nil(), owners],
             "209-212: TB331 — the dead second membership call leaves the founder \
              holding Everyone and Owners and not Officers"
+        );
+        scratch.dir.assert_removed();
+    }
+
+    /// Q759's sixth FIX, the review's verification over the real store: a
+    /// circuit that goes away while the create's driver is held in the
+    /// founder-name lookup releases that driver — cancelling the account read
+    /// behind it — and the three roles and the founder's membership, written by
+    /// the durable create before the lookup, remain readable.
+    ///
+    /// The driver below is the real [`group_create`] over the real seeded store,
+    /// with the one read Q759's sixth FIX names held open: [`HeldNames`]'s
+    /// account read, which `agent_group_data` reaches through `names.account`
+    /// and which `grid.rs`'s `account_name` gives a 30-second timeout on the
+    /// configured account service. The drive runs the driver to the point it
+    /// parks in that read — past the durable write, which has given the hold up,
+    /// and past the (340) — then drops it the way a circuit that went away does.
+    /// The store read-back after the drop is the witness that the durable write
+    /// survived: the mark the fifth FIX bought protected these rows across the
+    /// write, and the sixth releases the driver the moment the write ends rather
+    /// than after a reply no viewer will read.
+    #[tokio::test]
+    async fn a_disconnect_during_the_founder_lookup_leaves_the_roles_and_founder_readable() {
+        let (scratch, groups) = seeded(None).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
+        let names: Arc<dyn NameSource> = Arc::new(HeldNames {
+            gate: Arc::clone(&gate),
+            entered: Arc::clone(&entered),
+            released: Arc::clone(&released),
+        });
+        let answer = group_create(
+            groups.clone(),
+            names,
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        );
+        let SceneAnswer::Parts(mut driver, mut parts, hold) = answer else {
+            panic!("a local create answers in parts");
+        };
+        // Drive the driver until it is held in the founder-name lookup. The
+        // durable write runs first and gives the hold up, the (340) goes out,
+        // the active-membership read completes, and the account read is entered
+        // and parks on a gate that is never granted. The five-millisecond sleep
+        // is the re-poll cadence: the store reads yield, and this lets the loop
+        // re-check `entered` rather than park on a driver that will not move.
+        let mut collected: Vec<SceneResult> = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if entered.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::select! {
+                    part = parts.recv() => match part {
+                        Some(result) => collected.push(result),
+                        // The driver never closes the channel before the lookup;
+                        // this ending means it ended, which the assert below reads.
+                        None => break,
+                    },
+                    _ = &mut driver => break,
+                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            }
+        })
+        .await
+        .expect("the create's driver reached the founder-name lookup");
+        // The (340) is the part the driver sent before the lookup; read anything
+        // still buffered so the store read-back below has the group's id.
+        while let Ok(result) = parts.try_recv() {
+            collected.push(result);
+        }
+        assert!(
+            !collected.is_empty(),
+            "the create answered its (340) before the lookup"
+        );
+        let group_id = match &collected[0] {
+            Ok(SceneReply::CreateGroup(reply)) => {
+                assert!(reply.success, "1013: a create that took answered false");
+                reply.group_id
+            }
+            other => panic!("1013: a create that took answered {other:?}"),
+        };
+
+        // The durable write is over — the hold is given up — and the driver is
+        // held in the lookup, not past it. This is the sixth FIX's release point:
+        // the hold ends at the write, not at the driver, which is still running.
+        let hold = hold.expect("a local create's driver holds writes this region began");
+        assert!(
+            !hold.holding(),
+            "the hold is given up when the durable write ends, before the reply-only reads"
+        );
+        assert!(
+            entered.load(Ordering::SeqCst),
+            "the founder-name lookup was entered"
+        );
+        assert!(
+            !released.load(Ordering::SeqCst),
+            "the account read is held open, not answered"
+        );
+
+        // The circuit goes away. The driver is dropped, and the account read
+        // parked inside it is dropped with it — synchronously, since a drop runs
+        // no await — which is the cancellation the review names.
+        drop(driver);
+        assert!(
+            released.load(Ordering::SeqCst),
+            "the founder-name lookup is cancelled with the driver and not left \
+             pending behind it for the account service's 30 seconds"
+        );
+
+        // The durable write survived the driver being dropped mid-lookup: the
+        // three roles and the founder's membership are readable.
+        let roles = groups
+            .group_roles(Uuid::nil(), group_id)
+            .await
+            .expect("the seeded store answers the roles");
+        let mut role_names: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
+        role_names.sort_unstable();
+        assert_eq!(
+            role_names,
+            ["Everyone", "Officers", "Owners"],
+            "199-207: the create stored three roles, readable after the driver \
+             was dropped in the lookup"
+        );
+        let owners = roles
+            .iter()
+            .find(|role| role.name == "Owners")
+            .expect("the Owners role")
+            .role_id;
+        let mut held: Vec<Uuid> = groups
+            .group_role_members(MEMBER, group_id)
+            .await
+            .expect("the seeded store answers the membership")
+            .into_iter()
+            .map(|pair| pair.role_id)
+            .collect();
+        held.sort_unstable();
+        assert_eq!(
+            held,
+            vec![Uuid::nil(), owners],
+            "209-212: the founder holds Everyone and Owners, readable after the \
+             driver was dropped in the lookup"
         );
         scratch.dir.assert_removed();
     }

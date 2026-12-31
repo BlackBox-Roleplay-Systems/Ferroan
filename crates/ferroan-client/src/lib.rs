@@ -60,7 +60,7 @@ pub use circuit::{
     SceneGroupNotice, SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle,
     SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePresenceNotifications, SceneRefused,
     SceneReply, SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters,
-    ViewerAddresses,
+    ViewerAddresses, WriteHold, WriteHoldRelease,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{

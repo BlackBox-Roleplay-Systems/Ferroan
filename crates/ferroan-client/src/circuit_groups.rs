@@ -1873,6 +1873,11 @@ mod tests {
             let gate = Arc::clone(&held);
             let writes = Arc::clone(&recorded);
             let dropped = Arc::clone(&dropped);
+            // Q759's sixth FIX: the hold the worker waits on, given up by the
+            // driver the moment the durable write ends and not when the driver
+            // finishes. A circuit that goes away is waited out only across the
+            // write.
+            let (release, hold) = WriteHold::channel();
             let driver = async move {
                 // The witness rides the future and not its completion, so it
                 // rises when the worker drops the driver and not when the
@@ -1887,6 +1892,12 @@ mod tests {
                 writes.lock().unwrap().push("officers");
                 writes.lock().unwrap().push("owners");
                 writes.lock().unwrap().push("founder");
+                // The durable write — the group row and the three roles and the
+                // founder's membership — is over, so the hold is given up here.
+                // The parts below only prepare a reply for a viewer who may be
+                // gone, and a circuit that went away is waited out only across
+                // the write.
+                release.release();
                 // The three parts, as `create_parts` sends them. The channel is
                 // bounded at the count one create raises, so the driver never
                 // waits for room and the worker's reading of them is not what
@@ -1899,7 +1910,7 @@ mod tests {
             };
             // Marked: the writes above are this region's own store's, which is
             // what `group_bridge.rs` reads off `GroupsClient::create_writes_here`.
-            SceneAnswer::parts_holding_writes(driver, parts_rx)
+            SceneAnswer::parts_holding_writes(driver, parts_rx, hold)
         });
         let (mut state, answers, expect) = worker_on(scene);
 
@@ -1995,6 +2006,138 @@ mod tests {
             inflight.load(Ordering::SeqCst),
             0,
             "every request the queue admitted is released, so the count ends where it began"
+        );
+    }
+
+    /// Q759's sixth FIX, the review's verification at the worker: a circuit that
+    /// goes away while a local create's driver is held in the founder-name
+    /// lookup releases that driver — cancelling the read behind it — while the
+    /// durable write, which finished before the lookup, stays finished.
+    ///
+    /// The driver below stands in for `create_parts`'s shape: it records the
+    /// durable write's five statements (`GroupsService.cs` 197-212), gives the
+    /// hold up the moment the write ends, and then enters the founder-name
+    /// lookup — the account read `agent_group_data` reaches and which `grid.rs`'s
+    /// `account_name` gives a 30-second timeout — where the gate is never
+    /// granted. The circuit goes while the driver is held there. The witness is
+    /// the driver's own [`Released`] flag, which rises when the worker drops it.
+    /// On the shape the fifth FIX left — a mark waited out to the driver's end —
+    /// the driver is retained through the held read and the flag never rises
+    /// while the gate stays closed, which is the worker-per-departed-circuit the
+    /// sixth FIX removes.
+    #[tokio::test]
+    async fn a_disconnect_during_the_founder_lookup_releases_the_worker_while_it_is_held() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        // The writes the driver has made, in the pin's order, plus the marker for
+        // entering the lookup and the one the lookup would push had it returned.
+        let writes: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&writes);
+        // The driver's own witness, which rises when the worker drops it rather
+        // than when the driver finishes, which it never does here.
+        let driver_dropped = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::clone(&driver_dropped);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            let (parts, parts_rx) = tokio::sync::mpsc::channel::<SceneResult>(GROUP_ANSWER_PARTS);
+            let gate = Arc::clone(&held);
+            let writes = Arc::clone(&recorded);
+            let dropped = Arc::clone(&dropped);
+            // The hold the worker waits on, given up by the driver the moment the
+            // durable write ends and not when the driver finishes (Q759 FIX 6).
+            let (release, hold) = WriteHold::channel();
+            let driver = async move {
+                let _dropped = Released::new(dropped);
+                // `GroupsService.cs` 197-212: the group row, the three roles and
+                // the founder's membership, the durable write.
+                writes.lock().unwrap().push("group");
+                writes.lock().unwrap().push("everyone");
+                writes.lock().unwrap().push("officers");
+                writes.lock().unwrap().push("owners");
+                writes.lock().unwrap().push("founder");
+                // The write is over, so the hold is given up here and not after
+                // the reply-only reads below.
+                release.release();
+                // The founder-name lookup, the reply-only read behind the (340),
+                // held open the way the configured account service can be. The
+                // gate is never granted, so the read ends only by being dropped.
+                writes.lock().unwrap().push("lookup");
+                let _permit = gate.acquire().await;
+                writes.lock().unwrap().push("lookup-returned");
+                for _ in 0..GROUP_ANSWER_PARTS {
+                    if parts.send(Ok(SceneReply::Applied)).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            SceneAnswer::parts_holding_writes(driver, parts_rx, hold)
+        });
+        let (mut state, answers, expect) = worker_on(scene);
+
+        // The create, whose driver finishes the durable write and is then held in
+        // the founder-name lookup.
+        state
+            .request_group(
+                &expect,
+                SceneCall::CreateGroup {
+                    name: "Test".to_owned(),
+                    settings: SceneGroupSettings {
+                        charter: String::new(),
+                        show_in_list: true,
+                        insignia_id: Uuid::nil(),
+                        membership_fee: 0,
+                        open_enrollment: false,
+                        allow_publish: false,
+                        mature_publish: false,
+                    },
+                },
+                |_| None,
+            )
+            .expect("a circuit with a scene and a worker admits it");
+        assert!(
+            settles(
+                || writes.lock().unwrap().contains(&"lookup"),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the create finished its durable write and is held in the founder-name lookup"
+        );
+
+        // Both circuit-side handles go, as they do when the serve loop returns,
+        // while the driver is still held in the lookup.
+        let GroupRequests { jobs, inflight } =
+            state.group_requests.take().expect("the worker is armed");
+        drop(jobs);
+        drop(answers);
+
+        // The worker is released: the driver is dropped while the lookup is still
+        // held, and not retained through it.
+        assert!(
+            settles(
+                || driver_dropped.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the worker is released and the driver dropped while the founder-name \
+             lookup is still held"
+        );
+        let writes = writes.lock().unwrap();
+        assert_eq!(
+            writes.as_slice(),
+            [
+                "group",
+                "everyone",
+                "officers",
+                "owners",
+                "founder",
+                "lookup",
+            ],
+            "the durable write is complete and the lookup was entered but never \
+             returned, so the driver was dropped inside it"
+        );
+        assert_eq!(
+            inflight.load(Ordering::SeqCst),
+            0,
+            "the released request lowers the count, so the figure ends where it began"
         );
     }
 
