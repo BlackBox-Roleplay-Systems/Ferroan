@@ -85,7 +85,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -312,16 +312,35 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>) {
 /// still pending (Q869). `None` answers at once.
 struct Service {
     url: String,
-    calls: Arc<AtomicUsize>,
-    bodies: Arc<Mutex<Vec<String>>>,
+    log: Arc<Mutex<Log>>,
     stop: Arc<AtomicBool>,
     gate: Option<Arc<AtomicBool>>,
     thread: JoinHandle<()>,
 }
 
+/// What one service has taken: the requests it accepted and the bodies of the
+/// ones it could read.
+///
+/// Both go up in the one critical section and never apart, and that is the whole
+/// of the design (Q964). A test waits for one witness and reads the other —
+/// [`Service::calls`] before [`Service::bodies`], and [`Service::bodies`] before
+/// [`Service::calls`] — so published as two, each order leaves a window in which
+/// the first is up and the second is not and the test reads the empty side. A
+/// count that can be read without the log beside it is a count a reader can be
+/// ahead of.
+struct Log {
+    calls: usize,
+    bodies: Vec<String>,
+}
+
 impl Service {
     fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
+        self.log.lock().unwrap().calls
+    }
+
+    /// Every body the service has read, in the order it read them.
+    fn bodies(&self) -> Vec<String> {
+        self.log.lock().unwrap().bodies.clone()
     }
 
     /// Let a held service's replies through. A service that was never held
@@ -347,13 +366,15 @@ fn listen(reply: String, gate: Option<Arc<AtomicBool>>) -> Service {
     // Non-blocking, because `TcpListener` carries no read timeout and a plain
     // `accept` would park the thread past `dispose`, which joins.
     listener.set_nonblocking(true).unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Log {
+        calls: 0,
+        bodies: Vec::new(),
+    }));
     let stop = Arc::new(AtomicBool::new(false));
     // `gate` goes into the closure by move, so the field at the end of this
     // function takes its own handle on the same flag.
     let held = gate.clone();
-    let (served, seen, halted) = (Arc::clone(&calls), Arc::clone(&bodies), Arc::clone(&stop));
+    let (taken, halted) = (Arc::clone(&log), Arc::clone(&stop));
     let thread = std::thread::spawn(move || {
         while !halted.load(Ordering::SeqCst) {
             let Ok((mut stream, _)) = listener.accept() else {
@@ -368,10 +389,22 @@ fn listen(reply: String, gate: Option<Arc<AtomicBool>>) -> Service {
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
-            served.fetch_add(1, Ordering::SeqCst);
-            if let Some(text) = request_body(&mut stream) {
-                seen.lock().unwrap().push(text);
+            // The read runs outside the lock: it waits on a socket for up to the
+            // ten seconds above, and the log is held for a push and an increment.
+            let text = request_body(&mut stream);
+            // The body and the count that stands for it go up in the one critical
+            // section, and not one after the other: a test waits for one witness
+            // and reads the other, in either direction, so published apart each
+            // order leaves a window in which the test reads the side that has not
+            // landed yet (Q964).
+            let mut log = taken.lock().unwrap();
+            if let Some(text) = text {
+                log.bodies.push(text);
             }
+            // A connection whose body could not be read is still a request this
+            // service took, and the count has always counted it.
+            log.calls += 1;
+            drop(log);
             // A held service answers nothing until the test releases it, which
             // is the whole point of holding it: the region's caller is blocked
             // inside the request and can be watched doing something else.
@@ -388,8 +421,7 @@ fn listen(reply: String, gate: Option<Arc<AtomicBool>>) -> Service {
     });
     Service {
         url,
-        calls,
-        bodies,
+        log,
         stop,
         gate,
         thread,
@@ -451,7 +483,7 @@ impl StoreProbe {
     }
 
     fn bodies(&self) -> Vec<String> {
-        self.service.bodies.lock().unwrap().clone()
+        self.service.bodies()
     }
 
     fn release(&self) {
@@ -531,7 +563,7 @@ impl PresenceProbe {
 
     /// The form the arm posted, so the test can read which agent it asked about.
     fn bodies(&self) -> Vec<String> {
-        self.service.bodies.lock().unwrap().clone()
+        self.service.bodies()
     }
 
     fn dispose(self) {
