@@ -146,7 +146,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ferroan_diag::{IM_GRID_SEND_QUEUE, IM_GRID_SEND_REMEMBERS, Kind, drop_bound, refuse};
+use ferroan_diag::{
+    IM_GRID_ATTEMPTS, IM_GRID_SEND_QUEUE, IM_GRID_SEND_REMEMBERS, Kind, drop_bound, refuse,
+};
 use ferroan_http::xmlrpc::{ReplyBody, XmlValue, parse_response, serialize_call};
 use ferroan_scene::instant_message::{
     DoorError, OffRegionResult, OffRegionSendDoor, OutboundMessage,
@@ -177,13 +179,15 @@ pub const GRID_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// `m_UserRegionMap` (53) has no cap and no eviction. Past it the send is still
 /// made and the entry is dropped with `im.grid-send-remembers`.
 pub const GRID_SEND_REMEMBERS: usize = 1024;
-/// Tries one message makes. The pin's recursion (489-602) is open-ended and
-/// ends when the agent stops moving to a region it has not been tried in;
-/// Ferroan makes the cached try and the one fresh lookup the item names, then
-/// runs the undeliverable path. `crate::instant_message`' `GRID_ATTEMPT_CAP` is
-/// the decision core's own figure for the same question and is not reached from
-/// here.
-pub const GRID_SEND_ATTEMPTS: usize = 2;
+/// Tries one message makes: the decision core's own figure
+/// ([`crate::instant_message::GRID_ATTEMPT_CAP`]), not a second one. The pin's
+/// recursion (489-602) is open-ended and ends when the agent stops moving to a
+/// region it has not been tried in; the ordinary shape is the cached try and the
+/// one fresh lookup the item names, and the cap is the bound on the cycle the
+/// reference leaves open when the agent keeps moving. The two loops are the same
+/// loop — one over `MessageTransfer`'s snapshots, one over the services — so a
+/// region that chases an agent answers the same way either way.
+pub const GRID_SEND_ATTEMPTS: usize = crate::instant_message::GRID_ATTEMPT_CAP;
 
 /// `HandleUndeliverableMessage`'s `OnUndeliveredMessage` (186-205): the one
 /// hook the offline store hangs off.
@@ -449,9 +453,14 @@ impl GridSendRoute {
             // so the next pass looks the agent up again.
             prev = region;
         }
-        // The loop's own end: the remembered region and the fresh lookup
-        // answered the same region, or the retry's send failed. 540-547's
-        // undeliverable is what the pin reaches by recursing into it.
+        // The loop ran out of tries: the agent kept moving to a region this
+        // message had not been tried in, which is the cycle the pin's recursion
+        // (595) leaves open and [`GRID_SEND_ATTEMPTS`] bounds. 540-547's
+        // undeliverable is what the pin reaches by recursing into it, and
+        // `im.grid-attempts` is the readout the decision core raises for the same
+        // exhaustion in `deliver_grid`, so one figure and one id for one loop.
+        let cap = u64::try_from(GRID_SEND_ATTEMPTS).unwrap_or(u64::MAX);
+        refuse(IM_GRID_ATTEMPTS, Kind::Hard, cap, cap, "grid send");
         self.undeliverable(&im, &result);
     }
 
