@@ -76,7 +76,7 @@
 //! most [`MAX_PICKER_ROWS`].
 
 use super::*;
-use ferroan_client::ScenePickerUser;
+use ferroan_client::{QueryKey, ScenePickerUser};
 use ferroan_diag::{Action, Hit, Kind, REGION_AVATAR_PICKER_ROWS, hit};
 use ferroan_region::grid::account_search;
 use std::collections::HashSet;
@@ -223,15 +223,22 @@ pub(super) fn avatar_picker(
             }
         }
 
-        // 309-319: the name cache. The query is lower-cased once (310) and each
-        // name inside its own prefix test (317), so an empty query matches every
-        // entry and is the case the row bound exists for.
-        let q = query.to_lowercase();
+        // 309-319: the name cache. The query is keyed once (310) and each name
+        // inside its own prefix test (317-318), so an empty query matches every
+        // entry and is the case the row bound exists for. `QueryKey` is those two
+        // expressions and not a lower-casing: the one-argument `StartsWith` at
+        // 317-318 reads the current culture and treats the two Unicode spellings
+        // of one accented letter as equal, while folding nothing and expanding
+        // neither ß nor Æ. The rule is measured over the eleven pairs the
+        // recording holds under `search.culture.pairs` and lives in
+        // `crates/ferroan-client/src/name_prefix.rs`, which also names the one
+        // pair it does not reproduce.
+        let q = QueryKey::new(&query);
         for (id, first, last) in names.cached_users() {
             if found.contains(&id) {
                 continue;
             }
-            if !first.to_lowercase().starts_with(&q) && !last.to_lowercase().starts_with(&q) {
+            if !q.matches(&first) && !q.matches(&last) {
                 continue;
             }
             users.push(ScenePickerUser { id, first, last });

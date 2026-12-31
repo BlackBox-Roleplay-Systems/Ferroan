@@ -27,6 +27,7 @@ pub use task_batch::{TaskBatch, TaskPackets, object_animation_payload, object_pr
 mod event_queue;
 mod handshake;
 mod json_rpc_root;
+mod name_prefix;
 mod names;
 mod return_hop;
 mod server_teleport;
@@ -80,6 +81,7 @@ pub use group_chat::{
 };
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use map_items::{MapItem, item_replies, item_type};
+pub use name_prefix::QueryKey;
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
     UserName,
