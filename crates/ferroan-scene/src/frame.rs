@@ -13944,6 +13944,14 @@ fn answer(
                 match rows {
                     Some(rows) => {
                         avatar.appearance_attachments.load(&rows);
+                        // Q887's review FIX 1: the rows are what the service
+                        // still holds, and a save that has not fired yet has not
+                        // written them, so the read alone can put a stored item
+                        // back over one the wearer replaced. The stretch is
+                        // replayed onto the model the read loaded before the
+                        // model is treated as authoritative, through the same two
+                        // writes the wearer's own doors made.
+                        avatar.attachment_changes.reconcile(&mut avatar.appearance_attachments);
                         avatar.attachments_unread = false;
                         // Q887: the rows are known now, so the stretch the
                         // explicit-change record exists for ends here and with

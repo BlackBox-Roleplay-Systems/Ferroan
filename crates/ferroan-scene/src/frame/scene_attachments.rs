@@ -1244,6 +1244,16 @@ impl Scene {
         point: u8,
         append: bool,
     ) -> bool {
+        // Q887's review FIX 2: the change bound's gate, in front of the only leg
+        // that writes an unread presence's appearance model. It answers false the
+        // way the copy refusal below does — the wear is refused here, before the
+        // seat, and the group keeps the ground it arrived on — so the outfit the
+        // wearer would have seen and the rows the service would hold cannot part
+        // company. Both refusals are Ferroan's own rather than the pin's: the pin
+        // keeps no list to fill.
+        if !self.admits_attachment_change(agent) {
+            return false;
+        }
         let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
             // 1198–1202: `CopyToInventory(DeRezAction.TakeCopy, the Object

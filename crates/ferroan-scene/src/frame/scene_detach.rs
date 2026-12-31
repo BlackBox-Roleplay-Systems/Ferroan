@@ -453,6 +453,15 @@ impl Scene {
         // into the explicit change record beside the item, so a take-off made
         // while the login read failed is a change the worker can merge into the
         // rows it read back and the item does not come back at the next login.
+        //
+        // Q887's review FIX 2: the change bound's gate sits in front of the lift,
+        // so a take-off the record cannot carry is refused and the wearer keeps
+        // the item on. Refusing after the lift would leave the model saying "off"
+        // and the stored row saying "on", and the item would come back at the
+        // next login — the divergence this record exists to close.
+        if !self.admits_attachment_change(agent) {
+            return;
+        }
         let lifted = self
             .presences
             .get_mut(&agent)

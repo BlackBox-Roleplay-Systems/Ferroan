@@ -509,6 +509,14 @@ impl Scene {
         // 970–972: the appearance detach and the save queue behind it. The
         // record Q887 keeps is behind the same answer, and the point it carries
         // is the one the lifted record sat at.
+        //
+        // Q887's review FIX 2: the change bound's gate sits in front of the lift,
+        // as it does at the ground form, so a take-off the record cannot carry is
+        // refused here and the wearer keeps the item on rather than meeting it
+        // again at the next login.
+        if !self.admits_attachment_change(agent) {
+            return;
+        }
         let lifted = self
             .presences
             .get_mut(&agent)
