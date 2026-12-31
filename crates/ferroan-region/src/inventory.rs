@@ -244,33 +244,60 @@ impl InventoryClient {
 
     /// `GetFolderForType` (`XInventoryServicesConnector.cs` 190–199): the
     /// principal's folder of a type, or `Ok(None)` when the service has none.
+    /// The connector catches nothing in 190–199, so a body the reader cannot
+    /// parse is [`Decode::Throwing`] here and answers `Err` rather than the
+    /// empty map a refusal reads: `Scene.AddInventoryItem` (614–672) has no
+    /// `try` either, and 628–629's lookup therefore ends that method and the
+    /// packet behind it (Q912 FIX 2).
+    ///
+    /// `Ok(None)` is the *empty document* and one thing only. The service builds
+    /// its reply from a dictionary it fills only when the service answered a
+    /// folder (`XInventoryInConnector.cs` 296–310), so a principal with no folder
+    /// of that type is answered `<ServerResponse />` with no `RESULT`, [`check_return`]
+    /// reads that as false at 134 and the connector returns null. A reply that
+    /// passes `CheckReturn` and names no folder is a different state and not this
+    /// one: 198 indexes `ret["folder"]` rather than looking it up, so it throws
+    /// `KeyNotFoundException`, and a value that is not a dictionary throws
+    /// `InvalidCastException` on the same line. Neither is caught between there
+    /// and the caller, so both are the [`InventoryError::Reply`] below and not a
+    /// folder to fall through to (Q912 FIX 2).
     pub async fn folder_for_type(
         &self,
         principal: Uuid,
         type_code: i32,
     ) -> Result<Option<InvFolder>, InventoryError> {
         let body = format!("METHOD=GETFOLDERFORTYPE&PRINCIPAL={principal}&TYPE={type_code}");
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
-        Ok(match reply.get("folder") {
-            Some(Field::Map(map)) => Some(build_folder(map)),
-            _ => None,
-        })
+        match reply.get("folder") {
+            Some(Field::Map(map)) => Ok(Some(build_folder(map))),
+            _ => Err(InventoryError::Reply),
+        }
     }
 
-    /// `GetRootFolder` (180–188): the principal's root folder.
+    /// `GetRootFolder` (180–188): the principal's root folder. The connector
+    /// catches nothing in 180–188, so this is [`Decode::Throwing`] for the same
+    /// reason [`Self::folder_for_type`] is, and 639's root lookup lets the throw
+    /// end the add as the type lookup at 628–629 ends it.
+    ///
+    /// The same two answers as [`Self::folder_for_type`] and for the same reason:
+    /// the empty document is `Ok(None)`, and a success whose `folder` 187 indexes
+    /// is missing or is not a dictionary the [`InventoryError::Reply`] the pin's
+    /// `KeyNotFoundException` and `InvalidCastException` raise there (Q912
+    /// FIX 2). `HandleGetRootFolder` (`XInventoryInConnector.cs` 280–294) fills
+    /// its dictionary the same way 296–310 does.
     pub async fn root_folder(&self, principal: Uuid) -> Result<Option<InvFolder>, InventoryError> {
         let body = format!("METHOD=GETROOTFOLDER&PRINCIPAL={principal}");
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
-        Ok(match reply.get("folder") {
-            Some(Field::Map(map)) => Some(build_folder(map)),
-            _ => None,
-        })
+        match reply.get("folder") {
+            Some(Field::Map(map)) => Ok(Some(build_folder(map))),
+            _ => Err(InventoryError::Reply),
+        }
     }
 
     /// `GetFolderContent` (`XInventoryServicesConnector.cs` 201–236): the
@@ -333,6 +360,17 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// `AddItem` (`XInventoryServicesConnector.cs` 413–445): the twenty-two
+    /// fields the pin builds, and `CheckReturn` of the service's `RESULT`. The
+    /// connector catches nothing in 413–445 — `MakePostDicRequest`'s `catch` at
+    /// 844–848 logs and rethrows at 847 — so a body the reader cannot parse
+    /// is [`Decode::Throwing`] here and answers `Err` and not the empty map a
+    /// refusal reads as (Q912 FIX 2). The distinction is the whole of it: the
+    /// pin's `Scene.AddInventoryItem` (614–672) has no `try` either, so a throw
+    /// from 616's add ends the method and the packet behind it, while a `false`
+    /// from the same add falls through to the 625–650 fallback folder and a
+    /// **second** add at 652. Folding the two is what let a malformed reply
+    /// write an item twice where the pin wrote it never.
     pub async fn add_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -365,7 +403,7 @@ impl InventoryClient {
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", item.experience_id.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -385,6 +423,26 @@ impl InventoryClient {
     /// (`Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs`
     /// 422–440), whose two service calls the pin discards. The service side of
     /// the verb has been served since Q73; this is the client half.
+    ///
+    /// A third difference is Q912 FIX 2 and not the pin's: the connector's
+    /// `UpdateItem` (448–485) catches nothing, so a body the reader cannot parse
+    /// is [`Decode::Throwing`] here and answers `Err`. `Scene.UpdateInventoryItem`
+    /// (1016–1166) has no `try` either, so 1141's throw ends the method and the
+    /// blocks behind it in the packet are not written, where the empty map read
+    /// as `CheckReturn`'s `false` only logged and let the next block run.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' and
+    /// [`delete_folders`]' do, because the pin's `UpdateItem` (448–485) catches
+    /// nothing and what it reaches rethrows at 847: a body the reader cannot
+    /// parse **under a declared length** escapes as an exception. What the escape
+    /// costs differs by caller, and each caller knows it. `GesturesModule`'s two
+    /// arms (82–110) catch nothing either, and neither does the handler loop that
+    /// raises them (`LLClientView.cs` 11514, 11530), so at the pin a thrown
+    /// update ends the packet and the blocks behind it go unwalked —
+    /// [`crate::gesture_save::perform_gesture`]'s `Err` arm ends the walk the
+    /// same way (Q929). A reply that names no length never reaches the reader:
+    /// the gate at 838 answers the empty dictionary at 862, [`check_return`] reads
+    /// it as the refusal the module discards at 90 and 105, and the walk goes on.
     pub async fn update_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -417,7 +475,7 @@ impl InventoryClient {
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", item.experience_id.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -544,17 +602,21 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the move and the folder delete: the reply is decoded as
-    /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
-    /// cannot parse answers the empty map and [`check_return`] reads it as a
-    /// refusal. See [`Decode`] for which sites that matches.
+    /// Every call but the move, the folder delete and the item update: the reply
+    /// is decoded as the pin's `ParseXmlResponse(string)` decodes it, so a body
+    /// the reader cannot parse answers the empty map and [`check_return`] reads
+    /// it as a refusal. See [`Decode`] for which sites that matches.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The two requests whose pin site catches nothing, [`move_items`] and
-    /// [`delete_folders`], which keep a body the reader cannot parse as a
-    /// failure instead of as a refusal.
+    /// The six requests whose pin site catches nothing — [`move_items`],
+    /// [`delete_folders`], [`folder_for_type`], [`root_folder`], [`add_item`]
+    /// and [`update_item`] — which keep a body the reader cannot parse as a
+    /// failure instead of as a refusal. Q912 FIX 2 added the last four: each
+    /// names a connector method with no `try` in it, and each is reached from a
+    /// scene method with no `try` in it either, so the throw the pin lets escape
+    /// ends the packet rather than reading as one block's refusal.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -650,13 +712,38 @@ impl InventoryClient {
 /// the same road without a fixture: the connector form reaches `MakeRequest`
 /// (697–703) and so the same `MakePostDicRequest`, and `Scene.RemoveInventoryFolder`
 /// (1871–1875) catches nothing, so the throw escapes as it does for the move.
-/// That one asks for [`Decode::Throwing`] on the reading. `DeleteItems`
+/// That one asks for [`Decode::Throwing`] on the reading, and so does
+/// `UpdateItem` (448–485) as of Q929: the connector form reaches
+/// `MakePostDicRequest`, `UpdateItem` catches nothing, and neither do
+/// `GesturesModule`'s two arms (82–110) or the handler loop that raises them
+/// (`LLClientView.cs` 11512–11517, 11528–11532), so a thrown update ends the
+/// packet and the blocks behind it go unwalked. `DeleteItems`
 /// (516–534) is the same shape and its scene caller (1862) catches nothing
 /// either, but it keeps the empty map: three shipped Ferroan doors reach it and
 /// all three log and carry on for either answer, so what a switch would move is
 /// their log line and nothing else, which belongs with those doors and not with
-/// the removals. The rest keep the string overload's empty map, unchanged, and
-/// whether any of their pin sites lets a throw escape is not answered here.
+/// the removals.
+///
+/// Q912 FIX 2 read the remaining four and all four now ask for
+/// [`Decode::Throwing`], each because the connector method catches nothing and
+/// the scene method that calls it catches nothing either: `GetRootFolder`
+/// (180–188) at `Scene.AddInventoryItem`'s 639, `GetFolderForType` (190–199) at
+/// 628–629, `AddItem` (413–445) at 616 and 652, and `UpdateItem` (448–485) at
+/// `Scene.UpdateInventoryItem`'s (1016–1166) 1141.
+///
+/// The distinction those four carry is not a log line. `AddItem` answering
+/// `false` falls through to 625's fallback folder and a **second** add at 652, so
+/// folding a throw into the `false` wrote an item twice where the pin wrote it
+/// never. `UpdateItem` answering `false` only logged at 1141 and let the packet's
+/// next block run, where the pin's throw ended the method there and left the
+/// blocks behind it unwritten.
+///
+/// `GetFolder` (630–648) is the other site these three handlers reach and it
+/// joins `GetItem` on the string overload: it catches at 641–645 and answers
+/// null, the same nothing its caller sends for a folder nobody holds. That is
+/// also why [`Decode::Throwing`]'s four do not make the parent read at 680 throw
+/// — a failing parent read is the pin's `parent is not null` false at 684, and
+/// the alert simply has no " under " clause.
 #[derive(Clone, Copy)]
 enum Decode {
     /// `ParseXmlResponse(string)` (509-526): an undecodable document is an

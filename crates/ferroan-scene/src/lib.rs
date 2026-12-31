@@ -332,12 +332,16 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
-    CrossAttachment, DeleteRights, GrabSurface, HeightmapInstall, HeightmapInstallRefusal,
-    HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
-    OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
-    ParcelSender, Pending, Presence, PresenceRow, Reservation, RevokeWalk, SceneXmlFormat,
-    SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob,
-    TerrainFrame, TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
+    CrossAttachment, DeleteRights, FramePermit, GrabSurface, HeightmapInstall,
+    HeightmapInstallRefusal, HopReturn, Leaving, LocalTeleport, MovedAway,
+    OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
+    OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence, PresenceRead, PresenceRow,
+    Reservation, RevokeWalk, SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot,
+    TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame, TerrainSaveJob,
+    ViewerAlert, ViewerLink, landed_z, object_chat_packet,
+};
+pub use frame::{
+    BuildGroupCosts, BuildPartPhysics, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use god_mode::GodController;

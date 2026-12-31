@@ -6,14 +6,91 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.InstantMessageOracle</RootNamespace>
     <AssemblyName>InstantMessageOracle</AssemblyName>
-    <Description>Instant-message wire fields and transfer decisions from .NET 10.0.14 and the Pin9 rules.</Description>
+    <Description>Instant-message wire fields and outbound transfer decisions from .NET 10.0.14, and the inbound grid handler, its dispatch point and the text subscription recorded from the pinned assemblies.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <UseSharedCompilation>false</UseSharedCompilation>
   </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property; the error text below names
+         both, so the environment variable it points at has to resolve. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <!-- The root is carried into the assembly as metadata so that Program.cs can
+       bind all three: the metadata root, the pin docs/REFERENCES.md records
+       through tools/oracle-pins, and that checkout's own HEAD. This oracle has
+       no xtask runner and so builds the shared checkout rather than a
+       task-owned clone of it, which is exactly the case the guard is for: a run
+       whose checkout had moved would otherwise write a digest labelled with a
+       pin it was not built at. -->
   <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
+  <!-- The inbound, deliver and offline kinds build and run the pin's own
+       assemblies, so the four files behind them are named here: a checkout that
+       has one removed cannot produce a recording of them. -->
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing MessageTransferModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing InstantMessageModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Library/xmlrpc.dll." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.OfflineIM/OfflineIMRegionModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OfflineIMRegionModule.cs." />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Interfaces/OpenSim.Services.Interfaces.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The offline kind runs the pin's third arm: `OfflineIMRegionModule` and
+         the `OfflineIMServiceRemoteConnector` beside it, both in the addon, and
+         the addon is what brings `ServerUtils` and `SynchronousRestFormsRequester`
+         into the run. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.OfflineIM/OpenSim.Addons.OfflineIM.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- `processXMLRPCGridInstantMessage` takes an `XmlRpcRequest`, and the pin
+         builds it from `Library/xmlrpc.dll` rather than from a project. -->
+    <Reference Include="xmlrpc">
+      <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <!-- Seating a presence reaches `ScenePresenceAnimator`, whose static
+         constructor reads this path from the working directory. -->
+    <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/data/avataranimations.xml" Link="data/avataranimations.xml" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
   </ItemGroup>
 </Project>

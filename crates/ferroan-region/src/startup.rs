@@ -792,6 +792,24 @@ async fn stage_environment(
                 "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
             );
         }
+        // Q869: the offline store the door's third arm reaches, and the presence
+        // connector that decides whether the pin would have stored, built before
+        // the door because the pin's `RegionLoaded` 109 subscribes the module to
+        // the transfer module before the region serves anything. The store is read
+        // off the same ini `config.messaging` and `config.hg_arrival` read and the
+        // presence connector off `config.presence_server_uri`, which every other
+        // grid connector is built from. `None` is a region that did not select
+        // `Offline Message Module V2`, which is every shipped region's answer —
+        // `RegionServerDefaults.ini` 1057-1058 carries both keys commented out —
+        // and then no presence connector is built either, since a region that
+        // opens no store has no lookup to answer. A malformed
+        // `ForwardOfflineGroupMessages` stops startup as every other boolean reader
+        // in this crate does, and only once the module is selected, so the stock
+        // configuration never reads it.
+        let offline_arm = ferroan_region::instant_message_door::OfflineArm::from_config(
+            &config,
+            tokio::runtime::Handle::current(),
+        )?;
         // Q847: the instant-message door, installed over the same window as the
         // chat sink's and for the same reason — the walk's first started item
         // can call `llInstantMessage` on its first drive. A refusal leaves the
@@ -799,7 +817,12 @@ async fn stage_environment(
         // answers the pin's null-module return (`LSLSystemAPI.cs` 1684-1685),
         // which is the state Q369 shipped, so no recipient can tell a dropped
         // message from one the grid took.
-        match ferroan_region::instant_message_door::ScriptInstantMessage::install(frame).await {
+        match ferroan_region::instant_message_door::ScriptInstantMessage::install(
+            frame,
+            offline_arm,
+        )
+        .await
+        {
             Ok(route) => *instant_message = Some(route),
             Err(error) => tracing::warn!(
                 "ferroan-region: region start: instant-message door not installed; llInstantMessage is computed and dropped: {error}"
@@ -1314,37 +1337,54 @@ async fn stage_caps(
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
+    // The build window's three capabilities and the mesh upload flag (Q919).
+    // The three cost caps ask the frame for the parts one request names, so
+    // they hold the same frame the parcel caps hold and keep `None` before it
+    // is up; the flag answers one word whatever the region holds
+    // (`MeshUploadFlagModule.cs` 122-135) and reads no body, so its service is
+    // stateless like the map layer's. All four names are disjoint from every
+    // name below, so they are tried first.
+    let object_costs = Arc::new(ferroan_region::object_costs::ObjectCosts::new(
+        terrain.clone(),
+    ));
+    let mesh_upload_flag = ferroan_region::mesh_upload_flag::mesh_upload_flag_service();
     // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
     // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
     // names, so the service holds no state and no scene; its name is disjoint
-    // from every name below, so it is tried first.
+    // from every name below, so it is tried before them.
     let map_layer = ferroan_region::world_map::map_layer_service();
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            map_layer,
+            ferroan_region::viewer_bakes::compose(mesh_upload_flag, object_costs.service()),
             ferroan_region::viewer_bakes::compose(
+                map_layer,
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
                             ferroan_region::viewer_bakes::compose(
                                 ferroan_region::viewer_bakes::compose(
                                     ferroan_region::viewer_bakes::compose(
-                                        parcel_props_caps.service(),
-                                        parcel_caps.service(),
+                                        ferroan_region::viewer_bakes::compose(
+                                            parcel_props_caps.service(),
+                                            parcel_caps.service(),
+                                        ),
+                                        region_info_caps.service(),
                                     ),
-                                    region_info_caps.service(),
+                                    estate_access_caps.service(),
                                 ),
-                                estate_access_caps.service(),
+                                estate_change_info_caps.service(),
                             ),
-                            estate_change_info_caps.service(),
+                            inventory_caps,
                         ),
-                        inventory_caps,
+                        experience_caps.service(),
                     ),
-                    experience_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        environment_caps.service(),
+                        media.service(),
+                    ),
                 ),
-                ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
             ),
         )),
     )?;
@@ -2112,14 +2152,15 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
-        // The inventory-operations worker (Q854). An admitted move the viewer
-        // itself queued waits here for the inventory service's `MoveItems` and
-        // its read-backs; the frame holds the admit and the worker is the queue's
-        // one receiver. A closed queue — no inventory-operations worker holds the
-        // receiver, a missing inventory URI, or an inbox already taken — is not
-        // the bound: the job drops with its own log line instead and nothing
-        // moves or is sent. Only a full queue reports `region.inventory-op-jobs`
-        // (docs/LIMITS.md).
+        // The inventory-operations worker (Q854, its removals Q855, its three
+        // edits Q912). An admitted move the viewer itself queued waits here for
+        // the inventory service's `MoveItems` and its read-backs, and an admitted
+        // edit waits for its reads and writes; the frame holds the admit and the
+        // worker is the queue's one receiver. A closed queue — no
+        // inventory-operations worker holds the receiver, a missing inventory URI,
+        // or an inbox already taken — is not the bound: the job drops with its own
+        // log line instead and nothing moves, is edited or is sent. Only a full
+        // queue reports `region.inventory-op-jobs` (docs/LIMITS.md).
         match frame.inventory_op_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -2132,14 +2173,28 @@ async fn stage_workers(
                 });
                 match inventory {
                     Some(inventory) => {
+                        // Q912's three edits read what the inventory service does
+                        // not answer: the permissions module's two gates, the
+                        // staff gate behind the second of them, and the
+                        // in-process library the copy reads first (1599-1601).
+                        // The bypass resolves the same way the rez, buy and save
+                        // workers resolve it, and `simulation.staff_gate()` is the
+                        // gate `fetch.bind_staff` already bound at 228.
+                        let gates = ferroan_region::inventory_ops_drive::EditGates {
+                            bypass: config.staff_permissions != StaffPermissions::Enforce,
+                            script_creators_admins_only: config.script_creators_admins_only,
+                            staff: Some(simulation.staff_gate()),
+                            library: fetch.library().clone(),
+                        };
                         inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn(
                             Arc::clone(frame),
                             inbox,
                             inventory,
+                            gates,
                         ));
                     }
                     None => tracing::warn!(
-                        "ferroan-region: inventory moves will not run; the inventory service URI is missing"
+                        "ferroan-region: inventory moves and edits will not run; the inventory service URI is missing"
                     ),
                 }
             }
@@ -3117,6 +3172,19 @@ async fn stage_http(
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
+    // `MessageTransferModule.PostInitialise` 103-109 at Pin10 `7dbaf74dd6` puts
+    // `grid_instant_message` on the region's own server while the module is
+    // enabled, and the mount — including the `[Messaging] MessageTransferModule`
+    // 77-80 gate in front of it — is `grid_instant_message::attach`, whose own
+    // doc names the two shapes and the fault a disabled module leaves.
+    let app = ferroan_region::grid_instant_message::attach(
+        app,
+        &config.messaging,
+        terrain,
+        &config.control_plane,
+        remote_admin_shared.as_ref(),
+    )
+    .await;
     let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let http = tokio::spawn(async move {
@@ -4012,11 +4080,12 @@ async fn stage_shutdown(
 #[cfg(test)]
 mod tests {
     use super::{
-        EmailStartup, RegionConfig, end_of_stop, stage_environment, start_email, wait_for_an_end,
-        warn_url_module_off,
+        EmailStartup, RegionConfig, end_of_stop, stage_caps, stage_environment, start_email,
+        wait_for_an_end, warn_url_module_off,
     };
     use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::time::Duration;
@@ -4369,10 +4438,14 @@ mod tests {
         let close = below.find("\n}\n").expect("the stage's close");
         let stage = &below[..close + 3];
 
-        let install_at = stage
-            .find("ScriptInstantMessage::install(frame).await")
+        // Every needle below is whitespace-free and read off the squashed stage:
+        // rustfmt decides where a broken call's arguments begin, and a needle that
+        // spans that break matches nothing in the raw text at all.
+        let flat = squash(stage);
+        let install_at = flat
+            .find("ScriptInstantMessage::install(")
             .expect("the stage does not install the instant-message door");
-        let walk_at = stage
+        let walk_at = flat
             .find("region_scripts::start_loaded_scripts(")
             .expect("the stage does not start the script walk");
         assert!(
@@ -4383,12 +4456,35 @@ mod tests {
              return on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10)"
         );
         assert!(
-            squash(stage).contains(
-                "ScriptInstantMessage::install(frame).await{Ok(route)=>*instant_message=Some(route),"
-            ),
+            flat.contains("*instant_message=Some(route),"),
             "the stage installs the door and does not put the route in its out \
              parameter, so the driver holds `None` for the whole run and the \
              shutdown stage has nothing to close"
+        );
+        // Q869: the offline arm is built from the ini and handed to the install
+        // above the walk, so the door's third arm exists before the first script
+        // can call. Deleting the `let` leaves every other test green, because the
+        // integration tests install the door themselves.
+        //
+        // The needles are the arm's own names and not the store's. The stage builds
+        // `OfflineArm`, which holds the store *and* the presence connector the pin's
+        // 519 lookup answers through, so a needle reading `OfflineMessages::from_config`
+        // matches nothing here however the stage is written: the guard would pass on a
+        // stage that built no arm at all, or panic on one that built the right thing.
+        let offline_at = flat
+            .find("OfflineArm::from_config(&config,")
+            .expect("the stage does not build the offline arm");
+        assert!(
+            offline_at < install_at,
+            "the offline arm is built after the door installs, so the door's \
+             third arm is `None` for the whole run and an undelivered message is \
+             counted and dropped as Q847 shipped it"
+        );
+        assert!(
+            flat.contains("install(frame,offline_arm,)"),
+            "the stage builds the offline arm and does not pass it to the \
+             install, so the delivery thread holds `None` and the third arm never \
+             runs however the ini reads"
         );
 
         // The driver: both calls carry the route, so what the install built lives
@@ -5237,6 +5333,278 @@ mod tests {
              the state `stage_shutdown` exists to end"
         );
         drop(frame);
+    }
+
+    /// Q919's first-pass review, check 4: the build window's four names answered
+    /// through the region's own `stage_caps` and over the region's own listener.
+    ///
+    /// `crates/ferroan-region/tests/build_window_costs.rs` replays the pin's
+    /// seventy-one recorded cases, but it composes its own chain —
+    /// `compose(mesh_upload_flag_service(), costs.service())` — because
+    /// `stage_caps` belongs to the binary and an integration test cannot reach
+    /// it. That copy witnesses the four handlers and nothing of the wiring that
+    /// puts them on the region, so deleting `mesh_upload_flag` or
+    /// `object_costs.service()` from `stage_caps`'s chain, or composing the pair
+    /// over a name an existing service already answers, left every test in the
+    /// repository green. This runs the stage and asks the registry it returns, in
+    /// the shape the run above uses for `stage_environment`: text cannot tell a
+    /// live call from one nothing reaches.
+    ///
+    /// The frame holds no object, so what is replayed is the recorded rows whose
+    /// answer does not depend on a part — the two `empty-list` rows,
+    /// `selected-empty` and the mesh flag's `GET` — and the bytes of a case the
+    /// frame's parts decide stay in the replay named above, which is the only
+    /// place they are compared. `MapLayer` is asked because the pair is composed
+    /// **ahead of** every existing name in the chain: a composition that
+    /// displaced one of them would leave the four answering and this one a 404.
+    #[tokio::test]
+    async fn stage_caps_answers_the_build_window_and_the_map_layer_over_the_listener() {
+        /// A recording read whole, so a stale fixture reddens here rather than
+        /// being compared against. Its revision is asserted below.
+        fn fixture(relative: &str) -> serde_json::Value {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("fixtures")
+                .join(relative);
+            let text =
+                std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("{path:?}: {error}"))
+        }
+
+        /// One row of the recording, by cap and case name.
+        fn recorded_case<'a>(
+            cases: &'a [serde_json::Value],
+            cap: &str,
+            name: &str,
+        ) -> &'a serde_json::Value {
+            cases
+                .iter()
+                .find(|row| row["cap"].as_str() == Some(cap) && row["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the recording holds no {cap}/{name} row"))
+        }
+
+        /// One recorded row asked of the URL the stage granted, its status and its
+        /// body compared whole. The two fixtures spell the length differently,
+        /// `body_len` and `body_bytes`, so either is read, and a row that carries
+        /// no verb of its own is asked with the one the caller names.
+        async fn answer(
+            http: &reqwest::Client,
+            url: &str,
+            method: &str,
+            request: Option<&str>,
+            row: &serde_json::Value,
+            what: String,
+        ) {
+            let verb = row["method"].as_str().unwrap_or(method);
+            let mut sent = http.request(
+                reqwest::Method::from_bytes(verb.as_bytes()).expect("the recorded method"),
+                url,
+            );
+            if let Some(request) = request {
+                sent = sent.body(request.to_owned());
+            }
+            let reply = sent
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(
+                reply.status().as_u16(),
+                row["status"].as_u64().expect("status") as u16,
+                "{what}: the status is not the pin's. A 404 here is a name the chain \
+                 does not answer, which is the wiring this test is for"
+            );
+            let body = reply.bytes().await.expect("the reply's body");
+            assert_eq!(
+                body.len(),
+                row["body_len"]
+                    .as_u64()
+                    .or_else(|| row["body_bytes"].as_u64())
+                    .expect("the recorded length") as usize,
+                "{what}: the reply is not the length the pin wrote"
+            );
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&body)),
+                row["body_sha256"].as_str().expect("body_sha256"),
+                "{what}: the reply is not the pin's bytes.\nrecorded: {}\nFerroan:  {}",
+                row["body"].as_str().unwrap_or_default(),
+                String::from_utf8_lossy(&body)
+            );
+        }
+
+        let recording = fixture("viewer-bakes/cases.json");
+        let layer = fixture("world-map/layer.json");
+        for (name, document) in [
+            ("viewer-bakes/cases.json", &recording),
+            ("world-map/layer.json", &layer),
+        ] {
+            assert!(
+                document["revision"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("7dbaf74dd6"),
+                "{name} is recorded at {:?}, not at Pin10",
+                document["revision"].as_str()
+            );
+        }
+
+        let physics = ferroan_region::object_costs::PHYSICS_DATA_CAP;
+        let cost = ferroan_region::object_costs::OBJECT_COST_CAP;
+        let selected = ferroan_region::object_costs::RESOURCE_COST_SELECTED_CAP;
+        let flag = ferroan_region::mesh_upload_flag::MESH_UPLOAD_FLAG_CAP;
+        let map = ferroan_region::world_map::MAP_LAYER_CAP;
+        let names = [physics, cost, selected, flag, map];
+
+        // The stage builds the registry over `config.server_uri` and the seed's
+        // URLs are cut from it at registration, so the port is known before the
+        // configuration is: the listener is bound here and handed to `axum::serve`
+        // below, and no other code binds it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the listener binds");
+        let port = listener.local_addr().expect("the port").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port={port}\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Mesh]\nAllowMeshUpload = true\n"
+        ))
+        .expect("the server config parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000919\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the regions config parses");
+        let config =
+            RegionConfig::from_configs(&server, &regions).expect("the region config builds");
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+                .expect("the frame starts"),
+        );
+
+        let staged = stage_caps(&config, &Some(Arc::clone(&frame)))
+            .await
+            .expect("the stage runs to its end over a shipped region's configuration");
+        let caps = staged.1;
+        let agent = Uuid::parse_str("91919191-2222-3333-4444-555555555556").expect("the agent");
+        caps.register_agent("/CAPS/q919stage0000/", agent)
+            .expect("the agent registers");
+        tokio::spawn(async move {
+            axum::serve(listener, caps.router())
+                .await
+                .expect("the region serves its caps");
+        });
+
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("the client");
+
+        // The seed answers a name only when the client asked for it, and the URL
+        // it answers with is the one this registry allocated (caps.rs 406-409).
+        let mut asked = String::from("<llsd><array>");
+        for name in names.iter().copied() {
+            asked.push_str("<string>");
+            asked.push_str(name);
+            asked.push_str("</string>");
+        }
+        asked.push_str("</array></llsd>");
+        let reply = http
+            .post(format!("{base}/CAPS/q919stage0000/"))
+            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
+            .body(asked)
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(reply.status(), axum::http::StatusCode::OK, "the seed");
+        let bytes = reply.bytes().await.expect("the seed's body");
+        let parsed = ferroan_llsd::from_xml(&bytes).expect("the seed's llsd");
+        let mut urls = std::collections::BTreeMap::new();
+        for name in names.iter().copied() {
+            let url = parsed.get(name).to_osd_string();
+            assert!(
+                url.starts_with(&format!("{base}/")),
+                "the URL the stage's registry granted for {name} is {url:?}, which is not \
+                 on the listener this test serves"
+            );
+            urls.insert(name, url);
+        }
+
+        let cases = recording["build_costs"]["cases"]
+            .as_array()
+            .expect("the cases");
+        for (cap, name) in [(physics, "empty-list"), (cost, "empty-list")] {
+            let row = recorded_case(cases, cap, name);
+            answer(
+                &http,
+                &urls[cap],
+                "POST",
+                Some(row["request"].as_str().expect("the request")),
+                row,
+                format!("{cap}/{name}"),
+            )
+            .await;
+        }
+        let row = recorded_case(cases, selected, "selected-empty");
+        answer(
+            &http,
+            &urls[selected],
+            "POST",
+            Some(row["request"].as_str().expect("the request")),
+            row,
+            format!("{selected}/selected-empty"),
+        )
+        .await;
+
+        // The mesh flag answers `GET` with the one word a viewer reads before it
+        // will offer an upload (MeshUploadFlagModule.cs 111-112 at Pin10), over
+        // the shipped `[Mesh] AllowMeshUpload = true` this test's ini carries.
+        // Its `POST` 404 is not asked here: a 404 is also what a name the chain
+        // does not answer returns, so that row witnesses nothing this one does
+        // not, and `build_window_costs.rs` asks it against a chain it built.
+        let flag_row = recording["build_costs"]["mesh_upload_flag"]["configurations"]
+            .as_array()
+            .expect("the configurations")
+            .iter()
+            .find(|row| row["configuration"] == serde_json::Value::String("true".to_owned()))
+            .expect("no row for the shipped configuration");
+        assert!(
+            flag_row["mesh_upload_flag_registered"]
+                .as_bool()
+                .expect("mesh_upload_flag_registered"),
+            "the shipped configuration does not register the name, and this test's ini \
+             carries the key that turns it on"
+        );
+        answer(
+            &http,
+            &urls[flag],
+            "GET",
+            None,
+            &flag_row["handler_get"],
+            format!("{flag} GET"),
+        )
+        .await;
+
+        // The name the pair is composed ahead of, and the one a displaced
+        // composition would take with it.
+        let map_row = layer["map_layer"]["verbs"]
+            .as_array()
+            .expect("the verbs")
+            .iter()
+            .find(|row| row["verb"] == serde_json::Value::String("POST".to_owned()))
+            .expect("no recorded POST for MapLayer");
+        answer(
+            &http,
+            &urls[map],
+            "POST",
+            None,
+            map_row,
+            format!("{map} POST"),
+        )
+        .await;
     }
 
     /// Q694c: the admin builder hands the grid client, the inventory client and

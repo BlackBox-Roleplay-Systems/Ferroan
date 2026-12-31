@@ -524,11 +524,15 @@ impl Scene {
     /// [`Scene::scene_script_end`] walks every root presence with a registration
     /// for the item, as `ReleaseCoreHoldsOnRemove` does.
     ///
-    /// `pub(super)` for Q721's revocation walk, which ends a grant through this
-    /// method from the sibling module `scene_experience_revoke` the way the
-    /// pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs` 1224-1229);
-    /// Q841's split left the grant leg in [`Scene::end_item_grant`] and did not
-    /// change who may call this one.
+    /// `pub(super)` for two callers in sibling modules. Q721's revocation walk
+    /// ends a grant through this method from `scene_experience_revoke` the way
+    /// the pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs`
+    /// 1224-1229); Q841's split left the grant leg in [`Scene::end_item_grant`]
+    /// and did not change who may call this one. The viewer's Release Keys
+    /// reaches it from `scene_force_release` too:
+    /// `LSLSystemAPI.ControlsReleasedByCore` (3530-3541 at Pin10) ends the
+    /// grant of a script the core let go of, and Q930's FIX 1 runs that leg
+    /// over the ids 6569-6570 released. (Q930)
     pub(super) fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and
