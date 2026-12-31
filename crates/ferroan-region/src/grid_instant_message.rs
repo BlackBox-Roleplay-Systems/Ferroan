@@ -675,7 +675,10 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
                     // The refusal is decided; the caller's rest of the body is
                     // read and discarded before the answer goes out, so that a
                     // caller still writing reads an answer and not an abort.
-                    let read = source.raw_len();
+                    // The drain is charged on what the listener consumed — the
+                    // frame that crossed the cap included, which the source does
+                    // not retain — so an exhausted raw budget owes it no wait.
+                    let read = source.consumed_len();
                     drain_refused(body, mount, read, declared).await;
                     return reply.into_response();
                 }

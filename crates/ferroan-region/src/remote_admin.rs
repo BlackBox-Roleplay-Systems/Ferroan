@@ -4655,7 +4655,10 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
                     // The refusal is decided; the caller's rest of the body is
                     // read and discarded before the answer goes out, so that a
                     // caller still writing reads an answer and not an abort.
-                    let read = source.raw_len();
+                    // The drain is charged on what the listener consumed — the
+                    // frame that crossed the cap included, which the source does
+                    // not retain — so an exhausted raw budget owes it no wait.
+                    let read = source.consumed_len();
                     drain_refused(body, Mount::Shared, read, declared).await;
                     return reply.into_response();
                 }
@@ -4698,15 +4701,19 @@ const REFUSED_BODY_DRAIN: Duration = Duration::from_secs(5);
 /// caller's remaining bytes are read off the wire instead of being left for the
 /// close to reset. It ends on the earliest of four things: the body ending, every
 /// byte the request declared having been read, [`Mount::raw_cap`] leaving no
-/// more room, or [`REFUSED_BODY_DRAIN`] running out.
+/// more room — which ends it at once and not after a wait, the listener having
+/// consumed the frames that crossed the cap — or [`REFUSED_BODY_DRAIN`] running
+/// out.
 ///
 /// Nothing here is kept. The discard is a read and not a buffer, so the bound
 /// the refusal crossed still bounds what the request retains and the drain adds
 /// no retention of its own — [`Mount::raw_cap`] is the ceiling on what it reads,
-/// less what [`Source`] already holds.
+/// less what the listener has already consumed.
 ///
-/// `read` is what [`Source`] holds and `declared` is what the request's own
-/// header said, which is the whole of what the caller still owes when it is
+/// `read` is [`Source::consumed_len`], the wire bytes the listener has consumed:
+/// the frames [`Source`] holds plus the frames its raw bound refused before they
+/// were copied, every byte counted exactly once. `declared` is what the request's
+/// own header said, which is the whole of what the caller still owes when it is
 /// there. A refusal decided on the declared `Content-Length` alone does not come
 /// from here: the pin throws on that header before a body byte is read
 /// (`HttpRequestParser.cs` 165-174, and `HttpRequest.cs` 327-328 for its 250 MiB)
@@ -4831,6 +4838,13 @@ pub(crate) struct Source {
     frames: Frames,
     /// The bound the body is read under, and what the head has read of it.
     reading: Reading,
+    /// The wire bytes the raw bound refused before they were copied: frames the
+    /// listener consumed off the wire and the source does not retain. A frame
+    /// that crosses [`Mount::raw_cap`] is counted here once, so
+    /// [`Source::consumed_len`] is every wire byte the listener has consumed —
+    /// retained frames and refused frames alike, each exactly once — while
+    /// [`Source::raw_len`] remains what the source holds.
+    refused: usize,
 }
 
 impl Source {
@@ -4845,6 +4859,7 @@ impl Source {
                 Frames::Raw(Vec::new())
             },
             reading: Reading::new(mount),
+            refused: 0,
         }
     }
 
@@ -4868,6 +4883,18 @@ impl Source {
             Frames::Raw(raw) => raw.len(),
             Frames::Gz(gz) => gz.raw_len(),
         }
+    }
+
+    /// The wire bytes the listener has consumed: the frames the source holds,
+    /// plus the frames the raw bound refused before they were copied. Every
+    /// byte that arrived is counted here exactly once, whichever of the two it
+    /// ended in, and this — and not [`Source::raw_len`] — is the figure a
+    /// drain of a refused body is charged on: the frame that crossed the cap
+    /// left the wire before the refusal was decided, and a budget computed
+    /// from what is retained alone leaves room to wait for data that has
+    /// already been read and refused.
+    pub(crate) fn consumed_len(&self) -> usize {
+        self.raw_len().saturating_add(self.refused)
     }
 
     /// Take one frame of the request body.
@@ -4899,6 +4926,11 @@ impl Source {
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), Reply> {
         let observed = self.raw_len().saturating_add(chunk.len());
         if observed > self.mount.raw_cap() {
+            // The frame left the wire and the listener consumed it, and the
+            // source does not retain it: count it once here, so that the figure
+            // a drain is charged on is every wire byte consumed — the refused
+            // frame included — and the exhausted raw budget owes no wait.
+            self.refused = self.refused.saturating_add(chunk.len());
             self.mount.raw_leg().refuse(observed);
             return Err(Reply::TooLarge);
         }
@@ -4906,6 +4938,7 @@ impl Source {
             mount,
             frames,
             reading,
+            ..
         } = self;
         match frames {
             Frames::Raw(raw) => {
@@ -4935,6 +4968,7 @@ impl Source {
             mount,
             frames,
             reading,
+            ..
         } = self;
         match frames {
             Frames::Raw(raw) => {
@@ -6991,6 +7025,11 @@ mod tests {
             source.body().is_empty(),
             "the frame went into the source before the bound refused it"
         );
+        // The drain is charged on what the listener consumed and not on what
+        // the source holds: the refused frame left the wire and is counted once,
+        // so the raw budget it crossed is the budget the drain finds exhausted.
+        assert_eq!(source.raw_len(), 0);
+        assert_eq!(source.consumed_len(), frame.len());
         // A frame that fits is taken, and the frame that crosses after it is
         // refused whole: what the source holds is the frames already taken and
         // not the one that ended the request.
@@ -7003,6 +7042,8 @@ mod tests {
             inbound / 2,
             "the frame that crossed the bound was copied into the source anyway"
         );
+        assert_eq!(source.raw_len(), inbound / 2);
+        assert_eq!(source.consumed_len(), inbound / 2 + frame.len());
     }
 
     /// A gzip body's checksum stands at the end of the stream, so a document that
