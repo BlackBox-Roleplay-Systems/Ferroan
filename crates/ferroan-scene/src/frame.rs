@@ -3405,6 +3405,23 @@ pub(crate) enum Request {
         inventory_access: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// One waiting viewer's pair of profile replies (Q921). `UserProfileModule
+    /// .ProcessRequest` sends the (171) and then the (172) to every client in
+    /// `ClientsWaitingProps` but the asker (`UserProfileModule.cs` 200-215), and
+    /// the asker is a different `LLClientView` from the one whose worker ran, so
+    /// the region needs the feed's door and not the circuit's.
+    ///
+    /// Both packets ride one request and the arm puts them on the feed in that
+    /// order, because the pin raises them as two sends in a row and a viewer that
+    /// saw a (172) with no (171) before it would be seeing something the pin
+    /// never sends. There is no `guard`: the request carries no place the region
+    /// is holding, so there is nothing to give back (Q754's permit is the group
+    /// chat fan-out's and not this).
+    AvatarProfileSend {
+        to: Uuid,
+        properties: Box<ferroan_protocol::msgs::AvatarPropertiesReply>,
+        interests: Box<ferroan_protocol::msgs::AvatarInterestsReply>,
+    },
     /// The viewer's (169) `AvatarPropertiesRequest` for one avatar (Q885, row
     /// P5.47d): `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
     /// reads the packet's `AgentData.AvatarID` and nothing else and raises
@@ -4213,23 +4230,6 @@ pub(crate) enum Request {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
         guard: Option<Box<dyn Send>>,
-    },
-    /// One waiting viewer's pair of profile replies (Q921). `UserProfileModule
-    /// .ProcessRequest` sends the (171) and then the (172) to every client in
-    /// `ClientsWaitingProps` but the asker (`UserProfileModule.cs` 200-215), and
-    /// the asker is a different `LLClientView` from the one whose worker ran, so
-    /// the region needs the feed's door and not the circuit's.
-    ///
-    /// Both packets ride one request and the arm puts them on the feed in that
-    /// order, because the pin raises them as two sends in a row and a viewer that
-    /// saw a (172) with no (171) before it would be seeing something the pin
-    /// never sends. There is no `guard`: the request carries no place the region
-    /// is holding, so there is nothing to give back (Q754's permit is the group
-    /// chat fan-out's and not this).
-    AvatarProfileSend {
-        to: Uuid,
-        properties: Box<ferroan_protocol::msgs::AvatarPropertiesReply>,
-        interests: Box<ferroan_protocol::msgs::AvatarInterestsReply>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -14122,6 +14122,16 @@ fn answer(
             scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
             let _ = reply.send(active);
         }
+        Request::AvatarProfileSend {
+            to,
+            properties,
+            interests,
+        } => {
+            // The pin's order, `UserProfileModule.cs` 186-189: the properties
+            // first and the interests second, and both to the one client.
+            scene.send(&to, AvatarPacket::AvatarPropertiesReply(properties));
+            scene.send(&to, AvatarPacket::AvatarInterestsReply(interests));
+        }
         Request::AvatarProperties { target, reply } => {
             // `UserProfileModule.RequestAvatarProperties`'s NPC arm
             // (`UserProfileModule.cs` 1647-1655) (Q885), with the
@@ -15010,16 +15020,6 @@ fn answer(
             // feed, so the place the region took for this delivery is spent
             // (Q754). `None` is the instant-message door's and costs nothing.
             drop(guard);
-        }
-        Request::AvatarProfileSend {
-            to,
-            properties,
-            interests,
-        } => {
-            // The pin's order, `UserProfileModule.cs` 186-189: the properties
-            // first and the interests second, and both to the one client.
-            scene.send(&to, AvatarPacket::AvatarPropertiesReply(properties));
-            scene.send(&to, AvatarPacket::AvatarInterestsReply(interests));
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
