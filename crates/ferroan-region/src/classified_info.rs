@@ -5,7 +5,7 @@
 //! `ClassifiedInfoRequest` for one classified id, answered with the (44)
 //! `ClassifiedInfoReply` or with nothing at all.
 //!
-//! Q921 (row P5.119) is the row that owes it. Until it the packet fell through
+//! Q921 (row P5.120) is the row that owes it. Until it the packet fell through
 //! the circuit (`crates/ferroan-client/src/circuit.rs`, the (43)'s decode arm)
 //! and the region answered nothing, so opening a classified in a viewer's
 //! profile page gave no details; [docs/found/Q921.md](../../../docs/found/Q921.md)

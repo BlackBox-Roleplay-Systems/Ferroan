@@ -1,6 +1,6 @@
 ## Userinfo packets
 
-`tools/profiles-oracle userinfo` (Q921, row P5.119) writes
+`tools/profiles-oracle userinfo` (Q921, row P5.120) writes
 [fixtures/profiles/userinfo.json](../../../fixtures/profiles/userinfo.json). It is
 the second of that oracle's two modes whose product is a *packet* rather than a
 reply body, a grammar or a database row, and the cheaper of them: `SendUserInfoReply`

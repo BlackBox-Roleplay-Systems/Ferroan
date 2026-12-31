@@ -489,7 +489,7 @@ control that is stopped by the pin's own early return (1631-1636), with the bot 
 the presence graph beside it.
 
 `userinfo.json` is `ProfilesOracle.dll userinfo` at the same revision (Q921, row
-P5.119), and it is the second packet record here — the one packet
+P5.120), and it is the second packet record here — the one packet
 `LLClientView.SendUserInfoReply` (4453-4468) writes for the asker's own (399)
 `UserInfoRequest`, read back off a capture of the pinned `LLClientView`. It needs
 no scene, no module, no database and no server, because the sender reads two
