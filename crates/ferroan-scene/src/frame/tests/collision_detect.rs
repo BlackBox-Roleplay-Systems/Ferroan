@@ -1509,7 +1509,7 @@ fn a_falling_collider_reports_its_actors_position_and_velocity() {
 /// made that comparison answer 0 for every collider.
 ///
 /// The frame holds one of the two the pin reads. `NpcRecord.active_group_id` is
-/// here, written from the create input at `frame.rs` 20127, and
+/// here, written from the create input at `frame.rs` 20479, and
 /// [`Scene::active_group_of`] answers it; a viewer's active group is not in the
 /// frame at all - the region layer holds it
 /// (`crates/ferroan-region/src/simulation_client.rs` 320) and no inbound post

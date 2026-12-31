@@ -336,7 +336,7 @@ impl Scene {
     /// through [`Scene::active_group_of`] — the reader `iwActiveGroup` answers
     /// from, so the two cannot disagree about one presence. For an NPC that is
     /// `NpcRecord.active_group_id`, written from the create input by `create_npc`
-    /// (`frame.rs` 19930) at 20127, and it is the field `llDetectedGroup`
+    /// (`frame.rs` 20282) at 20479, and it is the field `llDetectedGroup`
     /// compares with the host's own (`LSLSystemAPI.cs` 5228-5245 at Pin10
     /// `7dbaf74dd6`): a same-group host answers 1 there and answered 0 here
     /// while the record wrote the nil UUID for every avatar. For a viewer the
