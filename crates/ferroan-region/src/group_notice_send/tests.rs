@@ -75,10 +75,17 @@
 //!
 //! *The inbound decode.* `crates/ferroan-client/src/circuit.rs`'s dialog switch is
 //! the only reader of `MessageBlock.Dialog` 32, and it sits behind a live circuit's
-//! private `handle`, which no region test can reach. What is witnessed here is
+//! private `handle`, which **this file** cannot reach. What is witnessed here is
 //! everything behind it, from [`group_notice_post`] — the post the switch makes —
 //! through the service call, the messages to two members and the stored row. The
-//! decode half is recorded as pending in `docs/found/Q942.md`.
+//! switch is witnessed in `ferroan-client` by
+//! `a_group_notice_dialog_posts_the_scene_call`, and the join is witnessed one file
+//! further out: `a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members` in
+//! `src/main.rs` puts a real viewer's `ImprovedInstantMessage` on a real socket, so
+//! the packet is decoded by the switch, dispatched by `circuit_dispatch.rs`, stored
+//! by the connector and fanned out to two members who are not the sender, and that
+//! test holds the stored row and both members' messages to case 4's own recorded
+//! lines.
 //!
 //! *`notice_sender_created=1` (0a-0c).* The module's `GroupNoticeSender`, whose
 //! away queue is 527-531 and is P5.28b (Q768), depending on P4.30's grid transfer.
