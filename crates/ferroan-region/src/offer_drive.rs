@@ -34,14 +34,20 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendBulkUpdateInventory 2843-2853 and the two doors it splits an
 //      InventoryNodeBase into: SendBulkUpdateInventoryItem 2855-2859 for an item
-//      and SendBulkUpdateInventoryFolder 2692-2724 for a folder)
+//      and SendBulkUpdateInventoryFolder 2692-2724 for a folder, and
+//      SendBulkUpdateInventoryFolderRecursive 2726-2780, the walk whose 2730 adds
+//      the folder's block before the read at 2738 and whose recursion into the
+//      subfolders 2771-2775 is what the walk collects)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
 //     (SendBulkUpdateInventoryItem 466-516, the item's element on the agent's own
 //      event queue and the random transaction 474 draws when the caller passes
 //      none)
 //   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
-//     (GetItem 536-560 and GetFolder 519-535, the caught-failure nulls both reads
-//      answer)
+//     (GetItem 536-561 and GetFolder 630-648, the caught-failure nulls both reads
+//      answer; GetFolderContent 201-237 and GetMultipleFoldersContent 239-326, the
+//      two shapes of the contents read a folder's bulk update makes — each answers
+//      null only at 215-216 and 248-249's `CheckReturn`, and each catches everything
+//      else and returns the collection 203-208 and the array 241 built)
 //   Source/OpenSim.Services.Interfaces/IInventoryService.cs
 //     (GetItem 176 and GetFolder 190, the two members the read at 445, 457,
 //      483 and 491 goes through and the two `InventoryClient` answers)
@@ -106,11 +112,19 @@
 //!   still posts for `TaskInventoryOffered`. That is [`Plan::Read`]'s
 //!   `posts_without_a_copy`.
 //!
-//! A walk that failed is not a null read. The pin's walk dereferences a null
-//! collection and throws, and the exception leaves `OnGridInstantMessage` before
-//! 469 or 504, so `EventManager.cs` 2136-2140 catches it and **nothing is posted**
-//! — for either dialog. [`Delivery::Nothing`] is that case, and it is also what a
-//! refused ceiling answers.
+//! A walk that was **refused** is not a walk that failed, and the two are not one
+//! answer. `GetFolderContent` (`XInventoryServicesConnector.cs` 201-237) answers
+//! null at 215-216 and at 215-216 only — when `CheckReturn` is false — and the
+//! pin's walk dereferences that null at `LLClientView.cs` 2739 and throws, so the
+//! exception leaves `OnGridInstantMessage` before 469 or 504,
+//! `EventManager.cs` 2136-2140 catches it and **nothing is posted**, for either
+//! dialog. A timeout, a connection failure, an HTTP error status or an unparseable
+//! reply is a different answer: 231-234 catches it and 236 returns the collection
+//! 203-208 built, which for a read that never parsed is the empty one, so 2730's
+//! folder block goes out with no contents and 469 or 504 still posts.
+//! [`Delivery::Nothing`] is the refusal, and it is also what a refused ceiling
+//! answers. [`iar_drive::fetch_tree`](crate::iar_drive::fetch_tree) draws the line
+//! for both callers and the two offers' socket cases witness it.
 //!
 //! # The order, and the slot
 //!
@@ -324,9 +338,9 @@ pub fn plan_grid_offer(dialog: u8, bucket: &[u8], session: Uuid) -> Plan {
 /// What the recipient's own inventory answered the read.
 #[derive(Debug)]
 enum Read {
-    /// `GetItem` 536-560 answered a row.
+    /// `GetItem` 536-561 answered a row.
     Item(InvItem),
-    /// `GetFolder` 519-535 answered a row.
+    /// `GetFolder` 630-648 answered a row.
     Folder(InvFolder),
     /// The service answered null, a refusal or an exception its connector caught,
     /// or the read failed at the transport. 447-448 and 459-460 return on the
@@ -407,8 +421,12 @@ async fn offer_job(frame: &Arc<TerrainFrame>, inventory: &InventoryClient, job: 
         }
         Read::Folder(folder) => match walk(inventory, job.message.to_agent_id, &folder).await {
             Some(packets) => Delivery::Post(Some(OfferUpdate::Packets(packets))),
-            // The walk threw, as the pin's does at a null collection, and the
-            // exception leaves the case before 469 or 504.
+            // The walk was refused, which is the pin's throw at the one null
+            // `GetFolderContent` answers (215-216), and the exception leaves the
+            // case before 469 or 504. A read that *failed* is not here: the
+            // connector caught it and answered the empty collection 236 returns,
+            // so the walk sent the folder's block and the offer is posted behind
+            // it — which is what `walk` now does with one.
             None => Delivery::Nothing,
         },
         Read::Missing => {
@@ -452,7 +470,7 @@ async fn read(inventory: &InventoryClient, recipient: Uuid, target: Target) -> R
         Ok(None) => Read::Missing,
         Err(error) => {
             // The pin's connector catches what the service throws and answers null
-            // (536-560, 519-535), so the pin is silent here and this is not: a
+            // (536-561, 630-648), so the pin is silent here and this is not: a
             // transport failure is a region's own problem and a readout has to name
             // it. What the offer does about it is the pin's — a missing copy.
             tracing::warn!(
@@ -464,7 +482,9 @@ async fn read(inventory: &InventoryClient, recipient: Uuid, target: Target) -> R
 }
 
 /// `SendBulkUpdateInventoryFolder` 2692-2724's packets for one folder, or `None`
-/// when the walk cannot be completed.
+/// when the walk was refused at 215-216 or a ceiling refused it. A contents read
+/// that *failed* is not one of the two: the connector answers the empty collection
+/// and the folder's block goes out with nothing in it.
 ///
 /// The walk is [`crate::iar_drive`]'s and not a second copy of it: the pin's
 /// `SendBulkUpdateInventoryFolderRecursive` 2726-2780 is the same recursion the
@@ -506,9 +526,12 @@ async fn walk(
             );
             return None;
         }
-        Err(FetchTreeError::Service(error)) => {
+        Err(FetchTreeError::Refused) => {
+            // 215-216's `CheckReturn` false is the one null `GetFolderContent`
+            // answers, and the pin's walk dereferences it at 2739 and throws,
+            // which leaves `OnGridInstantMessage` before 469 or 504.
             tracing::warn!(
-                "ferroan-region: the inventory service failed reading the walk of an offered folder {id} of {recipient}: {error}; the pin's walk throws and posts nothing",
+                "ferroan-region: the inventory service refused the contents of an offered folder {id} of {recipient}; the pin's walk throws and the offer is not posted",
                 id = folder.id
             );
             return None;

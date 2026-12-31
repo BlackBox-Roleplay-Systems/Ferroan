@@ -307,6 +307,168 @@ async fn offer_worker(
     (sender, worker)
 }
 
+/// A stub inventory service whose folder read succeeds and whose contents read
+/// fails (Q907's review FIX).
+///
+/// [`offer_worker`]'s service is unreachable, so every read fails and the walk is
+/// never reached: what those cases witness is 447-448's and 459-460's drop and
+/// 485-486's and 493-495's post without an update. An offer whose *folder* read
+/// answers and whose *contents* read then fails is a different failure with a
+/// different answer at the pin, and no unreachable service can show it.
+///
+/// `GETFOLDER` (`XInventoryServicesConnector.cs` 630-648) answers the folder the
+/// body's `ID` names, which is 443's and 455's id for dialog 4 and 482's and 490's
+/// session id for dialog 9. Every other method answers an HTTP 500 with no body,
+/// which [`InventoryClient`]'s post turns into `InventoryError::Transport` before
+/// it reads anything, because the status is not a success. At the pin that status
+/// is an exception `GetFolderContent`'s `catch` at 231-234 takes, and 236 then
+/// returns the collection 203-208 built — the empty one, for a read that never
+/// parsed. Only 215-216's `CheckReturn` false answers null, and only that null
+/// makes `LLClientView.cs` 2738's read and 2739's `contents.Items` throw.
+///
+/// The methods are recorded, because a stub that was never reached answers nothing
+/// and every assertion in the two cases below would then pass on an offer that
+/// never asked for anything.
+struct OfferStub {
+    methods: std::sync::Mutex<Vec<String>>,
+}
+
+impl OfferStub {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            methods: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The `METHOD` values the stub was asked for, in order.
+    fn methods(&self) -> Vec<String> {
+        self.methods
+            .lock()
+            .expect("the stub's own mutex, held across no await")
+            .clone()
+    }
+
+    fn router(self: &Arc<Self>) -> axum::Router {
+        let stub = Arc::clone(self);
+        axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post(move |request: axum::extract::Request| {
+                let stub = Arc::clone(&stub);
+                async move {
+                    let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                        .await
+                        .unwrap_or_default();
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
+                    let method = form_field(&body, "METHOD");
+                    stub.methods
+                        .lock()
+                        .expect("the stub's own mutex, held across no await")
+                        .push(method.clone());
+                    if method != "GETFOLDER" {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            String::new(),
+                        );
+                    }
+                    // The folder the body names, echoed back with its own id: the
+                    // walk reads the collection of the folder 445 or 483 answered,
+                    // and a stub that answered a fixed id would name a folder the
+                    // read never asked for.
+                    let id = Uuid::parse_str(&form_field(&body, "ID"))
+                        .unwrap_or(Uuid::nil())
+                        .to_string();
+                    (
+                        axum::http::StatusCode::OK,
+                        format!(
+                            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>{parent}</ParentID><Type>2</Type><Version>1</Version><Name>Offered</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"#,
+                            parent = Uuid::nil(),
+                            owner = RECIPIENT,
+                        ),
+                    )
+                }
+            }),
+        )
+    }
+}
+
+/// One `application/x-www-form-urlencoded` field's value, or the empty text when
+/// the body carried no such field. The bodies [`InventoryClient`] posts carry a
+/// method name and uuids and need no escape, so a decoder that decoded nothing
+/// would read them; it decodes anyway because the field it reads is the one that
+/// decides the stub's answer.
+fn form_field(body: &str, name: &str) -> String {
+    body.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_owned())
+        .unwrap_or_default()
+}
+
+/// One offer driven over a socket against [`OfferStub`]: the kinds of packet the
+/// seated viewer heard in order, the bulk update the frame sent, the message that
+/// ended the wait, and the methods the stub was asked for.
+///
+/// The drain keeps the bulk update and not only its kind, because the difference
+/// between "a packet arrived" and "the pin's folder block arrived" is the whole of
+/// what a failed contents read costs: 2730 adds the folder's block before the read
+/// at 2738, so an empty collection still sends that block, and a block naming
+/// another folder would mean the walk ran over something the service never
+/// answered.
+async fn offered_over_a_stub(
+    dialog: &str,
+) -> (
+    Vec<&'static str>,
+    Option<ferroan_protocol::msgs::BulkUpdateInventory>,
+    Option<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    Vec<String>,
+) {
+    let frame = region().await;
+    let stub = OfferStub::new();
+    let service = serve(stub.router()).await;
+    let inventory =
+        InventoryClient::new(&service, reqwest::Client::new()).expect("the stub names an endpoint");
+    let (sender, inbox) = mpsc::channel(OFFER_JOBS);
+    let worker = ferroan_region::offer_drive::spawn(Arc::clone(&frame), inbox, inventory);
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    settle(&feed).await;
+    let base = layer_listener(handler_with(&frame, Some(sender))).await;
+
+    acknowledged(
+        &reqwest::Client::new(),
+        &base,
+        &bucketed(
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+            &offer_bucket(),
+        ),
+    )
+    .await;
+
+    let mut kinds = Vec::new();
+    let mut bulk = None;
+    let mut message = None;
+    let deadline = Instant::now() + ARRIVAL;
+    while Instant::now() < deadline && message.is_none() {
+        for packet in feed.take_avatar_packets(64) {
+            match packet {
+                AvatarPacket::BulkUpdate(update) => {
+                    kinds.push("bulk_update");
+                    bulk.get_or_insert(*update);
+                }
+                AvatarPacket::InstantMessage(incoming) => {
+                    kinds.push("instant_message");
+                    message = Some(*incoming);
+                }
+                _ => kinds.push("other"),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let methods = stub.methods();
+    drop(worker);
+    (kinds, bulk, message, methods)
+}
+
 /// Attach `agent` to `feed`, seat the login pose and then complete the arrival,
 /// the way a viewer's login leaves them: a presence the frame's `seated` answers
 /// for, a root, and an open circuit whose feed the test reads.
@@ -2623,6 +2785,129 @@ async fn an_offer_whose_copy_the_service_cannot_answer_is_posted_to_nobody() {
         kinds.is_empty() && message.is_none(),
         "447-448 returned before 469, so the viewer hears neither the update nor \
          the offer: {kinds:?}"
+    );
+}
+
+/// Q907's review FIX, `InventoryOffered`: a folder whose contents read fails is
+/// still delivered.
+///
+/// `XInventoryServicesConnector.GetFolderContent` 201-237 answers null at 215-216
+/// and at 215-216 only — when `CheckReturn` is false. A timeout, a connection
+/// failure, an HTTP error status or an unparseable reply is caught at 231-234, and
+/// 236 returns the collection 203-208 built, which for a read that never parsed is
+/// the empty one. `LLClientView.SendBulkUpdateInventoryFolderRecursive` 2730 adds
+/// the folder's block *before* the read at 2738, so an empty collection sends that
+/// block with no contents and no subfolders, and `InventoryTransferModule.cs` 469
+/// then posts the offer. The sending region was answered `TRUE` at 402-411 and 409
+/// before the raise, so nobody learns of the loss.
+///
+/// [`OfferStub`] answers 445's `GetFolder` and gives the walk's contents read an
+/// HTTP 500, which is that caught exception. Before the fix the walk turned it into
+/// no delivery and the viewer heard neither packet; the pin delivers both.
+#[tokio::test]
+async fn a_folder_offer_survives_a_contents_read_that_fails() {
+    let (kinds, bulk, message, methods) = offered_over_a_stub("BA==").await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "445 read the folder and the walk then read its contents, which is the read \
+         that failed: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "2730's folder block went out over the empty collection and 469 posted the \
+         offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    assert_eq!(
+        bulk.agent_data.agent_id, RECIPIENT,
+        "the recipient's own client"
+    );
+    assert!(
+        bulk.item_data.is_empty(),
+        "the contents read answered no items, so 2740's loop never ran"
+    );
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, OFFERED,
+        "the block names the folder 443 read out of the bucket and 445 asked for"
+    );
+    assert_eq!(
+        block.name,
+        b"Offered\0".to_vec(),
+        "the row the stub answered, through `bulk_text`'s NUL-terminated byte field"
+    );
+
+    let message = message.expect("469 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 4, "the dialog the body named");
+    assert_eq!(
+        message.message_block.to_agent_id, RECIPIENT,
+        "416-421's recipient"
+    );
+    assert_eq!(
+        message.message_block.binary_bucket,
+        offer_bucket(),
+        "465-467 rewrote the bucket to the asset type and the copy's own id, and \
+         the id the service answered is the id the bucket named"
+    );
+    assert_eq!(
+        message.message_block.timestamp, STAMP,
+        "162-163 belongs to the text subscription and did not run"
+    );
+}
+
+/// Q907's review FIX, `TaskInventoryOffered`: the same failed contents read, and
+/// the same delivery — but here the pin posts even when the read answers nothing
+/// at all, so this dialog loses a message the pin delivers after a worse failure.
+///
+/// 483's folder is the session id 490 reads and not the bucket's, so the block the
+/// walk sends names [`SESSION`]; 499-502 still cuts the bucket to its one byte, and
+/// 504 posts behind the update exactly as 469 does.
+#[tokio::test]
+async fn a_task_offer_survives_a_contents_read_that_fails() {
+    let (kinds, bulk, message, methods) = offered_over_a_stub("CQ==").await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "483 read the session's folder and the walk then read its contents: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "2730's folder block went out over the empty collection and 504 posted the \
+         offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, SESSION,
+        "490 reads the folder out of `im.imSessionID` and not out of the bucket, so \
+         the block names the session"
+    );
+
+    let message = message.expect("504 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 9, "the dialog the body named");
+    assert_eq!(
+        message.message_block.binary_bucket,
+        vec![ferroan_scene::inventory_transfer::ASSET_TYPE_FOLDER as u8],
+        "499-502 cut the bucket to the one byte 478 read the type from"
     );
 }
 
