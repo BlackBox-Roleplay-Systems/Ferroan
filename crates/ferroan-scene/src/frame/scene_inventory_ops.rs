@@ -376,6 +376,18 @@ impl Scene {
             return;
         };
         match payload {
+            crate::inventory_ops::OpDelivery::Placement(notice) => {
+                // Q941: 681, 682 and 686, ahead of the same add's create reply
+                // because the worker posts them ahead of it and this channel is
+                // ordered. The captured `circuit` is deliberately **not** used
+                // here, which is the one place in this function where FIX 6 does
+                // not apply: `ChangePlacement` is not one of 1777's two replies
+                // and does not take `remoteClient`, it reads
+                // `GetScenePresence(item.Owner)` and `sp.ControllingClient`
+                // (676–679). `deliver_placement` resolves that presence on this
+                // thread and takes the `SessionId` 13574 writes off its feed.
+                self.deliver_placement(notice);
+            }
             crate::inventory_ops::OpDelivery::Bulk(update) => {
                 let element =
                     inventory_transfer::bulk_update_element(actor, Uuid::new_v4(), &update);

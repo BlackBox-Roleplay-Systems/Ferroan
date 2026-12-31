@@ -1063,7 +1063,10 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
-            let feed = frame.new_feed();
+            // Q941: the seated viewer's feed, carrying this circuit's own
+            // session. `ChangePlacement`'s removal (681) writes it at
+            // `LLClientView.cs` 13574 and the frame has no other handle on it.
+            let feed = frame.new_feed_for(expect.session_id);
             let link = ferroan_scene::ViewerLink {
                 feed: Arc::clone(&feed),
                 seeds_sent: Arc::clone(&agent.seeds_sent),

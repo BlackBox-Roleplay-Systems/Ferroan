@@ -542,6 +542,27 @@ impl AvatarBoard {
 /// packets C# writes straight onto the task outbox wait beside the queue
 /// and are taken first ([`ViewerFeed::take_avatar_packets`]).
 pub struct ViewerFeed {
+    /// `LLClientView.SessionId` (`LLClientView.cs` 404), the circuit's own
+    /// `CircuitExpect::session_id` (`ferroan-client`'s `circuit.rs` 507-521),
+    /// which the packet never carries and which the frame otherwise has no
+    /// handle on (Q941).
+    ///
+    /// It is here and not on the job or read off the frame's viewer table at
+    /// delivery because the one writer that needs it — `ChangePlacement`'s
+    /// `SendRemoveInventoryItems` (681), whose `AgentData.SessionID` is 13574's
+    /// `SessionId` — writes from the circuit the job captured at admission
+    /// (Q912 FIX 6). Every element this feed's circuit produces is queued on the
+    /// agent's event queue by the region-installed sink and resolved by agent
+    /// id, so the session that belongs beside it is the session of the circuit
+    /// that produced it, and a viewer that reconnected in between has a feed of
+    /// its own by then.
+    ///
+    /// The nil is the seam's and the tests': [`ViewerFeed::sharing`] builds one
+    /// with no circuit behind it, and the production feed is built by
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for), which
+    /// stamps the circuit's session. A writer that takes the session as an
+    /// argument cannot reach this field's default by accident.
+    session: Uuid,
     queue: Mutex<EntityUpdateQueue>,
     property_queue: Mutex<PropertyQueue>,
     objects: Arc<StoredScene>,
@@ -691,6 +712,7 @@ impl ViewerFeed {
     ) -> Self {
         Self {
             objects,
+            session: Uuid::nil(),
             queue: Mutex::new(EntityUpdateQueue::new()),
             property_queue: Mutex::new(PropertyQueue::default()),
             packets: Mutex::new(AvatarPackets::default()),
@@ -706,6 +728,21 @@ impl ViewerFeed {
             wind: Mutex::new(None),
             terrain_patches: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The feed with [`Self::session`] set to a circuit's own session (Q941).
+    ///
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for) is the
+    /// only production caller; [`Self::sharing`] leaves the field nil for the
+    /// feeds a test or a seam builds with no circuit behind them.
+    pub(crate) fn with_session(mut self, session: Uuid) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// `LLClientView.SessionId` (404), the circuit this feed serves (Q941).
+    pub fn session(&self) -> Uuid {
+        self.session
     }
 
     /// `Scene.TimeDilation`.
@@ -1598,6 +1635,35 @@ fn cull_dequeued(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q941: the `SessionId` 13574 writes into the removal is the circuit's own,
+    /// and [`TerrainFrame::new_feed_for`] — the only production builder of a feed,
+    /// called from `circuit_dispatch.rs` 1069 with the arriving circuit's
+    /// `session_id` — is what puts it there. A feed built with no circuit behind it
+    /// carries the nil, so a carry that goes missing is loud rather than plausible.
+    #[test]
+    fn a_feed_carries_the_circuit_session_and_nothing_else_sets_it() {
+        let session = Uuid::from_u128(0x0941_0000_0000_0000_0000_0000_0000_0000);
+        let unbonded = || {
+            ViewerFeed::sharing(
+                AvatarBoard::default(),
+                Arc::default(),
+                Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            )
+        };
+        assert!(
+            unbonded().session().is_nil(),
+            "a feed with no circuit behind it carries the nil, and not a guess"
+        );
+        assert_eq!(
+            unbonded().with_session(session).session(),
+            session,
+            "the one builder that has a circuit hands its own session on"
+        );
+        // `with_session` takes `self` by value, so there is no feed that carries a
+        // session and is still the feed that was built without one: a carry is
+        // either whole or the builder was never called.
+    }
 
     #[test]
     fn a_still_root_packs_the_improved_terse_block() {

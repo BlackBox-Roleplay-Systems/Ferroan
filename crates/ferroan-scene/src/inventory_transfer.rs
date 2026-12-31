@@ -623,7 +623,7 @@ fn creator_uuid(creator_id: &str) -> Uuid {
 /// `LLSDxmlEncode2.AddElem(string, UUID, osUTF8)`: a nil id writes an empty
 /// element and any other writes its hyphenated text. The recording carries
 /// both — `GroupID` as `<uuid />` and `OwnerID` in full.
-fn uuid_element(name: &str, id: Uuid) -> String {
+pub(crate) fn uuid_element(name: &str, id: Uuid) -> String {
     if id.is_nil() {
         format!("<key>{name}</key><uuid />")
     } else {
@@ -634,7 +634,7 @@ fn uuid_element(name: &str, id: Uuid) -> String {
 /// `AddElem(string, uint, osUTF8)`: four bytes, most significant first, in
 /// base64. `CallbackID` at zero is `AAAAAA==`, four zero bytes and not one, and
 /// the recorded `CRC` is its own value's four bytes.
-fn binary_element(name: &str, value: u32) -> String {
+pub(crate) fn binary_element(name: &str, value: u32) -> String {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     format!(
         "<key>{name}</key><binary>{}</binary>",
@@ -652,7 +652,7 @@ fn binary_element(name: &str, value: u32) -> String {
 /// `as i8` cast, so a type whose low byte has its high bit set narrows to a
 /// negative sbyte; `given-negative-type` offers 255 and the pin's own element
 /// records `<integer>-1</integer>`, which is the case that keeps this honest.
-fn integer_element(name: &str, value: i64) -> String {
+pub(crate) fn integer_element(name: &str, value: i64) -> String {
     if value == 0 {
         format!("<key>{name}</key><integer />")
     } else {
@@ -663,7 +663,7 @@ fn integer_element(name: &str, value: i64) -> String {
 /// `AddElem(string, bool, osUTF8)`. `GroupOwned` is always false here — 1425
 /// clears it before the element is built — so the recording carries only the
 /// zero form, `<boolean>0</boolean>`.
-fn boolean_element(name: &str, value: bool) -> String {
+pub(crate) fn boolean_element(name: &str, value: bool) -> String {
     format!(
         "<key>{name}</key><boolean>{}</boolean>",
         if value { 1 } else { 0 }
@@ -674,7 +674,7 @@ fn boolean_element(name: &str, value: bool) -> String {
 /// the value. The text is escaped by the encoder, and the cut of
 /// [`element_text`] happens before the escaping, so a character that would
 /// widen past the maximum is gone before `&amp;` is written for it.
-fn string_element(name: &str, text: &str) -> String {
+pub(crate) fn string_element(name: &str, text: &str) -> String {
     format!("<key>{name}</key><string>{}</string>", escaped(text))
 }
 

@@ -10546,7 +10546,8 @@
         ],
         "callbackIds": [
           21
-        ]
+        ],
+        "placementElements": 0
       }
     },
     {
@@ -10569,7 +10570,8 @@
         "calls": [],
         "agentAlerts": [],
         "createUpdates": [],
-        "callbackIds": []
+        "callbackIds": [],
+        "placementElements": 0
       }
     },
     {
@@ -10592,7 +10594,8 @@
         "calls": [],
         "agentAlerts": [],
         "createUpdates": [],
-        "callbackIds": []
+        "callbackIds": [],
+        "placementElements": 0
       }
     },
     {
@@ -10645,7 +10648,8 @@
         ],
         "callbackIds": [
           24
-        ]
+        ],
+        "placementElements": 0
       }
     },
     {
@@ -10699,7 +10703,8 @@
         ],
         "callbackIds": [
           25
-        ]
+        ],
+        "placementElements": 0
       }
     },
     {
@@ -10760,7 +10765,8 @@
         ],
         "callbackIds": [
           26
-        ]
+        ],
+        "placementElements": 2
       }
     },
     {
@@ -10783,7 +10789,8 @@
         "calls": [],
         "agentAlerts": [],
         "createUpdates": [],
-        "callbackIds": []
+        "callbackIds": [],
+        "placementElements": 0
       }
     }
   ],

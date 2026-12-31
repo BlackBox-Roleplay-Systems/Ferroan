@@ -180,6 +180,11 @@ mod payloads;
 mod persist;
 mod persist_mysql;
 mod persist_pgsql;
+// Q941's own module: `Scene.ChangePlacement`'s three viewer messages, which
+// `Scene.AddInventoryItem`'s fallback buys when it moves an item off a folder
+// the packet named. Its notice type rides `inventory_ops::OpDelivery`, so the
+// module is public and the enum's variant is not wider than the type it holds.
+pub mod placement;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;

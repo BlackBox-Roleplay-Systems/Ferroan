@@ -1,7 +1,12 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+// Q941: the two the writer harness binds, which the SDK's implicit set does not
+// carry, and the one `GetUninitializedObject` lives in.
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -10,6 +15,9 @@ using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenCaps;
+// Q941: `LLClientView`, `LLUDPServer`, `LLUDPClient` and `ThrottleRates`, the four
+// the writer harness reaches. See `GiveOracle.csproj`.
+using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.Inventory.Transfer;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
@@ -1542,6 +1550,12 @@ static class Program
         public Queue<byte[]> Queue { get; set; }
         public Delegate InstantMessage { get; set; }
 
+        // Q941: the pin's own `LLClientView`, for the one case that walks 661's
+        // fallback, and null for every other one — see `WriterHarness`. The three
+        // viewer calls below forward to it where it is set and record through the
+        // proxy where it is not, so no recording this fixture already holds moves.
+        public LLClientView Writer { get; set; }
+
         // Q626 folder give. The sender's tree the fixture serves, the
         // recipient's copies the give stores, and the walk's packets. The
         // recording lists are the copies in the order the give created them,
@@ -2246,6 +2260,22 @@ static class Program
         rig.Events = new EventQueueGetModule();
         rig.Queue = NewQueue(rig);
 
+        // Q941: the one case that walks 661's fallback reaches the pin's own three
+        // writers. 13563-13568 and 13620-13626 both read the scene for an
+        // `IEventQueue` and return before writing when there is none, so the queue
+        // the rig already built for the recipient is registered here and here only.
+        WriterHarness writer = null;
+        if (c.RefuseFirstAdd)
+        {
+            scene.RegisterModuleInterface<IEventQueue>(rig.Events);
+            // The session 13574 writes beside the agent id is the viewer's own, and
+            // the rig's viewer has no circuit to take one from, so the case names
+            // one. It is a rig value and never reaches the fixture: the element it
+            // lands in is drained and counted, not recorded.
+            writer = new WriterHarness(scene, Sender, new UUID("00000000-0000-4000-8000-000000000091"));
+            rig.Writer = writer.View;
+        }
+
         if (!c.AllowCreate && c.ScriptCreatorsAreAdminsOnly)
         {
             throw new InvalidOperationException(
@@ -2299,17 +2329,31 @@ static class Program
         var linker = Client(rig, Sender, "Fixture Linker", "Fixture");
         if (c.Present) AddPresence(scene, linker);
 
+        // Q941: the depth the recipient's queue stands at before the link runs, so
+        // what is counted below is what the pin's writers put there and not what an
+        // earlier part of the case did. Nothing enqueues during setup, so this is
+        // zero, and the subtraction is what makes the count a claim about the link.
+        var queued = rig.Queue.Count;
+
         LinkSceneMethod(
             scene, linker, UUID.Parse(c.TransactionId), UUID.Parse(c.FolderId), c.CallbackId,
             c.Description, c.ItemName, c.InvType, c.Type, UUID.Parse(c.OldItemId));
 
-        return new
+        var result = new
         {
             calls = rig.Calls.ToArray(),
             agentAlerts = rig.AgentAlerts.ToArray(),
             createUpdates = rig.CreateUpdates.Select(DescribeNew).ToArray(),
             callbackIds = rig.CallbackIds.ToArray(),
+            // Q941: how many elements the pin's own writers enqueued, in no order
+            // worth reading but counted. Two is 13586's and 13699's; one would mean
+            // a writer returned early at 13563 or 13620, and zero would mean 661
+            // never ran at all. The six cases without a real writer carry zero and
+            // no `removeInventoryItems` or `bulkUpdateArrays` call to match it.
+            placementElements = rig.Queue.Count - queued,
         };
+        writer?.Dispose();
+        return result;
     }
 
     /// <summary>
@@ -2659,7 +2703,14 @@ static class Program
                 case "get_StartPos": return Position;
                 case "get_IsActive": return true;
                 case "get_IsDeleted": return false;
-                case "SendAgentAlertMessage": return Note(rig.AgentAlerts, rig.Calls, "agentAlert", (string)a[0]);
+                // Q941: 686 on the client's own writer where the case has one, so
+                // the slash 3236-3237 prepends and the `StringToBytes256` cut at
+                // 3241 are the pin's and not this file's reading of them. The text
+                // recorded beside it is the argument's, which is what 3232 received.
+                case "SendAgentAlertMessage":
+                    if (rig.Writer is not null && a.Length > 1 && a[1] is bool alertModal)
+                        rig.Writer.SendAgentAlertMessage((string)a[0], alertModal);
+                    return Note(rig.AgentAlerts, rig.Calls, "agentAlert", (string)a[0]);
                 case "SendAlertMessage": return Note(rig.Alerts, rig.Calls, "alert", (string)a[0]);
                 // Q665: the folder branch of a decline or a task accept calls
                 // the two-argument overload with the folder's own id as the
@@ -2676,13 +2727,31 @@ static class Program
                 // type does. Casting the array to `InventoryNodeBase` would throw an
                 // `InvalidCastException` out of the pin's 682 and take the case with it.
                 case "SendBulkUpdateInventory":
-                    if (a[0] is InventoryFolderBase[]) return BulkUpdateArrays(rig);
+                    if (a[0] is InventoryFolderBase[] placementFolders)
+                    {
+                        // Q941: 682 on the client's own writer where the case has
+                        // one. What it enqueues is drained and counted and not
+                        // recorded: 13685-13692 masks with `PermissionMask.All` and
+                        // not the `BulkFullMask` `ObserveElementCrc` recomputes over,
+                        // so a byte from 13699 would land in `crc.mismatched` and
+                        // stale what that block witnesses. See `WriterHarness`.
+                        if (rig.Writer is not null && a.Length > 1 && a[1] is InventoryItemBase[] placed)
+                            rig.Writer.SendBulkUpdateInventory(placementFolders, placed);
+                        return BulkUpdateArrays(rig);
+                    }
                     return BulkUpdate(rig, (InventoryNodeBase)a[0], agent, a);
                 // Q665: the item branch of a decline or a task accept sends the
                 // moved item's create-update (371, 325), with callback id 0.
                 case "SendInventoryItemCreateUpdate": return CreateUpdate(rig, (InventoryItemBase)a[0], (uint)a[1]);
                 case "SendInstantMessage": return RecipientMessage(rig, (GridInstantMessage)a[0]);
+                // Q941: 681 on the client's own writer where the case has one, so
+                // 13570-13586's loop runs over the pin's own ids and its own
+                // `SessionId` and the element it ends in is the pin's. The call
+                // string is recorded as before, because that is what the replay
+                // compares and what the other six cases carry.
                 case "SendRemoveInventoryItems":
+                    if (rig.Writer is not null && a[0] is UUID[] removed)
+                        rig.Writer.SendRemoveInventoryItems(removed);
                     rig.Calls.Add("removeInventoryItems");
                     return null;
                 case "RefreshGroupMembership": return null;
@@ -3002,6 +3071,129 @@ static class Program
         rig.Calls.Add("recipientMessage");
         rig.RecipientMessages.Add(im);
         return null;
+    }
+
+    /// <summary>
+    /// Q941: the reflective pair <see cref="WriterHarness"/> writes and reads
+    /// through, the dwell oracle's own. The walk is over the type and its bases,
+    /// fields before properties, so a name that resolves nowhere throws at the set
+    /// instead of leaving a zero in the object the pin then reads.
+    /// </summary>
+    static void SetMember(object target, string name, object value)
+    {
+        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
+        {
+            FieldInfo field = cursor.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null)
+            {
+                field.SetValue(target, value);
+                return;
+            }
+            PropertyInfo property =
+                cursor.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (property != null && property.CanWrite)
+            {
+                property.SetValue(target, value);
+                return;
+            }
+        }
+
+        throw new InvalidOperationException(name + " was not found on " + target.GetType());
+    }
+
+    /// <summary>Q941: the read-back half of <see cref="SetMember"/>.</summary>
+    static object GetMember(object target, string name)
+    {
+        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
+        {
+            FieldInfo field = cursor.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null)
+                return field.GetValue(target);
+            PropertyInfo property =
+                cursor.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (property != null)
+                return property.GetValue(target);
+        }
+
+        throw new InvalidOperationException(name + " was not found on " + target.GetType());
+    }
+
+    /// <summary>
+    /// Q941: one case's real client writer.
+    ///
+    /// `Scene.ChangePlacement`'s 679 reads `GetScenePresence(item.Owner)` and hands
+    /// its `ControllingClient` to 681, 682 and 686. The rig's stand-in for that
+    /// client is an `IClientAPI` proxy, so before this the three messages were
+    /// recorded as call strings written here rather than as the pin's own output,
+    /// and `BulkUpdateArrays`' own doc records why the bytes could not be: the rig
+    /// registered no `IEventQueue`, so 13563-13568 and 13620-13626 would have
+    /// returned before writing. This is the pin's own `LLClientView`, uninitialized
+    /// over a bound loopback socket exactly as the dwell oracle's harness is, so
+    /// all three methods run and 13586 and 13699 really do enqueue.
+    ///
+    /// Only the refused-add case builds one, and only that case registers the queue
+    /// on its scene. The other six link cases record the same three call strings
+    /// through the proxy, and a queue appearing under a recording that does not ask
+    /// for it would be a change to six recordings to serve one.
+    ///
+    /// What the elements are worth is that both writers ran to their `Enqueue` and
+    /// not that they returned early; the bytes are drained and counted, never
+    /// recorded, for the two reasons `BulkUpdateArrays` gives — the CRC at
+    /// 13685-13692 is `PermissionMask.All` where `ObserveElementCrc` recomputes
+    /// over `BulkFullMask` (3471), and the four values 13632's transaction, 1756's
+    /// item id, 13685's CRC and 1841's date draw are what `Placehold` replaces, so
+    /// what would survive is a field order this file already reads off the pin.
+    /// </summary>
+    sealed class WriterHarness : IDisposable
+    {
+        public LLClientView View { get; }
+        readonly UdpClient Listener;
+        readonly Socket ServerSocket;
+
+        public WriterHarness(Scene scene, UUID agent, UUID session)
+        {
+            Listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            IPEndPoint remote = (IPEndPoint)Listener.Client.LocalEndPoint;
+            ServerSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            ServerSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            LLUDPServer server = (LLUDPServer)RuntimeHelpers.GetUninitializedObject(typeof(LLUDPServer));
+            SetMember(server, "m_udpSocket", ServerSocket);
+            ThrottleRates rates = new(new IniConfigSource(new StringReader("")));
+            // Qualified because `OpenMetaverse` declares a `TokenBucket` of its own
+            // and both namespaces are in scope here; the one `LLUDPClient` takes is
+            // the client stack's.
+            OpenSim.Region.ClientStack.LindenUDP.TokenBucket parent =
+                new(null, rates.Total, rates.Total);
+            LLUDPClient client = new(server, rates, parent, 1, agent, remote, 0, 0);
+            if (!client.IsConnected)
+                throw new InvalidOperationException("the client is not connected");
+            View = (LLClientView)RuntimeHelpers.GetUninitializedObject(typeof(LLClientView));
+            SetMember(View, "m_udpServer", server);
+            SetMember(View, "m_udpClient", client);
+            SetMember(View, "m_agentId", agent);
+            SetMember(View, "m_sessionId", session);
+            // 676-679's scene and the two ids 13574 writes. Every member is read
+            // back through the same walk `SetMember` writes through, so a name that
+            // resolves somewhere the write did not land throws here instead of
+            // putting a zero into a recording.
+            SetMember(View, "m_scene", scene);
+            if (!ReferenceEquals(GetMember(View, "m_udpServer"), server))
+                throw new InvalidOperationException("m_udpServer was not set");
+            if (!ReferenceEquals(GetMember(View, "m_udpClient"), client))
+                throw new InvalidOperationException("m_udpClient was not set");
+            if (!ReferenceEquals(GetMember(View, "m_scene"), scene))
+                throw new InvalidOperationException("m_scene was not set");
+            if (!agent.Equals(GetMember(View, "m_agentId")))
+                throw new InvalidOperationException("m_agentId was not set");
+            if (!session.Equals(GetMember(View, "m_sessionId")))
+                throw new InvalidOperationException("m_sessionId was not set");
+        }
+
+        public void Dispose()
+        {
+            Listener.Close();
+            ServerSocket.Close();
+        }
     }
 
     /// <summary>

@@ -69,7 +69,7 @@ use uuid::Uuid;
 
 use crate::inventory::{InvFolder, InvItem, InventoryClient};
 use crate::remote_asset::AssetClient;
-use crate::take_drive::add_inventory_item;
+use crate::take_drive::{AddOutcome, add_inventory_item};
 
 /// `InventoryType.Object`, the item's `InvType` (`Enums.cs`).
 const INV_TYPE_OBJECT: i32 = 6;
@@ -242,45 +242,36 @@ async fn copy_job(
     // a log. The pin's `BuySellModule` has no `try` over 230–239 either and its
     // throw leaves the branch, so the alert is a divergence and not the pin's;
     // closing it belongs with the buy and not with these three.
-    let added = match add_inventory_item(inventory, &mut item).await {
-        Ok(added) => added,
+    let outcome = match add_inventory_item(inventory, &mut item).await {
+        Ok(outcome) => outcome,
         Err(error) => {
             tracing::error!(
                 "ferroan-region: the add of bought item {} failed: {error}; the buy reads it as the refusal and answers as 230–239 does",
                 item.id
             );
-            false
+            // 652's success arm never ran, so 661 inside it never ran. `Refused`
+            // is what 671 answers too and 230–239 reads the two alike.
+            AddOutcome::Refused
         }
     };
-    if added {
+    if outcome.added() {
+        // 661 first, ahead of 232's reply and for the reason the pin's runs ahead
+        // of 664's `return true`: `ChangePlacement` is inside `AddInventoryItem`
+        // and `SendInventoryItemCreateUpdate` is after the call. Both posts go
+        // on the frame's one channel, so the viewer is told where the item went
+        // before it is told the item exists.
+        let reply = bought_reply(&item);
+        if let AddOutcome::Moved { folder } = &outcome {
+            let notice = crate::take_drive::placement_notice(inventory, &reply, folder).await;
+            if let Err(error) = frame.inventory_placement(notice) {
+                tracing::error!(
+                    "ferroan-region: the placement of bought item {} was not posted: {error}; the buyer is not told which folder it went to",
+                    item.id
+                );
+            }
+        }
         // `SendInventoryItemCreateUpdate(item, 0)` (232). The frame resolves
         // the recipient: the item's owner is the buyer, so the buyer hears it.
-        let reply = CreateUpdateItem {
-            item_id: item.id,
-            asset_id: item.asset_id,
-            folder: item.folder,
-            // `Item.CreatorIdAsUuid`: the creator text parsed as a uuid, zero
-            // when it does not parse — through the region's `UUID.TryParse`
-            // copy, which takes the space-padded spellings the strict
-            // `Uuid::parse_str` refuses.
-            creator_id: crate::xmlrpc::try_parse_uuid(&item.creator_id).unwrap_or_default(),
-            owner_id: item.owner,
-            group_id: item.group_id,
-            group_owned: item.group_owned,
-            base_mask: item.base_permissions,
-            owner_mask: item.current_permissions,
-            group_mask: item.group_permissions,
-            everyone_mask: item.everyone_permissions,
-            next_owner_mask: item.next_permissions,
-            asset_type: item.asset_type as i8,
-            inv_type: item.inv_type as i8,
-            flags: item.flags,
-            sale_type: item.sale_type as u8,
-            sale_price: item.sale_price,
-            name: item.name.clone(),
-            description: item.description.clone(),
-            creation_date: item.creation_date,
-        };
         if let Err(error) = frame.inventory_create_update(job.buyer, reply) {
             tracing::error!(
                 "ferroan-region: the create-update reply for bought item {} was not posted: {error}",
@@ -296,6 +287,40 @@ async fn copy_job(
             "ferroan-region: the inventory-unavailable alert for item {} was not posted: {error}",
             item.id
         );
+    }
+}
+
+/// [`CreateUpdateItem`] over a bought item, the shape 232's
+/// `SendInventoryItemCreateUpdate(item, 0)` writes. Q941 extracted it from
+/// [`copy_job`] so that the contents branch's fallback notice and this branch's
+/// reply come from **one** call, and so that 682's element and 232's packet —
+/// the pin's one `InventoryItemBase` — cannot disagree about a field.
+fn bought_reply(item: &InvItem) -> CreateUpdateItem {
+    CreateUpdateItem {
+        item_id: item.id,
+        asset_id: item.asset_id,
+        folder: item.folder,
+        // `Item.CreatorIdAsUuid`: the creator text parsed as a uuid, zero
+        // when it does not parse — through the region's `UUID.TryParse`
+        // copy, which takes the space-padded spellings the strict
+        // `Uuid::parse_str` refuses.
+        creator_id: crate::xmlrpc::try_parse_uuid(&item.creator_id).unwrap_or_default(),
+        owner_id: item.owner,
+        group_id: item.group_id,
+        group_owned: item.group_owned,
+        base_mask: item.base_permissions,
+        owner_mask: item.current_permissions,
+        group_mask: item.group_permissions,
+        everyone_mask: item.everyone_permissions,
+        next_owner_mask: item.next_permissions,
+        asset_type: item.asset_type as i8,
+        inv_type: item.inv_type as i8,
+        flags: item.flags,
+        sale_type: item.sale_type as u8,
+        sale_price: item.sale_price,
+        name: item.name.clone(),
+        description: item.description.clone(),
+        creation_date: item.creation_date,
     }
 }
 
@@ -382,11 +407,37 @@ async fn contents_job(
                 // fold keeps ignoring the exception too for the reason
                 // `copy_job`'s add gives: the buy is not one of Q912 FIX 2's
                 // three handlers. The log is what the fold costs.
-                if let Err(error) = add_inventory_item(inventory, &mut item).await {
-                    tracing::error!(
-                        "ferroan-region: the add of bought task item {} failed: {error}; the buy ignores it, as it ignores the `bool`",
-                        item.id
-                    );
+                let outcome = match add_inventory_item(inventory, &mut item).await {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        tracing::error!(
+                            "ferroan-region: the add of bought task item {} failed: {error}; the buy ignores it, as it ignores the `bool`",
+                            item.id
+                        );
+                        // 652's success arm never ran, so 661 inside it never
+                        // ran and the viewer is told nothing.
+                        AddOutcome::Refused
+                    }
+                };
+                if let AddOutcome::Moved { folder } = outcome {
+                    // 661, inside the add and ahead of 2279–2283's folder
+                    // packets. This branch sends no packet 267 per item — 2264–2277
+                    // names none — so the three are all the viewer is told about
+                    // an item a fallback moved, and they are posted before
+                    // `buy_results` below on the frame's one channel.
+                    let notice =
+                        crate::take_drive::placement_notice(
+                            inventory,
+                            &bought_reply(&item),
+                            &folder,
+                        )
+                            .await;
+                    if let Err(error) = frame.inventory_placement(notice) {
+                        tracing::error!(
+                            "ferroan-region: the placement of bought task item {} was not posted: {error}; the buyer is not told which folder it went to",
+                            item.id
+                        );
+                    }
                 }
                 if removes_from_prim(task, bypass) {
                     removals.push(task.item_id);

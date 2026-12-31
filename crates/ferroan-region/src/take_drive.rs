@@ -57,6 +57,7 @@ use std::sync::atomic::AtomicU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::inventory_transfer::folder_type_defined;
+use ferroan_scene::placement::PlacementNotice;
 use ferroan_scene::{
     ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
     TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
@@ -64,7 +65,7 @@ use ferroan_scene::{
 use ferroan_services::Asset;
 use uuid::Uuid;
 
-use crate::inventory::{InvItem, InventoryClient, InventoryError};
+use crate::inventory::{InvFolder, InvItem, InventoryClient, InventoryError};
 use crate::remote_asset::AssetClient;
 
 /// `InventoryType.Object`, the item's `InvType` (`Enums.cs`).
@@ -343,19 +344,58 @@ async fn copy_bundle(
     // C# ignores the add result (623–640), and the fold keeps ignoring the
     // exception too: the take is not one of Q912 FIX 2's three handlers, so the
     // log line is what the fold costs and the reply rides as it always did.
-    if let Err(error) = add_inventory_item(inventory, &mut item).await {
-        tracing::error!(
-            "ferroan-region: the add of taken item {} failed: {error}; the take ignores it, as C# ignores the `bool`",
-            item.id
-        );
-    }
+    let outcome = match add_inventory_item(inventory, &mut item).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the add of taken item {} failed: {error}; the take ignores it, as C# ignores the `bool`",
+                item.id
+            );
+            // 652's success arm never ran, so 661 inside it never ran and the
+            // viewer is told nothing. `Refused` is what 671 answers too and the
+            // fold has always read the two alike here.
+            AddOutcome::Refused
+        }
+    };
     // `CopyBundleToInventory` 623–640: the reply describes the added item —
     // the folder `AddInventoryItem` left it in when a fallback moved it — and
     // the frame resolves the recipient: the deleter when the item owner is
     // the deleter, the item owner's presence otherwise. C# ignores the add
     // result, so the reply rides regardless; a frame that is gone drops it
     // with its own line, a failure mode C# does not have.
-    let reply = CreateUpdateItem {
+    let reply = create_update_reply(&item);
+    if let AddOutcome::Moved { folder } = outcome {
+        // 661, ahead of 632–640's reply and for the reason the pin's runs ahead
+        // of 664's `return true`: `ChangePlacement` is *inside*
+        // `AddInventoryItem` and the packet 267 below is after the call. Both
+        // posts go on the frame's one channel, so the frame writes them in this
+        // order and the viewer is told where the item went before it is told
+        // the item exists.
+        let notice = placement_notice(inventory, &reply, &folder).await;
+        if let Err(error) = frame.inventory_placement(notice) {
+            tracing::error!(
+                "ferroan-region: the placement of taken item {} was not posted: {error}; the taker is not told which folder it went to",
+                item.id
+            );
+        }
+    }
+    if let Err(error) = frame.inventory_create_update(agent, reply) {
+        tracing::error!(
+            "ferroan-region: the create-update reply for item {} was not posted: {error}",
+            item.id
+        );
+    }
+    true
+}
+
+/// [`CreateUpdateItem`] over an item `AddInventoryItem` has just stored, the
+/// shape 632–640's `SendInventoryItemCreateUpdate(item, 0)` writes. Q941
+/// extracted it from [`copy_bundle`] so that a fallback's notice and its reply
+/// come from **one** call: 682's element and 1777's packet are the pin's same
+/// `InventoryItemBase`, and two conversions of one [`InvItem`] could disagree
+/// about a field neither of them owns.
+fn create_update_reply(item: &InvItem) -> CreateUpdateItem {
+    CreateUpdateItem {
         item_id: item.id,
         asset_id: item.asset_id,
         folder: item.folder,
@@ -378,14 +418,7 @@ async fn copy_bundle(
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
-    };
-    if let Err(error) = frame.inventory_create_update(agent, reply) {
-        tracing::error!(
-            "ferroan-region: the create-update reply for item {} was not posted: {error}",
-            item.id
-        );
     }
-    true
 }
 
 /// `CreateItemForObject`'s folder (785–877) with its null-folder tail. A type
@@ -487,9 +520,12 @@ async fn folder_lookup(
 /// (sbyte)item.AssetType)` holds, which it does for the object type 6 this
 /// module creates and not for a link's 24 — then the root folder. The answer is
 /// the method's `bool`: the take's copy ignores it, as C# does (605–615), and
-/// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The
-/// `ChangePlacement` packets (674–688) have no Ferroan path yet, so an item
-/// moved off its folder is logged instead.
+/// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The answer is
+/// [`AddOutcome`] rather than that `bool` alone because 661 needs one more
+/// thing: the folder the fallback resolved, whose name 683 reads for the alert
+/// and whose parent 680 reads. [`placement_notice`] is 680 and 683–685's half
+/// of `ChangePlacement`; the frame's `frame/scene_placement.rs` writes 681,
+/// 682 and 686 from the notice it hands back (Q941).
 ///
 /// `Err` is a service exception and not a refusal, and the two stay apart
 /// because the pin keeps them apart (Q912 FIX 2). `AddItem` (413–445),
@@ -503,10 +539,10 @@ async fn folder_lookup(
 pub(crate) async fn add_inventory_item(
     inventory: &InventoryClient,
     item: &mut InvItem,
-) -> Result<bool, InventoryError> {
+) -> Result<AddOutcome, InventoryError> {
     let original = item.folder;
     if !original.is_nil() && inventory.add_item(item).await? {
-        return Ok(true);
+        return Ok(AddOutcome::Added);
     }
     // 628: `if (Enum.IsDefined(typeof(FolderType), (sbyte)item.AssetType))` and
     // only then `GetFolderForType`. A link is asset type 24 and 24 is not a
@@ -532,21 +568,22 @@ pub(crate) async fn add_inventory_item(
                     item.owner,
                     item.id
                 );
-                return Ok(false);
+                return Ok(AddOutcome::Refused);
             }
         },
     };
     item.folder = folder.id;
     if inventory.add_item(item).await? {
-        if !original.is_nil() {
-            tracing::warn!(
-                "ferroan-region: item {} was placed in {} instead of {}; the placement alert is not sent yet",
-                item.id,
-                folder.id,
-                original
-            );
+        if original.is_nil() {
+            // 657's `originalFolder.IsNotZero()` is false, so 661 does not run:
+            // the viewer named no folder to be told it was wrong about.
+            return Ok(AddOutcome::Added);
         }
-        return Ok(true);
+        // 661: `ChangePlacement(item, f)`. `f` is the folder 628–650 resolved and
+        // 658 stored the item in, and 680 and 683 read it off. The pin tells the
+        // viewer before it returns true at 664, so the caller builds its notice
+        // from this answer and posts it before its own reply.
+        return Ok(AddOutcome::Moved { folder });
     }
     tracing::error!(
         "ferroan-region: agent {} could not add item {} {}",
@@ -554,7 +591,84 @@ pub(crate) async fn add_inventory_item(
         item.name,
         item.id
     );
-    Ok(false)
+    Ok(AddOutcome::Refused)
+}
+
+/// What `Scene.AddInventoryItem` (614–672) answered, and the one thing 661
+/// needs beyond the pin's own `bool`.
+#[derive(Debug)]
+pub(crate) enum AddOutcome {
+    /// 616–622's add took the item where the packet named it, or 657's
+    /// `originalFolder.IsNotZero()` did not hold and the fallback ran from a
+    /// zero folder. Either way nothing tells the viewer where the item went.
+    Added,
+    /// 671's refusal: the service took the item nowhere, and 652's success arm
+    /// — with 661 inside it — never ran.
+    Refused,
+    /// 658–662's fallback stored the item in `folder` and 657 held, so 661 runs
+    /// and the viewer is told. `folder` is the pin's `f`: 680 reads
+    /// `f.Owner` and `f.ParentID` off it, 683 reads `f.Name`, and 682's element
+    /// carries the folder id 658 wrote into the item.
+    Moved { folder: InvFolder },
+}
+
+impl AddOutcome {
+    /// The pin's own `bool` (605–615), which the take's copy and the buy's copy
+    /// branch read and nothing else does. `Refused` is the only false, because
+    /// 664's `return true` and 652's arm are both answers the pin counts as
+    /// stored.
+    pub fn added(&self) -> bool {
+        !matches!(self, Self::Refused)
+    }
+}
+
+/// `ChangePlacement`'s 680 read and 683–685's text, the two halves of 661 that
+/// are not packets. [`ferroan_scene::placement::PlacementNotice`] carries them
+/// and the item to the frame, which writes 681, 682 and 686 from it.
+///
+/// `reply` is the [`CreateUpdateItem`] the caller builds for its own packet 267
+/// and the two describe **one** item: 682's element and 1777's packet are the
+/// pin's same `InventoryItemBase` after 658–662 moved it, so the notice is built
+/// from the caller's own reply and not from a second conversion of the same
+/// [`InvItem`] that could disagree with it field for field.
+///
+/// This cannot fail, and the reason is 680's connector and not the fold:
+/// `GetFolder` (`XInventoryServicesConnector.cs` 630–647) wraps the whole read
+/// in a `try` and answers **null** on any exception, so an outage reads as a
+/// missing parent and 684–685's clause is left off the alert — the pin's own
+/// answer, and not an `Err` here. That is the one read in this add whose failure
+/// the pin catches; 616's, 629's and 641's are not, and they stay [`Err`] as
+/// Q912 FIX 2 asks.
+pub(crate) async fn placement_notice(
+    inventory: &InventoryClient,
+    reply: &CreateUpdateItem,
+    folder: &InvFolder,
+) -> PlacementNotice {
+    // 680: `InventoryService.GetFolder(f.Owner, f.ParentID)`.
+    let parent = match inventory.folder(folder.owner, folder.parent_id).await {
+        Ok(parent) => parent,
+        Err(error) => {
+            // 643–645's `catch`, which logs at error level and falls through to
+            // the `return null` at 647.
+            tracing::error!(
+                "ferroan-region: the parent-folder read of {} for item {} failed: {error}; the pin's `GetFolder` catches and answers null, so the alert loses its clause",
+                folder.parent_id,
+                reply.item_id
+            );
+            None
+        }
+    };
+    PlacementNotice {
+        // Borrowed and cloned rather than taken, because the caller's own reply
+        // is the same item and goes to the frame after this notice: 682's
+        // element and 1777's packet are one `InventoryItemBase` at the pin and
+        // one value in both hands here.
+        item: reply.clone(),
+        // 683: `"The item was placed in folder " + f.Name`.
+        folder: folder.name.clone(),
+        // 684–685: `if (parent is not null) message += " under " + parent.Name`.
+        parent: parent.map(|parent| parent.name),
+    }
 }
 
 /// `DeleteSceneObject`'s `RemoveObject` (131–135) through the frame's backup

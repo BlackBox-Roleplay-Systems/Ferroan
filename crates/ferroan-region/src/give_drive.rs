@@ -843,11 +843,21 @@ fn to_inv_folder(copy: &FolderCopy, recipient: Uuid) -> InvFolder {
 /// store again. The answer is the pin's own boolean, which `GiveInventoryItem`
 /// discards.
 ///
-/// The fallback's `ChangePlacement` (658-662, the method at 674) is not here — see the module
-/// note. `originalFolder.IsNotZero()` is true on every path that reaches it,
-/// because 1398-1421 has just filled the folder in, so what the pin would do
-/// is tell the viewer to remove an item it never received and re-add one it
-/// did; Ferroan stores the copy and says nothing.
+/// The fallback's `ChangePlacement` (661, the method at 674-688) is **not** here,
+/// and Q941 measured that rather than assumed it: 661 sits outside the `trigger`
+/// test the rest of the fallback's notifications sit behind, so the pin sends the
+/// three viewer messages on a give's fallback exactly as it does on a create's, and
+/// `GiveInventoryItem`'s 1431 discards the boolean but not what 661 sends.
+///
+/// The divergence is deliberate and the module note carries the reason.
+/// `originalFolder.IsNotZero()` is true on every path that reaches 661, because
+/// 1398-1421 has just filled the folder in, so what the pin does is tell the
+/// recipient to remove an item it never received and re-add one it did — the
+/// recipient's inventory holding the copy in neither folder until the bulk update
+/// lands. Ferroan stores the copy and says nothing. What Q941 records here is only
+/// that the difference is known and measured against the pin, and that closing it
+/// is a behaviour change of its own and not part of an item whose subject is the
+/// three messages a refused add already sends.
 async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) -> bool {
     let mut item = to_inv_item(copy);
     if !copy.folder.is_nil() && inventory.add_item(&item).await.unwrap_or(false) {

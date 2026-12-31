@@ -1343,9 +1343,10 @@ struct NewItem {
 /// `AddInventoryItem`'s answer decides the reply: 1775-1778 sends the
 /// create-update when it is true and 1779-1785 raises the dialog module's alert
 /// and logs when it is false. [`crate::take_drive::add_inventory_item`] is the
-/// port of 614-672, fallback folder included, and its own `ChangePlacement`
-/// packets (661, 674-688) have no Ferroan path yet, as that function's doc
-/// records.
+/// port of 614-672, fallback folder included, and 661's `ChangePlacement` is
+/// [`crate::take_drive::AddOutcome::Moved`], which this function turns into an
+/// [`OpDelivery::Placement`] ahead of the create-update below — the pin's order,
+/// because 661 is inside `AddInventoryItem` and 1777 is after the call (Q941).
 ///
 /// Neither reply needs the frame, and that is Q912 FIX 5: the alert is a
 /// delivery of the job's own (`OpDelivery::FailedToCreate`) and rides the same
@@ -1398,8 +1399,26 @@ async fn create_new_inventory_item(
         enforce_animation_set_permissions(&mut item);
     }
     match crate::take_drive::add_inventory_item(inventory, &mut item).await {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(crate::take_drive::AddOutcome::Added) => {}
+        Ok(crate::take_drive::AddOutcome::Moved { folder }) => {
+            // 661, inside 652's success arm and ahead of 664's `return true`, so
+            // ahead of 1777's reply below. The notice is built from the same
+            // `create_update_item` the reply is built from, because 682's element
+            // and 1777's packet are the pin's one `InventoryItemBase`.
+            //
+            // The post carries the job's place like every other delivery here
+            // (Q912 FIX 5), and the frame resolves 676's presence off its own
+            // `viewers` and ignores the job's captured circuit: `ChangePlacement`
+            // is not one of 1777's two replies and does not take `remoteClient`.
+            let notice = crate::take_drive::placement_notice(
+                inventory,
+                &create_update_item(&item),
+                &folder,
+            )
+            .await;
+            send(OpDelivery::Placement(notice));
+        }
+        Ok(crate::take_drive::AddOutcome::Refused) => {
             // 1779-1785: the alert first and the warning after, in the pin's
             // order. `DialogModule.SendAlertToUser` (83-86) is
             // `SendAgentAlertMessage(text, false)`, the packet the frame's
@@ -1673,12 +1692,38 @@ mod tests {
         /// each throws on its own.
         type_folder_body: Arc<Mutex<Option<String>>>,
         root_folder_body: Arc<Mutex<Option<String>>>,
+        /// Q941's 661, and the three knobs the recorded case
+        /// `link-the-first-add-is-refused` needs to walk it.
+        ///
+        /// `refuse_first_add` is the rig's `refuseFirstAdd` counter closing over
+        /// `ObserveLink`'s proxy: the first that many `ADDITEM` calls answer
+        /// false and every later one answers [`Self::add_answer`], which is 616's
+        /// add refused and 652's answering true — the road the recording walks.
+        /// Zero leaves every add to `add_answer` alone, so no case but this one
+        /// moves.
+        ///
+        /// `root_folder_name` is the name [`edit_folder_reply`]'s second
+        /// argument takes on this one case: `EditRootFolder`
+        /// (`tools/give-oracle/Program.cs` 2382-2386) builds the root
+        /// `InventoryFolderBase(RootFolder, "root", …)`, and 683 reads `f.Name`
+        /// for the alert. The default `"objects"` is `EditFolderForType`'s own
+        /// folder name and stays for every case that never reaches 661.
+        ///
+        /// `parent_folder` is 680's answer, the id and the name `EditGetFolder`
+        /// (`tools/give-oracle/Program.cs` 2404-2408) gives — `EditParentFolder`
+        /// and `EditParentFolderName`, "the root's parent" — and `None` is the
+        /// empty document 813's `folder is null` reads, which is the pin's
+        /// `parent is null` and 684-685's `" under "` clause left off.
+        refuse_first_add: Arc<Mutex<usize>>,
+        root_folder_name: Arc<Mutex<Option<String>>>,
+        parent_folder: Arc<Mutex<Option<(Uuid, String)>>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
         /// `METHOD=GETITEM:<id>` as the mock serves them, `METHOD=DELETEFOLDERS`
         /// and `METHOD=DELETEITEMS` for Q855's two deletes, Q912's
-        /// `METHOD=UPDATEITEM`, `METHOD=ADDITEM`, `METHOD=GETFOLDERFORTYPE` and
-        /// `METHOD=GETROOTFOLDER`, and `bulkUpdate:<id>` as the worker delivers a
-        /// row to the mover.
+        /// `METHOD=UPDATEITEM`, `METHOD=ADDITEM`, `METHOD=GETFOLDERFORTYPE`,
+        /// `METHOD=GETROOTFOLDER` and, since Q941, `METHOD=GETFOLDER` for 680's
+        /// read of the fallback folder's own parent, and `bulkUpdate:<id>` as the
+        /// worker delivers a row to the mover.
         timeline: Arc<Mutex<Vec<String>>>,
         recorded: Arc<Mutex<Vec<String>>>,
     }
@@ -1708,6 +1753,9 @@ mod tests {
                 root_folder: Arc::new(Mutex::new(None)),
                 type_folder_body: Arc::new(Mutex::new(None)),
                 root_folder_body: Arc::new(Mutex::new(None)),
+                refuse_first_add: Arc::new(Mutex::new(0)),
+                root_folder_name: Arc::new(Mutex::new(None)),
+                parent_folder: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
@@ -1817,7 +1865,20 @@ mod tests {
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.add_status))
                             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
                         let injected = lock(&mock.add_body).clone();
-                        let answer = *lock(&mock.add_answer);
+                        // Q941: the rig's `refuseFirstAdd` counter. While it
+                        // stands above zero the add answers false and the counter
+                        // falls, which is 616's add refused with 652's still to
+                        // come; at zero every add answers `add_answer` as before,
+                        // so no case but `link-the-first-add-is-refused` moves.
+                        let answer = {
+                            let mut refusing = lock(&mock.refuse_first_add);
+                            if *refusing > 0 {
+                                *refusing -= 1;
+                                false
+                            } else {
+                                *lock(&mock.add_answer)
+                            }
+                        };
                         (
                             status,
                             injected.unwrap_or_else(|| result_reply(answer)),
@@ -1834,7 +1895,7 @@ mod tests {
                         (
                             axum::http::StatusCode::OK,
                             injected.unwrap_or_else(|| {
-                                folder_reply_or_refusal(*lock(&mock.type_folder))
+                                folder_reply_or_refusal(*lock(&mock.type_folder), DEFAULT_FOLDER_NAME)
                             }),
                             false,
                         )
@@ -1849,8 +1910,35 @@ mod tests {
                         (
                             axum::http::StatusCode::OK,
                             injected.unwrap_or_else(|| {
-                                folder_reply_or_refusal(*lock(&mock.root_folder))
+                                folder_reply_or_refusal(
+                                    *lock(&mock.root_folder),
+                                    lock(&mock.root_folder_name)
+                                        .as_deref()
+                                        .unwrap_or(DEFAULT_FOLDER_NAME),
+                                )
                             }),
+                            false,
+                        )
+                    } else if body.contains("METHOD=GETFOLDER&") {
+                        // Q941: 680's read, `ChangePlacement`'s one service call
+                        // and the only one the pin catches — the connector's
+                        // `GetFolder` (`XInventoryServicesConnector.cs`
+                        // 630-647) wraps the read in a `try` and answers null on
+                        // any exception. The trailing ampersand is what keeps the
+                        // arm off 628-629's `GETFOLDERFORTYPE`, whose body
+                        // carries the same prefix. `None` answers the empty
+                        // document 813's `folder is null` reads, which is the
+                        // pin's `parent is null` at 684 and 685's clause left
+                        // off the alert.
+                        lock(&mock.timeline).push("METHOD=GETFOLDER".to_owned());
+                        let parent = lock(&mock.parent_folder).clone();
+                        let (id, name) = match parent {
+                            Some((id, name)) => (Some(id), name),
+                            None => (None, String::new()),
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            folder_reply_or_refusal(id, &name),
                             false,
                         )
                     } else {
@@ -1900,12 +1988,20 @@ mod tests {
     /// refusal `folder_for_type` and `root_folder` fold into `Ok(None)` — which
     /// is the state 813's `folder is null` reads and the state that sends
     /// `add_inventory_item` on to the next lookup.
-    fn folder_reply_or_refusal(folder: Option<Uuid>) -> String {
+    fn folder_reply_or_refusal(folder: Option<Uuid>, name: &str) -> String {
         match folder {
-            Some(id) => edit_folder_reply(id),
+            Some(id) => edit_folder_reply(id, name),
             None => result_reply(false),
         }
     }
+
+    /// The name [`edit_folder_reply`] carries when a case does not name one:
+    /// `EditFolderForType` (`tools/give-oracle/Program.cs` 2216-2220) takes the
+    /// four-argument `InventoryFolderBase` constructor and the name is the asset
+    /// type's own folder name, which for the object type every served case adds
+    /// is `"objects"`. Q941's root overrides it with `EditRootFolder`'s `"root"`
+    /// (2382-2386), the name 683 reads for the alert.
+    const DEFAULT_FOLDER_NAME: &str = "objects";
 
     /// One folder answer, under the keys `build_folder` reads
     /// (`crates/ferroan-region/src/inventory.rs` 786-797). The `type="List"` is
@@ -1917,9 +2013,9 @@ mod tests {
     /// (`tools/give-oracle/Program.cs` 2216-2220) takes the four-argument
     /// `InventoryFolderBase` constructor, so `Type` and `Version` stay at their
     /// defaults and the name is the asset type's own folder name.
-    fn edit_folder_reply(id: Uuid) -> String {
+    fn edit_folder_reply(id: Uuid, name: &str) -> String {
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>0</Type><Version>0</Version><Name>objects</Name><Owner>{MOVER}</Owner><ID>{id}</ID></folder></ServerResponse>"#
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>0</Type><Version>0</Version><Name>{name}</Name><Owner>{MOVER}</Owner><ID>{id}</ID></folder></ServerResponse>"#
         )
     }
 
@@ -4427,6 +4523,16 @@ mod tests {
                 // type, so 628's `Enum.IsDefined` gate keeps the type lookup out
                 // and the root is the only folder the pin's fake answers.
                 "rootFolder" => served.push("METHOD=GETROOTFOLDER".to_owned()),
+                // Q941: 680's read of the fallback folder's own parent, the one
+                // service call `ChangePlacement` makes and the one the pin's
+                // connector catches (630-647).
+                "getFolder" => served.push("METHOD=GETFOLDER".to_owned()),
+                // Q941: 681's removal and 682's two-array bulk update are viewer
+                // messages and not service calls, so they stand in no `served`
+                // entry. `every_recorded_link_replays` compares them against the
+                // `OpDelivery::Placement` the worker posts and, with 686's alert,
+                // against the case's own `agentAlerts`.
+                "removeInventoryItems" | "bulkUpdateArrays" => continue,
                 "createUpdate" | "agentAlert" | "bulkUpdate" => continue,
                 other => {
                     assert!(
@@ -4523,6 +4629,17 @@ mod tests {
     /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` reaches the
     /// same leg by zeroing a recorded copy packet's folder.
     const EDIT_ROOT_FOLDER: &str = "00000000-0000-4000-8000-000000000012";
+
+    /// Q941's three, the names and the one id 683-685 compose the recorded alert
+    /// from. [`EDIT_ROOT_FOLDER_NAME`] is `EditRootFolder`'s second argument
+    /// (`tools/give-oracle/Program.cs` 2385), the `f.Name` 683 reads; the other
+    /// two are `EditGetFolder`'s answer (2404-2408), the folder 680 reads and 685
+    /// appends after `" under "`. Both are the rig's own fake values and not
+    /// values the recording holds — the recording holds only the sentence the two
+    /// names compose, which is what the replay compares.
+    const EDIT_ROOT_FOLDER_NAME: &str = "root";
+    const EDIT_PARENT_FOLDER: &str = "00000000-0000-4000-8000-0000000000CA";
+    const EDIT_PARENT_FOLDER_NAME: &str = "the root's parent";
 
     /// The three states a recorded row's creation date can be in. The recording
     /// does not carry the number: `DescribeStored` (2327-2328) records the two
@@ -5580,10 +5697,18 @@ mod tests {
     /// Ferroan's gate is the module's two clauses (`PermissionsModule.cs`
     /// 2478-2488), and neither refuses an object type, so a stock region adds the
     /// item and tells the viewer where the recording says the pin refused.
-    /// `link-the-first-add-is-refused` stands in the list rather than in that
-    /// branch, for the reason beside it: the pin answers a refused first add inside
-    /// a link with `ChangePlacement`'s four packets (680-682, 686) and Ferroan has
-    /// no path for any of them, so Q941 owns the port and not this item.
+    /// `link-the-first-add-is-refused` is Q941's, and the one case here whose
+    /// first add is refused: 616's `AddItem` answers false, 628-650 resolve the
+    /// root because a link's asset type 24 is no folder type, 652's add answers
+    /// true and 658's `originalFolder.IsNotZero()` holds, so 661 runs `ChangePlacement`
+    /// (674-688) and the recording carries 680's `getFolder`, 681's
+    /// `removeInventoryItems`, 682's `bulkUpdateArrays`, 686's alert and then
+    /// 1777's create-update over the **root** and not the folder the packet named.
+    /// The branch below sets the rig's three knobs from the case's own
+    /// `refuseFirstAdd` and compares all eight recorded calls, the one alert and
+    /// the one create-update, the alert coming from the recording's `agentAlerts`
+    /// and the two folder names from the rig's own fakes
+    /// (`tools/give-oracle/Program.cs` 2382-2386 and 2404-2408).
     #[tokio::test]
     async fn every_recorded_link_replays() {
         let cases = recorded_edit_cases(
@@ -5594,18 +5719,16 @@ mod tests {
                 "link-with-no-presence",
                 "link-an-animation-set",
                 "link-into-a-nil-folder",
+                "link-the-first-add-is-refused",
                 "link-lsl-creation-restricted-to-administrators",
             ],
-            &[(
-                "link-the-first-add-is-refused",
-                "Q941: the pin answers a refused first add inside a link with \
-                     `Scene.AddInventoryItem`'s own folder resolution (658-662) and then \
-                     `ChangePlacement` (674-688) — a `getFolder` for the parent (680), \
-                     `SendRemoveInventoryItems` (681), the two-array \
-                     `SendBulkUpdateInventory` (682) and the alert that names both folders \
-                     (686) — and none of those has a Ferroan path, so the recorded sequence \
-                     cannot be walked until that port lands",
-            )],
+            // Q941 emptied this list: `link-the-first-add-is-refused` was the one
+            // case it held and the port it waited for is this item's. The list
+            // stays and its two assertions stay with it — a case both walked and
+            // listed reddens, and a listed reason that names no item reddens —
+            // because the next recorded case a replay cannot walk is owed the same
+            // two witnesses.
+            &[],
         );
 
         for case in &cases {
@@ -5628,6 +5751,19 @@ mod tests {
             // folder on every call, so the knob is set for every case and not only
             // for the one that reads it.
             *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+            // Q941's 661, and the three knobs are read off the case and not
+            // hard-coded: `refuseFirstAdd` is the rig's own counter closed over
+            // `ObserveLink`'s proxy (`tools/give-oracle/Program.cs` 2220), so the one
+            // case that carries it walks the fallback and the other six leave every add
+            // to `add_answer` exactly as before.
+            if fixture_flag(&case["input"], "refuseFirstAdd", &what) {
+                *lock(&mock.refuse_first_add) = 1;
+                *lock(&mock.root_folder_name) = Some(EDIT_ROOT_FOLDER_NAME.to_owned());
+                *lock(&mock.parent_folder) = Some((
+                    fixture_uuid(EDIT_PARENT_FOLDER),
+                    EDIT_PARENT_FOLDER_NAME.to_owned(),
+                ));
+            }
             let client = mock_service(mock.clone()).await;
 
             let mut delivered: Vec<OpDelivery> = Vec::new();
@@ -5678,6 +5814,65 @@ mod tests {
                 "{what}: Ferroan's calls are the pin's, in the order the pin made them"
             );
 
+            // Q941: 661's three messages and the alert 1781 raises, both counted and
+            // worded off the recording. 680's `getFolder` is a service call and is
+            // already in the timeline above; 681 and 682 are viewer messages and stand
+            // in no `served` entry, so what is left to compare here is one
+            // `OpDelivery::Placement` per recorded `removeInventoryItems` — 681 and 682
+            // riding the one notice, as they do at the pin — and the wording of every
+            // alert the pin sent and no other. The two folder **names** in that wording
+            // are the rig's own fakes (`Program.cs` 2385 and 2407) and the sentence they
+            // compose is the recording's, so neither side is read off the other.
+            let placements = delivered
+                .iter()
+                .filter(|delivery| matches!(delivery, OpDelivery::Placement(_)))
+                .count();
+            let removals = fixture_array(&case["expected"], "calls", &what)
+                .iter()
+                .filter(|call| call.as_str() == Some("removeInventoryItems"))
+                .count();
+            assert_eq!(
+                placements, removals,
+                "{what}: one placement per removal the pin sent, 681 and 682 riding one \
+                 `OpDelivery::Placement`"
+            );
+            // Q941: and the count the rig took off the pin's own writers. The rig
+            // builds a real `LLClientView` for this case and registers the queue it
+            // already had on the scene, so 13586 and 13699 really enqueue and the
+            // case records how many; `WriterHarness`'s doc gives the two reasons the
+            // bytes are drained and not kept. The expected number is read off the
+            // recording and not written here — one element per `removeInventoryItems`
+            // and one per `bulkUpdateArrays` — which is zero for the six cases that
+            // have no real writer and carry no call of either.
+            let updates = fixture_array(&case["expected"], "calls", &what)
+                .iter()
+                .filter(|call| call.as_str() == Some("bulkUpdateArrays"))
+                .count();
+            let enqueued = case["expected"]["placementElements"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{what}: a recorded element count is a number"));
+            assert_eq!(
+                enqueued as usize,
+                removals + updates,
+                "{what}: one element per viewer message the pin's own writers send, \
+                 and no other writer ran"
+            );
+            let sent: Vec<String> = delivered
+                .iter()
+                .filter_map(|delivery| match delivery {
+                    OpDelivery::Placement(notice) => Some(notice.alert()),
+                    OpDelivery::FailedToCreate => Some(
+                        ferroan_scene::inventory_ops::CREATE_FAILED_ALERT.to_owned(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                sent,
+                recorded_alerts(case),
+                "{what}: every alert the pin sent, in its own order, and no other"
+            );
+
             let adds = bodies_for(&mock, "ADDITEM");
             let creates = fixture_array(&case["expected"], "createUpdates", &what);
             let callbacks: Vec<u32> = fixture_array(&case["expected"], "callbackIds", &what)
@@ -5696,7 +5891,20 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(adds.len(), creates.len(), "{what}: one add per new item");
+            // Q941: the pin's call list counts the adds and not the reply list.
+            // `link-the-first-add-is-refused` makes two `addItem` calls — 614's
+            // refused one and 657's fallback — and still gets one create-update,
+            // so `adds.len() == creates.len()` held for the other six only by
+            // accident of their shape and said nothing about the seventh.
+            let add_calls = fixture_array(&case["expected"], "calls", &what)
+                .iter()
+                .filter(|call| call.as_str() == Some("addItem"))
+                .count();
+            assert_eq!(
+                adds.len(),
+                add_calls,
+                "{what}: one add per `addItem` the pin's own call list names"
+            );
             assert_eq!(
                 answers.len(),
                 creates.len(),
@@ -5707,17 +5915,26 @@ mod tests {
                 creates.len(),
                 "{what}: one callback id per new item, or the zips below drop a pair"
             );
-            for ((body, answer), (row, recorded)) in adds
-                .iter()
-                .zip(&answers)
-                .zip(creates.iter().zip(&callbacks))
+            // The add whose body matches a reply is the add that *succeeded*, so
+            // the replies pair with the tail of `adds` and not its head: for the
+            // refused-first case that is the second add, carrying the folder 657's
+            // fallback chose and not the folder the packet named, which is what
+            // 1777's reply is built from. Every other case has one add and one
+            // reply, so the tail is the whole list and the pairing is unchanged.
+            assert!(
+                adds.len() >= answers.len(),
+                "{what}: every create-update has the add that made it"
+            );
+            let first_paired = adds.len() - answers.len();
+            for (offset, (answer, (row, recorded))) in
+                answers.iter().zip(creates.iter().zip(&callbacks)).enumerate()
             {
                 let &(callback_id, item) = answer;
                 assert_eq!(
                     callback_id, *recorded,
                     "{what}: the block's own callback id"
                 );
-                assert_stored(body, row, &[], &what);
+                assert_stored(&adds[first_paired + offset], row, &[], &what);
                 assert_create_update(item, row, &what);
             }
             if creates.is_empty() {
@@ -5737,7 +5954,7 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                body_values(&adds[0], "ID"),
+                body_values(&adds[first_paired], "ID"),
                 vec![answers[0].1.item_id.to_string()],
                 "{what}: the add and the create-update carry one item"
             );
