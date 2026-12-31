@@ -24971,6 +24971,15 @@ mod materials_pending_tests {
         const ADMISSIONS: u32 = 300;
         const TRIALS: usize = 24;
         const LIMIT: usize = 1024;
+        // Not a bound witness by name, and it holds the gate all the same, because
+        // the setup fills the queue to `MAX_PENDING_MATERIAL_IDS` and the admissions
+        // below name 300 ids the queue does not hold, so every one of them is refused
+        // and reported -- 300 reports a trial, over 24 trials. The gate's own rule is
+        // that every test which can cross the bound holds it, and the two bound
+        // witnesses measure a delta of that same counter while holding it: a report
+        // from here landing inside either delta reads two crossings where there was
+        // one, and the failure would land on the sibling and not on this test.
+        let _gate = hold_pending_admissions_gate();
         let started = std::time::Instant::now();
         let mut trials_that_lost = 0usize;
         let mut lost_total = 0usize;
