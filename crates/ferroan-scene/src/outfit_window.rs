@@ -413,16 +413,21 @@ impl OutfitWindow {
     /// that never stood, one already settled and taken, and one belonging to a
     /// viewer who is here.
     ///
-    /// A crossed admission calls this **before** it reads the stored row's
-    /// replacement and lays what comes back over it with [`lay_over`], and the
-    /// order is the point: the save worker settles its last job the moment the
-    /// write's HTTP call returns and [`settled`] takes a departed entry with it,
-    /// so an admission that looked afterwards could find the entry gone and read
+    /// A crossed admission calls this twice, and the second call is the one it
+    /// acts on. The first is **before** it reads the stored row's replacement,
+    /// because the save worker settles its last job the moment the write's HTTP
+    /// call returns and [`settled`] takes a departed entry with it, so an
+    /// admission that looked only afterwards could find the entry gone and read
     /// the write as having landed before the service copied the row it was about
-    /// to be handed. An agent whose write settled before the admission started
-    /// answers `None`, which is the same answer as before this retention existed:
-    /// the write landed, the stored row is the fresh one, and there is nothing to
-    /// lay over it.
+    /// to be handed. The second is **after** the reply, and it asks the question
+    /// the first cannot: has the entry gone, so that the row in hand is the
+    /// settled record and there is nothing left to lay over it with [`lay_over`]?
+    /// [`resolve`] stamps the asset leg before the worker raises the settle
+    /// counter and before [`settled`] takes the entry, so an entry still standing
+    /// after a counter that moved is the stamped one (Q917 FIX 6). An agent whose
+    /// write settled before the admission started answers `None`, which is the
+    /// same answer as before this retention existed: the write landed, the stored
+    /// row is the fresh one, and there is nothing to lay over it.
     #[must_use]
     pub fn retained(&self, agent: Uuid) -> Option<Vec<ferroan_services::avatar::WearableLayers>> {
         self.outfits.lock().ok().and_then(|map| {

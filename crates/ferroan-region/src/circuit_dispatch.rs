@@ -1093,34 +1093,48 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // before it had not finished writing, so everything taken from it is
         // marked below as not having been read.
         let mut queued_before = 0;
+        let mut settled_before = 0;
         // Q917 FIX 6: three facts are taken around the read and not after it,
         // because the read answers none of them.
         //
-        // The retained outfit is taken **before** the read: the save worker
-        // settles its last job the moment the write's HTTP call returns
+        // The retained outfit is taken **before** the read and again after it, and
+        // the second sample is the one the admission acts on. Taken before, it is
+        // the entry the departing session left standing: the save worker settles
+        // its last job the moment the write's HTTP call returns
         // (`appearance_save.rs`'s `run`, into `settled`), and `settled` takes a
-        // departed entry with it. An admission that looked for the entry after a
-        // four second read found nothing and concluded the write had landed —
-        // which it had, but *after* the service had copied the old row, so the row
-        // it was handed was stale and the viewer was seated in the clothes the
-        // session before them had taken off.
+        // departed entry with it. An admission that looked *only* afterwards could
+        // find nothing, conclude the write had landed before the service copied the
+        // row, and be right about the landing and wrong about the row. Taken again
+        // after, it answers the question the first sample cannot: has the entry
+        // gone, so the row now in hand is the settled record and there is nothing
+        // left to lay over it? The worker stamps the resolved asset into the entry
+        // (`outfit_window.rs`'s `resolve`) before it raises the counter and before
+        // `settled` takes the entry, so an entry still standing after a counter
+        // that moved is the stamped one.
         //
-        // The count is taken at both ends of the read, and that is what says
-        // whether the row is a read of the record at all. A count above zero when
-        // the read starts is a write the service had not taken when the read was
-        // served; a count above zero when it ends is one queued inside the read's
-        // flight. Either way the row is not the record's. A count of zero at both
-        // ends is the write having landed before the service copied the row, which
-        // the worker's own order guarantees — it lowers the count after
-        // `save`'s POST returned — so the row is the record's however long the
-        // wait above ran, and a crossing that ran out a moment before the write
-        // settled is not stale.
+        // The count and the settle counter are both taken at the two ends of the
+        // read, and between them they say whether the row is a read of the record
+        // at all. A count above zero when the read starts is a write the service
+        // had not taken when the read was served; a count above zero when it ends
+        // is one queued inside the read's flight. Neither sees a write that
+        // **both** started and finished inside the read, because the depth stands
+        // at zero at either end — which is the review's point, and the reason the
+        // counter is sampled too. The counter is raised once by every row write the
+        // worker settles and never lowered, so a counter that moved across the read
+        // says a row was written inside it however short the gap was. A counter
+        // that did not move and a count of zero at both ends is the write having
+        // landed before the service copied the row, which the worker's own order
+        // guarantees — it raises the counter after `save`'s POST returned — so the
+        // row is the record's however long the wait above ran, and a crossing that
+        // ran out a moment before the write settled is not stale.
         let mut retained = None;
         if let Some(frame) = terrain.as_deref() {
             let crossed =
                 ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
                     .await;
-            queued_before = frame.pending_writes().queued(agent.expect.agent_id);
+            let writes = frame.pending_writes();
+            queued_before = writes.queued(agent.expect.agent_id);
+            settled_before = writes.settles(agent.expect.agent_id);
             // A crossing is the admission that can meet a retained entry, and the
             // count is the other way in: the two are the same fact read a moment
             // apart, and either one alone is enough to go and look.
@@ -1137,7 +1151,23 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         .await;
         let mut stale = queued_before > 0;
         if let Some(frame) = terrain.as_deref() {
-            stale |= frame.pending_writes().queued(agent.expect.agent_id) > 0;
+            let writes = frame.pending_writes();
+            stale |= writes.queued(agent.expect.agent_id) > 0
+                || writes.settles(agent.expect.agent_id) != settled_before;
+        }
+        if stale && let Some(frame) = terrain.as_deref() {
+            // Q917 FIX 6: taken again, and this second sample is the one the
+            // lay-over below reads. The entry taken before the read holds the
+            // asset leg the departing viewer's packet carried, which is the zero —
+            // `now_wearing::Wearing` has no asset field — and the write that would
+            // have named the asset (`SetAppearanceAssets` 921, ahead of the store
+            // at 923) can both start and finish inside the read, which the depth
+            // cannot see and the counter above can. Laying that first clone over
+            // the reply is the review's finding: the returning presence carries the
+            // item with the zero asset. Re-sampled here the entry is either the
+            // stamped one or gone, and gone means the branch below reads the
+            // settled row rather than overwriting it with what the packet held.
+            retained = frame.outfit_window().retained(agent.expect.agent_id);
         }
         // Q917 finding 6, reading (b): the outfit the departing viewer left
         // behind. The frame thread holds that entry while the write their
@@ -1152,16 +1182,17 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // entry holds nothing in — are the ones it answers and every other keeps
         // what the service holds.
         //
-        // A stale admission with no entry to lay over reads the row **once more**,
-        // which is the review's other half: the write may have settled after the
-        // service copied the row, and the second read is the one that sees it
-        // land. One read and not a loop, because the bound above is already five
-        // seconds and the pin's own close writes the row synchronously — a second
-        // read is this port's repair and not its shape. An admission that is not
-        // stale reads once, as before: a count of zero at both ends is the write
-        // having landed, which is also what a refused or failed write leaves, so
-        // the stored row counts and the person is not held in clothes the service
-        // does not have for longer than the window.
+        // A stale admission whose **second** sample finds no entry to lay over
+        // reads the row **once more**, which is the review's other half: the write
+        // may have settled after the service copied the row, and the second read is
+        // the one that sees it land. One read and not a loop, because the bound above
+        // is already five seconds and the pin's own close writes the row
+        // synchronously — a second read is this port's repair and not its shape. An
+        // admission that is not stale reads once, as before: a count of zero at both
+        // ends *and* a counter that did not move is the write having landed, which is
+        // also what a refused or failed write leaves, so the stored row counts and
+        // the person is not held in clothes the service does not have for longer than
+        // the window.
         if stale && retained.is_none() {
             let (again, second) = ferroan_region::avatar::load(
                 &config.avatar_server_uri,
