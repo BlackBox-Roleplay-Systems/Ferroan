@@ -409,19 +409,19 @@ async fn save(
 /// slot takes the row the service holds, and a slot that row does not reach —
 /// past its end, or one storage answered with nothing — takes the **empty** layer
 /// and not the resolved one. The pin's `MergeNowWearing` takes `int length =
-/// existing.Length` (1387) and copies an unlisted slot only `if (i < existing.Length
+/// existing.Length` (1375) and copies an unlisted slot only `if (i < existing.Length
 /// && existing[i] != null)` (1391-1396), so a slot the existing appearance does not
-/// reach stays at the `new AvatarWearable()` its own 1391 initialised; the writer
-/// loops the appearance's own length (231) and emits a field per item inside a
-/// layer (236-238), so an empty layer writes no `Wearable <slot>:0` at all. Taking
-/// the resolved layer there put a field on the wire for a pair the resident never
-/// had, which is the save the review reproduced at slot sixteen (Q917 FIX 3). An
-/// absence in storage and a slot past the end of storage are one branch and not
-/// two, because the pin answers both with the same empty wearable.
+/// reach stays at the `new AvatarWearable()` its own 1387 initialised; the writer
+/// loops the appearance's own length (`IAvatarService.cs` 231) and emits a field per
+/// item inside a layer (236-238), so an empty layer writes no `Wearable <slot>:0` at
+/// all. Taking the resolved layer there put a field on the wire for a pair the
+/// resident never had, which is the save the review reproduced at slot sixteen
+/// (Q917 FIX 3). An absence in storage and a slot past the end of storage are one
+/// branch and not two, because the pin answers both with the same empty wearable.
 ///
-/// A slot past the end of the **resolved** set is the other edge and keeps what
-/// the row holds rather than taking an empty layer that
-/// `AvatarService.SetAvatar`'s delete (112) would read as "not worn".
+/// A slot past the end of the **resolved** set is the other edge and keeps what the
+/// row holds rather than taking an empty layer that `AvatarService.SetAvatar`'s
+/// delete (112) would read as "not worn".
 ///
 /// The index is tested against the set's end and not cast: the packet's slot is a
 /// `u8` and `named` is therefore `HashSet<u8>`, while the avatar service's own
@@ -2638,8 +2638,8 @@ mod tests {
     ///
     /// The pin's `MergeNowWearing` (`AvatarFactoryModule.cs` 1370-1410 at Pin10
     /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes `int length =
-    /// existing.Length` (1387) and extends it only by the wearable types the
-    /// viewer listed, initialises every slot to `new AvatarWearable()` (1391) and
+    /// existing.Length` (1375) and extends it only by the wearable types the
+    /// viewer listed, initialises every slot to `new AvatarWearable()` (1387) and
     /// copies the existing layer only `if (i < existing.Length && existing[i] !=
     /// null)` (1391-1396). An unlisted slot past the end of the existing set is
     /// left at the empty wearable it was initialised to, and the writer runs the
@@ -2825,7 +2825,7 @@ mod tests {
         assert_eq!(
             worn(protected, past),
             None,
-            "the write posted `Wearable {past}:0` for the pair {} the login packed at a slot past the end of the row, which the pin leaves at the empty `AvatarWearable` its 1391 initialises and 1391-1396 copies only when the existing appearance has it; the fields written were {protected:?}",
+            "the write posted `Wearable {past}:0` for the pair {} the login packed at a slot past the end of the row, which the pin leaves at the empty `AvatarWearable` its 1387 initialises and 1391-1396 copies only when the existing appearance has it; the fields written were {protected:?}",
             packed_pair
         );
         assert_eq!(
