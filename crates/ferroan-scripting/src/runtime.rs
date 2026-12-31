@@ -577,6 +577,37 @@ pub struct SharedRuntime {
     /// answers. The wake is `Command::RetireWake`, which reserves no
     /// `script.command-queue` slot and is never refused on one.
     retire_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Whether a held session's subscription word has moved since the frame last
+    /// took the flag (Q932). [`Self::publish_subscription`] raises it where the
+    /// word it writes is **different** from the one the mark already stands,
+    /// [`Self::mark`] where it replaces a mark whose word was not zero, and
+    /// [`Self::forget`] where it takes away a mark whose word was not zero. A
+    /// publish that writes the word the mark already stands for moves nothing,
+    /// and that is most of them: the thread publishes at every drive's start
+    /// (`thread.rs` 4628) whether or not the session's declared handlers
+    /// changed, so a flag raised on every publish would stand for a region with
+    /// one running script and would tell the frame nothing.
+    ///
+    /// The frame takes it with [`Self::take_subscription_change`] on every pass
+    /// and re-derives the contact-event subscription of every prim it has placed
+    /// when the flag was up. It is a **change signal and not a payload**: it
+    /// names no session and no mask, so the frame cannot ask which prim moved
+    /// and re-derives all of them, which is the cheap half — the derivation
+    /// reads flags and [`Self::subscription_mask`] and cooks nothing, and
+    /// `frame/run.rs`'s `sync_prim_bodies` diff answers whether anything
+    /// actually changed and pushes only what moved. One atomic and no map, so
+    /// there is no entry here to bound and no count for the frame to miss.
+    ///
+    /// The raisers are the calls that move a standing word:
+    /// [`Self::publish_subscription`] where a session's own word moves — a
+    /// state change inside a drive (`thread.rs` 4872 and 5599, the pin's
+    /// `StateChange` writing the new state's flags at the change), a start
+    /// (10055, 10591, 11218) or a stop (4072) — and [`Self::forget`] and
+    /// [`Self::mark`] where a mark carrying a word leaves or is replaced.
+    /// A placeholder both [`Self::mark`] and [`Self::forget`] insert starts at
+    /// zero, so neither fires for a session that has published nothing yet and
+    /// a region with no script never raises the flag.
+    subscriptions_changed: AtomicBool,
 }
 
 /// The figure `script.let-go-queue` reports one item's outstanding ends
@@ -757,6 +788,7 @@ impl SharedRuntime {
             posted: Mutex::new(HashMap::new()),
             retire_owed: AtomicBool::new(false),
             retire_wake: Mutex::new(None),
+            subscriptions_changed: AtomicBool::new(false),
         })
     }
 
@@ -830,6 +862,12 @@ impl SharedRuntime {
     /// script has asked for profiling (Q509b).
     pub fn mark(&self, id: SessionId, start_ms: u64) {
         let mut marks = self.lock_marks();
+        // Q932: read before the insert, which takes the old record with it. A
+        // mark that stood under this id with a word and is replaced by one
+        // whose word is zero removes that word from every group's aggregated
+        // mask, so the frame re-derives; a placeholder or a session that
+        // published nothing moves the figure nothing.
+        let stood_with_a_word = marks.get(&id).is_some_and(|held| held.subscription != 0);
         marks.insert(
             id,
             RuntimeMark {
@@ -850,6 +888,9 @@ impl SharedRuntime {
         // item — so only an item's entry is read.
         if let SessionId::Item(item) = id {
             self.retire_mark_claims(item, true);
+        }
+        if stood_with_a_word {
+            self.subscriptions_changed.store(true, Ordering::Release);
         }
     }
 
@@ -1077,7 +1118,14 @@ impl SharedRuntime {
     /// reddens on it.
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
-        marks.remove(&id);
+        // Q932: the word a stopping session stood goes out of every group's
+        // aggregated mask with the mark, which is the pin's
+        // `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) leaving the same
+        // nothing behind and then `UpdatePhysicsSubscribedEvents` re-reading
+        // the mask at 5499. A mark that stood at zero — a placeholder, or a
+        // session that never published — leaves the mask where it was and
+        // moves the figure nothing.
+        let stood_with_a_word = marks.remove(&id).is_some_and(|held| held.subscription != 0);
         // No mark stands under the id, so neither claim is about anything and
         // both go down. The marks guard is held across this so the retirement
         // is atomic with the removal: taken after it, a replacement posted in
@@ -1085,6 +1133,9 @@ impl SharedRuntime {
         // standing with no posting behind it.
         if let SessionId::Item(item) = id {
             self.retire_mark_claims(item, false);
+        }
+        if stood_with_a_word {
+            self.subscriptions_changed.store(true, Ordering::Release);
         }
         let mut depths = self.lock_depths();
         depths.remove(&id);
@@ -2005,9 +2056,36 @@ impl SharedRuntime {
     /// behind.
     pub fn publish_subscription(&self, id: SessionId, mask: u64) {
         let mut marks = self.lock_marks();
-        if let Some(mark) = marks.get_mut(&id) {
+        if let Some(mark) = marks.get_mut(&id)
+            // Q932: the figure moves on the word and not on the call. The
+            // thread publishes at every drive's start
+            // (`thread.rs` 4628) whether or not anything changed, so a region
+            // with running scripts publishes several times a frame and most of
+            // those writes are the word the mark already stands. Counting the
+            // call would put the figure in the hundreds every second and tell
+            // the frame's refresh pass nothing; counting the change tells it
+            // exactly when an aggregated mask can have moved.
+            && mark.subscription != mask
+        {
             mark.subscription = mask;
+            self.subscriptions_changed.store(true, Ordering::Release);
         }
+    }
+
+    /// Takes the flag that says a subscription word has moved since the last
+    /// take (Q932), and answers whether it had. The frame calls this once per
+    /// pass and re-derives the contact subscription of every prim it has placed
+    /// when the answer is `true`; see the field's entry for what raises the flag
+    /// and for why the frame re-derives all of them rather than asking which
+    /// moved. Taking it is what makes the signal level-triggered and not
+    /// edge-triggered: a pass that takes the flag and then re-derives can be one
+    /// frame behind a publish that lands between the take and the mask read —
+    /// the mask read inside the derivation already carries the new word, so
+    /// nothing is wrong, and the flag stands up again for the next pass, which
+    /// derives again and pushes nothing. The lag is one frame on a subscription
+    /// refresh and never a stale subscription.
+    pub fn take_subscription_change(&self) -> bool {
+        self.subscriptions_changed.swap(false, Ordering::AcqRel)
     }
 
     /// The aggregated subscription mask for one group's LSL items (Q859): the
@@ -3350,5 +3428,96 @@ mod tests {
                 event.index()
             );
         }
+    }
+
+    /// The change signal the frame's contact-subscription refresh takes (Q932,
+    /// P4.20d3d and that item's review FIX 1): one atomic and no map, raised
+    /// where a part's `AggregatedScriptEvents` (`SceneObjectPart.cs`
+    /// 5451-5465 at Pin10 `7dbaf74dd6`) can have moved and taken once per pass.
+    ///
+    /// Six ways it stands up and the two ways it must not. The thread publishes
+    /// at every drive's start whether or not the word changed
+    /// (`thread.rs` 4628 at Pin10), so a call that writes the word the mark
+    /// already stands must leave the flag down or a region with running scripts
+    /// re-derives every placed root every frame; a publication that moves the
+    /// word raises it. A publication to a session with no mark raises nothing,
+    /// for the same reason [`Self::subscription_mask`] gives: the word has
+    /// nowhere to ride. A retirement raises it where the mark stood with a word
+    /// and not where it stood at zero, because only the first takes a word out of
+    /// a group's aggregate — and so does a re-mark that replaces a word with the
+    /// fresh mark's zero, which is what [`Self::mark`] does to a session the
+    /// thread admitted twice. Taking is what makes the signal level-triggered:
+    /// the second take answers false, so a pass that took and then re-derived is
+    /// not told twice about one move.
+    #[test]
+    fn the_subscription_change_flag_moves_on_the_word_and_not_on_the_call() {
+        let runtime = frozen_runtime(1_000_000);
+        let marked = SessionId::Item(Uuid::from_u128(1));
+        let unmarked = SessionId::Item(Uuid::from_u128(2));
+
+        assert!(
+            !runtime.take_subscription_change(),
+            "a runtime nothing has published to raised the flag"
+        );
+
+        runtime.mark(marked, 1_000_000);
+        assert!(
+            !runtime.take_subscription_change(),
+            "a mark whose word is the fresh mark's zero moved the figure"
+        );
+
+        runtime.publish_subscription(marked, SharedRuntime::ANYTOUCH);
+        assert!(
+            runtime.take_subscription_change(),
+            "a publication that moved the word from zero did not raise the flag"
+        );
+        assert!(
+            !runtime.take_subscription_change(),
+            "taking twice told one move twice"
+        );
+
+        // The thread republishes the same word at every drive's start, and a
+        // region with running scripts does that several times a frame.
+        runtime.publish_subscription(marked, SharedRuntime::ANYTOUCH);
+        assert!(
+            !runtime.take_subscription_change(),
+            "a publication that wrote the word the mark already stood moved the figure"
+        );
+
+        // A session with no mark has no word to move, whatever it publishes.
+        runtime.publish_subscription(unmarked, SharedRuntime::ANYTOUCH);
+        assert!(
+            !runtime.take_subscription_change(),
+            "a publication to a session with no mark moved the figure"
+        );
+
+        // A retirement takes the word out of every group's aggregate.
+        runtime.forget(marked);
+        assert!(
+            runtime.take_subscription_change(),
+            "retiring a session that stood with a word did not raise the flag"
+        );
+
+        // The same retirement over a mark that stood at zero moves nothing.
+        runtime.mark(unmarked, 1_000_000);
+        runtime.forget(unmarked);
+        assert!(
+            !runtime.take_subscription_change(),
+            "retiring a session that never published moved the figure"
+        );
+
+        // A re-mark replaces a word with the fresh mark's zero, which takes the
+        // word out of the aggregate the way a stop does.
+        runtime.mark(marked, 1_000_000);
+        runtime.publish_subscription(marked, SharedRuntime::ANYTOUCH);
+        assert!(
+            runtime.take_subscription_change(),
+            "a publication that moved the word did not raise the flag"
+        );
+        runtime.mark(marked, 1_000_000);
+        assert!(
+            runtime.take_subscription_change(),
+            "re-marking a session that stood with a word did not raise the flag"
+        );
     }
 }
