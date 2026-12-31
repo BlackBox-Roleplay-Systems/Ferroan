@@ -527,8 +527,9 @@ async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Res
     // writes into an avatar block's `FullID`: `ObserverSession` matches the other
     // viewer's presence the same way (`tools/bot/src/scenario/observer.rs` 318).
     built.walker.who = Some(harness.owner.principal_id);
-    seed_known(owner, &mut built);
-    seed_known(chat, &mut built);
+    // Everything both circuits hold before the first step, so that no prim the
+    // region was already serving can answer a build, a link or a copy.
+    account_circuits(owner, chat, &mut built);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
         let row = step_once(harness, owner, chat, step, &gaps, &untried, &mut built).await;
@@ -820,6 +821,10 @@ async fn knock(
         },
         "build-object" => {
             let placed = HERE + Vec3::Y * 2.0;
+            // Before the request and on both circuits, for the reason
+            // [`account_circuits`] gives: a prim the region was already serving is
+            // not the box this step rezzes, however exactly it sits at `placed`.
+            account_circuits(owner, chat, built);
             match owner
                 .send(&world::box_at(agent, placed, Vec3::splat(1.0)), true)
                 .await
@@ -845,6 +850,8 @@ async fn knock(
             };
             let placed = HERE + Vec3::Y * 4.0;
             let second = world::box_at(agent, placed, Vec3::splat(1.0));
+            // Before the second box, for the reason [`account_circuits`] gives.
+            account_circuits(owner, chat, built);
             if let Err(error) = owner.send(&second, true).await {
                 return Knock::Refused(error.to_string());
             }
@@ -855,6 +862,10 @@ async fn knock(
             let Some(child) = rez.local else {
                 return Knock::Heard(rez.heard);
             };
+            // And again before the link: [`built_local`] returned on the first
+            // packet that named the child and left the rest of the inbox unread, so
+            // the circuit holds traffic from before the link as well.
+            account_circuits(owner, chat, built);
             match owner.send(&link_of(agent, root, child), true).await {
                 Ok(()) => Knock::Sent(Seek::Linked { root, child }),
                 Err(error) => Knock::Refused(error.to_string()),
@@ -864,6 +875,10 @@ async fn knock(
             let Some(local) = built.first else {
                 return Knock::Unready("the build step left no object to copy");
             };
+            // The replay the review gave, and the one [`account_circuits`] exists
+            // for: the link step's wait answered on its own reply and left a prim
+            // at the copy's place queued in this inbox, unread and unrecorded.
+            account_circuits(owner, chat, built);
             match owner.send(&duplicate_of(agent, local), true).await {
                 Ok(()) => Knock::Sent(Seek::NewPrim { at: copy_place() }),
                 Err(error) => Knock::Refused(error.to_string()),
@@ -1406,18 +1421,42 @@ async fn lead(
     Ok(built.walker.at)
 }
 
-/// Every prim full id a circuit carries before the walk begins, so that a build's
-/// answer cannot be an object the region was already serving. Only an
-/// `ObjectUpdate` block carries a full id, and that is enough: the two boxes this
-/// walk rezzes are told apart by position as well.
+/// Every packet one circuit already holds, into the walk's record and out of its
+/// inbox.
 ///
 /// [`note_known`] and not a loop of its own, so this drain and the ones after it
-/// are bounded the same way and charge the same bound.
-fn seed_known(session: &mut Session, built: &mut Built) {
+/// are bounded the same way and charge the same bound. It is bounded from outside
+/// twice over and neither bound is a bound on accumulation: the session's own inbox
+/// cap drops the oldest datagram past it, and the prim set is
+/// [`super::edit_transform::KNOWN_PRIMS`] distinct UUIDs, refused through
+/// `ferroan-diag` under `bot.known-prims` and marked `Built::exhausted` so the
+/// refusal is reported once.
+fn account_queued(session: &mut Session, built: &mut Built) {
     while let Some(packet) = session.poll_inbox() {
         note_known(built, &packet);
         built.walker.note(&packet, built.walker.who);
     }
+}
+
+/// Account for what both circuits already hold, before an object request goes out.
+///
+/// [`slice`] returns on the first packet that answers and leaves the rest of the
+/// inbox unread, so a packet that arrived during the previous step's wait is still
+/// queued when this step's request is sent, and a drain that notes only what it
+/// reads never notes it. The review replayed exactly that over loopback: a valid
+/// link reply followed by an existing prim at the copy's place, both arriving in
+/// the link step, and the copy recorded PASS on a region that then sent nothing
+/// afterwards. Recording every drain a wait *runs* does not reach a packet a wait
+/// stopped reading early, which is the gap this closes.
+///
+/// Both circuits, because the inbox holding the stale packet is not always the one
+/// this step's wait reads first, and every one of the three object steps polls both
+/// under [`Where::Either`]. It runs before the request and never after: a packet
+/// the region sends in answer to it is the answer, and one it sends before it is
+/// traffic from before.
+fn account_circuits(owner: &mut Session, chat: &mut Session, built: &mut Built) {
+    account_queued(owner, built);
+    account_queued(chat, built);
 }
 
 /// The prim this step rezzed, if the packet carries one, and the local id it was
@@ -1605,11 +1644,13 @@ fn instant_message(agent: Agent, from: &str, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        APART, Built, CHAT_TEXT, HERE, Heard, IM_FROM_AVATAR, IM_TEXT, KNOWN_PRIMS_FULL, Knock,
-        MOVED, NO_REASON, Read, SLICE, Seek, Session, Verdict, Where, advanced, answers, built_in,
-        circuit_of, copy_place, drive_both, duplicate_of, link_of, no_builder, note_known,
-        object_step_unready, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
+        APART, Built, CHAT_TEXT, HERE, Harness, Heard, IM_FROM_AVATAR, IM_TEXT, KNOWN_PRIMS_FULL,
+        Knock, MOVED, NO_REASON, Read, SLICE, Seek, Session, Verdict, Where, advanced, answers,
+        built_in, circuit_of, copy_place, drive_both, duplicate_of, knock, link_of, no_builder,
+        note_known, object_step_unready, read_gaps, read_of, read_on, read_untried, resolve,
+        row_of, slice, wait_for_answer,
     };
+    use crate::scenario::Account;
     use crate::session::Agent;
     use crate::world;
     use ferroan_protocol::msgs::{
@@ -3118,6 +3159,97 @@ mod tests {
         );
     }
 
+    /// One `ObjectUpdate` carrying a linked pair: the root, and the child reported
+    /// with `ParentID` the root -- the only field on the wire that says a child has
+    /// been given one, and what [`linked_read`] asks for.
+    async fn send_link(
+        region: &tokio::net::UdpSocket,
+        peer: std::net::SocketAddr,
+        root: u32,
+        child: u32,
+        sequence: u32,
+    ) {
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(block(
+            world::PCODE_PRIM,
+            root,
+            Uuid::from_u128(u128::from(root)),
+            0,
+            HERE,
+        ));
+        update.object_data.push(block(
+            world::PCODE_PRIM,
+            child,
+            Uuid::from_u128(u128::from(child)),
+            root,
+            HERE + Vec3::Y * 4.0,
+        ));
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&update, sequence, true, false, &[], &mut bytes).unwrap();
+        region.send_to(&bytes, peer).await.unwrap();
+    }
+
+    /// Drive `session` until `count` datagrams have arrived, reading none of them.
+    ///
+    /// A loopback datagram is on the wire and not necessarily in the kernel's
+    /// receive queue when `send_to` returns, and the defect the queued-copy test
+    /// names needs **both** packets queued before the request goes out rather than
+    /// one of them arriving first. Waiting on the count is what keeps that test
+    /// from passing -- or failing -- on the ordering of two `send_to` calls.
+    async fn arrived(session: &mut Session, count: u64) {
+        for _ in 0..40 {
+            if session.received() >= count {
+                return;
+            }
+            session
+                .drive(SLICE)
+                .await
+                .expect("a loopback circuit does not fail");
+        }
+        panic!(
+            "the region's datagrams never arrived: {} of {count}",
+            session.received()
+        );
+    }
+
+    /// The smallest [`Harness`] [`knock`] can be called with.
+    ///
+    /// [`knock`] reads `harness.owner.principal_id` on every arm it reaches, and
+    /// the copy arm goes no further than the circuit it is handed, so nothing here
+    /// logs in: the login URI, the seed, the region's log and the ledger are never
+    /// read. They are filled in because [`Harness`] has no `Default`.
+    fn harness() -> Harness {
+        let account = |first_name: &str, principal: u128| Account {
+            first_name: first_name.to_string(),
+            last_name: "Resident".to_string(),
+            password: "fixture-password".to_string(),
+            principal_id: Uuid::from_u128(principal),
+        };
+        Harness {
+            login_uri: String::new(),
+            region_id: Uuid::from_u128(0x922),
+            owner: account("First", 0xA1),
+            chat: account("Chat", 0xB5),
+            texture: Vec::new(),
+            library_texture: Uuid::from_u128(2),
+            http_trace: crate::trace::HttpTrace::new(),
+            region_log: std::path::PathBuf::from("region.log"),
+            require_logout_reply: false,
+            neighbour: None,
+            service_probe: String::new(),
+            before_login: std::sync::Arc::new(|_principal| {
+                Box::pin(async { Ok::<(), String>(()) })
+            }),
+            after_login: None,
+            metrics: None,
+            stored_visual_params: None,
+            home_ferroan: false,
+            home_console: None,
+            login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
+            scripted_witnesses: Vec::new(),
+        }
+    }
+
     /// A prim the region reported before the build went out is not the box the
     /// build rezzed, however exactly it sits at the place the box was sent to.
     ///
@@ -3285,6 +3417,123 @@ mod tests {
         assert!(
             built.known.contains(&Uuid::from_u128(7)),
             "the prim the build accepted is recorded, so the same update arriving twice in one wait answers once"
+        );
+    }
+
+    /// A prim queued before the copy request went out does not answer it, and a
+    /// prim the region reports after it does.
+    ///
+    /// The review replayed the first half over loopback: a valid link reply
+    /// followed by an existing prim at the copy's place, both arriving in the link
+    /// step. [`slice`] returns on the first packet that answers and leaves the rest
+    /// of the inbox unread, so the second was still queued when the copy request
+    /// went out and no drain had noted it; the copy then read it as a new prim at
+    /// the place it asked for and recorded PASS on a region that sent nothing
+    /// afterwards. Recording every drain it *reads* does not reach a packet a
+    /// drain stopped reading early, which is what this test holds.
+    ///
+    /// The copy step is driven through [`knock`] and not through a drain written
+    /// beside it, so taking the account out of that arm reddens this test rather
+    /// than a copy of the code next to it.
+    #[tokio::test]
+    async fn a_queued_prim_does_not_answer_the_copy_that_follows_it() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let (root, child, standing) = (4u32, 5u32, 9u32);
+        let copied = copy_place();
+        let mut built = Built {
+            first: Some(root),
+            ..Default::default()
+        };
+
+        // The link step: its own answer, and behind it in the same inbox a prim the
+        // region was already serving, sitting at the place the copy will ask for.
+        send_link(&region, peer, root, child, 1).await;
+        send_prim(&region, peer, standing, copied, 2).await;
+        arrived(&mut owner, 2).await;
+
+        let link = wait_for_answer(
+            &mut owner,
+            &mut chat,
+            "link-objects",
+            &Seek::Linked { root, child },
+            &mut built,
+        )
+        .await;
+        assert!(
+            link.answer.is_some(),
+            "the link step did not answer on its own reply: {}",
+            resolve(&link).1
+        );
+
+        // The copy step, through the door the walk uses.
+        let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        let knock = knock(&harness(), &mut owner, &mut chat, step, &mut built).await;
+        let asked = match &knock {
+            Knock::Sent(Seek::NewPrim { at }) => *at,
+            _ => panic!("the copy step did not send its request"),
+        };
+        assert_eq!(asked, copied, "the copy asked for another place");
+
+        // What the account owes, read here and not after the wait: `slice` records a
+        // packet after reading it and whatever the read decided, so the wait below
+        // would note this prim either way and the fact is gone once it has run.
+        let accounted = built.known.contains(&Uuid::from_u128(u128::from(standing)));
+
+        // The region sends nothing after the request, so the copy stays unanswered.
+        let mut heard = Heard::default();
+        for _ in 0..10 {
+            if slice(
+                &mut owner,
+                "copy-object",
+                &Seek::NewPrim { at: copied },
+                &mut built,
+                Where::Either,
+                &mut heard,
+            )
+            .await
+            {
+                break;
+            }
+        }
+        assert!(
+            heard.error.is_none(),
+            "the copy's wait failed on its own circuit rather than staying silent: {}",
+            heard.error.unwrap_or_default()
+        );
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            heard.answer.is_none() && verdict == Verdict::Missing,
+            "the silent copy recorded {verdict}: {note}"
+        );
+        assert!(
+            accounted,
+            "the copy step sent its request with a prim the region was already serving queued on the circuit"
+        );
+
+        // The other half: a prim the region reports *after* the request is still the
+        // copy's answer, so the account cannot make the three object steps vacuous.
+        send_prim(&region, peer, 12, copied, 3).await;
+        let mut heard = Heard::default();
+        for _ in 0..40 {
+            if slice(
+                &mut owner,
+                "copy-object",
+                &Seek::NewPrim { at: copied },
+                &mut built,
+                Where::Either,
+                &mut heard,
+            )
+            .await
+            {
+                break;
+            }
+        }
+        assert!(
+            heard.answer.is_some(),
+            "the copy the region did make was not its answer: {}",
+            resolve(&heard).1
         );
     }
 
