@@ -290,7 +290,14 @@ impl GridSendRoute {
     /// This spawns the long-lived task and needs a tokio runtime to spawn it
     /// on: `startup.rs` calls it inside the region's start and a test calls it
     /// inside `#[tokio::test]`. The task ends when the queue closes and drains,
-    /// which [`Self::close`] does and a dropped route does too.
+    /// and [`Self::close`] is the only thing that closes it. A dropped route is
+    /// not that end: the task holds a strong `Arc` of this route, so dropping
+    /// every external holder leaves the route, the two service clients in it and
+    /// the open channel alive, and the task parked on the queue for the life of
+    /// the runtime. A start that fails after this seat is filled and before
+    /// `stage_shutdown` runs therefore leaves the task parked too — every such
+    /// error ends the process (`run_starts` returns it unchanged and `main`
+    /// prints it), and the runtime's drop is what reclaims it.
     pub fn build(settings: GridSendSettings) -> Arc<Self> {
         let (tx, rx) = mpsc::channel(GRID_SEND_QUEUE);
         let route = Arc::new(Self {
