@@ -19971,7 +19971,7 @@ mod tests {
     ///
     /// The count is raised by hand rather than by a close flush, which is the state
     /// and not a substitute for it: `after_queued_writes` reads nothing but the
-    /// count the frame thread raises at `frame.rs` 22701 when it queues a job, and
+    /// count the frame thread raises at `frame.rs` 22917 when it queues a job, and
     /// that count is what `PendingWrites::begin` raises. The walk above is the
     /// witness that the real path raises it and that a login waits on it; this is
     /// the witness that a count still standing when the bound expires changes what
