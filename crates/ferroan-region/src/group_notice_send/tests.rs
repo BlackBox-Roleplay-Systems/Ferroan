@@ -144,6 +144,14 @@ fn rig_item() -> Uuid {
     Uuid::parse_str(&rig_value("item")).expect("the recorded item parses")
 }
 
+/// `rig asset_type_value`, 7, the rig's Notecard: what cases 1c, 1d and 6 name and
+/// what the pin's own `GetItem` answer carried for them.
+fn rig_asset_type() -> i32 {
+    rig_value("asset_type_value")
+        .parse()
+        .expect("the recorded asset type is a number")
+}
+
 /// `rig foreign`, the owner case 1c's bucket names.
 fn rig_foreign() -> Uuid {
     Uuid::parse_str(&rig_value("foreign")).expect("the recorded foreign id parses")
@@ -576,8 +584,11 @@ enum Answer {
     /// The service answers null, which 486's `if (item != null)` admits and which
     /// leaves 495's claim standing.
     Null,
-    /// The service answers the rig's item carrying these permissions.
-    Item { permissions: u32 },
+    /// The service answers the rig's item carrying these permissions and this asset
+    /// type. The type is a field and not the rig's own because 505's cast reads it,
+    /// and the one value the pin's own create path can put there that does not fit a
+    /// `u8` is `AssetType.Unknown`.
+    Item { permissions: u32, asset_type: i32 },
 }
 
 /// The listener 485 asks. `attachment_save.rs`'s mock is the shape and the verbs
@@ -624,7 +635,10 @@ async fn listen(item: Answer) -> (String, Arc<Inventory>) {
                     .push(method);
                 let reply = match state.item {
                     Answer::Null => result_reply(false),
-                    Answer::Item { permissions } => item_row(permissions),
+                    Answer::Item {
+                        permissions,
+                        asset_type,
+                    } => item_row(permissions, asset_type),
                 };
                 (axum::http::StatusCode::OK, reply)
             }
@@ -656,15 +670,16 @@ fn form_field(body: &str, key: &str) -> String {
 }
 
 /// The rig's item as a `GETITEM` answer. The five fields 488-508 read are the rig's
-/// own — `rig item_name`, `rig asset_type_value`, `rig item`, `rig sender` — and
-/// the one the permission test reads is the case's. The other fields
-/// [`InventoryClient::get_item`] builds carry values no assertion here depends on,
-/// and `attachment_save.rs`'s `item_row` is the shape this follows.
-fn item_row(permissions: u32) -> String {
+/// own — `rig item_name`, `rig asset_type_value`, `rig item`, `rig sender` — and the
+/// two the case decides are its permissions and its asset type, the type being a
+/// parameter so that 505's cast can be read on a value the rig's own 7 is not. The
+/// other fields [`InventoryClient::get_item`] builds carry values no assertion here
+/// depends on, and `attachment_save.rs`'s `item_row` is the shape this follows.
+fn item_row(permissions: u32, asset_type: i32) -> String {
     format!(
         r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{kind}</AssetType><BasePermissions>1</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{creator}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{permissions}</CurrentPermissions><Description>the rig's item</Description><EveryOnePermissions>4</EveryOnePermissions><ExperienceID>{experience}</ExperienceID><Flags>0</Flags><Folder>{folder}</Folder><GroupID>{nil}</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>8</GroupPermissions><ID>{item}</ID><InvType>6</InvType><Name>{name}</Name><NextPermissions>16</NextPermissions><Owner>{owner}</Owner><SalePrice>137</SalePrice><SaleType>2</SaleType></item></ServerResponse>"#,
         asset = Uuid::from_u128(0x76700020_0000_4000_8000_000000000001),
-        kind = rig_value("asset_type_value"),
+        kind = asset_type,
         creator = rig_sender(),
         experience = Uuid::nil(),
         folder = Uuid::from_u128(0x76700021_0000_4000_8000_000000000001),
@@ -1717,6 +1732,7 @@ async fn case_1d_an_item_without_both_rights_is_alerted_and_not_stored() {
         None,
         Some(Answer::Item {
             permissions: case.number("item_current_permissions"),
+            asset_type: rig_asset_type(),
         }),
     )
     .await;
@@ -2121,6 +2137,7 @@ async fn case_6_the_delivered_message_carries_the_attachment() {
         None,
         Some(Answer::Item {
             permissions: case.number("item_current_permissions"),
+            asset_type: rig_asset_type(),
         }),
     )
     .await;
@@ -2918,6 +2935,7 @@ async fn a_bucket_whose_ids_are_uuid_text_is_still_an_attachment() {
         None,
         Some(Answer::Item {
             permissions: case.number("item_current_permissions"),
+            asset_type: rig_asset_type(),
         }),
     )
     .await;
@@ -2996,6 +3014,191 @@ async fn a_bucket_whose_ids_are_uuid_text_is_still_an_attachment() {
         delivered[0].message_block.binary_bucket,
         recorded("6").bytes("wire_0_im_binary_bucket"),
         "{to_agent}: the attachment 477 admitted reached the message"
+    );
+    region.finish().await;
+}
+
+// --------------------------------------------- 505's cast, and its low byte
+
+/// `OpenMetaverse.Types/Enums.cs` 52-55's `Unknown`, -1.
+const ASSET_TYPE_UNKNOWN: i32 = -1;
+
+/// The item 505 reads its type off, built here because the assertion is about one
+/// field and not about the twenty-two the service carries. Every field is the rig's
+/// item's own — [`item_row`] names them — except the type, which is the parameter.
+fn item_of_type(asset_type: i32) -> ferroan_region::inventory::InvItem {
+    ferroan_region::inventory::InvItem {
+        id: rig_item(),
+        asset_id: Uuid::from_u128(0x76700020_0000_4000_8000_000000000001),
+        folder: Uuid::from_u128(0x76700021_0000_4000_8000_000000000001),
+        name: rig_value("item_name"),
+        description: String::new(),
+        asset_type,
+        inv_type: 6,
+        current_permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+        next_permissions: 16,
+        everyone_permissions: 4,
+        base_permissions: 1,
+        group_permissions: 8,
+        flags: 0,
+        creator_id: rig_sender().to_string(),
+        creator_data: String::new(),
+        owner: rig_sender(),
+        group_id: Uuid::nil(),
+        group_owned: false,
+        sale_price: 137,
+        sale_type: 2,
+        creation_date: 1_700_000_000,
+        experience_id: Uuid::nil(),
+    }
+}
+
+/// 505's `(byte)(attached == null ? 0 : attached.AssetType)` keeps the low byte of an
+/// `int` that can hold a negative number.
+///
+/// **Not recorded**, and the source is the C# at the pin in three places.
+/// `OpenMetaverse.Types/Enums.cs` 52-55 declares `public enum AssetType : sbyte`
+/// with `Unknown = -1`; `OpenSim.Framework/InventoryItemBase.cs` 260-271 holds it in
+/// a plain `int` (`protected int m_assetType`, and `AssetType` a property over it), so
+/// nothing narrows the value on the way to the arm; and
+/// `Source/OpenSim.Region.ClientStack.LindenCaps/AIS/AisHandler.cs` 945 puts
+/// `(int)AssetType.Unknown` on a non-link item whose create body omits `type`,
+/// assigning it at 956. `GroupsModule.cs` 505 then casts that `int` to a `byte`,
+/// which in C# keeps the low byte, so -1 stores and sends as 255.
+///
+/// Rust's `as u8` is that same truncation, and this is the test that says so at every
+/// end of the range. A checked conversion is not the same: the `u8::try_from` this
+/// port carried before 31 December 2026 answered the default for an out-of-range
+/// value, storing `AssetType.Texture` on a notice that carries no texture — a
+/// divergence the pin cannot make, because 0 is what `Texture` is and 255 is what an
+/// unknown type is.
+#[test]
+fn the_attachment_type_keeps_the_low_byte_of_the_pins_int() {
+    // (the item's type as the pin holds it, what 505 stores)
+    let cases = [
+        (ASSET_TYPE_UNKNOWN, 255u8),
+        (0, 0),
+        (rig_asset_type(), 7),
+        (255, 255),
+        (256, 0),
+        (i32::MIN, 0),
+        (i32::MAX, 255),
+    ];
+    for (asset_type, kind) in cases {
+        let attachment = super::Attachment::of(Some(item_of_type(asset_type)));
+        assert_eq!(
+            attachment.kind, kind,
+            "505's `(byte)` on {asset_type} keeps the low byte"
+        );
+        assert!(
+            attachment.has,
+            "{asset_type}: 495's claim is not the type's business"
+        );
+        assert_eq!(
+            attachment.name,
+            rig_value("item_name"),
+            "{asset_type}: 506 reads the name whatever the type is"
+        );
+    }
+}
+
+/// The same value driven through the arm, so that the stored column and the
+/// delivered bucket are witnessed and not only the conversion.
+///
+/// **Not recorded.** Case 6 is the shape this drives and it records type 7, the
+/// rig's Notecard; no case in the fixture names an item whose type is out of a
+/// `byte`'s range, and the oracle's own rig builds its item with a literal 7. The
+/// source is therefore `GroupsModule.cs` 505 reached through the three files the test
+/// above names, and the recorded figure is used only as the shape: case 6's own
+/// bucket with its type byte replaced, which holds the nineteen fixed bytes, the
+/// group id, the name and its terminator unchanged, because 505's value reaches
+/// 1178's byte and nothing else.
+#[tokio::test]
+async fn an_unknown_attachment_type_is_stored_and_sent_as_two_hundred_fifty_five() {
+    let sender = rig_sender();
+    let region = Region::open(
+        FAN_OUT,
+        None,
+        Some(Answer::Item {
+            // 488's test: the item is the sender's and carries both bits.
+            permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+            asset_type: ASSET_TYPE_UNKNOWN,
+        }),
+    )
+    .await;
+    let mut feeds = Vec::new();
+    for index in 0..5 {
+        let agent = member_agent(index);
+        feeds.push((agent, region.seat(agent).await));
+    }
+
+    let outcome = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), rig_sender())),
+        )
+        .await;
+    let Outcome::Stored { delivered } = outcome else {
+        panic!("477's true branch stored a notice, got {outcome:?}");
+    };
+    assert_eq!(delivered as u32, 3, "515 walked the same five rows");
+    assert_eq!(
+        region.calls(),
+        vec!["getitem".to_owned()],
+        "485 was asked once, for the item 477 admitted"
+    );
+
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1);
+    let stored = &rows[0];
+    assert_eq!(stored.has_attachment, 1, "495's claim");
+    assert_eq!(
+        stored.attachment_type, 255,
+        "505's `(byte)` on `AssetType.Unknown`, stored as the pin stores it"
+    );
+    assert_eq!(
+        stored.attachment_name,
+        rig_value("item_name"),
+        "506's `attached.Name`"
+    );
+    assert_eq!(
+        stored.attachment_item_id,
+        rig_item().to_string(),
+        "507's `attached.ID`"
+    );
+    assert_eq!(
+        stored.attachment_owner_id,
+        rig_sender().to_string(),
+        "508's `attached.Owner`"
+    );
+
+    let (to_agent, to_feed) = feeds
+        .iter()
+        .find(|(agent, _)| *agent == member_a())
+        .expect("case 5's first member row is seated")
+        .clone();
+    let delivered_messages = messages(&to_feed);
+    assert_eq!(delivered_messages.len(), 1, "{to_agent}: one message");
+    let bucket = &delivered_messages[0].message_block.binary_bucket;
+    let mut expected = recorded("6").bytes("wire_0_im_binary_bucket");
+    let offset = env_value("bucket_asset_type_offset") as usize;
+    assert!(
+        offset < expected.len(),
+        "the fixture names a type byte this bucket holds"
+    );
+    expected[offset] = 255;
+    assert_eq!(
+        bucket.len() as u64,
+        expected.len() as u64,
+        "{to_agent}: 505's value changes one byte and not the length"
+    );
+    assert_eq!(
+        bucket, &expected,
+        "{to_agent}: 1178's type byte is 255 and the rest is case 6's own"
+    );
+    assert_eq!(
+        bucket[offset], 255,
+        "{to_agent}: the byte `env bucket_asset_type_offset` names"
     );
     region.finish().await;
 }

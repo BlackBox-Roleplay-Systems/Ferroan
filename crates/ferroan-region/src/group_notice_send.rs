@@ -259,7 +259,7 @@ pub(super) enum Outcome {
 /// on the caller's stack, which is one slot for one notice either way.
 #[allow(clippy::large_enum_variant)]
 enum Bucket {
-    /// No attachment is claimed: 458's test failed, or 478's two identifiers are
+    /// No attachment is claimed: 458's test failed, or 477's two identifiers are
     /// not both set. Neither is an error, and the notice is stored without one.
     None,
     /// An attachment is claimed — 495 ran — with the item 485 answered or with
@@ -274,16 +274,24 @@ enum Bucket {
 /// from `attached`, which 501 resolves to the sender's own item because the hold
 /// is not ported.
 struct Attachment {
-    /// 495's `hasAttachment`, which 478's two non-zero identifiers set and which
+    /// 495's `hasAttachment`, which 477's two non-zero identifiers set and which
     /// stays false when either is zero — and which 485's null item does **not**
     /// clear, the pin's 486 `if(item != null)` guarding only the permission test.
     has: bool,
     /// 505's `(byte)(attached == null ? 0 : attached.AssetType)`, and 506's
-    /// `attached == null ? null : attached.Name`. `AssetType` is an `int`
-    /// (`InventoryItemBase.cs` 260) and the pin's cast to a `byte` truncates it,
-    /// so a value outside `0..=255` would store the low byte while `try_from`
-    /// answers 0 here; no asset type reaches 256 and the two agree on every one
-    /// that does.
+    /// `attached == null ? null : attached.Name`.
+    ///
+    /// `AssetType` is an `sbyte` enum whose `Unknown` is -1
+    /// (`OpenMetaverse.Types/Enums.cs` 52-55) held in a plain `int`
+    /// (`InventoryItemBase.cs` 260-271), and the pin's own inventory create path
+    /// puts `(int)AssetType.Unknown` on a non-link item whose create body omits
+    /// `type` (`AisHandler.cs` 945, assigned to the item at 956). C#'s explicit cast
+    /// from an `int` to a `byte` keeps the low byte, so -1 stores and sends as 255;
+    /// Rust's `as u8` is the same truncation and this port now takes it. A checked
+    /// conversion is not the same: `u8::try_from(-1)` is an `Err`, and answering 0
+    /// for it stores `AssetType.Texture`, a notice claiming a texture it does not
+    /// carry. The two agree on every type in `0..=255`, which is every one but
+    /// `Unknown`, and on nothing above it — 256 answers 0 both ways.
     kind: u8,
     name: String,
     /// 507's `attached == null ? UUID.Zero : attached.ID`.
@@ -319,7 +327,9 @@ impl Attachment {
             },
             Some(item) => Self {
                 has: true,
-                kind: u8::try_from(item.asset_type).unwrap_or_default(),
+                // 505's `(byte)`, which is Rust's `as u8` and not a checked
+                // conversion: -1 keeps its low byte and answers 255.
+                kind: item.asset_type as u8,
                 name: item.name.clone(),
                 item: item.id,
                 owner: item.owner.to_string(),
