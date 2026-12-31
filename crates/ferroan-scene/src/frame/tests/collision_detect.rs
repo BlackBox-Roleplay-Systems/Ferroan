@@ -960,11 +960,16 @@ fn a_seated_avatar_is_typed_passive_and_stays_that_way_while_it_moves() {
 /// back typed rather than empty. This is the case that tells `0x20` from
 /// `DETECT_TYPE_OS_NPC`, and it is the reason the branch has a test of its own.
 /// The expected type is written as the pin's own literal and not read back out
-/// of `COLLISION_NPC_BIT`, which is the constant under test: a test that builds
-/// its expectation from the constant cannot say the constant is wrong, so
-/// changing `COLLISION_NPC_BIT` to any other value inside `Populate`'s `0x21`
-/// mask, or to `DETECT_TYPE_OS_NPC`, would leave it green while typing an NPC
-/// wrongly.
+/// of `COLLISION_NPC_BIT`, which is the constant under test: an expectation
+/// built from the constant cannot say the constant is wrong. Measured on this
+/// case, with the constant set to `0x21` and the agent bit OR-ed in: the
+/// avatar branch's `0x21` mask still admits it, the record still reaches this
+/// assertion, and the constant-built expectation matched it where the literal
+/// fails, left 35 against right 34. The literal is not the case's only
+/// witness. `DETECT_TYPE_OS_NPC` lies outside that mask, so `populate` takes
+/// the part branch, the key resolves no part and the record comes back at the
+/// constructor's defaults - which reddens an expectation of either shape, and
+/// `docs/found/Q928.md` records that mutation as the one this row made.
 #[test]
 fn a_struck_npc_is_typed_by_the_collision_bit_and_not_by_the_sensor_flag() {
     let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, true, false);
