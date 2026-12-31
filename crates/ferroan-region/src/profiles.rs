@@ -785,11 +785,18 @@ impl ProfileCache {
         settled: SettledProfile,
         now: Instant,
     ) -> Option<Vec<Uuid>> {
-        self.sweep(now);
-        let waiting = self
-            .entries
-            .get_mut(&avatar)
-            .map(|entry| std::mem::take(&mut entry.value.waiting));
+        // The list comes out through [`ProfileCache::take_waiting`], which folds
+        // the removal's charge back into `text_bytes` the way
+        // [`ProfileCache::clear_props`] and [`ProfileCache::rewrite`] fold every
+        // other edit's. Taking the ids with `std::mem::take` and letting
+        // [`ProfileCache::settle_in_place`] measure `before` from the entry
+        // *after* the take cancels the fold: the ids are gone from what it
+        // measures, so every settled fetch strands the list's charge for good and
+        // [`PROFILE_CACHE_TEXT_CAP`] drifts up until it refuses an insert for bytes
+        // the cache no longer holds. The asker is already on the list when the
+        // answer lands — `avatar_properties.rs` pushes the asker's own id before
+        // the fetch — so this is every settle and not only a coalesced one.
+        let waiting = self.take_waiting(avatar, now);
         // The five fields 165-171's lock block writes over the entry the key holds.
         // The four a settled answer carries no value for are `Default` in the value
         // built here, which is what the `insert` arm below stores whole, and are
@@ -2812,6 +2819,59 @@ mod tests {
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.text_bytes, 0, "the freed charge comes off the total");
         assert!(cache.purge_at.is_none(), "and the timer disposes");
+    }
+
+    /// [`PROFILE_CACHE_TEXT_CAP`] counts bytes the cache holds, so every path that
+    /// empties a field folds the removal's charge back into the total:
+    /// [`ProfileCache::take_waiting`], [`ProfileCache::clear_props`] and
+    /// [`ProfileCache::rewrite`] each measure the entry before and after the edit.
+    /// [`ProfileCache::settle_props`] takes the waiting list out before it settles,
+    /// so an entry that took the ids with `std::mem::take` instead would be measured
+    /// *after* the removal and the fold would cancel itself, stranding the list's
+    /// charge in the total for good.
+    ///
+    /// A default entry charges nothing, so the eight admitted ids are the whole of
+    /// the total before the settle and the whole of what a correct settle has to
+    /// give back. The asker is on the list before its fetch starts, which is what
+    /// makes this a per-settle ratchet and not a rare one.
+    #[test]
+    fn settling_a_fetch_gives_back_the_waiting_list_charge_with_it() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(7);
+        for index in 0..MAX_PROFILE_WAITERS {
+            assert!(
+                cache.add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now),
+                "the {}th viewer is admitted",
+                index + 1
+            );
+        }
+        assert_eq!(
+            cache.text_bytes,
+            MAX_PROFILE_WAITERS as u64 * 16,
+            "a default entry charges nothing, so the ids are the whole total"
+        );
+
+        let waiting = cache.settle_props(
+            avatar,
+            SettledProfile {
+                props: None,
+                born: None,
+                membership_type: None,
+                flags: 0,
+                avatar_groups: None,
+            },
+            now,
+        );
+        assert_eq!(
+            waiting.map(|rows| rows.len()),
+            Some(MAX_PROFILE_WAITERS),
+            "and the settle still hands the whole list back to fan out over"
+        );
+        assert_eq!(
+            cache.text_bytes, 0,
+            "the list's charge goes with the list, as every other removal gives its back"
+        );
     }
 
     /// `region.profile-reply-bytes`: the read stops at the bound and the call
