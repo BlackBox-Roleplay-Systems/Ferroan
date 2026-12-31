@@ -5553,6 +5553,166 @@ impl StoredScene {
         script_item_grant(&entry.snapshot.items, item_id)
     }
 
+    /// The part that holds `item` inside the group `object` names: the pin's
+    /// `GetInventorySelf()` (`LSLSystemAPI.cs` 527-555 at Pin10) answered for an
+    /// item id whose host the caller knows only as a group UUID, which is what
+    /// `ScenePresence.ScriptControllers.objectID` records at 6468 and what
+    /// `Scene::controls_released_by_core` has to walk. The group is the recorded
+    /// one resolved through [`Self::local_of_uuid`] and then read whole, so the
+    /// answer survives a relink — the part is in whatever group it belongs to
+    /// now. `None` is a group the region does not hold, a hidden part, a group
+    /// whose rows hold no such script item, and a part that has **left** the
+    /// group the registration recorded — a delink wraps that part in a new group
+    /// (`SceneObjectGroup.cs` 4630 at Pin10) and leaves the recorded UUID naming
+    /// the group it is no longer in, which is the state the pin's own resolution
+    /// never reaches for: [`Self::parts_holding_items`] answers it. The first
+    /// three are the pin's null item, whose branches answer silent.
+    ///
+    /// The walk is the group's part list, the bound [`Self::remove_scripts_permissions_for`]
+    /// already carries, and one [`Self::part_item_grant`] per part. (Q930)
+    pub(crate) fn part_holding_item(&self, object: Uuid, item: Uuid) -> Option<u32> {
+        let local = self.local_of_uuid(object)?;
+        self.group_local_ids(local)?
+            .into_iter()
+            .find(|id| self.part_item_grant(*id, item).is_some())
+    }
+
+    /// The script rows of one part, read through the same three layers
+    /// [`Self::part_item_grant`] reads, in the same order and with no fallthrough
+    /// between them: a hidden part answers nothing, a runtime part its live rows,
+    /// and an admitted part its posed overlay's rows when the overlay holds one
+    /// and its admitted snapshot's rows otherwise. The rows are handed to `f` as
+    /// a slice and nothing is cloned, so a walk over many parts reads each one's
+    /// inventory once and not once per item it is asked about. `f` runs while the
+    /// layer's own guard is held and reads the slice only.
+    fn with_item_rows(&self, local_id: u32, f: impl FnOnce(&[InventoryItem])) {
+        if self.hidden(local_id) {
+            return;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                f(&prim.part.items);
+                return;
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return;
+        };
+        let Some(entry) = self.parts.get(index) else {
+            return;
+        };
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                f(&posed.part.items);
+                return;
+            }
+        }
+        f(&entry.snapshot.items);
+    }
+
+    /// The parts that hold any of `items`, as `(item, part)` pairs sorted by
+    /// item, for the ids [`Self::part_holding_item`] could not answer through the
+    /// group a registration recorded.
+    ///
+    /// The pin's engine half resolves a released item by its id alone and never
+    /// through a group: `PhloxExecutionScheduler.ProcessPermsEnds` answers
+    /// `m_Apis.TryGetValue(req.ItemId, …)` (2661 at Pin10 `7dbaf74dd6`) out of the
+    /// engine's own map of loaded instances, which holds no group, and the
+    /// instance then reads its host's task inventory (`LSLSystemAPI.cs` 531,
+    /// `GetInventorySelf`, over `m_host`). A part that has left the group its
+    /// registration recorded is still the host of its own item: a delink wraps
+    /// that same part in a new group (`SceneObjectGroup.cs` 4630) and a link
+    /// under another root replaces the group (4467-4469), and neither touches the
+    /// part's identity or its inventory. [`Self::part_holding_item`] is the
+    /// cheaper of the two and answers the object still linked as it was at the
+    /// take, so its caller tries it first and gives this only what it could not
+    /// answer — one walk for all of them, and not one per id.
+    ///
+    /// The walk is the region's kept population and nothing else: the admitted
+    /// parts in the store's own order, then the runtime layer's sorted ids for
+    /// the parts that live only there, each part visited once through
+    /// [`Self::with_item_rows`] and each row tested as [`Self::part_item_grant`]
+    /// tests it — `AssetType.LSLText` and the item id. A hidden part is absent,
+    /// as every live read here is, and absent from the cap's count as well: the
+    /// parts it counts are the **distinct live** ones, so a group the region
+    /// removed spends nothing of the budget the live parts after it need. An id
+    /// two parts hold comes back twice, once per part and in that order; the
+    /// caller keeps the first, which is how [`Self::part_holding_item`] answers
+    /// it too.
+    ///
+    /// The walk stops at the cap the caller passes and answers the pairs it found
+    /// either way; the second answer is the population when the cap cut it short,
+    /// the figure [`Self::local_prims`] answers the same way and the frame
+    /// reports on `region.release-host-walks`. `None` is a walk the cap carried
+    /// whole. Because the cap counts live parts and `region.objects` bounds the
+    /// live count, a region that enforces its own ceiling on every creation path
+    /// carries this walk whole and reports nothing. (Q930)
+    pub(crate) fn parts_holding_items(
+        &self,
+        items: &[Uuid],
+        cap: usize,
+    ) -> (Vec<(Uuid, u32)>, Option<u64>) {
+        let mut found: Vec<(Uuid, u32)> = Vec::new();
+        if items.is_empty() {
+            return (found, None);
+        }
+        let wanted: HashSet<Uuid> = items.iter().copied().collect();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut visited = 0usize;
+        let mut whole = true;
+        let mut visit = |local_id: u32| {
+            if !whole || !seen.insert(local_id) {
+                return;
+            }
+            // A part the region has removed reads no rows, so it is not one of
+            // the parts the cap counts and takes no slot from it. That is not
+            // tidiness. `region.objects` bounds the **live** count, so a region
+            // that admitted its whole ceiling, deleted some of it and rezzed
+            // replacements into the gaps holds `MAX_REGION_OBJECTS` entries in
+            // `parts` and still has room in the runtime layer — and this walk
+            // visits the admitted entries first. Each deleted one then charged a
+            // slot a live part after it needed, so the runtime layer, where a
+            // rez and a delinked solo both live, was cut off whole and the press
+            // answered no host for the script the deletion and the rez left
+            // behind. The cap still bounds the work: what it counts is the parts
+            // whose rows are read, and the reads are the expense.
+            if self.hidden(local_id) {
+                return;
+            }
+            // The cap counts the parts whose rows are read, so the walk stops
+            // *after* `cap` of them and not after `cap + 1`: the figure the
+            // second answer carries is the readout's, and the work the cap
+            // bounds is this one.
+            if visited == cap {
+                whole = false;
+                return;
+            }
+            visited += 1;
+            self.with_item_rows(local_id, |rows| {
+                for row in rows {
+                    if row.asset_type == ASSET_TYPE_LSL_TEXT && wanted.contains(&row.item_id) {
+                        found.push((row.item_id, local_id));
+                    }
+                }
+            });
+        };
+        for prepared in &self.parts {
+            visit(prepared.snapshot.local_id);
+        }
+        for local_id in self.runtime_ids() {
+            visit(local_id);
+        }
+        found.sort_unstable();
+        found.dedup();
+        // The population is read only where the cap cut the walk short, so a
+        // press that answers through the recorded group pays for no second pass
+        // over the region.
+        let past = (!whole).then(|| self.live_prim_count());
+        (found, past)
+    }
+
     /// The name of the inventory row the addressed part holds under `item_id`,
     /// when that row is a script item (Q495): `GetInventorySelf`
     /// (`LSLSystemAPI.cs` 527-555 at Pin10) reads the host's task inventory
@@ -6656,7 +6816,11 @@ impl StoredScene {
         self.object_cap.0.store(cap, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
+    /// The runtime layer's part ids, sorted: the live parts the session made,
+    /// which is where a part answers that the admitted store's order does not
+    /// reach — a delinked solo, or a prim rezzed this session. A part the store
+    /// also holds appears here as well, so a walk that reads both layers
+    /// deduplicates on the id. (Q930)
     pub(crate) fn runtime_ids(&self) -> Vec<u32> {
         let mut ids: Vec<_> = self.runtime().parts.keys().copied().collect();
         ids.sort_unstable();
@@ -12338,6 +12502,11 @@ impl StoredScene {
     /// [`Self::set_item_grant`]'s shape. `None` is a hidden or unknown part,
     /// which the pin's `m_scripts.Count == 0` early return (882–886) skips
     /// without writing.
+    ///
+    /// 903-909 writes both words with no guard between them, so a row whose
+    /// mask the clear cannot move still loses its granter when the mask reads
+    /// zero, and the answer counts the rows the write-back has to carry — a word
+    /// that differs, and not a bit that was taken. (Q930)
     fn clear_script_perms(&self, local_id: u32, permissions: i32) -> Option<usize> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
@@ -12351,15 +12520,20 @@ impl StoredScene {
                 continue;
             }
             let old = item.perms_mask;
+            let old_granter = item.perms_granter;
+            // 903-909: no early exit, the unfiltered twin of the statement below.
+            // The mask is written and the granter cleared whenever the result is
+            // zero, *including when both words already read that way*, and
+            // `changed` counts a row the write-back has to carry — a word that
+            // differs, and not a bit that was taken.
             let mask = old & !permissions;
-            if mask == old {
-                continue;
-            }
             item.perms_mask = mask;
             if mask == 0 {
                 item.perms_granter = Uuid::nil();
             }
-            changed += 1;
+            if mask != old || item.perms_granter != old_granter {
+                changed += 1;
+            }
         }
         if changed == 0 {
             return Some(0);
@@ -12384,6 +12558,130 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         Some(changed)
+    }
+
+    /// `SceneObjectGroup.RemoveScriptsPermissions(sp, permissions)`
+    /// (SceneObjectGroup.Inventory.cs 118-123) over every part's
+    /// `SceneObjectPartInventory.RemoveScriptsPermissions(sp, permissions)`
+    /// (926-968): the mask clear of [`Self::remove_scripts_permissions`] over
+    /// the script items **this presence granted** and only — 943-944 continues
+    /// on `grant != item.PermsGranter`, so an item another avatar granted keeps
+    /// both its mask and its granter — together with the ids of the items that
+    /// carried the take-control bit *before* the clear (946-947), collected in
+    /// the pin's enumeration order.
+    ///
+    /// The answer is those ids. The pin spends each on
+    /// `UnRegisterControlEventsToScript(m_part.LocalId, item)` (958-965), behind
+    /// `!sp.IsDeleted`; that leg sends two `ScriptControlChange` packets and
+    /// raises the released event only when it finds a registration to drop, so
+    /// the caller runs it and the already-empty case is silent.
+    /// `TriggerScriptPermissionsRemoved` (967, 974-983) is the event whose one
+    /// subscriber in the pin is `PhloxEngine.cs` 485, which the control rows do
+    /// not wire yet (docs/found/Q475.md).
+    ///
+    /// An empty answer is a hidden, unknown or scriptless group, as the pin's
+    /// `m_scripts.Count == 0` return (929-933) is. (Q930)
+    pub(crate) fn remove_scripts_permissions_for(
+        &self,
+        root: u32,
+        granter: Uuid,
+        permissions: i32,
+    ) -> Vec<Uuid> {
+        let Some(ids) = self.group_local_ids(root) else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        for id in &ids {
+            if let Some(items) = self.clear_script_perms_for(*id, granter, permissions) {
+                taken.extend(items);
+            }
+        }
+        taken
+    }
+
+    /// One part's share of [`Self::remove_scripts_permissions_for`], in
+    /// [`Self::clear_script_perms`]'s shape: this granter's own items only, the
+    /// take-control bit read before the clear, and the same write-back,
+    /// zero-mask granter clear and persist stamp. `None` is a hidden or unknown
+    /// part, which the pin's `m_scripts.Count == 0` early return skips without
+    /// writing.
+    ///
+    /// 948-953 carries no guard between the mask write and the granter clear, so
+    /// a row the clear cannot move still loses a granter standing behind a zero
+    /// mask, and the answer counts a word that differs and not a bit that was
+    /// taken. (Q930)
+    fn clear_script_perms_for(
+        &self,
+        local_id: u32,
+        granter: Uuid,
+        permissions: i32,
+    ) -> Option<Vec<Uuid>> {
+        // `(permissions & 4) != 0` (935): `PERMISSION_TAKE_CONTROLS`, the one
+        // bit the pin's own comment names ("takecontrol").
+        const TAKE_CONTROLS: i32 = 4;
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let mut taken = Vec::new();
+        let mut changed = 0;
+        for item in owned.items.iter_mut() {
+            if item.inv_type != crate::region_start::INV_TYPE_LSL {
+                continue;
+            }
+            // 943-944: an item this presence did not grant is skipped whole.
+            if item.perms_granter != granter {
+                continue;
+            }
+            let old = item.perms_mask;
+            let old_granter = item.perms_granter;
+            // 946-947: the bit is read before the clear, so an item whose mask
+            // the clear takes to zero still reports itself here.
+            if permissions & TAKE_CONTROLS != 0 && old & TAKE_CONTROLS != 0 {
+                taken.push(item.item_id);
+            }
+            // 948-953: no early exit. The mask is written and the granter cleared
+            // whenever the result is zero, *including when both words already
+            // read that way*, so a row a denial left at `(the answering agent,
+            // 0)` — `frame/scene_permissions.rs` 448 writing 3317's verbatim
+            // answer — loses its granter here and not only when the clear also
+            // moved a bit. `changed` counts the rows the write-back has to carry,
+            // which is a word that differs and not a bit that was taken; the
+            // early return below still answers a group nothing moved.
+            let mask = old & !permissions;
+            item.perms_mask = mask;
+            if mask == 0 {
+                item.perms_granter = Uuid::nil();
+            }
+            if mask != old || item.perms_granter != old_granter {
+                changed += 1;
+            }
+        }
+        if changed == 0 {
+            return Some(taken);
+        }
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant (`Self::clear_script_perms` scopes its guard the
+        // same way).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(taken)
     }
 
     /// Rebuild every part of `root`'s group cached update block with the live
@@ -20519,6 +20817,140 @@ mod detach_tests {
     /// is an object next-owner mask at `1 << 13`.
     const TAKE_AND_CAMERA_CONTROL: i32 = 4 | 2048;
 
+    /// `SlConst.PERMISSION_TAKE_CONTROLS` (`SlConst.cs` 218 at Pin10): the one
+    /// bit `SceneObjectPartInventory.cs` 935 names in its own comment
+    /// ("takecontrol"), and the one `ScenePresence.cs` 6567's strip carries.
+    const TAKE_CONTROL: i32 = 4;
+
+    /// The second script of [`denied_pair`]'s linkset: the row a denial left
+    /// with the answering agent as its granter and a zero mask.
+    fn denied_item() -> Uuid {
+        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0006)
+    }
+
+    /// Q930 FIX 4. 949-952 has no early exit: the mask is written and the
+    /// granter cleared whenever the result is zero, *including when both words
+    /// already read that way*. [`Self::clear_script_perms_for`] skipped the row
+    /// instead whenever the clear moved no bit, so a script a denial had left at
+    /// `(the answering agent, 0)` — the state `script_answer` writes at
+    /// `frame/scene_permissions.rs` 448, over `LSLSystemAPI.cs` 3317 and 3214-3215
+    /// — kept its granter through the button's strip and the stand's, and
+    /// `llGetPermissionsKey` went on naming an agent the pin reports as the zero
+    /// UUID. The reviewer's figure is the two-script linkset: one row holding the
+    /// take bit, so the clear has something to move and the write-back runs, and
+    /// the denied row beside it, which the pin still clears.
+    ///
+    /// The unfiltered twin at 879-924 carries the same two statements, and the
+    /// ground detach runs it, so the same fix lands there.
+    #[test]
+    fn remove_scripts_permissions_for_clears_a_granter_whose_mask_was_already_zero() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        // The denied row, placed on the root the way `worn_group`'s own test
+        // places a child's: a posed entry over the admitted snapshot, which the
+        // clear's write-back reads and writes in turn.
+        let mut root = (*part(&scene, root_id)).clone();
+        root.items.push(lsl_item(denied_item(), 0));
+        let update = Arc::clone(&scene.view(root_id).expect("the view").update);
+        scene.runtime().posed.insert(
+            root_id,
+            PosedPart {
+                part: Arc::new(root),
+                update,
+            },
+        );
+
+        let taken = scene.remove_scripts_permissions_for(root_id, granter(), TAKE_CONTROL);
+        assert_eq!(
+            taken,
+            vec![script_item()],
+            "946-947 reads the bit before the clear, and the denied row carries none"
+        );
+
+        let root = part(&scene, root_id);
+        let worn = root
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        assert_eq!(worn.perms_mask, 2048, "only the take bit goes");
+        assert_eq!(
+            worn.perms_granter,
+            granter(),
+            "951-952 keeps the granter while the mask is non-zero"
+        );
+        let denied = root
+            .items
+            .iter()
+            .find(|item| item.item_id == denied_item())
+            .expect("the denied item");
+        assert_eq!(denied.perms_mask, 0);
+        assert_eq!(
+            denied.perms_granter,
+            Uuid::nil(),
+            "949-952 clears the granter whenever the resulting mask is zero, \
+             including when it was already zero"
+        );
+    }
+
+    /// Q930 FIX 4's other half, and the one production reaches: the unfiltered
+    /// loop carries the same two statements at 903-909, and its two callers are
+    /// the ground detach (`frame/scene_detach.rs` 496) and the inventory detach
+    /// (`frame/scene_attachment_save.rs` 439), both over
+    /// `SCRIPT_PERMISSIONS_TO_REMOVE`. The case above cannot witness this loop —
+    /// it never enters it, and the granter filter at 943-944 is what makes the
+    /// denied row reachable there at all — so without this one the changed
+    /// behaviour would stay green if the early exit came back.
+    ///
+    /// The count is the second witness and not only the words: the worn row moves
+    /// a bit and the denied row moves its granter, so a clear that counts only
+    /// bits answers `1` and skips the write-back the granter needs.
+    #[test]
+    fn remove_scripts_permissions_clears_a_granter_the_bit_clear_did_not_move() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        let mut root = (*part(&scene, root_id)).clone();
+        root.items.push(lsl_item(denied_item(), 0));
+        let update = Arc::clone(&scene.view(root_id).expect("the view").update);
+        scene.runtime().posed.insert(
+            root_id,
+            PosedPart {
+                part: Arc::new(root),
+                update,
+            },
+        );
+
+        assert_eq!(
+            scene.remove_scripts_permissions(root_id, TAKE_CONTROL),
+            2,
+            "the worn row's bit and the denied row's granter, and the child holds \
+             no script item"
+        );
+
+        let root = part(&scene, root_id);
+        let worn = root
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        assert_eq!(worn.perms_mask, 2048, "only the take bit goes");
+        assert_eq!(
+            worn.perms_granter,
+            granter(),
+            "906-907 keeps the granter while the mask is non-zero"
+        );
+        let denied = root
+            .items
+            .iter()
+            .find(|item| item.item_id == denied_item())
+            .expect("the denied item");
+        assert_eq!(denied.perms_mask, 0);
+        assert_eq!(
+            denied.perms_granter,
+            Uuid::nil(),
+            "906-907 clears the granter whenever the resulting mask is zero, \
+             including when it was already zero"
+        );
+    }
+
     /// One LSL task item carrying `mask`, granted by [`granter`].
     fn lsl_item(item_id: Uuid, mask: i32) -> InventoryItem {
         let mut item = crate::xml::blank_item(0);
@@ -21180,6 +21612,262 @@ mod local_prim_cap_tests {
             ferroan_scripting::LOCAL_PRIM_CAP as u64,
             crate::objects::MAX_REGION_OBJECTS,
             "the two numbers docs/limits/email.local-prims.md rests on are one"
+        );
+    }
+
+    /// One part in its own group holding one granted script row, `prim`'s shape
+    /// with the row the release's own resolution reads.
+    fn scripted_prim(uuid: u128, item: u128, mask: i32) -> ObjectGroup {
+        let mut group = prim(uuid);
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(item);
+        row.inv_type = crate::region_start::INV_TYPE_LSL;
+        row.asset_type = ASSET_TYPE_LSL_TEXT;
+        row.running = true;
+        row.perms_granter = Uuid::from_u128(0xA1);
+        row.perms_mask = mask;
+        group.parts[0].items.push(row);
+        group
+    }
+
+    /// A scene of `count` single-prim groups whose first holds the script item
+    /// `item`, admitted the way `admitted` admits one.
+    fn scripted(count: usize, item: u128) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new(
+                (1..=count)
+                    .map(|n| {
+                        if n == 1 {
+                            scripted_prim(1, item, 4 | 2048)
+                        } else {
+                            prim(n as u128)
+                        }
+                    })
+                    .collect(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// A scene of `count` single-prim groups whose **last two** hold the script
+    /// item `item`, admitted the way `scripted` admits its own. The holders sit
+    /// late on purpose. A cap that cut the pairs it had already collected rather
+    /// than the parts it had left to read answers the same set as this walk's
+    /// whenever the holders come first, because the pair it stops at is then also
+    /// the pair a truncation keeps; the two shapes part company only where the cap
+    /// falls **between** two holders, and that is the shape below holds.
+    fn scripted_holders_late(count: usize, item: u128) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new(
+                (1..=count)
+                    .map(|n| {
+                        if (n as u128) >= (count as u128).saturating_sub(1) {
+                            scripted_prim(n as u128, item, 4 | 2048)
+                        } else {
+                            prim(n as u128)
+                        }
+                    })
+                    .collect(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// The host walk is the one scene fact Q930's review round added that the pin
+    /// leaves unbounded — its engine answers a released item out of `m_Apis` and
+    /// walks no scene at all (`PhloxExecutionScheduler.cs` 2661 at Pin10
+    /// `7dbaf74dd6`) — so it carries a cap of its own at the region's object
+    /// ceiling and reports the population past it on `region.release-host-walks`.
+    /// Three parts under a cap of two is the boundary the frame's own call cannot
+    /// reach, `MAX_REGION_OBJECTS` being that ceiling, and the function takes the
+    /// cap as a parameter so the bound is testable at all: the same seam
+    /// `local_prims` holds, for the same reason.
+    ///
+    /// What the first pair of assertions pins is that the cap cuts the work and
+    /// not the answer the work already found: the part holding the item is the
+    /// first the store's own order visits, so a cap of two still answers it, and
+    /// a walk that answered nothing once the cap had cut it short reddens there
+    /// at `left: []` against the one pair. The population assertion is the other
+    /// half of the same property, and reporting it where the walk came out whole
+    /// rather than where the cap cut it reddens that at `left: None` against
+    /// `right: Some(3)`.
+    ///
+    /// What this fixture does **not** witness is the third shape, a walk that
+    /// read on past the cap and then truncated the pairs it had collected: with
+    /// one holder among three parts the answer is a single pair, and cutting a
+    /// one-pair answer at two cuts nothing, so that walk passes every assertion
+    /// here. `the_host_walk_answers_the_parts_it_read_and_not_ones_past_the_cap`
+    /// holds it, with both holders late so the cap falls between them.
+    #[test]
+    fn the_host_walk_stops_at_the_cap_and_reports_the_population_past_it() {
+        const ITEM: u128 = 0x5151_0001;
+        const OTHER: u128 = 0x5151_0002;
+        let item = Uuid::from_u128(ITEM);
+        let scene = scripted(3, ITEM);
+        let holder = scene
+            .local_id_of_uuid(Uuid::from_u128(1))
+            .expect("the scripted part resolved");
+
+        let (found, past) = scene.parts_holding_items(&[item], 2);
+        assert_eq!(
+            found,
+            vec![(item, holder)],
+            "the cap cut the work and not the answer"
+        );
+        assert_eq!(past, Some(3), "a population past the cap is not reported");
+
+        let (found, past) = scene.parts_holding_items(&[item], 3);
+        assert_eq!(
+            found,
+            vec![(item, holder)],
+            "a cap at the population takes all three"
+        );
+        assert_eq!(past, None, "a population at the cap is not past it");
+
+        let (found, past) = scene.parts_holding_items(&[Uuid::from_u128(OTHER)], 3);
+        assert!(
+            found.is_empty(),
+            "an id no part holds answers with nothing: {found:?}"
+        );
+        assert_eq!(past, None, "and the walk still ran whole");
+
+        let (found, past) = scene.parts_holding_items(&[], 0);
+        assert!(found.is_empty(), "no ids asks nothing");
+        assert_eq!(
+            past, None,
+            "and a cap of zero over no ids walks nothing and reports no population"
+        );
+
+        let (found, past) = scene.parts_holding_items(&[item], 0);
+        assert!(found.is_empty(), "a cap of zero answers with nothing");
+        assert_eq!(past, Some(3), "and still reports the population");
+
+        // The pairs are the store's own parts and no others, so a walk that
+        // reached past `parts` or repeated an entry cannot pass.
+        let (found, _) = scene.parts_holding_items(&[item, Uuid::from_u128(OTHER)], 3);
+        let mut sorted = found.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, found, "the walk answered a part twice");
+        assert_eq!(found.len(), 1, "the id no part holds answered a pair");
+    }
+
+    /// The cap bounds the work, and the answer is the work's own and not a
+    /// truncation of a fuller one.
+    ///
+    /// Both holders are late and the cap falls between them, so a walk that read
+    /// the whole region and then cut its pairs at the cap answers a pair the
+    /// bounded walk never reached: `found.truncate(cap)` over a walk with no
+    /// early stop reddens the first assertion here with two pairs against one,
+    /// and the population assertion reddens with it, since such a walk comes out
+    /// whole and reports nothing. The case beside this one cannot see either, its
+    /// single holder making the two shapes agree.
+    #[test]
+    fn the_host_walk_answers_the_parts_it_read_and_not_ones_past_the_cap() {
+        const ITEM: u128 = 0x5151_0011;
+        let item = Uuid::from_u128(ITEM);
+        let scene = scripted_holders_late(3, ITEM);
+        let second = scene
+            .local_id_of_uuid(Uuid::from_u128(2))
+            .expect("the second scripted part resolved");
+
+        let (found, past) = scene.parts_holding_items(&[item], 2);
+        assert_eq!(
+            found,
+            vec![(item, second)],
+            "the cap stopped the walk after the second part, and that part's pair is the whole answer"
+        );
+        assert_eq!(
+            past,
+            Some(3),
+            "and the third part, which holds the item too, is past the cap"
+        );
+    }
+
+    /// The cap counts the parts the walk **reads**, and a part the region has
+    /// removed reads none of them: it is not part of the population the figure
+    /// `region.release-host-walks` reports against, so charging it a slot let a
+    /// region at its ceiling spend the walk's whole budget on prims that are gone
+    /// and cut the replacement the press was looking for. This is the review of
+    /// 30 December 2026 at `2d1c284c1b` kept as its regression: two prims
+    /// admitted, the first removed and a scripted replacement rezzed into the
+    /// runtime layer in its place leaves **two** live parts, so a cap of two
+    /// carries the walk whole and answers the replacement's host.
+    ///
+    /// Before the FIX the removed entry took the first slot and the runtime part
+    /// fell past the cap: `found` came back empty and the population came back
+    /// `Some(2)`, so `Scene::controls_released_by_core` reported a hard refusal
+    /// and skipped the cleanup at `frame/scene_force_release.rs` 416, leaving the
+    /// live script holding the take-controls and camera bits the button ends
+    /// (`LSLSystemAPI.cs` 3538-3539 at Pin10 `7dbaf74dd6`, the `EndPermissions`
+    /// call inside `ControlsReleasedByCore`, 3530-3540).
+    ///
+    /// The two figures the assertions rest on are the store's own, read back over
+    /// the same scene and not written into it: `live_prim_count`, the population
+    /// the readout carries, and `part_item_grant`, the row the walk has to answer
+    /// with. What the pin answers for the state is
+    /// `PhloxExecutionScheduler.ProcessPermsEnds`' `m_Apis.TryGetValue(req.ItemId, …)`
+    /// (`PhloxExecutionScheduler.cs` 2661 at Pin10 `7dbaf74dd6`), which resolves
+    /// the released item by id alone out of the engine's own map and so reaches
+    /// the replacement whatever the region holds around it.
+    #[test]
+    fn the_host_walk_charges_no_slot_to_a_removed_part() {
+        const ITEM: u128 = 0x5151_0021;
+        let item = Uuid::from_u128(ITEM);
+        let scene = admitted(2);
+        let gone = scene
+            .local_id_of_uuid(Uuid::from_u128(1))
+            .expect("the first admitted part resolved");
+        let mut replacement = scripted_prim(0x5151_0022, ITEM, 4 | 2048).parts.remove(0);
+        // The allocator handed 1 and 2 to the admitted pair and never reuses an
+        // id, so the rezzed replacement takes the next one the way a rez gives
+        // it one.
+        replacement.local_id = 3;
+        let replacement_id = replacement.local_id;
+        assert!(scene.remove_group(gone), "the admitted group retired");
+
+        let linkset = LinksetUpdateFlags::from_parts(&replacement, &[]);
+        let update = StoredPrimUpdate::from_rez(&replacement, &linkset, replacement_id, false)
+            .expect("the rezzed part's update built");
+        scene.insert_runtime(replacement, Ok(update), FULL_UPDATE, false);
+
+        assert_eq!(
+            scene.live_prim_count(),
+            2,
+            "the fixture is two live parts, the admitted survivor and the replacement"
+        );
+        assert!(
+            scene.part_item_grant(replacement_id, item).is_some(),
+            "the grant the walk has to answer with is on the replacement"
+        );
+
+        let (found, past) = scene.parts_holding_items(&[item], 2);
+        assert_eq!(
+            found,
+            vec![(item, replacement_id)],
+            "a removed part spent the walk's budget and the replacement went unread"
+        );
+        assert_eq!(
+            past, None,
+            "two live parts under a cap of two are not a population past it"
         );
     }
 }
