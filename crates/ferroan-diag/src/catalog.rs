@@ -2671,8 +2671,11 @@ pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// and sits with the two other bounded routes in this crate, the
 /// instant-message door's 64 (`script.instant-message-queue`) and the estate
 /// connector's 16 (`estate.post-queue`). A full queue refuses the send with this
-/// readout and a warning: the message is not sent, the offline store is not
-/// reached either, and the region goes on.
+/// readout and a warning: the message is not sent, and the route's undeliverable
+/// hook is not raised either, because a queue that is full is this region's own
+/// load and not the grid's verdict on the recipient. The door's offline arm is a
+/// separate question on a separate queue, so a region that opened a store still
+/// takes the refused message there, and the region goes on either way.
 pub const IM_GRID_SEND_QUEUE: &str = "im.grid-send-queue";
 /// Agents one region remembers a successful send region for
 /// (`im.grid-send-remembers`, Q944). Ferroan's bound; the pin's map is
