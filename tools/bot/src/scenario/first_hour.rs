@@ -1335,7 +1335,7 @@ fn no_builder(step: &Step) -> &'static str {
         // nothing (`LLClientView.cs` 6928); `ParcelObjectOwnersRequest` (56)
         // triggers the recount that refills it (`LandManagementModule.cs`
         // 1722-1726), and Ferroan handles both packets already
-        // (`crates/ferroan-client/src/circuit.rs` 5974, 6032). So this is bot work
+        // (`crates/ferroan-client/src/circuit.rs` 6637, 6695). So this is bot work
         // and not a land grant, and Q967 carries it.
         "select-land" => {
             "the parcel's owner is the walking account, and a select on its own may find an empty selection list"
