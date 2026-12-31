@@ -2051,4 +2051,95 @@ mod tests {
         }
         assert_eq!(found, 2, "both upload rows are in the step table");
     }
+
+    /// A login reply whose skeleton carries one folder named `Textures`, which is
+    /// the only thing [`Context::new`] reads out of it. Every other field is a value
+    /// the context never looks at, and the folder is [`FOLDER`], the same id the
+    /// upload tests post into, so a reader meets one folder and not two.
+    fn login_with_textures() -> LoginResponse {
+        let mut folder = Llsd::new_map();
+        folder.insert("name", Llsd::String("Textures".to_owned()));
+        folder.insert("folder_id", Llsd::Uuid(FOLDER));
+        let mut skeleton = Llsd::new_array();
+        skeleton.push(folder);
+        let mut raw = Llsd::new_map();
+        raw.insert("inventory-skeleton", skeleton);
+        LoginResponse {
+            agent_id: Uuid::from_u128(1),
+            session_id: Uuid::from_u128(2),
+            secure_session_id: Uuid::from_u128(3),
+            first_name: "Walk".to_owned(),
+            last_name: "Resident".to_owned(),
+            sim_ip: std::net::Ipv4Addr::LOCALHOST,
+            sim_port: 50401,
+            circuit_code: 0,
+            region_x: 1024,
+            region_y: 1024,
+            region_size_x: 256,
+            region_size_y: 256,
+            seed_capability: String::new(),
+            look_at: [0.0; 3],
+            message: String::new(),
+            inventory_root: Uuid::from_u128(4),
+            raw,
+        }
+    }
+
+    /// **The two capability names are the seed's own, and nothing else in the crate
+    /// checks that they arrive.** [`Context::new`] answers `None` for a name the
+    /// seed's map does not hold, all four steps then return [`Knock::Unready`] on
+    /// [`NO_TEXTURES_FOLDER`], [`NO_UPLOAD_CAP`] or [`NO_EVENT_QUEUE`], and a run
+    /// spends its whole wait to report a FAIL against a region for what is a typo in
+    /// this file: the note names a capability the seed was never asked for. The map
+    /// here is keyed by the two literals and not by the constants, so a value that
+    /// drifts misses and reddens here rather than in a live run; the literals are
+    /// the names [`crate::caps::SEED_CAPS`] carries, and
+    /// [`the_seed_names_both_capabilities_this_module_reads`] is the other half of
+    /// the same claim, catching the drift before a run is spent on it. The folder is
+    /// asserted in the same breath because `Context::new` reads it from the same
+    /// call, and a `None` there sends all four steps down the same silent path.
+    #[test]
+    fn the_context_finds_both_capabilities_the_seed_named() {
+        let mut caps = HashMap::new();
+        caps.insert(
+            "NewFileAgentInventory".to_owned(),
+            "http://127.0.0.1:50401/caps/NewFileAgentInventory".to_owned(),
+        );
+        caps.insert(
+            "EventQueueGet".to_owned(),
+            "http://127.0.0.1:50401/caps/EventQueueGet".to_owned(),
+        );
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        assert_eq!(
+            context.upload_cap.as_deref(),
+            Some("http://127.0.0.1:50401/caps/NewFileAgentInventory"),
+            "{UPLOAD_CAP} is the name the seed answers and the door both uploads post to"
+        );
+        assert_eq!(
+            context.event_queue.as_deref(),
+            Some("http://127.0.0.1:50401/caps/EventQueueGet"),
+            "{EVENT_QUEUE_CAP} is the name the pin's queue handler is registered at"
+        );
+        assert_eq!(context.textures, Some(FOLDER), "{NO_TEXTURES_FOLDER}");
+    }
+
+    /// **The seed has to be asked for both names, or neither constant ever reaches a
+    /// region.** [`crate::caps::SEED_CAPS`] is the list [`crate::caps::request_seed`]
+    /// posts, and its own doc at `caps.rs` 80-81 says the seed returns whichever of
+    /// them the region has, so a name the list does not carry is a name no run is
+    /// ever given a URL for and [`Context::new`] then answers `None` on every one.
+    /// Both constants' own docs claim they are already in the list; this reads the
+    /// constants and not the list, so the claim cannot go stale without reddening
+    /// here.
+    #[test]
+    fn the_seed_names_both_capabilities_this_module_reads() {
+        assert!(
+            crate::caps::SEED_CAPS.contains(&UPLOAD_CAP),
+            "the seed is never asked for {UPLOAD_CAP}, so both uploads can only ever record Unready on it"
+        );
+        assert!(
+            crate::caps::SEED_CAPS.contains(&EVENT_QUEUE_CAP),
+            "the seed is never asked for {EVENT_QUEUE_CAP}, so the shirt step can only ever record Unready on it"
+        );
+    }
 }
