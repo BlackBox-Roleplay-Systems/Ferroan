@@ -3014,6 +3014,23 @@ pub struct MovedAway {
     pub known_by: Vec<Uuid>,
 }
 
+/// A presence read's answer and the slot it was posted with (Q868).
+///
+/// The two travel together because the slot stands for this round trip and not
+/// for the caller waiting on it: a caller that stops waiting before the frame
+/// answers drops this value and frees the slot once the frame has done the read,
+/// and a caller that goes on holds the slot until it hands the value to whatever
+/// the read earned — the grid instant message handler hands it to the delivery
+/// its presence search finds, and the frame then frees it when it consumes that.
+#[derive(Debug)]
+pub struct PresenceRead {
+    /// Every presence the frame held, as [`PresenceRow`].
+    pub rows: Vec<PresenceRow>,
+    /// The slot the question was posted with, which is [`None`] for a caller
+    /// that posted no bound.
+    pub slot: Option<FramePermit>,
+}
+
 /// One answer from the frame thread. The call was already made.
 #[derive(Debug)]
 pub struct Pending<T>(oneshot::Receiver<T>);
@@ -3029,6 +3046,27 @@ impl<T> Pending<T> {
     /// worker. A frame that stopped first is [`TerrainError::Stopped`].
     pub fn blocking_wait(self) -> Result<T, TerrainError> {
         self.0.blocking_recv().map_err(|_| TerrainError::Stopped)
+    }
+}
+
+/// One slot in a caller's bound on the frame round trips it has outstanding
+/// (Q868). The caller's bound counted the slot up before handing this over; the
+/// slot goes back when this is dropped, whether the frame consumed the request
+/// it was posted with, dropped a queued one without answering it, or refused the
+/// post outright, so no slot outlives the work it stands for.
+#[derive(Debug)]
+pub struct FramePermit(Arc<AtomicUsize>);
+
+impl FramePermit {
+    /// Hold one slot on `counter`, which the caller's bound has counted up.
+    pub fn new(counter: Arc<AtomicUsize>) -> Self {
+        Self(counter)
+    }
+}
+
+impl Drop for FramePermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -4233,14 +4271,21 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
     /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
     ///
-    /// `guard` is opaque to this crate (Q754) and is dropped at the end of the
-    /// arm, after `scene.send` has handed the packet on and not before. The
-    /// region's group chat fan-out puts one delivery permit in it, because
-    /// [`TerrainFrame::request`] writes to a channel that never refuses while
-    /// the receiver lives (12918-12920) and a request with no reply has nothing
-    /// else that could give a place back. Every exit drops it: the channel's own
-    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
-    /// still queued when the loop stops.
+    /// `guard` is opaque to this crate and is dropped at the end of the arm,
+    /// after `scene.send` has handed the packet on and not before. Two callers
+    /// put one place in it, for the same reason: [`TerrainFrame::request`]
+    /// writes to a channel that never refuses while the receiver lives
+    /// (12918-12920), so a request with no reply has nothing else that could
+    /// give a place back. The region's group chat fan-out puts one delivery
+    /// permit in it (Q754). An inbound grid instant message puts the
+    /// [`FramePermit`] its own bound holds for the whole message, which then
+    /// travels on to the delivery that follows the presence read; the bound
+    /// counts the post until this request is consumed, because
+    /// [`FramePermit`] gives its slot back when it is dropped — here when the
+    /// frame applies the packet, and here too when [`Self::Stop`] or
+    /// [`TerrainFrame::stop`] drops this queued request without answering (Q868).
+    /// Every exit drops it: the channel's own `Err` consumes the request, and
+    /// `frame/run.rs` 764 drops the requests still queued when the loop stops.
     InstantMessageSend {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
@@ -4931,8 +4976,16 @@ pub(crate) enum Request {
     /// pin walks, root and child together. The frame answers the whole list and
     /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
     /// the one a recording compares against.
+    ///
+    /// `slot` is the caller's bound on its own outstanding round trips (Q868),
+    /// posted with the question and answered with it. The frame holds it for
+    /// the length of the read: a caller that stops waiting drops the answer and
+    /// the slot with it, and a frame that stops drops the queued question and
+    /// the slot with it, so the bound counts the reads the frame has taken up
+    /// and not the callers still watching for them.
     PresenceRows {
-        reply: oneshot::Sender<Vec<PresenceRow>>,
+        reply: oneshot::Sender<PresenceRead>,
+        slot: Option<FramePermit>,
     },
     /// The resolved `permissionmodules` key, installed before logins (Q851):
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68) reads it and
@@ -7142,9 +7195,20 @@ impl TerrainFrame {
     /// lookup both read this one answer, so the filter and the name match stay
     /// in the ported body beside the C# they follow. A stopped frame refuses
     /// the question.
-    pub fn presence_rows(&self) -> Result<Pending<Vec<PresenceRow>>, TerrainError> {
+    ///
+    /// `slot` is a caller's bound on the frame round trips it has outstanding
+    /// (Q868), and it travels inside the question rather than beside it: the
+    /// frame hands it back in [`PresenceRead::slot`] with the answer, so a
+    /// caller that stops waiting before the answer arrives does not free the
+    /// slot while the frame is still doing the work it stands for. A caller
+    /// with no bound passes `None`, which is every caller but the grid
+    /// instant message handler.
+    pub fn presence_rows(
+        &self,
+        slot: Option<FramePermit>,
+    ) -> Result<Pending<PresenceRead>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::PresenceRows { reply })?;
+        self.request(Request::PresenceRows { reply, slot })?;
         Ok(answer)
     }
 
@@ -7513,6 +7577,31 @@ impl TerrainFrame {
         guard: Option<Box<dyn Send>>,
     ) -> Result<(), TerrainError> {
         self.request(Request::InstantMessageSend { to, message, guard })
+    }
+
+    /// The same post for a delivery an inbound grid instant message owes a
+    /// recipient, carrying the [`FramePermit`] the caller's bound holds for it
+    /// (Q868) as the request's `guard`.
+    ///
+    /// The permit gives its slot back where it is dropped, and the frame drops it
+    /// when it consumes the request, so the caller counts work this frame has not
+    /// done and not posts sitting in the channel. A post this frame refuses is
+    /// never carried anywhere: `request` builds the variant and drops it on a
+    /// stopped channel, which gives the slot back on that path too. So does a
+    /// frame that stops with the post still queued, dropping it without an answer
+    /// as [`Self::stop`] says of every queued request. No path leaves a slot
+    /// held by a post the frame will never apply.
+    pub fn send_instant_message_inbound(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        permit: FramePermit,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InstantMessageSend {
+            to,
+            message,
+            guard: Some(Box::new(permit)),
+        })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -15079,9 +15168,13 @@ fn answer(
         }
         Request::InstantMessageSend { to, message, guard } => {
             scene.send(&to, AvatarPacket::InstantMessage(message));
-            // Given back here and not before: the packet is on the recipient's
-            // feed, so the place the region took for this delivery is spent
-            // (Q754). `None` is the instant-message door's and costs nothing.
+            // Given back here and not before. The frame has consumed the post
+            // whether or not the recipient had a viewer to seat it on, so the
+            // place the region took for this delivery is spent (Q754) and the
+            // slot an inbound grid message's bound holds for the whole message
+            // goes with it (Q868). It is named and dropped by hand so the drop
+            // happens after the send and not before it; `None` is the
+            // instant-message door's and costs nothing.
             drop(guard);
         }
         Request::Interest { settings, reply } => {
@@ -15736,8 +15829,11 @@ fn answer(
             };
             let _ = reply.send(offered);
         }
-        Request::PresenceRows { reply } => {
-            let _ = reply.send(scene.presence_rows());
+        Request::PresenceRows { reply, slot } => {
+            let _ = reply.send(PresenceRead {
+                rows: scene.presence_rows(),
+                slot,
+            });
         }
         Request::PrimLimitsModule { enabled, reply } => {
             scene.prim_limits_module = enabled;

@@ -2428,6 +2428,47 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// Bytes in one inbound `grid_instant_message` XML-RPC body
+/// (`im.grid-inbound-body`, Q868). One mebibyte. The pin bounds nothing here:
+/// `BaseHttpServer.HandleXmlRpcRequests` deserialises whatever the caller sent
+/// and `MessageTransferModule.processXMLRPCGridInstantMessage` 213-434 reads it
+/// with no size test of its own, so the only bounds the fields ever meet are
+/// `im.message-bytes`, `im.name-bytes`, `im.bucket-bytes` and `im.field-bytes`,
+/// and those run after the whole body is already in memory. The cap sits above
+/// the largest body those four can let through, counted as the wire carries it:
+/// the message and the sender name are plain text and so cost up to six bytes
+/// per escaped character, the bucket is base64 at four thirds, and the thirteen
+/// remaining scalars answer `im.field-bytes`. A body past the cap is refused
+/// before it is parsed, and answered 413 with no body.
+pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
+/// Grid instant messages one inbound `grid_instant_message` handler holds at the
+/// frame at once, one slot each (`im.grid-inflight`, Q868). The pin has no
+/// equivalent: `MessageTransferModule.processXMLRPCGridInstantMessage` 402-411
+/// raises `EventManager.OnIncomingInstantMessage` on the scene's own thread and
+/// the event manager holds one subscription list with no queue, so the work is
+/// done where the caller stands. Ferroan's HTTP task raises the event instead and
+/// posts the delivery to the frame's request channel, which is unbounded
+/// (`TerrainFrame::request`), so a per-body byte limit leaves the number of
+/// outstanding frame round trips unrestricted and a caller faster
+/// than the frame grows that channel without bound. 256 is the depth
+/// `SCENE_INBOUND` gives the frame's own bounded inbound channel and for the same
+/// reason: a frame that runs at its own tick clears this in well under a second.
+/// A slot is held by a `FramePermit`, and one request holds one rather than one
+/// per round trip: the presence read takes it and `Request::PresenceRows` carries
+/// it into the frame, which answers with the rows and the slot together, and the
+/// post that follows carries the same slot to the frame, which drops it where it
+/// applies the packet. So no slot outlives its work — a stopped channel, a request
+/// `TerrainFrame::stop` dropped without an answer and a caller that stopped
+/// waiting after the frame had queued the question all drop it with the request or
+/// with the answer that holds it. A request the bound turns away before its read is
+/// answered `FALSE`, and so is a message a subscription took and did not get into
+/// the frame, the frame having stopped or the post having been refused. That second
+/// answer is Ferroan's and not the pin's: `EventManager.cs` 2136-2140 catches what
+/// a subscription does and continues and `MessageTransferModule.cs` 409's
+/// `successful` comes from the presence search, so the pin answers `"TRUE"` for a
+/// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
+/// is the sending region's only signal that the text arrived.
+pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
@@ -3289,6 +3330,26 @@ pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// How long the rest of an already-refused request body is read and discarded
+/// for (`remote-admin.refused-body-drain`, Q868). Five seconds, over both mounts
+/// of the region's XML-RPC listener. The pin has no refusal a body can cross
+/// mid-read: `HttpRequestParser.AddToBody` completes a request only once every
+/// byte it declared has arrived (54-70) and the bytes are buffered in a
+/// `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request and the caller has finished writing before an answer goes out.
+/// Ferroan refuses at the cap a body crosses, and a caller still writing then
+/// reads the close as an abort and loses the answer. The pin's own figure for a
+/// request not yet received in full is `TimeoutRequestReceived`, 30 000 ms of
+/// silence (`HttpClientContext.cs` 43, checked at `ContextTimeoutManager.cs`
+/// 279-283), and this is shorter because the refusal the drain follows is
+/// Ferroan's and not the pin's. Charged on the deadline, with the elapsed
+/// milliseconds as the observed value, the convention
+/// `remote-admin.url-fetch-timeout` uses. The cap and a broken transport are
+/// logged and not counted here: the cap is the body bound's own and is already
+/// charged for the refusal that ended the read.
+pub const REMOTE_ADMIN_REFUSED_BODY_DRAIN: &str = "remote-admin.refused-body-drain";
 
 /// The name-keyed account entries the configured connector's cache holds
 /// (`remote-admin.account-cache-entries`, Q694d). Four thousand and ninety-six,
