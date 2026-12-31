@@ -1883,6 +1883,11 @@ mod tests {
     /// region's outbound calls are not reached either way.
     #[tokio::test]
     async fn a_wear_post_past_the_cap_is_refused_at_both_packets_and_reports_it() {
+        // The count is a delta over a store this binary's other tests *clear*, so
+        // the binary's one gate is held for the whole body (Q958).
+        // `crate::diag_serial` says why one gate and not this module's own.
+        let _diag = crate::diag_serial::hold();
+
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let posts = Arc::new(AtomicUsize::new(MAX_WEAR_POSTS));
         let before = wear_post_refusals();

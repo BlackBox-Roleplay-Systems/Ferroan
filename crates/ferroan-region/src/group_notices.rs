@@ -387,15 +387,6 @@ fn unix_seconds() -> u32 {
 mod tests {
     use super::*;
 
-    /// `ferroan-diag` keeps one store for the whole process and libtest runs
-    /// these tests on several threads at once, so the two that read the store
-    /// have to hold it across their reset and their read: otherwise the cut the
-    /// long-name test records answers for the bound test that reports nothing.
-    fn diag_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
@@ -471,7 +462,11 @@ mod tests {
     /// reports a cut only for a notice that carries an attachment.
     #[test]
     fn a_row_that_claims_no_attachment_answers_nineteen_bytes_whatever_its_name_holds() {
-        let _diag = diag_lock();
+        // The binary's one gate over `ferroan-diag`'s store (Q958), held to the
+        // end of the body so that the clear below and the readout read after it
+        // cannot be split by another test's clear; `crate::diag_serial` says why
+        // one gate and not this module's own.
+        let _diag = crate::diag_serial::hold();
         ferroan_diag::reset_run();
         let bucket = notice_bucket(&notice(false, "A name the row should not carry"));
         assert_eq!(
@@ -493,7 +488,11 @@ mod tests {
     /// the pin's nineteen fixed bytes and the identifier where the pin puts them.
     #[test]
     fn a_long_stored_name_is_cut_and_reported() {
-        let _diag = diag_lock();
+        // The binary's one gate over `ferroan-diag`'s store (Q958), held to the
+        // end of the body so that the clear below and the readout read after it
+        // cannot be split by another test's clear; `crate::diag_serial` says why
+        // one gate and not this module's own.
+        let _diag = crate::diag_serial::hold();
         ferroan_diag::reset_run();
         let long = "n".repeat(MAX_ATTACHMENT_NAME + 40);
         let bucket = notice_bucket(&notice(true, &long));
@@ -527,7 +526,11 @@ mod tests {
     /// trailing NUL at 272.
     #[test]
     fn a_multibyte_name_is_cut_on_a_character_boundary() {
-        let _diag = diag_lock();
+        // The binary's one gate over `ferroan-diag`'s store (Q958), held to the
+        // end of the body so that the clear below and the readout read after it
+        // cannot be split by another test's clear; `crate::diag_serial` says why
+        // one gate and not this module's own.
+        let _diag = crate::diag_serial::hold();
         ferroan_diag::reset_run();
         // 128 characters, the pin column's own width, two bytes each.
         let stored = "\u{e9}".repeat(128);
@@ -558,7 +561,11 @@ mod tests {
     /// not an off-by-one that cuts a name it should keep.
     #[test]
     fn a_name_at_the_bound_is_written_whole() {
-        let _diag = diag_lock();
+        // The binary's one gate over `ferroan-diag`'s store (Q958), held to the
+        // end of the body so that the clear below and the readout read after it
+        // cannot be split by another test's clear; `crate::diag_serial` says why
+        // one gate and not this module's own.
+        let _diag = crate::diag_serial::hold();
         ferroan_diag::reset_run();
         let at = "n".repeat(MAX_ATTACHMENT_NAME);
         let bucket = notice_bucket(&notice(true, &at));
