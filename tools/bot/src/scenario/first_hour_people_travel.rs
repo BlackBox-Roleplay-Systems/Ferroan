@@ -23,8 +23,13 @@
 //!   whose `CompareRegionHandles` branch (652-655) is the same-region one and ends
 //!   at `TeleportAgentWithinRegion`, which sends `SendTeleportStart` (752) and then
 //!   `SendLocalTeleport` (759) -- so `TeleportStart` 73 then `TeleportLocal` 64.
-//!   Every refusal on that path is a `SendTeleportFailed` (2285-2295), which this
-//!   file reads as a wrong answer and not as the row's answer.
+//!   The announce is not the answer and this file does not read it as one: 73
+//!   carries no agent id and says only that a teleport began, a `TeleportFailed`
+//!   can follow it (688 on the same-region path, 1102, 1211 and 1270 on the
+//!   cross-region one), and the packet that says the avatar moved is 64, which
+//!   carries `Info.AgentID` and `Info.Position`. The row's answer is therefore a
+//!   64 naming the walker and landing where the step asked, and every refusal on
+//!   that path -- `SendTeleportFailed` (2285-2295) -- is read as a wrong answer.
 //! * **`make-friendship`.** `FriendsModule.OnApproveFriendRequest` (734-738) calls
 //!   `AddFriendship` (740-773), which stores the pair and then, because the observer
 //!   is in the same region, takes the `LocalFriendshipApproved` branch at 757 and
@@ -38,8 +43,11 @@
 //!   `TerminateFriendship` 300 to the circuit that asked whatever the delete did,
 //!   and sends `AlertMessage` 134 -- "Unable to terminate friendship on this sim."
 //!   -- beside it when the delete failed. The echo is the answer and the alert is
-//!   read as a wrong one, so a region that could not delete still records the row it
-//!   answered and says why.
+//!   read as a wrong one beside it, so a region that could not delete still records
+//!   the row it answered. It does not record *why*: [`super::resolve`] returns the
+//!   answer's name and nothing else once there is an answer, so the alert's text is
+//!   kept out of the row, and the pinned `DeleteFriendship` returns true on every
+//!   path (1150-1155) so the reference cannot reach the case today.
 //!
 //! The other eight steps of the item are not knocked on here, and
 //! [`super::no_builder`] says why for each of them in one sentence cited to the pin.
@@ -57,7 +65,7 @@
 use std::time::{Duration, Instant};
 
 use ferroan_protocol::msgs::{
-    AcceptFriendship, AlertMessage, OnlineNotification, TeleportFailed, TeleportStart,
+    AcceptFriendship, AlertMessage, OnlineNotification, TeleportFailed, TeleportLocal,
     TerminateFriendship, accept_friendship, terminate_friendship,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str};
@@ -77,8 +85,29 @@ use crate::world;
 /// `(128, 128, 22.5)` with the region's default landing point, so a destination that
 /// was either of those would teleport somewhere the step never asked for and the row
 /// would witness a substitution. [`super::HERE`] is the walk's own standing spot and
-/// is not either.
+/// is not either. Choosing them is half of not witnessing a substitution; the other
+/// half is [`LANDING_TOLERANCE`], which reads the place the region says it landed
+/// at and refuses one that is not the place asked for.
 const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
+
+/// How near the place a leg asked for, the region's `TeleportLocal` has to land the
+/// walker, measured along the ground in metres.
+///
+/// Five is the bound [`super::super::teleport_scenario`] already puts on the same
+/// question, and it separates the two substitutions from the place asked for:
+/// [`AWAY`] and [`super::HERE`] are seventeen metres apart along the ground, and
+/// both of the places the pin substitutes for sit on [`super::HERE`]'s own column --
+/// `(128, 128, 128)` from 709-713 and `RegionInfo.DefaultLandingPoint`'s field
+/// initial `(128, 128, 30)` (`RegionInfo.cs` 117, the value the shipped
+/// `RegionServerDefaults.ini` lands on because it carries no `DefaultLanding` key)
+/// -- so neither is within five of [`AWAY`].
+///
+/// `Z` is left out of the measure on purpose. The pin clamps the height it sends to
+/// the ground under the place plus half the avatar and a tenth (726-733), then to
+/// the simulation's own minimum and maximum (735-737), so the height that comes back
+/// is the region's and not the request's; comparing it would refuse a landing the
+/// pin itself made.
+const LANDING_TOLERANCE: f32 = 5.0;
 
 /// The region is 256 metres on each side, so a place inside it is inside on both
 /// axes and above the ground. Held here and not in a test because both halves of
@@ -103,10 +132,12 @@ const RETURN_WAIT: Duration = Duration::from_secs(5);
 ///
 /// The inbox is not empty when a step begins: the previous step's wait returned as
 /// soon as it had its answer and whatever else was in flight stayed. That matters
-/// here and nowhere else in this file, because `TeleportStart` carries no agent id
-/// -- `Info` is one `U32` of flags (message template 1489-1493) -- so a packet left
-/// over from an earlier teleport would answer a map step that had not sent one yet,
-/// and the row would be a PASS for a teleport nobody asked for.
+/// here and nowhere else in this file, because a packet left over from an earlier
+/// teleport would answer a map step that had not sent one yet, and the row would be
+/// a PASS for a teleport nobody asked for. The answer this file reads now carries the
+/// walker's own agent id, so the leftover has to name the walker to do it -- which is
+/// the case the drain exists for, and not a reason to drop it: a region that had
+/// teleported the walker earlier in the same run leaves exactly that packet behind.
 const SETTLE: Duration = Duration::from_millis(500);
 
 /// Why a step this module was handed is not one of its doors.
@@ -227,6 +258,11 @@ pub(super) async fn knock(
 /// come back afterwards. A refusal of the return is therefore a wrong answer and not
 /// housekeeping, and a return that says nothing inside [`RETURN_WAIT`] is reported as
 /// the walk's own silence rather than as the region's.
+///
+/// Each leg's answer is a `TeleportLocal` for the walker at that leg's own place, and
+/// a refusal on either leg is the row's wrong answer: [`teleport_read`] reads the
+/// place, so a leg the region announced and then failed, or landed somewhere else,
+/// is not the row.
 async fn map(
     harness: &Harness,
     owner: &mut Session,
@@ -244,15 +280,26 @@ async fn map(
     {
         return Knock::Refused(error.to_string());
     }
-    let mut heard = wait(owner, chat, built, first_hour::STEP_WAIT, teleport_read).await;
+    let mut heard = wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| teleport_read(packet, arrived, agent.agent_id, AWAY),
+    )
+    .await;
     if heard.answer.is_none() {
         // The walker never left, so there is nothing to bring back and a second
         // request would be a second teleport of an avatar that is where it stood.
         return Knock::Heard(heard);
     }
     // The outbound answer is in hand and the row is not. Clearing it here is what
-    // makes the return part of the verdict rather than an appendix to it.
+    // makes the return part of the verdict rather than an appendix to it, and the
+    // outbound leg's wrong answers go with it for the same reason: the row's verdict
+    // is the return's, and a note left behind would explain the return's silence by
+    // something the region said on the way out.
     heard.answer = None;
+    heard.wrong = None;
     if let Err(error) = owner
         .send(&world::teleport_to(agent, handle, super::HERE), true)
         .await
@@ -262,7 +309,10 @@ async fn map(
             .get_or_insert_with(|| format!("the region refused the walk's way back: {error}"));
         return Knock::Heard(heard);
     }
-    let back = wait(owner, chat, built, RETURN_WAIT, teleport_read).await;
+    let back = wait(owner, chat, built, RETURN_WAIT, |packet, arrived| {
+        teleport_read(packet, arrived, agent.agent_id, super::HERE)
+    })
+    .await;
     heard.error = heard.error.or(back.error);
     match back.answer {
         Some(name) => heard.answer = Some(name),
@@ -478,22 +528,63 @@ where
     false
 }
 
-/// The map step's predicate: the region beginning a teleport, on the circuit that
-/// asked.
+/// The map step's predicate: the region having landed the walker where this leg
+/// asked, on the circuit that asked.
 ///
-/// [`TeleportStart`] carries no agent id, so the circuit is the only thing that says
-/// whose teleport it is, and the standing observer never teleports in this walk. A
-/// `TeleportFailed` is the region answering and not answering this row, so it is a
+/// The announce is not the answer. [`TeleportStart`] (73) carries no agent id at all
+/// -- `Info` is one `U32` of flags (message template 1489-1493) -- and it says only
+/// that a teleport began: `TeleportAgentWithinRegion` sends it at 752 and the packet
+/// that says the avatar moved is `SendLocalTeleport` at 759, `TeleportLocal` (64),
+/// which carries `Info.AgentID` and `Info.Position` (`LLClientView.cs` 2242-2256 at
+/// Pin10). A `TeleportFailed` can follow the announce -- the pin's same-region path
+/// answers an exception after 752 with "Internal error" (688), and the cross-region
+/// path sends 73 at 1015 and can then fail at 1102, 1211 and 1270 -- so a row that
+/// took the announce as its answer recorded PASS for a teleport that failed: the
+/// first wait ended at the 73, the outbound refusal was read in the second wait as a
+/// wrong answer, and the way back's 73 was put over it.
+///
+/// The answer is therefore a `TeleportLocal` naming the walker, and its place is read
+/// and not merely counted. [`AWAY`] and [`super::HERE`] are chosen to be neither of
+/// the two places the pin substitutes for itself, but nothing before this read would
+/// have *noticed* a substitution, and a row named "teleport on the map" satisfied by
+/// `(128, 128, 128)` is not that behaviour. [`LANDING_TOLERANCE`] is how near the
+/// place asked for has to be.
+///
+/// A `TeleportStart` on the asking circuit is traffic and not a wrong answer, and the
+/// difference is not a formality: [`super::slice`] keeps the **first** wrong answer,
+/// so a note taken from the announce would stand in front of the `TeleportFailed`
+/// that follows it and the row would carry the announce's text instead of the
+/// region's reason. The wait runs on and reports the refusal.
+///
+/// A `TeleportFailed` is the region answering and not answering this row, so it is a
 /// wrong one carrying the reason the pin's own `SendTeleportFailed` was handed
 /// (2285-2295 at Pin10) -- "You are frozen", "Previous teleport process incomplete.
 /// Please retry shortly.", "Internal error" -- and not the row's answer, because a row
 /// named "teleport on the map" satisfied by a refusal is not that behaviour.
-fn teleport_read(packet: &IncomingPacket, arrived: Where) -> Read {
+fn teleport_read(packet: &IncomingPacket, arrived: Where, who: Uuid, at: Vec3) -> Read {
     if arrived != Where::Owner {
         return Read::Other;
     }
-    if packet.id == TeleportStart::ID {
-        return Read::Answer;
+    if packet.id == TeleportLocal::ID {
+        return match packet.decode::<TeleportLocal>() {
+            // The pin writes `Info.AgentID` from the client it is sending to
+            // (`LLClientView.cs` 2246), so a landing named for anybody else on this
+            // circuit is the region reporting a teleport this step did not ask for.
+            Ok(local) if local.info.agent_id != who => {
+                Read::Wrong("the region landed an avatar this step did not ask for".to_string())
+            }
+            Ok(local) => {
+                let off = horizontal_gap(local.info.position, at);
+                if off > LANDING_TOLERANCE {
+                    Read::Wrong(format!(
+                        "the region landed the walker {off:.1} m from the place this step asked for"
+                    ))
+                } else {
+                    Read::Answer
+                }
+            }
+            Err(_) => Read::Wrong(UNDECODABLE.to_string()),
+        };
     }
     if packet.id == TeleportFailed::ID {
         return match packet.decode::<TeleportFailed>() {
@@ -502,6 +593,16 @@ fn teleport_read(packet: &IncomingPacket, arrived: Where) -> Read {
         };
     }
     Read::Other
+}
+
+/// How far apart two places are along the ground, in metres.
+///
+/// `Z` is left out on purpose: the pin raises the height it sends to the ground
+/// under the place plus half the avatar and a tenth, then clamps it to the
+/// simulation's own limits (726-737 at Pin10), so the height that comes back is the
+/// region's and not the request's.
+fn horizontal_gap(landed: Vec3, asked: Vec3) -> f32 {
+    (landed.x - asked.x).hypot(landed.y - asked.y)
 }
 
 /// The reason a `TeleportFailed` carries.
@@ -581,8 +682,11 @@ fn sever_read(packet: &IncomingPacket, arrived: Where, observer: Uuid) -> Read {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenario::{Account, Neighbour};
+    use crate::session::Agent;
     use ferroan_protocol::msgs::{
-        alert_message, online_notification, teleport_failed, teleport_start,
+        PacketAck, TeleportLocal, TeleportLocationRequest, TeleportStart, alert_message,
+        online_notification, teleport_failed, teleport_local, teleport_start,
     };
     use ferroan_protocol::{MsgId, Writer};
 
@@ -640,9 +744,13 @@ mod tests {
     }
 
     fn failed_with(reason: &[u8]) -> TeleportFailed {
+        failed_from(stranger(), reason)
+    }
+
+    fn failed_from(agent: Uuid, reason: &[u8]) -> TeleportFailed {
         TeleportFailed {
             info: teleport_failed::Info {
-                agent_id: stranger(),
+                agent_id: agent,
                 reason: reason.to_vec(),
             },
             alert_info: Vec::new(),
@@ -755,37 +863,112 @@ mod tests {
     }
 
     #[test]
-    fn a_teleport_start_on_the_asking_circuit_answers_the_map_step() {
+    fn a_teleport_start_answers_nothing_on_any_circuit() {
+        // 73 only announces. `TeleportAgentWithinRegion` sends it at 752 and the
+        // packet that says the avatar moved is `SendLocalTeleport` at 759, and a
+        // `TeleportFailed` can follow the announce (688 on the same-region path), so
+        // an answer taken from it is a PASS for a teleport that failed. It is traffic
+        // here and not a wrong answer either, because [`super::slice`] keeps the first
+        // wrong answer and a note taken from the announce would stand in front of the
+        // refusal that follows it.
         let packet = packet_of(TeleportStart::ID, &start());
-        assert!(matches!(teleport_read(&packet, Where::Owner), Read::Answer));
+        assert!(matches!(
+            teleport_read(&packet, Where::Owner, walker(), AWAY),
+            Read::Other
+        ));
+        assert!(matches!(
+            teleport_read(&packet, Where::Chat, walker(), AWAY),
+            Read::Other
+        ));
     }
 
     #[test]
-    fn a_teleport_start_on_the_other_circuit_is_not_the_map_step_s_answer() {
-        let packet = packet_of(TeleportStart::ID, &start());
-        // `TeleportStart` carries no agent id, so the circuit is the only thing that
-        // says whose teleport it is. A predicate that polled either circuit -- which
-        // is what a `Where::Either` step is allowed to do -- passes on the observer's
-        // as well as the walker's, and this row would then be answered by a teleport
-        // the walker never asked for.
-        assert!(matches!(teleport_read(&packet, Where::Chat), Read::Other));
+    fn a_landing_for_the_walker_at_the_place_asked_for_answers_the_map_step() {
+        let packet = packet_of(TeleportLocal::ID, &landing(walker(), AWAY));
+        assert!(matches!(
+            teleport_read(&packet, Where::Owner, walker(), AWAY),
+            Read::Answer
+        ));
+        // The pin raises Z to the ground under the place and clamps it to the
+        // simulation's limits (726-737), so a landing at another height at the same
+        // place is still the place asked for.
+        let raised = packet_of(TeleportLocal::ID, &landing(walker(), AWAY + Vec3::Z * 9.0));
+        assert!(matches!(
+            teleport_read(&raised, Where::Owner, walker(), AWAY),
+            Read::Answer
+        ));
+    }
+
+    #[test]
+    fn a_landing_for_another_avatar_is_a_wrong_answer() {
+        // `LLClientView.SendLocalTeleport` writes `Info.AgentID` from the client it is
+        // sending to (2246 at Pin10), so a landing named for anybody else on the
+        // walker's circuit is the region reporting a teleport this step did not ask
+        // for and not a row this step earned.
+        let packet = packet_of(TeleportLocal::ID, &landing(stranger(), AWAY));
+        assert!(matches!(
+            teleport_read(&packet, Where::Owner, walker(), AWAY),
+            Read::Wrong(_)
+        ));
+        // And on the other circuit it is traffic, as every packet there is.
+        assert!(matches!(
+            teleport_read(&packet, Where::Chat, walker(), AWAY),
+            Read::Other
+        ));
+    }
+
+    #[test]
+    fn a_landing_at_a_place_the_step_never_asked_for_is_a_wrong_answer() {
+        // Both of the pin's substitutions are refused by this read: `(128, 128, 128)`
+        // for a position outside the region and `DefaultLandingPoint`'s `(128, 128,
+        // 30)` for the `(128, 128, 22.5)` sentinel (709-718 at Pin10). Nothing else
+        // in the step would have noticed either one, which is what the review found.
+        for substituted in [
+            Vec3::new(128.0, 128.0, 128.0),
+            Vec3::new(128.0, 128.0, 30.0),
+        ] {
+            let packet = packet_of(TeleportLocal::ID, &landing(walker(), substituted));
+            let read = teleport_read(&packet, Where::Owner, walker(), AWAY);
+            assert!(
+                matches!(read, Read::Wrong(_)),
+                "the pin's substitution {substituted:?} answered the map step"
+            );
+            // `Read` carries no `Clone`, so the note is taken once and read twice.
+            let note = wrong_of(read);
+            assert!(
+                note.contains("m from the place"),
+                "the pin's substitution {substituted:?} was not refused for the place: {note}"
+            );
+        }
+        // The tolerance is not zero: a place inside it is the place asked for.
+        let near = packet_of(
+            TeleportLocal::ID,
+            &landing(walker(), AWAY + Vec3::new(1.0, 1.0, 0.0)),
+        );
+        assert!(matches!(
+            teleport_read(&near, Where::Owner, walker(), AWAY),
+            Read::Answer
+        ));
     }
 
     #[test]
     fn a_teleport_failure_is_a_wrong_answer_carrying_the_reason() {
         let packet = packet_of(TeleportFailed::ID, &failed_with(b"You are frozen\0"));
         assert_eq!(
-            wrong_of(teleport_read(&packet, Where::Owner)),
+            wrong_of(teleport_read(&packet, Where::Owner, walker(), AWAY)),
             "You are frozen"
         );
-        assert!(matches!(teleport_read(&packet, Where::Chat), Read::Other));
+        assert!(matches!(
+            teleport_read(&packet, Where::Chat, walker(), AWAY),
+            Read::Other
+        ));
     }
 
     #[test]
     fn a_refusal_with_no_reason_is_wrong_and_says_so() {
         let packet = packet_of(TeleportFailed::ID, &failed_with(Vec::new().as_slice()));
         assert_eq!(
-            wrong_of(teleport_read(&packet, Where::Owner)),
+            wrong_of(teleport_read(&packet, Where::Owner, walker(), AWAY)),
             NO_REASON_GIVEN
         );
     }
@@ -815,21 +998,37 @@ mod tests {
 
     #[test]
     fn a_body_this_crate_cannot_decode_is_a_wrong_answer_and_not_silence() {
-        // Both of these start with a fixed-width block -- `TeleportFailed` with a
-        // 16-byte agent id, `TerminateFriendship` with two -- so a body shorter than
-        // that is a short read and will not decode. A MISSING is the one verdict a
-        // gaps line excuses and the one this row cannot buy, so a packet that
-        // arrived and did not decode is a wrong answer carrying a note, and not
-        // silence.
+        // Each of these starts with a fixed-width block -- `TeleportFailed` and
+        // `TeleportLocal` with a 16-byte agent id, `TerminateFriendship` with two --
+        // so a body shorter than that is a short read and will not decode. A MISSING
+        // is the one verdict a gaps line excuses and the one this row cannot buy, so
+        // a packet that arrived and did not decode is a wrong answer carrying a note,
+        // and not silence. The landing read is in this list because the row's answer
+        // is one: a truncated 64 must fail the step and not pass it.
         let refused = short_body(TeleportFailed::ID, 3);
-        assert_eq!(wrong_of(teleport_read(&refused, Where::Owner)), UNDECODABLE);
+        assert_eq!(
+            wrong_of(teleport_read(&refused, Where::Owner, walker(), AWAY)),
+            UNDECODABLE
+        );
+        let landed = short_body(TeleportLocal::ID, 3);
+        assert_eq!(
+            wrong_of(teleport_read(&landed, Where::Owner, walker(), AWAY)),
+            UNDECODABLE
+        );
         let echoed = short_body(TerminateFriendship::ID, 3);
         assert_eq!(
             wrong_of(sever_read(&echoed, Where::Owner, observer())),
             UNDECODABLE
         );
-        // The same two bodies on the other circuit are traffic and not this row's.
-        assert!(matches!(teleport_read(&refused, Where::Chat), Read::Other));
+        // The same bodies on the other circuit are traffic and not this row's.
+        assert!(matches!(
+            teleport_read(&refused, Where::Chat, walker(), AWAY),
+            Read::Other
+        ));
+        assert!(matches!(
+            teleport_read(&landed, Where::Chat, walker(), AWAY),
+            Read::Other
+        ));
         assert!(matches!(
             sever_read(&echoed, Where::Chat, observer()),
             Read::Other
@@ -841,8 +1040,19 @@ mod tests {
         // the property the row needs either way.
         let blank = short_body(TeleportFailed::ID, 0);
         assert_eq!(
-            wrong_of(teleport_read(&blank, Where::Owner)),
+            wrong_of(teleport_read(&blank, Where::Owner, walker(), AWAY)),
             NO_REASON_GIVEN
+        );
+        // An empty 64 decodes to a landing at the origin for the nil avatar, so the
+        // row's first question -- whose -- refuses it before the second is asked, and
+        // the note says the id rather than the place. A landing that carries the
+        // walker's own id and no body at all would be refused by the place instead;
+        // `a_landing_at_a_place_the_step_never_asked_for_is_a_wrong_answer` holds
+        // that half.
+        let empty_landing = short_body(TeleportLocal::ID, 0);
+        assert_eq!(
+            wrong_of(teleport_read(&empty_landing, Where::Owner, walker(), AWAY)),
+            "the region landed an avatar this step did not ask for"
         );
     }
 
@@ -954,6 +1164,294 @@ mod tests {
             super::super::HERE,
             Vec3::new(128.0, 128.0, 22.5),
             "the walk stands on the place the pin substitutes for"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // Reproduction scaffolding: a loopback region and the smallest harness.
+    // ---------------------------------------------------------------------
+
+    fn walker() -> Uuid {
+        Uuid::from_u128(0xA1)
+    }
+
+    /// A viewer connected to a loopback region socket, and nothing else: the
+    /// circuit is bound, `UseCircuitCode` has gone out, and no handshake has run.
+    /// [`map`] sends one packet and reads the answer to it, so the rest of a
+    /// login is not what these tests are about.
+    async fn loopback_session() -> (Session, tokio::net::UdpSocket) {
+        let region = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let session = Session::connect(
+            region.local_addr().unwrap(),
+            Agent {
+                agent_id: walker(),
+                session_id: Uuid::from_u128(2),
+                circuit_code: 42,
+            },
+        )
+        .await
+        .unwrap();
+        (session, region)
+    }
+
+    /// The smallest [`Harness`] [`map`] can be called with. It reads
+    /// `harness.neighbour` and nothing else -- no login, no seed, no ledger -- so
+    /// the rest is filled in because [`Harness`] has no `Default`.
+    fn harness_with_neighbour() -> Harness {
+        let account = |first_name: &str, principal: u128| Account {
+            first_name: first_name.to_string(),
+            last_name: "Resident".to_string(),
+            password: "fixture-password".to_string(),
+            principal_id: Uuid::from_u128(principal),
+        };
+        Harness {
+            login_uri: String::new(),
+            region_id: Uuid::from_u128(0x936),
+            owner: account("First", 0xA1),
+            chat: account("Chat", 0xB5),
+            texture: Vec::new(),
+            library_texture: Uuid::from_u128(2),
+            http_trace: crate::trace::HttpTrace::new(),
+            region_log: std::path::PathBuf::from("region.log"),
+            require_logout_reply: false,
+            neighbour: Some(Neighbour {
+                region_id: Uuid::from_u128(0x937),
+                x: 1000,
+                y: 1000,
+                home_x: 1000,
+                home_y: 1000,
+                hop_landing_z: 24.0,
+            }),
+            service_probe: String::new(),
+            before_login: std::sync::Arc::new(|_principal| {
+                Box::pin(async { Ok::<(), String>(()) })
+            }),
+            after_login: None,
+            metrics: None,
+            stored_visual_params: None,
+            home_ferroan: false,
+            home_console: None,
+            login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
+            scripted_witnesses: Vec::new(),
+        }
+    }
+
+    /// What the loopback region answers a `TeleportLocationRequest` with. Every
+    /// variant sends the announce first, because that is what 752 does on every one
+    /// of them: the review's finding is that the step read the announce as the
+    /// answer, so a region that never sends it would not reproduce the bug.
+    #[derive(Clone, Copy)]
+    enum RegionAnswer {
+        /// `TeleportStart` and then `TeleportFailed("Internal error")`, the shape
+        /// the pin's same-region path takes when an exception follows
+        /// `SendTeleportStart` (`EntityTransferModule.cs` 688 at Pin10).
+        FailAfterAnnounce,
+        /// `TeleportStart` and then `TeleportLocal` at one fixed place, whatever the
+        /// request asked for: the pin's own substitution `(128, 128, 128)` (709-713),
+        /// which is a landing the step never asked for.
+        LandAtFixedPlace(Vec3),
+        /// `TeleportStart` and then `TeleportLocal` at the place the request itself
+        /// asked for, which is what 752 and 759 send back to back when the teleport
+        /// succeeds. Each leg's request carries that leg's own place, so the region
+        /// answers the round trip without being told about the two legs.
+        LandWhereAsked,
+    }
+
+    async fn send_packet<M: Msg>(
+        region: &tokio::net::UdpSocket,
+        peer: std::net::SocketAddr,
+        seq: &mut u32,
+        message: &M,
+        reliable: bool,
+    ) {
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(message, *seq, reliable, false, &[], &mut bytes).unwrap();
+        *seq = seq.wrapping_add(1);
+        region.send_to(&bytes, peer).await.unwrap();
+    }
+
+    /// Answer every teleport request until the budget runs out, counting them.
+    ///
+    /// The region acks what it receives reliably, because a circuit that is never
+    /// acked resends and the walk would then read the same answer twice.
+    async fn answer_teleports(
+        region: tokio::net::UdpSocket,
+        answer: RegionAnswer,
+        seen: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) {
+        let mut buf = [0u8; 4096];
+        let mut seq = 1u32;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < deadline {
+            let Ok(Ok((len, from))) =
+                tokio::time::timeout(Duration::from_millis(200), region.recv_from(&mut buf)).await
+            else {
+                continue;
+            };
+            let Ok(packet) = ferroan_protocol::parse_packet(&buf[..len]) else {
+                continue;
+            };
+            if packet.reliable() {
+                let mut ack = PacketAck::default();
+                ack.packets
+                    .push(ferroan_protocol::msgs::packet_ack::Packets {
+                        id: packet.sequence,
+                    });
+                send_packet(&region, from, &mut seq, &ack, false).await;
+            }
+            if packet.id != TeleportLocationRequest::ID {
+                continue;
+            }
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            send_packet(&region, from, &mut seq, &start(), true).await;
+            match answer {
+                RegionAnswer::FailAfterAnnounce => {
+                    send_packet(
+                        &region,
+                        from,
+                        &mut seq,
+                        &failed_from(walker(), b"Internal error\0"),
+                        true,
+                    )
+                    .await;
+                }
+                RegionAnswer::LandAtFixedPlace(at) => {
+                    send_packet(&region, from, &mut seq, &landing(walker(), at), true).await;
+                }
+                RegionAnswer::LandWhereAsked => {
+                    // The place is read out of the request and not taken from a
+                    // constant, so the region answers each leg with that leg's own
+                    // place the way 759 does. A request this crate cannot read is one
+                    // it does not answer, which is the region's own behaviour and not
+                    // a shortcut through the step under test.
+                    let Ok(request) = packet.decode::<TeleportLocationRequest>() else {
+                        continue;
+                    };
+                    send_packet(
+                        &region,
+                        from,
+                        &mut seq,
+                        &landing(walker(), request.info.position),
+                        true,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    fn landing(agent: Uuid, at: Vec3) -> TeleportLocal {
+        TeleportLocal {
+            info: teleport_local::Info {
+                agent_id: agent,
+                location_id: 2,
+                position: at,
+                look_at: Vec3::X,
+                teleport_flags: 16,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_region_that_starts_and_then_fails_does_not_answer_the_map_step() {
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counting = seen.clone();
+        tokio::spawn(answer_teleports(
+            owner_region,
+            RegionAnswer::FailAfterAnnounce,
+            counting,
+        ));
+        let mut built = Built::default();
+        let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
+            Knock::Heard(heard) => heard,
+            // `Knock` carries no `Debug`. The arms that are not `Heard` are the two
+            // this test must not take: `Unready` is the step that never sent and
+            // `Refused` is the circuit that would not.
+            _ => panic!("the map step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the map step recorded {verdict:?} ({note}) against a region that answered \
+             its request with a teleport failure"
+        );
+        assert!(
+            note.contains("Internal error"),
+            "the note does not carry the region's own reason: {note}"
+        );
+        // The walker never left, so the way back is not asked for: a second
+        // request would teleport an avatar that is where it stood.
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the walk asked for a round trip the region had already refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_region_that_lands_the_walker_where_each_leg_asked_answers_the_map_step() {
+        // The same round trip with the region doing what 752 and 759 say it does, so
+        // the test above is not satisfied by a step that fails every teleport. Each
+        // leg is answered at its own place because the region reads the place out of
+        // the request, and the walk asks for two.
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counting = seen.clone();
+        tokio::spawn(answer_teleports(
+            owner_region,
+            RegionAnswer::LandWhereAsked,
+            counting,
+        ));
+        let mut built = Built::default();
+        let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the map step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the map step recorded {verdict:?} ({note}) against a region that landed the \
+             walker where each leg asked"
+        );
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the round trip was not two requests"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_region_that_lands_the_walker_at_a_substituted_place_does_not_answer_the_map_step() {
+        // The review's second half of FIX 1: the step never looked at where the
+        // avatar landed, and the pin substitutes `(128, 128, 128)` for a position
+        // outside the region (709-713). A landing there is a teleport the step never
+        // asked for, so it fails the row rather than passing it.
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counting = seen.clone();
+        tokio::spawn(answer_teleports(
+            owner_region,
+            RegionAnswer::LandAtFixedPlace(Vec3::new(128.0, 128.0, 128.0)),
+            counting,
+        ));
+        let mut built = Built::default();
+        let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the map step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the map step recorded {verdict:?} ({note}) against a region that landed the \
+             walker at a place this step never asked for"
+        );
+        assert!(
+            note.contains("m from the place"),
+            "the note does not say the landing was elsewhere: {note}"
         );
     }
 }
