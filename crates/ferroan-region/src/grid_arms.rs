@@ -208,9 +208,13 @@ impl Subscriber for LureArm {
 /// The two arms' one body: the pin's dialog comparison, its silent return, and
 /// the post it makes when the message is its own.
 ///
-/// `dialogs` is the subscription's own case list and `what` names it in the
-/// warning [`deliver_untouched`] writes, so a log line says which arm refused or
-/// posted rather than only that one did.
+/// `dialogs` is the subscription's own case list, and `what` names that
+/// subscription in the one warning `run` writes itself, on the no-frame branch
+/// below: the dialog was the arm's own and the region holds no frame to post it
+/// to. The refusal of a dialog outside the list writes nothing here, and
+/// [`deliver_untouched`] writes no warning of its own either — the two `deliver`
+/// writes behind it name the recipient agent and not the arm — so no line says
+/// which arm posted.
 ///
 /// The slot is taken only on the path that posts. A refusal leaves it where it
 /// is, for the subscription behind this one and for the handler's bound to drop,
