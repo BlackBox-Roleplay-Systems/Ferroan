@@ -406,12 +406,22 @@ async fn save(
 /// is the pin's 921, which runs before 923 and rewrites the asset leg of every
 /// slot it can resolve, so a named slot written with the fold's own zero asset
 /// would store an item with no asset and the row would draw nothing. An unnamed
-/// slot takes the row the service holds, and a slot past the end of that row has
-/// nothing to keep and takes the resolved layer's, as the write did before this
-/// rule. A slot past the end of the resolved set is one the viewer's list and the
-/// baseline neither reached, so it keeps what the row holds rather than taking an
-/// empty layer that `AvatarService.SetAvatar`'s delete (112) would read as "not
-/// worn".
+/// slot takes the row the service holds, and a slot that row does not reach —
+/// past its end, or one storage answered with nothing — takes the **empty** layer
+/// and not the resolved one. The pin's `MergeNowWearing` takes `int length =
+/// existing.Length` (1387) and copies an unlisted slot only `if (i < existing.Length
+/// && existing[i] != null)` (1391-1396), so a slot the existing appearance does not
+/// reach stays at the `new AvatarWearable()` its own 1391 initialised; the writer
+/// loops the appearance's own length (231) and emits a field per item inside a
+/// layer (236-238), so an empty layer writes no `Wearable <slot>:0` at all. Taking
+/// the resolved layer there put a field on the wire for a pair the resident never
+/// had, which is the save the review reproduced at slot sixteen (Q917 FIX 3). An
+/// absence in storage and a slot past the end of storage are one branch and not
+/// two, because the pin answers both with the same empty wearable.
+///
+/// A slot past the end of the **resolved** set is the other edge and keeps what
+/// the row holds rather than taking an empty layer that
+/// `AvatarService.SetAvatar`'s delete (112) would read as "not worn".
 ///
 /// The index is tested against the set's end and not cast: the packet's slot is a
 /// `u8` and `named` is therefore `HashSet<u8>`, while the avatar service's own
@@ -441,7 +451,7 @@ fn protect_unlisted(
             next.push(listed.clone());
             continue;
         }
-        next.push(stored.get(slot).cloned().unwrap_or_else(|| listed.clone()));
+        next.push(stored.get(slot).cloned().unwrap_or_default());
     }
     next
 }
@@ -2614,6 +2624,242 @@ mod tests {
             worn(control, 6).as_deref(),
             Some(resolved_six.as_str()),
             "the control carries no baseline, so the write is the resolution whole and the row's own item at slot six is not in it; the fields written were {control:?}"
+        );
+
+        stub_task.abort();
+        inventory_task.abort();
+    }
+
+    /// Q917 FIX 3, the case the review reproduced: an unreadable login whose
+    /// admitted outfit is **wider** than the row the service holds, so the extra
+    /// slot is past the end of storage and not a slot storage answers an absence
+    /// for. The rule this reddens took the resolved layer there, which put a
+    /// `Wearable <slot>:0` field on the wire for a pair the resident never had.
+    ///
+    /// The pin's `MergeNowWearing` (`AvatarFactoryModule.cs` 1370-1410 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes `int length =
+    /// existing.Length` (1387) and extends it only by the wearable types the
+    /// viewer listed, initialises every slot to `new AvatarWearable()` (1391) and
+    /// copies the existing layer only `if (i < existing.Length && existing[i] !=
+    /// null)` (1391-1396). An unlisted slot past the end of the existing set is
+    /// left at the empty wearable it was initialised to, and the writer runs the
+    /// array's own length (`IAvatarService.cs` 231) while `from_appearance` emits
+    /// no field for an empty layer — so the expected form **omits** the field
+    /// rather than writing the pair the login packed there. An absence in storage
+    /// is therefore the same answer as a slot storage does not reach, and the two
+    /// are one branch and not two.
+    ///
+    /// There is no control save below, and that is a fact about the case rather
+    /// than an omission from it. The control the two tests above run — the same
+    /// fold with `unreadable` false — needs a fold no wider than the row, because
+    /// a login whose read answered folds into that row and its fold cannot reach a
+    /// slot the row does not have. A 17-slot fold marked readable is a state the
+    /// admission cannot produce, and writing one here would witness a save this
+    /// region never makes.
+    ///
+    /// Expectation source: the pinned C# and the recording. The seventeen-slot set
+    /// is `a-slot-past-fifteen`'s own `read`, whose slot sixteen carries the item
+    /// `…0950` at the asset `…0960` the review saw posted as `Wearable 16:0`; the
+    /// row the service holds is that set with slot sixteen removed, which is the
+    /// reviewer's own arrangement; the change is `a-changed-shirt`'s recorded list
+    /// and its asset the recording's inventory table's answer for it. Every id
+    /// below is the fixture's and none is invented here.
+    #[tokio::test]
+    async fn a_slot_past_the_end_of_the_row_is_written_as_absence_and_not_as_the_baselines() {
+        let fixture = viewer_bakes_fixture();
+        let changed = merge_case(&fixture, "a-changed-shirt");
+        let wide = stored_case(&fixture, "a-slot-past-fifteen");
+        let listed = listed_rows(&fixture);
+        let pair = |row: &serde_json::Value| {
+            format!(
+                "{}:{}",
+                row["item"].as_str().expect("an item id"),
+                row["asset"].as_str().expect("an asset id")
+            )
+        };
+        let uuid_of = |row: &serde_json::Value, key: &str| {
+            uuid::Uuid::parse_str(row[key].as_str().expect("an id")).expect("a uuid")
+        };
+        let wide_rows = wide["read"].as_array().expect("the recorded read").clone();
+        let wide_len = wide["read_len"].as_u64().expect("the width") as usize;
+        // The slot past the end of the row is the recorded set's own last one, and
+        // it is past the constructor's fifteen: that is what makes the baseline
+        // wider than a row the login could have read.
+        let past = (wide_len - 1) as u64;
+        assert!(
+            past >= 15,
+            "the recorded set's last slot is {past}, which the constructor's fifteen already reach, so this case is not about a slot past the end of storage"
+        );
+        // The row the service holds: the recorded set with the slot the login
+        // packed and the service does not. That absence is the whole of the case.
+        let held_rows: Vec<serde_json::Value> = wide_rows
+            .iter()
+            .filter(|row| row["type"].as_u64().expect("a slot") != past)
+            .cloned()
+            .collect();
+        let held_len = wide_len - 1;
+        assert_eq!(
+            held_rows.len(),
+            held_len,
+            "removing one recorded row leaves one row per slot below the past slot"
+        );
+        let packed = wide_rows
+            .iter()
+            .find(|row| row["type"].as_u64() == Some(past))
+            .unwrap_or_else(|| panic!("the recorded set carries a row at slot {past}"));
+        let packed_pair = pair(packed);
+
+        // The baseline a failed `getavatar` leaves: the constructor's fifteen
+        // layers with the recorded slot past them the login packed, which is what
+        // makes the admitted outfit wider than the row.
+        let mut seed = AvatarAppearance::default().wearables;
+        assert_eq!(
+            seed.len(),
+            15,
+            "the constructor's own set is the fifteen `AvatarWearable.DefaultWearables` fills"
+        );
+        seed.resize(wide_len, WearableLayers::default());
+        seed[past as usize].add(AppearanceItem {
+            item: uuid_of(packed, "item"),
+            asset: uuid_of(packed, "asset"),
+        });
+
+        let (folded, moved) = ferroan_scene::now_wearing::merge_now_wearing(&seed, &listed);
+        assert!(
+            moved,
+            "the listed shirt is not the constructor's, so the fold moves"
+        );
+        assert_eq!(
+            folded.len(),
+            wide_len,
+            "the fold is as wide as the baseline it was folded into, which is a slot wider than the row"
+        );
+        // The two premises that make the case observable: the viewer's list named
+        // one slot, and the fold carries the packed pair at a slot the row does not
+        // reach.
+        let named: HashSet<u8> = listed.iter().map(|worn| worn.slot).collect();
+        assert_eq!(
+            named,
+            HashSet::from([4u8]),
+            "the recorded list names one slot, and the fixture is the source of that"
+        );
+        assert_eq!(
+            folded[past as usize].items(),
+            seed[past as usize].items(),
+            "the list did not name slot {past}, so the fold left it at what the login packed"
+        );
+
+        let inventory = fixture["is_now_wearing"]["resolution"]["inventory"]
+            .as_array()
+            .expect("the recorded inventory")
+            .clone();
+        let assets: Vec<(uuid::Uuid, uuid::Uuid)> = inventory
+            .iter()
+            .map(|entry| {
+                (
+                    uuid::Uuid::parse_str(entry["item"].as_str().expect("an item id")).unwrap(),
+                    uuid::Uuid::parse_str(entry["asset"].as_str().expect("an asset id")).unwrap(),
+                )
+            })
+            .collect();
+        let shirt = changed["listed"][0]["item"]
+            .as_str()
+            .expect("the listed item")
+            .to_owned();
+        let listed_asset = inventory
+            .iter()
+            .find(|entry| entry["item"].as_str() == Some(shirt.as_str()))
+            .map(pair)
+            .unwrap_or_else(|| panic!("the recording's inventory names the listed item {shirt}"));
+        let agent = uuid::Uuid::from_u128(0x0917_0016);
+
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let (uri, stub, stub_task) = spawn_stub(Stub {
+            stored_reply: Some(stored_reply(&serde_json::Value::Array(
+                held_rows.clone(),
+            ))),
+            ..Default::default()
+        })
+        .await;
+        let (inventory_uri, inventory_task) =
+            spawn_inventory(Arc::new(Mutex::new(assets)), vec![agent]).await;
+        let inventory_client = InventoryClient::new(&inventory_uri, http).unwrap();
+
+        let job = AppearanceSave {
+            agent,
+            visual_params: vec![1, 2, 3],
+            height: 1.9,
+            // The presence read the rows and wore no attachment, as above, so the
+            // wearable fields are the whole of what this case is about.
+            attachments: Some(Vec::new()),
+            wearables: folded,
+            named,
+            unreadable: true,
+        };
+        save(
+            &uri,
+            &job,
+            Some(&inventory_client),
+            &no_outfit(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the save failed: {error}"));
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        let protected = posts
+            .first()
+            .expect("the save the job carried a wider baseline for");
+        let worn = |post: &[(String, String)], slot: u64| -> Option<String> {
+            post.iter()
+                .find(|(key, _)| key == &format!("Wearable {slot}:0"))
+                .map(|(_, value)| value.clone())
+        };
+        // The field the review saw: the pair the login packed, at a slot the row
+        // the service holds never reached.
+        assert_eq!(
+            worn(protected, past),
+            None,
+            "the write posted `Wearable {past}:0` for the pair {} the login packed at a slot past the end of the row, which the pin leaves at the empty `AvatarWearable` its 1391 initialises and 1391-1396 copies only when the existing appearance has it; the fields written were {protected:?}",
+            packed_pair
+        );
+        assert_eq!(
+            worn(protected, 4).as_deref(),
+            Some(listed_asset.as_str()),
+            "the slot the viewer listed takes the fold's item and the asset the inventory resolved for it; the fields written were {protected:?}"
+        );
+        for row in &held_rows {
+            let slot = row["type"].as_u64().expect("a slot");
+            if slot == 4 {
+                continue;
+            }
+            assert_eq!(
+                worn(protected, slot).as_deref(),
+                Some(pair(row)).as_deref(),
+                "slot {slot} was not listed and the write did not keep the pair the row holds; the fields written were {protected:?}"
+            );
+        }
+        // The whole form, not only the one slot: no field may name a slot the row
+        // does not reach, whatever the fold carried there.
+        let beyond: Vec<&(String, String)> = protected
+            .iter()
+            .filter(|(key, _)| {
+                key.strip_prefix("Wearable ")
+                    .and_then(|rest| rest.split(':').next())
+                    .and_then(|slot| slot.parse::<u64>().ok())
+                    .is_some_and(|slot| slot >= u64::try_from(held_len).unwrap_or(u64::MAX))
+            })
+            .collect();
+        assert!(
+            beyond.is_empty(),
+            "the write carries a wearable field at or past slot {held_len}, the width of the row the service holds: {beyond:?}"
         );
 
         stub_task.abort();
