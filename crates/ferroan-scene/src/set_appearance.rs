@@ -309,8 +309,10 @@ pub struct AppearanceSave {
     pub attachments: Option<Vec<WornAttachment>>,
     /// The outfit the presence holds when the job was queued (Q917): the stored
     /// rows the region seeded, folded with every `AgentIsNowWearing` the viewer
-    /// sent since, in layer order. An `AgentSetAppearance`-only change carries an
-    /// empty one, and the worker writes the stored rows back untouched.
+    /// sent since, in layer order. Every viewer who arrived has one, seeded at
+    /// the attach, so an `AgentSetAppearance`-only change carries the seeded rows
+    /// too; an empty one is an agent the frame's window holds nothing for, and
+    /// the worker then writes the stored rows back untouched.
     pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
     /// The rows that fold started from, when it did not start from a stored read
     /// (Q917 FIX 3), and `None` when it did.

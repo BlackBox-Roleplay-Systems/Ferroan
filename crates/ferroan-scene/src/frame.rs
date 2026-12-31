@@ -22667,9 +22667,12 @@ impl Scene {
         // Q917 FIX 3: the outfit the viewer's last `AgentIsNowWearing` folded
         // into, which is what the worker writes through `SetAppearanceAssets`,
         // and the baseline that fold started from when the baseline was not a
-        // stored read. An agent with no entry — an `AgentSetAppearance`-only
-        // change — carries none, and the worker writes the stored rows back
-        // untouched. The two are read together, under one lock inside the
+        // stored read. An agent with no entry carries none, and the worker
+        // writes the stored rows back untouched; every viewer who arrived has
+        // one, because the region posts the stored rows between the attach and
+        // the arrival (`circuit_dispatch.rs` 1228-1232), so an
+        // `AgentSetAppearance`-only change carries the seeded outfit like any
+        // other. The two are read together, under one lock inside the
         // window, so a fold landing between them cannot pair one session's rows
         // with another's baseline.
         let outfit = self.now_wearing.held(agent);

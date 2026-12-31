@@ -55,9 +55,17 @@
 //! the stored row at save time instead and takes the outfit from the job: the
 //! frame folds every `AgentIsNowWearing` the viewer sent into the rows it seeded
 //! at login and carries the result on the job (Q917), and
-//! [`resolve_assets`] resolves it the way the pin does. An `AgentSetAppearance`-
-//! only change carries no outfit and writes the stored rows back untouched, as
-//! before Q917.
+//! [`resolve_assets`] resolves it the way the pin does. The outfit is not empty
+//! for a viewer who arrived: the region posts those rows between the attach and
+//! the arrival (`crates/ferroan-region/src/circuit_dispatch.rs` 1228-1232), and
+//! what it posts is never an empty list — a login the avatar service answered
+//! nothing for posts the constructor's fifteen layers, and a failed read posts
+//! the admitted appearance or the same defaults (`avatar::login_outfit`,
+//! `crates/ferroan-region/src/avatar.rs` 145-169). An `AgentSetAppearance`-only
+//! change therefore carries the seeded outfit and the worker resolves and writes
+//! it, as any other change does. The job's rows are empty only for an agent the
+//! frame's window holds nothing for — one that never arrived, or whose post was
+//! refused by a frame that had stopped — and then the stored rows stand.
 //!
 //! The attachments are the one part of the appearance the job carries rather
 //! than reads, because the service's write replaces the stored rows instead of
@@ -266,8 +274,8 @@ pub async fn after_queued_writes(frame: &ferroan_scene::TerrainFrame, agent: uui
 ///
 /// `window` is the frame's live outfit map, and the resolution's own source: on a
 /// lookup miss the "KEEP the slot" leg keeps the asset the map holds for the item
-/// (Q917 FIX 4), which is the asset an earlier job resolved and the presence at
-/// `AvatarFactoryModule.cs` 970 would still be carrying.
+/// in that same slot (Q917 FIX 4), which is the asset an earlier job resolved and
+/// the presence at `AvatarFactoryModule.cs` 970 would still be carrying.
 async fn save(
     uri: &str,
     job: &AppearanceSave,
@@ -283,9 +291,10 @@ async fn save(
         // `SaveAppearance` runs `SetAppearanceAssets` (921) before
         // `AvatarService.SetAppearance` (923), and the first rewrites the
         // appearance in place, so the row written below carries the resolved
-        // assets. Q917: the job carries the outfit the frame folded, and an
-        // empty one is an `AgentSetAppearance`-only change that leaves the
-        // stored rows as they are.
+        // assets. Q917: the job carries the outfit the frame folded, which for
+        // a viewer who arrived is the stored rows the region seeded at the
+        // attach and every list they sent since. An empty one is an agent the
+        // window holds nothing for, and leaves the stored rows as they are.
         match inventory {
             None => tracing::warn!(
                 "ferroan-region: no inventory service; the outfit {agent} listed was not written and the stored rows stand",
@@ -504,9 +513,15 @@ async fn resolve_assets(
                     // sent for the first's item — which the write would then put
                     // over the asset the first one resolved and stored, the
                     // erasure the pin's own presence cannot make because 970
-                    // wrote the asset onto it. A nil answer is the map holding
-                    // nothing for the item, and the snapshot's own asset stands.
-                    let held = window.asset_of(agent, worn.item);
+                    // wrote the asset onto it. The slot goes with the item, as
+                    // the pin's own `existing[wear.Type].GetAsset(wear.ItemID)`
+                    // reads it (`AvatarFactoryModule.cs` 1403-1404): one item id
+                    // under two wearable types keeps each slot's own asset, and
+                    // a scan of every layer would answer both with the first
+                    // one's. A nil answer is that slot holding nothing for the
+                    // item — another slot holds it, or the rows are shorter than
+                    // this job's snapshot — and the snapshot's own asset stands.
+                    let held = window.asset_in_slot(agent, slot, worn.item);
                     next.add(AppearanceItem {
                         item: worn.item,
                         asset: if held.is_nil() { worn.asset } else { held },

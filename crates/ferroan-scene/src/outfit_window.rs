@@ -217,28 +217,33 @@ impl OutfitWindow {
         stamped
     }
 
-    /// The asset the held rows name for `item`, and zero for one they do not
-    /// hold (Q917 FIX 4). `AvatarWearable.GetAsset` (221-224) is the same answer
-    /// read off the presence, and the "KEEP the slot" leg (974-991) keeps it
-    /// where an inventory lookup misses.
+    /// The asset the held row at `slot` names for `item`, and zero for a slot
+    /// that does not name it (Q917 FIX 4). `AvatarWearable.GetAsset`
+    /// (`AvatarWearable.cs` 221-224 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
+    /// is the same answer read off the presence, and the "KEEP the slot" leg
+    /// (`AvatarFactoryModule.cs` 974-991) keeps it where an inventory lookup
+    /// misses.
+    ///
+    /// The slot is an argument and not a search over the rows. The pin never
+    /// looks for an item outside the slot it is resolving: `MergeNowWearing`
+    /// (`AvatarFactoryModule.cs` 1403-1404) asks `existing[wear.Type]`, the
+    /// slot it is filling, and `SetAppearanceAssets` leaves
+    /// `appearance.Wearables[i][j]` where it stands. That matters because a
+    /// viewer's `AgentIsNowWearing` can list one item id under two wearable
+    /// types, and a scan of every layer would answer both slots with the first
+    /// one's asset, writing it over the second's in the row the save stores.
+    /// [`merge_now_wearing`](crate::now_wearing::merge_now_wearing) reads the
+    /// same slot for the same reason, and a slot past the end of the rows
+    /// answers zero as the pin's `existing[wear.Type] != null` test at 1403
+    /// answers, which is what a row shorter than the job's snapshot leaves.
     #[must_use]
-    pub fn asset_of(&self, agent: Uuid, item: Uuid) -> Uuid {
+    pub fn asset_in_slot(&self, agent: Uuid, slot: usize, item: Uuid) -> Uuid {
         self.outfits
             .lock()
             .map(|map| {
-                map.get(&agent).map_or(Uuid::nil(), |entry| {
-                    entry
-                        .rows
-                        .iter()
-                        .find_map(|layer| {
-                            layer
-                                .items()
-                                .iter()
-                                .find(|worn| worn.item == item)
-                                .map(|worn| worn.asset)
-                        })
-                        .unwrap_or(Uuid::nil())
-                })
+                map.get(&agent)
+                    .and_then(|entry| entry.rows.get(slot))
+                    .map_or(Uuid::nil(), |layer| layer.get_asset(item))
             })
             .unwrap_or(Uuid::nil())
     }
@@ -586,12 +591,18 @@ mod tests {
             window.resolve(agent, &[(shirt, Uuid::from_u128(0xa557))]),
             "the held row lists the item"
         );
-        assert_eq!(window.asset_of(agent, shirt), Uuid::from_u128(0xa557));
+        assert_eq!(
+            window.asset_in_slot(agent, 0, shirt),
+            Uuid::from_u128(0xa557)
+        );
         assert!(
             !window.resolve(agent, &[(Uuid::from_u128(99), Uuid::from_u128(7))]),
             "an item the rows do not list is not added"
         );
-        assert_eq!(window.asset_of(agent, Uuid::from_u128(99)), Uuid::nil());
+        assert_eq!(
+            window.asset_in_slot(agent, 0, Uuid::from_u128(99)),
+            Uuid::nil()
+        );
         assert!(
             !window.resolve(Uuid::from_u128(13), &[(shirt, Uuid::from_u128(7))]),
             "an agent with no entry stamps nothing"
@@ -635,6 +646,66 @@ mod tests {
             Some(Uuid::from_u128(0xa557)),
             "the fold carries the asset the stamp had put on the item"
         );
-        assert_eq!(window.asset_of(agent, shirt), Uuid::from_u128(0xa557));
+        assert_eq!(
+            window.asset_in_slot(agent, 0, shirt),
+            Uuid::from_u128(0xa557)
+        );
+    }
+
+    /// Q917 FIX 4's lookup is per slot, and this is the case a scan of every
+    /// layer gets wrong. A viewer's `AgentIsNowWearing` can list one item id
+    /// under two wearable types, and the pin keeps each slot's own asset where
+    /// the inventory refuses the item: `AvatarWearable.GetAsset`
+    /// (`AvatarWearable.cs` 221-224 at Pin10 `7dbaf74dd6`) reads one slot's own
+    /// `m_items`, `MergeNowWearing` 1403-1404 asks the slot it is filling, and
+    /// `SetAppearanceAssets` 974-991 leaves `appearance.Wearables[i][j]` where
+    /// it stands. The expectation is the pinned C#'s and not this port's.
+    ///
+    /// The second slot answers zero for an item the first holds, which is the
+    /// pin's `existing[wear.Type] != null` and `TryGetValue` answering `false`
+    /// for a slot that never had it — not the first slot's asset, which is what
+    /// a cross-slot scan writes over it.
+    #[test]
+    fn one_item_under_two_types_keeps_each_slots_own_asset() {
+        let window = OutfitWindow::new();
+        let agent = Uuid::from_u128(15);
+        let coat = Uuid::from_u128(3);
+        let mut jacket = WearableLayers::default();
+        jacket.add(AppearanceItem {
+            item: coat,
+            asset: Uuid::from_u128(0xa557),
+        });
+        let mut undershirt = WearableLayers::default();
+        undershirt.add(AppearanceItem {
+            item: coat,
+            asset: Uuid::from_u128(0xb707),
+        });
+        let mut rows = vec![WearableLayers::default(); 7];
+        rows[3] = jacket;
+        rows[6] = undershirt;
+        window.seed(agent, rows, false);
+
+        assert_eq!(
+            window.asset_in_slot(agent, 3, coat),
+            Uuid::from_u128(0xa557),
+            "the slot that lists the item first keeps its own asset"
+        );
+        assert_eq!(
+            window.asset_in_slot(agent, 6, coat),
+            Uuid::from_u128(0xb707),
+            "the slot that lists it second keeps its own, and a scan of every \
+             layer would have answered with the first one's"
+        );
+        assert_eq!(
+            window.asset_in_slot(agent, 4, coat),
+            Uuid::nil(),
+            "a slot between the two holds neither"
+        );
+        assert_eq!(
+            window.asset_in_slot(agent, 9, coat),
+            Uuid::nil(),
+            "a slot past the end of the rows, as a row shorter than the job's \
+             snapshot leaves"
+        );
     }
 }
