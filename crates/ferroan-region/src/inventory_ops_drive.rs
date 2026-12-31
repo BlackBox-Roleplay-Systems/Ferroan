@@ -67,7 +67,10 @@
 //      HandleUpdateInventoryItem 10479-10509, HandleCopyInventoryItem
 //      10511-10523 and HandleLinkInventoryItem 10429-10442, the three that
 //      raise Q912's events, and SendInventoryItemCreateUpdate 2861-2920, the
-//      create-update reply a copy's or a link's new item is answered with)
+//      create-update reply a copy's or a link's new item is answered with; and
+//      Q929's HandleActivateGestures 11504-11518 and
+//      HandleDeactivateGestures 11520-11532, the two that raise one event per
+//      block and answer nothing)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
 //     (Scene.SubscribeToClientInventoryEvents 3670-3689: 3679 subscribes
 //      OnUpdateInventoryItem to UpdateInventoryItem, 3680 OnCopyInventoryItem
@@ -90,6 +93,12 @@
 //   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
 //     (SendAlertToUser 83-86, the "Failed to create item" alert at
 //      Scene.Inventory.cs 1785)
+//   Source/OpenSim.Region.CoreModules/Avatar/Gestures/GesturesModule.cs
+//     (Q929's ActivateGesture 82-95 and DeactivateGesture 97-110 — the per-item
+//      GetItem at 86 and 101, the one bit each moves at 89 and 104 and the
+//      UpdateItem that follows at 90 and 105, with the module's own null branch
+//      at 93-94 and 108-109; the walk lives in gesture_save and this file's
+//      gesture_job only frees the job's place)
 //   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
 //     (MoveItems 487-514 and GetItem 536-561 — the two calls, the two parallel
 //      lists MoveItems sends, and the null an outage answers with; Q855's
@@ -142,11 +151,12 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's inventory-operations worker for the viewer's own inventory
-//! moves, removals, creates and folder writes (Q854, P5.101; Q855, P5.102;
-//! Q911, P5.117): one task drains the queue the frame's
+//! moves, removals, creates, folder writes and gesture toggles (Q854, P5.101;
+//! Q855, P5.102; Q911, P5.117; and Q929): one task drains the queue the frame's
 //! [`TerrainFrame::inventory_move_items`], [`TerrainFrame::inventory_remove_items`],
-//! [`TerrainFrame::inventory_create_item`] and
-//! [`TerrainFrame::inventory_folder_op`] admit onto, because the frame thread
+//! [`TerrainFrame::inventory_create_item`],
+//! [`TerrainFrame::inventory_folder_op`] and
+//! [`TerrainFrame::activate_gestures`] admit onto, because the frame thread
 //! does no I/O (D39) and a move is two service calls per block.
 //!
 //! The order and the calls are `Scene.MoveInventoryItem`
@@ -377,6 +387,18 @@
 //!   request on the frame's own channel and not an I/O, and a read that is
 //!   refused answers absent with a log line rather than failing the job: the pin
 //!   has no failure state there, only false (1844-1847).
+//!
+//! The gesture half is `GesturesModule.ActivateGesture`
+//! (`Source/OpenSim.Region.CoreModules/Avatar/Gestures/GesturesModule.cs` 82-95)
+//! and `DeactivateGesture` (97-110) at the same revision, and it is not one call
+//! but one per item: the module reads the row at 86, moves bit 1 at 89 or 104
+//! and writes the whole item back at 90 or 105. `HandleActivateGestures`
+//! (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 11504-11518)
+//! and `HandleDeactivateGestures` (11520-11532) raise one event per block and
+//! answer the viewer nothing, so — as with a removal — there is no delivery to
+//! post and [`gesture_job`] frees the job's place itself. The walk is
+//! [`crate::gesture_save::perform_gesture`], split out because it is the module's
+//! and not this worker's.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -385,8 +407,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::inventory_edits::generate_landmark_text;
 use ferroan_scene::inventory_ops::{
-    CopyJob, CreateJob, FolderJob, FolderOp, InventoryCreateFacts, LinkJob, MoveJob, OpAnswer,
-    OpDelivery, OpJob, RemoveJob, UpdateJob,
+    CopyJob, CreateJob, FolderJob, FolderOp, GestureJob, InventoryCreateFacts, LinkJob, MoveJob,
+    OpAnswer, OpDelivery, OpJob, RemoveJob, UpdateJob,
 };
 use ferroan_scene::inventory_transfer::{GiveCopy, folder_type_defined};
 use ferroan_scene::{CreateUpdateItem, landmark_asset::ASSET_LANDMARK_TYPE_CODE};
@@ -633,6 +655,7 @@ async fn run(
             OpJob::Update(job) => update_job(job, &frame, &inventory).await,
             OpJob::Copy(job) => copy_job(job, &frame, &inventory, &gates).await,
             OpJob::Link(job) => link_job(job, &frame, &inventory, &gates).await,
+            OpJob::Gesture(job) => gesture_job(job, &inventory).await,
         }
     }
     // The frame's sender is gone, so this loop has no more jobs and the purges
@@ -882,6 +905,18 @@ fn give_copy(item: &InvItem) -> GiveCopy {
 /// read-backs found no row does ([`MoveJob`]'s own empty-delivery arm).
 async fn remove_job(job: RemoveJob, inventory: &InventoryClient) {
     perform_remove(&job, inventory).await;
+    // The slot's `Drop` is the free, and the job is the only holder.
+    drop(job.slot);
+}
+
+/// One admitted gesture toggle (Q929): the module's per-item walk, then the
+/// job's place given back. It is [`remove_job`] under another name and for the
+/// same reason — neither packet's handler answers the viewer, so there is no
+/// delivery to post and no end-of-job request to buy — and it holds the walk in
+/// [`crate::gesture_save`] because that walk is `GesturesModule`'s and not this
+/// worker's.
+async fn gesture_job(job: GestureJob, inventory: &InventoryClient) {
+    crate::gesture_save::perform_gesture(&job, inventory).await;
     // The slot's `Drop` is the free, and the job is the only holder.
     drop(job.slot);
 }
