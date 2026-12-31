@@ -18354,6 +18354,271 @@ async fn a_return_whose_crossing_restored_a_group_posts_no_initialize_over_it() 
     }
 }
 
+/// A second return on one circuit does not replay the group the presence was
+/// initialized with (Q762, review FIX 1).
+///
+/// The pin resolves that word in the presence constructor and only there.
+/// `ControllingClient.RefreshGroupMembership` runs at the tail of
+/// `ScenePresence.cs` 1253, once per presence object, and `CopyFrom` writes the
+/// transferred group over it afterward at 5466-5472 under the
+/// `ActiveGroupTitle != null` gate at 5462. A teleport fills no title:
+/// `DoTeleportInternal` copies with `isCrossUpdate` false at
+/// `EntityTransferModule.cs` 1168 and 1397 against `CrossAgentIntoNewRegionMain`
+///'s `CopyTo(cAgent, true)` at 2032, so 5289-5298 leaves the three fields alone
+/// and 5462 never runs. Neither write happens again on a presence that already
+/// exists, so a crossing's group is what the cap's zero-id fallback
+/// (`BunchOfCaps.cs` 2208-2213) reads after a later teleport on the same
+/// circuit.
+///
+/// Ferroan's frame seats the same way — `Request::Arrive` and `Request::Complete`
+/// both take `presences.entry(agent).or_insert_with` — but the circuit's
+/// initialize was posted per arrival and read `State::arrival`'s group, sampled
+/// when the circuit opened, so the second arrival wrote the group the agent had
+/// left behind over the one the crossing had installed. The initialize belongs
+/// to the presence's creation and runs once there.
+///
+/// The three arrivals are the three the review measured: the circuit's own, a
+/// crossing that carried `transferred`, and a teleport that carried none. The
+/// return slot is left unset, as in the test above: it carries the promotion
+/// handshake and nothing of the two writes.
+#[tokio::test]
+async fn a_second_return_on_one_circuit_does_not_replay_the_login_group() {
+    let opened = Uuid::from_u128(0x0a);
+    let transferred = Uuid::from_u128(0x0b);
+    let expect = identity(Uuid::from_u128(7));
+    let config = ArrivalConfig {
+        position: [10.0, 20.0, 30.0],
+        active_group: opened,
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    let io = Arc::new(FakeIo::default());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&order);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call.clone());
+        match call {
+            SceneCall::Arrive(pose, _) => {
+                let mut stored = pose;
+                stored.position[2] = 41.5;
+                Ok(SceneReply::Pose(stored)).into()
+            }
+            SceneCall::Complete(pose) => Ok(SceneReply::Pose(LoginPose {
+                position: pose.position,
+                rotation: LOGIN_ROTATION,
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: LOGIN_DRAW_DISTANCE,
+            }))
+            .into(),
+            SceneCall::InitialLand | SceneCall::ActiveGroup(_) => Ok(SceneReply::Applied).into(),
+            other => panic!("the arrival posted {other:#?}"),
+        }
+    }));
+
+    // The circuit's own arrival, which is the presence's creation.
+    state
+        .send_arrival(io.as_ref(), peer(), &expect)
+        .await
+        .unwrap();
+    // A crossing that carried the transferred group.
+    let crossing = crate::return_hop::ReturnPose {
+        origin: Uuid::from_u128(0xfe),
+        active_group: Some(transferred),
+        ..Default::default()
+    };
+    state
+        .finish_return(expect.agent_id, crossing)
+        .await
+        .unwrap();
+    state
+        .send_arrival(io.as_ref(), peer(), &expect)
+        .await
+        .unwrap();
+    // A later teleport on the same circuit, which carries no group.
+    let teleport = crate::return_hop::ReturnPose {
+        origin: Uuid::from_u128(0xfd),
+        active_group: None,
+        ..Default::default()
+    };
+    state
+        .finish_return(expect.agent_id, teleport)
+        .await
+        .unwrap();
+    state
+        .send_arrival(io.as_ref(), peer(), &expect)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let calls = order.lock().unwrap_or_else(|poison| poison.into_inner());
+    let posted: Vec<(usize, Uuid)> = calls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, call)| match call {
+            SceneCall::ActiveGroup(group) => Some((index, *group)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        posted.len(),
+        1,
+        "the initialize ran once, at the presence's creation, and the two later \
+         arrivals owed none: every post was {calls:#?}"
+    );
+    let (index, group) = posted[0];
+    assert_eq!(
+        group, opened,
+        "the one initialize is the group the region resolved when the circuit \
+         opened, and it is the presence's own and not a replay of it"
+    );
+    let restore = calls
+        .iter()
+        .position(|call| matches!(call, SceneCall::Complete(_)))
+        .expect("the crossing posted the restore this arrival must not overwrite");
+    assert!(
+        index < restore,
+        "the initialize precedes the crossing's restore at {restore}, so the \
+         restore is the later write as the pin's 5468 is, and nothing after it \
+         posts: {calls:#?}"
+    );
+}
+
+/// A crossing whose restore landed supersedes the cache write the inbound queue
+/// refused before it (Q762, review FIX 2).
+///
+/// `LLClientView.SendAgentDataUpdate` 3164-3168 writes `m_activeGroupID` before
+/// it builds the packet, so in the pin the two can never disagree about which
+/// group a (387) carried, and neither can a crossing's restore at
+/// `ScenePresence.cs` 5468: the pin's write is inline on the frame's own thread
+/// and there is no queue for it to wait behind. Here the cache write is a post
+/// into a bounded inbound queue, so a refused one stands in
+/// `State::pending_active_group` until a later `flush_motion` retries it —
+/// and that retry lands *after* the crossing's restore, which went through the
+/// frame's request and not through the hold, putting the cache back on the group
+/// the agent left behind while the viewer already holds the transferred one.
+///
+/// The pin installs the transferred group at 5468 and nothing supersedes it, so
+/// a restore that landed drops every write held at that instant. A write posted
+/// after it is a later group change and keeps its retry, which is what
+/// `a_refused_active_group_cache_write_is_held_and_retried` measures.
+#[tokio::test(start_paused = true)]
+async fn a_successful_crossing_restore_supersedes_a_held_group_write() {
+    let held = Uuid::from_u128(0x0a);
+    let transferred = Uuid::from_u128(0x0b);
+    let expect = identity(Uuid::from_u128(7));
+    let config = ArrivalConfig {
+        position: [10.0, 20.0, 30.0],
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&order);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let refuses = Arc::clone(&attempts);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        let attempt = refuses.fetch_add(1, Ordering::SeqCst);
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call.clone());
+        match call {
+            // `SCENE_INBOUND` is full, which is what a post into it answers when
+            // there is no room. Only the first is refused: the review's probe
+            // held the (387)'s write across the crossing and let the hold drain
+            // once the arrival had completed.
+            SceneCall::ActiveGroup(_) if attempt == 0 => Err(crate::circuit::SceneRefused).into(),
+            SceneCall::ActiveGroup(_) => Ok(SceneReply::Applied).into(),
+            SceneCall::Complete(pose) => Ok(SceneReply::Pose(LoginPose {
+                position: pose.position,
+                rotation: LOGIN_ROTATION,
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: LOGIN_DRAW_DISTANCE,
+            }))
+            .into(),
+            SceneCall::Arrive(pose, _) => {
+                let mut stored = pose;
+                stored.position[2] = 41.5;
+                Ok(SceneReply::Pose(stored)).into()
+            }
+            SceneCall::InitialLand => Ok(SceneReply::Applied).into(),
+            other => panic!("the crossing posted {other:#?}"),
+        }
+    }));
+
+    // The (387) whose cache write the queue refuses, and the crossing that
+    // carries another group.
+    let data = crate::circuit::SceneAgentData {
+        first_name: "Chat".to_string(),
+        last_name: "Bot".to_string(),
+        group_title: "Member".to_string(),
+        group_name: "East".to_string(),
+        active_group_id: held,
+        group_powers: 33554440,
+    };
+    state.send_agent_data_update(&expect, data).unwrap();
+    assert_eq!(
+        state.pending_active_group,
+        Some((expect.agent_id, held)),
+        "the refusal is held beside the packet, as the test above measures"
+    );
+    let crossing = crate::return_hop::ReturnPose {
+        origin: Uuid::from_u128(0xfe),
+        active_group: Some(transferred),
+        ..Default::default()
+    };
+    state
+        .finish_return(expect.agent_id, crossing)
+        .await
+        .unwrap();
+
+    // The drain the review measured. The hold is what stands between the frame
+    // and a write that would land behind the restore, so the two assertions
+    // below read the posts the drain made and not the field alone.
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    state.maintain(&io).await.unwrap();
+
+    let calls = order.lock().unwrap_or_else(|poison| poison.into_inner());
+    let restore = calls
+        .iter()
+        .position(|call| matches!(call, SceneCall::Complete(_)))
+        .expect("the crossing posted the restore");
+    let after: Vec<&SceneCall> = calls[restore + 1..]
+        .iter()
+        .filter(|call| matches!(call, SceneCall::ActiveGroup(_)))
+        .collect();
+    assert!(
+        after.is_empty(),
+        "nothing posts a cache write behind the restore at {restore}, because \
+         the pin's 5468 write is inline and no queue stands behind it: {calls:#?}"
+    );
+    let posted: Vec<Uuid> = calls
+        .iter()
+        .filter_map(|call| match call {
+            SceneCall::ActiveGroup(group) => Some(*group),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        posted,
+        vec![held],
+        "the refused (387) write is the only one, and it is the group the viewer \
+         holds"
+    );
+    drop(calls);
+    assert!(
+        state.pending_active_group.is_none(),
+        "the hold is empty after the drain, so nothing is left to land behind a \
+         later arrival either"
+    );
+}
+
 #[tokio::test]
 async fn login_arrival_reads_the_pose_back_from_the_scene() {
     let expect = identity(Uuid::from_u128(7));

@@ -3286,24 +3286,37 @@ struct State {
     return_wait: bool,
     /// This demotion already started a promotion. Cleared once the agent is root.
     return_started: bool,
-    /// The return now running carries a crossing that restored the session's
-    /// cached active group onto the presence, so the arrival's initialize has
-    /// already run on the presence it lands on and must not post again.
+    /// The presence this circuit seated has had the session's cached active
+    /// group resolved, and so owes no initialize from this circuit again.
     ///
-    /// The pin resolves that word twice and in one order: the presence
-    /// constructor's `RefreshGroupMembership` (`ScenePresence.cs` 1253) at
-    /// creation, and `CopyFrom`'s transferred group (`ScenePresence.cs`
-    /// 5466-5472) afterward, the later of the two winning. Ferroan's
-    /// [`Self::finish_return`] lands the crossing's restore first and its
-    /// arrival second, so re-posting [`Self::arrival`]'s group — sampled when
-    /// the circuit opened — overwrote the transferred one with a stale group
-    /// the cap's zero-id fallback (`BunchOfCaps.cs` 2210) would then answer a
-    /// member list from (Q762). Set by [`Self::finish_return`] for a crossing
-    /// that carried a group and cleared by [`Self::send_arrival`], which is
-    /// the only reader; a return whose crossing carried none posts the
-    /// initialize as before, because the pin's `CopyFrom` gate at 5462 leaves
-    /// the constructor's word standing and this circuit has no other.
-    crossing_restored_group: bool,
+    /// The pin resolves that word in the presence constructor and nowhere else.
+    /// `ControllingClient.RefreshGroupMembership` runs at the tail of
+    /// `ScenePresence.cs` 1253, once per presence object, and `CopyFrom` writes
+    /// the transferred group over it afterward at 5466-5472 under the
+    /// `ActiveGroupTitle != null` gate at 5462 — the later of the two winning
+    /// where the gate runs at all. A teleport fills no title:
+    /// `DoTeleportInternal` copies with `isCrossUpdate` false at
+    /// `EntityTransferModule.cs` 1168 and 1397 against
+    /// `CrossAgentIntoNewRegionMain`'s `CopyTo(cAgent, true)` at 2032, so 5289
+    /// writes none of the three fields and 5462 never runs. A presence that
+    /// already exists therefore has neither write run again, and the crossing's
+    /// group is what the cap's zero-id fallback (`BunchOfCaps.cs` 2208-2213)
+    /// reads after a later teleport on the same circuit.
+    ///
+    /// Ferroan's frame seats the same way: `Request::Arrive` and
+    /// `Request::Complete` both take `presences.entry(agent).or_insert_with`, so
+    /// the record an initialize lands on is made once and every later arrival on
+    /// the circuit reuses it, and a presence is removed only where the agent
+    /// leaves and the circuit ends with it. Two writers set this, in the pin's
+    /// order of precedence: [`Self::finish_return`] when a crossing's restore
+    /// actually landed, and [`Self::send_arrival`] when it posts the initialize
+    /// itself. Both are needed, because a destination circuit whose crossing was
+    /// stored before its first arrival takes the restore's precedence, and one
+    /// that arrived as root first takes the initialize's once-only rule. A zero
+    /// group posts nothing and sets nothing: the presence the frame built already
+    /// holds zero, and a later arrival would post zero and change nothing either
+    /// (Q762).
+    active_group_resolved: bool,
     /// Scene parent plus this circuit's category buckets.
     throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
@@ -3464,7 +3477,7 @@ impl State {
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
-            crossing_restored_group: false,
+            active_group_resolved: false,
             throttle,
             throttle_clock,
             feed,
@@ -7966,22 +7979,30 @@ impl State {
         // agent holds — the pin writes its zero at 13232–13237 only where the
         // constructor runs first and no restore follows (Q762).
         //
-        // A return whose crossing restored a group posts nothing either, and for
-        // the same reason one step further on. The initialize belongs to the
+        // A presence whose group is already resolved posts nothing either, and
+        // for the same reason one step further on. The initialize belongs to the
         // presence's creation and runs once there: `ScenePresence.cs` 1253 in the
         // constructor, then `CopyFrom`'s transferred group at 5466-5472 after it,
-        // the later of the two winning. [`Self::finish_return`] lands that restore
-        // ahead of this arrival, so re-posting the group this circuit sampled when
-        // it opened would overwrite the transferred group with a stale one and
-        // leave the cap's zero-id fallback (`BunchOfCaps.cs` 2210) answering a
-        // member list from it (Q762). A crossing that carried no group leaves the
-        // initialize owed, because the pin's gate at 5462 then never runs and the
-        // constructor's word is all the presence has.
+        // the later of the two winning. [`Self::active_group_resolved`] records
+        // that one of the two has landed on the presence this circuit seated —
+        // [`Self::finish_return`] sets it for a crossing that carried a group,
+        // and this post sets it for the initialize itself — so re-posting the
+        // group this circuit sampled when it opened would overwrite the
+        // transferred group with a stale one and leave the cap's zero-id fallback
+        // (`BunchOfCaps.cs` 2210) answering a member list from it (Q762). A
+        // circuit whose crossing carried no group still owes the initialize,
+        // because the pin's gate at 5462 then never runs and the constructor's
+        // word is all the presence has; and so does an arrival after an earlier
+        // one on the same circuit, which is why the flag is not cleared here: a
+        // teleport runs neither write again, `DoTeleportInternal` copying with
+        // `isCrossUpdate` false at `EntityTransferModule.cs` 1168 and 1397 so
+        // that 5289 fills no title and 5462 never runs, and the presence the
+        // frame's `or_insert_with` already made keeps the word it holds.
         let active_group = self.arrival.active_group;
-        if active_group != Uuid::nil() && !self.crossing_restored_group {
+        if active_group != Uuid::nil() && !self.active_group_resolved {
+            self.active_group_resolved = true;
             self.forward_active_group(expect.agent_id, active_group);
         }
-        self.crossing_restored_group = false;
         let look_at = self.arrival.look_at;
         reply.data.position = position.into();
         self.send_message(sock, to, &reply, true).await?;
@@ -9886,10 +9907,29 @@ impl State {
         // group (Q762).
         let restored = pose.active_group;
         let completed = self.complete_scene(agent, pose).await;
-        // Assignment and not a sticky flag: a return whose post was refused
-        // restored nothing, leaves the presence's own word where it was and so
-        // still owes the initialize, and a later return re-reads this anyway.
-        self.crossing_restored_group = completed.is_ok() && restored.is_some();
+        // Only a restore that landed settles the word, and then for good. A
+        // return whose post was refused restored nothing, leaves the presence's
+        // own word where it was and so still owes the initialize; one whose
+        // restore landed has run the pin's later write at 5468, and the
+        // constructor that ran `RefreshGroupMembership` at 1253 is not run again
+        // on a presence that already exists, so no arrival after this one posts
+        // the group [`Self::arrival`] sampled when the circuit opened (Q762).
+        //
+        // The held write goes with it. `complete_scene` put the restored group
+        // onto the presence through the frame's own request, while a cache write
+        // the inbound queue refused stands in [`Self::pending_active_group`]
+        // until a later [`Self::flush_motion`] retries it — and that retry would
+        // land *after* this restore and put the cache back on the group the agent
+        // left behind, which the pin cannot do: its write at 5468 is inline on
+        // the frame's thread and no queue stands behind it. Everything holding
+        // here was posted before this restore, so all of it is older and all of
+        // it goes; a write posted after it is a later group change and keeps its
+        // retry, which is what
+        // `a_refused_active_group_cache_write_is_held_and_retried` measures.
+        if completed.is_ok() && restored.is_some() {
+            self.active_group_resolved = true;
+            self.pending_active_group = None;
+        }
         let position = completed.unwrap_or(mailbox);
         self.arrival.position = position;
         let Some(slot) = self.return_slot.clone() else {
