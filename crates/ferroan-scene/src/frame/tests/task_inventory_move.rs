@@ -84,9 +84,10 @@ const LOCKED: u32 = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
 /// The same word with 2305-2306's Copy bit: a copyable row stays in the part.
 const COPYABLE: u32 = LOCKED | ferroan_types::PERM_COPY;
 
-/// The number of drags a viewer may stack behind the one move in flight, as
-/// `docs/limits/region.task-move-queued.md` documents it: "16 queued drags per
-/// viewer". This is a literal and not a read of [`crate::frame::TASK_MOVE_QUEUED`],
+/// The number of drags one seated circuit may stack behind the one move in
+/// flight, as `docs/limits/region.task-move-queued.md` documents it: "16 queued
+/// drags per seated circuit". This is a literal and not a read of
+/// [`crate::frame::TASK_MOVE_QUEUED`],
 /// and the difference is the point: a case that takes its own loop bound from the
 /// constant it is checking cannot see the constant move, because raising the
 /// constant raises the queue and the number of deferred drags with it. The
@@ -563,7 +564,7 @@ fn a_group_revocation_after_login_refuses_again() {
     );
 }
 
-// ── The per-circuit serialization: one move out at a time per viewer ────────
+// ── The serialization queue: one move out at a time per seated circuit ──────
 
 /// `MoveTaskInventory` (288) is registered on the circuit's own `JobEngine`
 /// (`LLClientView.cs` 8613, `JobEngine.cs` 75, concurrency one), so the pin runs
@@ -629,8 +630,9 @@ fn a_second_drag_while_the_first_is_out_does_not_build_a_second_item() {
     );
 }
 
-/// The bound `docs/limits/region.task-move-queued.md` makes with its row: a viewer
-/// may stack at most [`TASK_MOVE_ROW_QUEUED`] drags behind the one move in flight,
+/// The bound `docs/limits/region.task-move-queued.md` makes with its row: one
+/// seated circuit may stack at most [`TASK_MOVE_ROW_QUEUED`] drags behind the one
+/// move in flight,
 /// and a drag past that is refused in silence — it posts no job, builds no item and
 /// the viewer hears nothing, the same answer a refused gate gives — and reports.
 /// The pin has no Ferroan-style queue to bound: its queue is the circuit's packet

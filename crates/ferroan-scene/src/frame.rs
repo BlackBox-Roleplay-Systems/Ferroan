@@ -6456,17 +6456,26 @@ pub const TAKE_JOBS: usize = 16;
 /// attachment and refuses the drop of, and reports here.
 pub const ATTACH_COPY_WAITS: usize = TAKE_JOBS + 1;
 
-/// Task moves one viewer has deferred while an earlier move of theirs is still
-/// out (`region.task-move-queued`, Q915). The pin serializes a viewer's 288 on the
-/// circuit's `JobEngine` (concurrency one, `JobEngine.cs` 75), finishing
+/// Task moves one seated circuit has deferred while an earlier move of its is
+/// still out (`region.task-move-queued`, Q915). The pin serializes a viewer's 288
+/// on the circuit's own `JobEngine` (one engine per view, `LLClientView.cs` 555,
+/// concurrency one, `JobEngine.cs` 75), finishing
 /// `RemoveNonCopyTaskItemFromPrim`'s removal at `Scene.Inventory.cs` 2069 before
 /// the next queued packet's handler looks the row up at 2098, so a second drag out
 /// of the same prim cannot build a second item from a row the first has not yet
 /// taken. Ferroan admits the drag and posts the job to the region's worker, so the
-/// removal lands on a later frame turn; a second drag for the same viewer while the
-/// first is out is held here and re-run when the completion drains it. One entry is
-/// one deferred drag, and the bound is on how many a single viewer may stack behind
-/// one move. A full queue refuses the drag - it posts no job and the viewer hears
+/// removal lands on a later frame turn; a second drag on the same circuit while
+/// that circuit's first move is out is held here and re-run when its completion
+/// drains it. One entry is one deferred drag, and the bound is on how many a single
+/// seated circuit may stack behind one move. The queue is the circuit's and not the
+/// viewer's, and so one circuit's full one cannot use up another's: the handler is
+/// queued on the receiving client's own engine (`LLClientView.cs` 786) and a
+/// closing circuit disposes its own waiting queue and no other's
+/// (`LLClientView.cs` 637, then `JobEngine.cs` 107, 123, its processing loop ended
+/// at 221). A drag whose admission generation is not the seated one is therefore
+/// refused at the door, and a replaced or removed generation's queue is dropped at
+/// the moment the seat changes rather than left for the drain to discard. A full
+/// queue refuses the drag - it posts no job and the viewer hears
 /// nothing, the same silence a refused gate answers - and reports here; the pin's
 /// own queue is the circuit's packet buffer, bounded by the transport and not here.
 pub const TASK_MOVE_QUEUED: usize = 16;
