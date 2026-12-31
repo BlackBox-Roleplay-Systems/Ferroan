@@ -6540,12 +6540,8 @@ mod tests {
             for (index, answer) in answers.iter().enumerate() {
                 assert!(
                     answer["local"].as_bool().expect("the local flag")
-                        && !answer["unknown"]
-                            .as_bool()
-                            .expect("the unknown flag")
-                        && answer["tried"]
-                            .as_bool()
-                            .expect("the tried flag"),
+                        && !answer["unknown"].as_bool().expect("the unknown flag")
+                        && answer["tried"].as_bool().expect("the tried flag"),
                     "{label}: answer {index} is not a known, tried, local user, so the \
                      cache pass's skip at 315-316 would drop it and the recording's \
                      own answer would not be reachable from a seeded cache"
@@ -6601,7 +6597,11 @@ mod tests {
                     )
                 });
             let packet = parse_packet(&reply).expect("the (28) that arrived parses");
-            assert_eq!(packet.id, AvatarPickerReply::ID, "{label}: the answer is a (28)");
+            assert_eq!(
+                packet.id,
+                AvatarPickerReply::ID,
+                "{label}: the answer is a (28)"
+            );
 
             // The lookup the case records, read after the (28) and not before it:
             // the handler posts the search at 287 and answers at the end of the
@@ -6610,7 +6610,11 @@ mod tests {
             // does not lose. This is the half of item 1 the recording calls
             // `lookups`, and the post is this region's answer to it.
             let found = searches(&bodies);
-            assert_eq!(found.len(), 1, "{label}: one (26) posted one search: {found:?}");
+            assert_eq!(
+                found.len(),
+                1,
+                "{label}: one (26) posted one search: {found:?}"
+            );
             assert_eq!(
                 posted_field(&found[0], "query"),
                 query,

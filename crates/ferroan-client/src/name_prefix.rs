@@ -161,7 +161,10 @@ mod tests {
 
     /// One array inside the recording's `search` block, addressed by the dotted path
     /// the file holds it at.
-    fn search_block<'a>(recording: &'a serde_json::Value, path: &str) -> Vec<&'a serde_json::Value> {
+    fn search_block<'a>(
+        recording: &'a serde_json::Value,
+        path: &str,
+    ) -> Vec<&'a serde_json::Value> {
         let mut node = recording
             .get("search")
             .expect("the recording carries a `search` block");
@@ -229,7 +232,9 @@ mod tests {
             let name = pair["name"].as_str().expect("the pair's name");
             let here = QueryKey::new(pair["query"].as_str().expect("the query"))
                 .matches(pair["first"].as_str().expect("the name"));
-            let pin = pair["pin_expression_317"].as_bool().expect("the pin's answer");
+            let pin = pair["pin_expression_317"]
+                .as_bool()
+                .expect("the pin's answer");
             if here != pin {
                 differ.push((name.to_string(), here, pin));
             }
@@ -264,11 +269,17 @@ mod tests {
         let mut culture_differs = Vec::new();
         for pair in pairs {
             let name = pair["name"].as_str().expect("the pair's name");
-            let pin = pair["pin_expression_317"].as_bool().expect("the pin's answer");
+            let pin = pair["pin_expression_317"]
+                .as_bool()
+                .expect("the pin's answer");
             if pair["ordinal"].as_bool().expect("the ordinal answer") != pin {
                 ordinal_differs.push(name.to_string());
             }
-            if pair["current_culture"].as_bool().expect("the culture answer") != pin {
+            if pair["current_culture"]
+                .as_bool()
+                .expect("the culture answer")
+                != pin
+            {
                 culture_differs.push(name.to_string());
             }
             // The four culture comparisons the recording ran all agree with each
@@ -283,7 +294,9 @@ mod tests {
                 name
             );
             assert_eq!(
-                pair["invariant_culture"].as_bool().expect("the invariant answer"),
+                pair["invariant_culture"]
+                    .as_bool()
+                    .expect("the invariant answer"),
                 pin,
                 "{}: InvariantCulture",
                 name
@@ -330,8 +343,14 @@ mod tests {
 
         let key = QueryKey::new("josé");
         assert!(!key.matches("Jose"), "the mirror is false too");
-        assert!(!QueryKey::new("strasse").matches("straße"), "no ß expansion");
-        assert!(!QueryKey::new("straße").matches("strasse"), "nor the reverse");
+        assert!(
+            !QueryKey::new("strasse").matches("straße"),
+            "no ß expansion"
+        );
+        assert!(
+            !QueryKey::new("straße").matches("strasse"),
+            "nor the reverse"
+        );
         assert!(!QueryKey::new("aegir").matches("Ægir"), "no Æ expansion");
         assert!(!QueryKey::new("ægir").matches("aegir"), "nor the reverse");
     }
@@ -392,7 +411,10 @@ mod tests {
                 "{name}: the base module only"
             );
             assert!(
-                case["accounts"].as_array().expect("the accounts").is_empty(),
+                case["accounts"]
+                    .as_array()
+                    .expect("the accounts")
+                    .is_empty(),
                 "{name}: no account service in the answer"
             );
             assert_eq!(
@@ -430,7 +452,9 @@ mod tests {
 
         let one = case("an-accented-name-in-one-spelling-under-a-query-in-the-other");
         assert_eq!(
-            one["seeds"][0]["first_codepoints"].as_str().expect("the code points"),
+            one["seeds"][0]["first_codepoints"]
+                .as_str()
+                .expect("the code points"),
             "U+004A U+006F U+0073 U+00E9",
             "the name carries U+00E9 in one code point"
         );
@@ -444,7 +468,9 @@ mod tests {
 
         let other = case("an-accented-name-in-the-other-spelling-under-a-query-in-this-one");
         assert_eq!(
-            other["seeds"][0]["first_codepoints"].as_str().expect("the code points"),
+            other["seeds"][0]["first_codepoints"]
+                .as_str()
+                .expect("the code points"),
             "U+006A U+006F U+0073 U+0065 U+0301",
             "the name carries the acute in a second code point"
         );
@@ -454,7 +480,11 @@ mod tests {
             "the query carries U+00E9 in one code point, with a capital 310 lower-cases away"
         );
         assert_eq!(cache_pass(other), answered_ids(other));
-        assert_eq!(answered_ids(other).len(), 1, "and it is found the other way round");
+        assert_eq!(
+            answered_ids(other).len(),
+            1,
+            "and it is found the other way round"
+        );
 
         // And the two that decide whether the accent is a difference at all, both
         // of them recorded as nobody.
@@ -486,7 +516,9 @@ mod tests {
 
         // The recording's own two lower-cased forms, read back out of the file.
         assert_eq!(
-            pair["lower_first_codepoints"].as_str().expect("the code points"),
+            pair["lower_first_codepoints"]
+                .as_str()
+                .expect("the code points"),
             "U+0069 U+0073 U+0074 U+0061 U+006E U+0062 U+0075 U+006C",
             "en-US lower-cases U+0130 to a single U+0069"
         );
@@ -549,6 +581,9 @@ mod tests {
             }
         }
 
-        assert!(seeds >= 20, "only {seeds} seeds in the file, which is not the cache");
+        assert!(
+            seeds >= 20,
+            "only {seeds} seeds in the file, which is not the cache"
+        );
     }
 }
