@@ -2319,16 +2319,27 @@ mod tests {
         let first = Uuid::from_u128(0x11);
         let second = Uuid::from_u128(0x22);
 
+        // The region puts the box where it likes inside the tolerance and not exactly
+        // where the step asked, and the copy measures its offset from the first and
+        // not the second. An update built at the place the step asked for would leave
+        // `rezzed.at` true of any implementation, one that handed back the place it
+        // was given instead of the position in the packet included, so the update is
+        // built a little off and the assertion is on the little off.
+        let reported = first_place + Vec3::X * 0.1;
+        assert!(
+            (reported - first_place).length() < PLACE_TOLERANCE,
+            "the reported position is outside the tolerance the step asked within, so the match below would be against a prim elsewhere and not against this one"
+        );
         let rezzed = built_in(
             &mut built,
-            &prim_update(4, first, world::PCODE_PRIM, first_place),
+            &prim_update(4, first, world::PCODE_PRIM, reported),
             first_place,
         )
         .expect("the build reports the box it placed");
         assert_eq!(rezzed.local, 4);
         assert_eq!(
-            rezzed.at, first_place,
-            "the place the copy step measures its offset from is where the region reported the prim"
+            rezzed.at, reported,
+            "the place the copy step measures its offset from is where the region reported the prim, and not the place the step asked for"
         );
         built.first = Some(rezzed);
         let other = built_in(
