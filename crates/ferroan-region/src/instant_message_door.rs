@@ -577,14 +577,14 @@ fn deliver_one(
         // each asks the presence service its own question, and each keeps its own
         // answer. A region with neither a route nor a store keeps Q847's answer.
         undelivered.fetch_add(1, Ordering::AcqRel);
-        if let Some(route) = grid {
-            if let Err(error) = route.send(message) {
-                tracing::warn!(
-                    "ferroan-region: instant message: the message for {} did not reach the \
-                     grid send: {error}",
-                    message.to_agent_id
-                );
-            }
+        if let Some(route) = grid
+            && let Err(error) = route.send(message)
+        {
+            tracing::warn!(
+                "ferroan-region: instant message: the message for {} did not reach the \
+                 grid send: {error}",
+                message.to_agent_id
+            );
         }
         if armed {
             hand_off(offline_tx, message);
