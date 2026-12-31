@@ -58,8 +58,17 @@
 //!    with no event raised, so arm 1's "no presence here" is **not** the pin's
 //!    question and Q869's first cut got it wrong by storing on it:
 //!    [`undeliverable`] asks the presence service first and stores only on the
-//!    confirmed answer. The core module `OfflineMessageModule.cs`, which the same
-//!    `[Messaging]` key selects under its own name and which stores through a
+//!    confirmed answer. The hypergrid selection is the same question's other
+//!    half: `HGMessageTransferModule.SendInstantMessage` (125-204) decides the
+//!    recipient's grid at 173 and raises the undeliverable event at 199-200 only
+//!    after a **failed** send to a local-grid user, so even a failed send to a
+//!    foreign user produces zero stores. Arm 2 is not installed here, so under
+//!    that selection the routing outcome is unknown for every recipient and
+//!    [`undeliverable`] leaves the store, the lookup and the notice untouched
+//!    (Q869's review-fix round; [`OfflineArm::from_config`] reads which of the
+//!    two modules the ini selects). The core module `OfflineMessageModule.cs`,
+//!    which the same `[Messaging]` key selects under its own name and which
+//!    stores through a
 //!    JSON `POST /SaveMessage/` instead, is **not installed** and stays open with
 //!    the login retrieval. `ferroan_services`' `OfflineImHttp` is the Robust side
 //!    of the store; the region's `OfflineImClient` ([`crate::hg_arrival`]) reads
@@ -135,7 +144,7 @@ use ferroan_scene::instant_message::{
 use ferroan_scene::{TerrainError, TerrainFrame};
 use uuid::Uuid;
 
-use crate::config::{RegionConfig, RegionConfigError};
+use crate::config::{HG_TRANSFER_MODULE, RegionConfig, RegionConfigError};
 use crate::grid::PresenceClient;
 use crate::offline_message::{DIALOG_MESSAGE_FROM_AGENT, OfflineMessages, Store};
 
@@ -204,8 +213,8 @@ impl InstantMessageDoor for DoorSink {
 }
 
 /// The pin's third arm as the door runs it (Q869): the store connector, the
-/// presence connector that answers whether the pin would have stored at all, and
-/// the runtime both calls block on.
+/// transfer module the region's ini selects, the presence connector that answers
+/// whether the pin would have stored at all, and the runtime both calls block on.
 ///
 /// The two connectors travel together because in the pin they answer one
 /// question in one order. `SendGridInstantMessageViaXMLRPCAsync` looks the
@@ -216,8 +225,27 @@ impl InstantMessageDoor for DoorSink {
 /// [`OfflineMessages`] on its own cannot say which of the two a message's
 /// recipient is, which is why Q869 first stored on a local seat miss alone and
 /// put an online recipient's message in the offline database.
+///
+/// [`hypergrid`](Self::hypergrid) is the same question's other half, and
+/// Q869's review-fix round added it: the ordinary module's 519 lookup answers
+/// for a region whose `[Messaging] MessageTransferModule` names the ordinary
+/// module or nothing, but `HGMessageTransferModule.SendInstantMessage` (125-204)
+/// decides the recipient's grid at 173 — `foreigner =
+/// !UserManagementModule.IsLocalGridUser(toAgentID)` — and raises the
+/// undeliverable event at 199-200 only after a **failed** send to a local-grid
+/// user. A failed send to a foreign user produces zero stores, so under that
+/// selection, with arm 2 still not installed, the routing outcome is unknown for
+/// every recipient and [`undeliverable`] leaves all three services untouched
+/// rather than spending a local offline slot on a message a home grid was still
+/// routing.
 pub struct OfflineArm {
     store: OfflineMessages,
+    /// Whether the ini's `[Messaging] MessageTransferModule` names the pin's
+    /// `HGMessageTransferModule` (`Name`, 115-118), the second of
+    /// `TRANSFER_MODULES`. Read once at construction, as each module's own
+    /// `Initialise` reads it; `false` is the ordinary module and the absent-key
+    /// default that selects it.
+    hypergrid: bool,
     presence: PresenceClient,
     runtime: tokio::runtime::Handle,
 }
@@ -228,7 +256,12 @@ impl OfflineArm {
     /// happens, and a region that opens no store needs neither connector. The
     /// presence connector is the one every other grid connector in
     /// [`RegionConfig`] is built from, and a region that does store needs it,
-    /// because the pin's decision to store is its answer.
+    /// because the pin's decision to store is its answer. The transfer module
+    /// the region runs is read off the same ini here and not in the store: which
+    /// of the two `[Messaging] MessageTransferModule` names selects is the
+    /// store's own gate, and which of them **is** is the arm's, because the
+    /// hypergrid module's `SendInstantMessage` answers the pin's question the
+    /// ordinary module's 519 lookup does not.
     pub fn from_config(
         config: &RegionConfig,
         runtime: tokio::runtime::Handle,
@@ -236,8 +269,16 @@ impl OfflineArm {
         let Some(store) = OfflineMessages::from_config(&config.server, runtime.clone())? else {
             return Ok(None);
         };
+        // The store's gate has answered the key names one of the two; which one
+        // it names is the arm's question, and the absent key is the ordinary
+        // module's own default (`MessageTransferModule.Initialise` 70-88).
+        let hypergrid = config
+            .server
+            .get("Messaging", "MessageTransferModule")
+            .is_some_and(|value| value == HG_TRANSFER_MODULE);
         Ok(Some(Self::new(
             store,
+            hypergrid,
             PresenceClient::new(&config.presence_server_uri),
             runtime,
         )))
@@ -245,14 +286,19 @@ impl OfflineArm {
 
     /// The arm over connectors a caller supplies, for a test that holds both
     /// services' replies. The pin's own constructor is the two modules'
-    /// `RegionLoaded`, which find their services through the scene.
+    /// `RegionLoaded`, which find their services through the scene. `hypergrid`
+    /// is the transfer module the region runs, as [`Self::from_config`] reads it
+    /// off the ini; a test that holds both services' replies holds the ordinary
+    /// grid's, whose 519 lookup the arm answers.
     pub fn new(
         store: OfflineMessages,
+        hypergrid: bool,
         presence: PresenceClient,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
             store,
+            hypergrid,
             presence,
             runtime,
         }
@@ -585,11 +631,34 @@ pub fn finds_a_client(seats: impl IntoIterator<Item = (Uuid, bool)>, sender: Uui
 /// for such a recipient is an outcome nobody knows yet and the store stays
 /// untouched.
 ///
+/// The hypergrid selection answers before all of this (Q869's review-fix
+/// round). `HGMessageTransferModule.SendInstantMessage` (125-204) decides the
+/// recipient's grid at 173 and raises the undeliverable event at 199-200 only
+/// after a **failed** send to a local-grid user; even a failed send to a foreign
+/// user produces zero stores. Arm 2 is not installed here, so under that
+/// selection the routing outcome is unknown for every recipient — foreign or
+/// not — and the store, the lookup and the notice are all left untouched rather
+/// than spending a local offline slot on a message a home grid was still
+/// routing. The ordinary module's behavior below is unchanged.
+///
 /// Public so a test can drive one undeliverable event through the production
 /// handler rather than rebuild the notice it should have sent; the notice's
 /// delivery target is read off the seated sender's feed in
 /// `tests/offline_message.rs`.
 pub fn undeliverable(arm: &OfflineArm, frame: &TerrainFrame, message: &OutboundMessage) {
+    // The hypergrid selection first, because the pin's HG module raises the
+    // event only after a failed send to a local-grid user (199-200) and arm 2
+    // is not installed: the routing outcome is unknown for every recipient, so
+    // nothing below runs — no gate, no lookup, no store, no notice.
+    if arm.hypergrid {
+        tracing::debug!(
+            "ferroan-region: offline message: {} holds no presence here and the region runs \
+             HGMessageTransferModule, whose 199-200 raises the offline event only after a failed \
+             send to a local-grid user; the routing outcome is unknown and nothing is stored",
+            message.to_agent_id
+        );
+        return;
+    }
     // 208-222 first, so a dialog the module does not hold costs no lookup. The
     // pin runs its lookup at 519 before these gates and spends one `GetAgents` on
     // a message it then refuses at 208-215; nothing observable differs and the

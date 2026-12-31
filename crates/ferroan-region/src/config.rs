@@ -3776,6 +3776,16 @@ fn dwell_module_enabled(config: &Config) -> bool {
 /// arrival's transfer gate, which needs the grid send and not merely a
 /// registered interface.
 pub(crate) const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// `[Messaging] MessageTransferModule`'s selecting value for the hypergrid
+/// module: `HGMessageTransferModule.Name` (`HGMessageTransferModule.cs`
+/// 115-118), the second of `TRANSFER_MODULES`. [`crate::instant_message_door`]'s
+/// offline arm compares the key against this once at construction, because the
+/// hypergrid module's `SendInstantMessage` (125-204) decides the recipient's
+/// grid at 173 and raises the undeliverable event at 199-200 only after a
+/// failed send to a local-grid user — so under that selection the arm leaves
+/// the store untouched while the routing outcome is unknown (Q869's
+/// review-fix round).
+pub(crate) const HG_TRANSFER_MODULE: &str = "HGMessageTransferModule";
 /// `[Messaging] LureModule`'s selecting value for the local module:
 /// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
 /// same key with an empty default, so the two never select together.

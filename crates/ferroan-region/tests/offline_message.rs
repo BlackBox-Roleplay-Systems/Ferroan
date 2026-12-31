@@ -93,6 +93,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use ferroan_config::Config;
 use ferroan_protocol::msgs::ImprovedInstantMessage;
+use ferroan_region::config::RegionConfig;
 use ferroan_region::grid::PresenceClient;
 use ferroan_region::instant_message_door::{OfflineArm, ScriptInstantMessage, undeliverable};
 use ferroan_region::offline_message::{OFFLINE_MODULE, OfflineMessages};
@@ -553,9 +554,39 @@ fn offline_arm(settings: &Config, presence: &PresenceProbe) -> OfflineArm {
         OfflineMessages::from_config(settings, tokio::runtime::Handle::current())
             .unwrap()
             .expect("the ini selects the offline module and gives it a URL"),
+        // The ini names no transfer module, which is the ordinary grid's
+        // absent-key default; the hypergrid selection is the test below's and
+        // it builds its arm through the production constructor.
+        false,
         PresenceClient::new(presence.url()),
         tokio::runtime::Handle::current(),
     )
+}
+
+/// The `RegionConfig` the production constructor reads: the ini shape
+/// `region_inbound_fuzz.rs`'s own tests build — one `from_configs` reads and
+/// nothing binds — over this test's presence probe, with the `[Messaging]`
+/// section the caller chooses. The arm the hypergrid test builds comes through
+/// [`OfflineArm::from_config`] and not [`OfflineArm::new`], because which of
+/// the pin's two transfer modules the region runs is read off that ini inside
+/// the constructor `startup.rs` calls.
+fn arm_config(messaging: &str, presence: &str) -> RegionConfig {
+    let server = Config::parse(&format!(
+        "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+         [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+         [PresenceService]\nPresenceServerURI={presence}\n\
+         [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+         [Map]\nGenerateMaptiles=false\n\
+         [Messaging]\n{messaging}"
+    ))
+    .expect("the fixture ini parses");
+    let regions = Config::parse(
+        "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n\
+         Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+         ExternalHostName=127.0.0.1\n",
+    )
+    .expect("the fixture regions parse");
+    RegionConfig::from_configs(&server, &regions).expect("the region config builds")
 }
 
 /// The request's body, read by its own `Content-Length` and not by the close. The
@@ -1426,6 +1457,136 @@ async fn only_a_confirmed_undeliverable_recipient_is_stored() {
     store.dispose();
 }
 
+/// The hypergrid selection: the same script IM to the same seat-missed
+/// recipient, through the constructor `startup.rs` calls, with the ini's
+/// `[Messaging] MessageTransferModule` naming the pin's
+/// `HGMessageTransferModule` — and nothing stored, nothing looked up and no
+/// notice sent, because the routing outcome is unknown.
+///
+/// Q869's review-fix round found the ordinary grid's confirmation applied to
+/// both transfer modules: `HGMessageTransferModule.SendInstantMessage`
+/// (125-204) decides the recipient's grid at 173 — `foreigner =
+/// !UserManagementModule.IsLocalGridUser(toAgentID)` — and raises the
+/// undeliverable event at 199-200 only after a **failed** send to a local-grid
+/// user, so even a failed send to a foreign user produces zero stores; a
+/// foreign recipient could spend a local offline slot on a message the home
+/// grid was still routing. Arm 2 is not installed here, so under that
+/// selection the outcome is unknown for every recipient and the arm leaves all
+/// three services untouched. The second phase is the review's other half —
+/// keep the ordinary grid behavior — the same constructor over an ini naming
+/// no transfer module, storing the confirmed-absent recipient once.
+///
+/// The expectations are the pin's and not this file's: the zero-store answer
+/// is `HGMessageTransferModule.cs` 173 and 199-200 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a, and the one-store answer is
+/// `MessageTransferModule.cs` 519 with 544-549, which the test above already
+/// witnesses over the same two probes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hypergrid_selection_stores_nothing_while_the_routing_outcome_is_unknown() {
+    // The hypergrid phase, through the production constructor.
+    let store = StoreProbe::new();
+    let presence = PresenceProbe::absent();
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, Uuid::from_u128(SENDER), &feed).await;
+    let config = arm_config(
+        &format!(
+            "OfflineMessageModule={module}\nMessageTransferModule=HGMessageTransferModule\n\
+             OfflineMessageURL={url}\n",
+            module = OFFLINE_MODULE,
+            url = store.url(),
+        ),
+        presence.url(),
+    );
+    let arm = OfflineArm::from_config(&config, tokio::runtime::Handle::current())
+        .expect("the hypergrid ini reads")
+        .expect("the hypergrid ini selects the V2 module and gives it a URL");
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
+        .await
+        .expect("the door installs on a running region");
+    start_script(&frame, &source()).await;
+
+    // The seat miss was counted and handed over, so the phase is testing the
+    // arm's answer and not an unselected module: the count is the delivery
+    // thread's and rises however the arm answers.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while route.undelivered() < 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        route.undelivered(),
+        1,
+        "the message reached the arm: the seat miss was counted and handed over"
+    );
+    // The window is the store's own round trip plus a margin, as the sibling
+    // tests take it: a region that stored anyway would have posted long before
+    // it closed.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        store.posts(),
+        0,
+        "HGMessageTransferModule's 199-200 raises the offline event only after a \
+         failed send to a local-grid user, and arm 2 is not installed: the routing \
+         outcome is unknown and a foreign recipient spends no local slot"
+    );
+    assert_eq!(
+        presence.calls(),
+        0,
+        "the HG module never asks the presence service in SendInstantMessage — it \
+         reads user management at 173 — and with the outcome unknown there is no \
+         question for the ordinary grid's 519 lookup either"
+    );
+    assert!(
+        message_within(&feed, Duration::from_millis(200))
+            .await
+            .is_none(),
+        "nothing is stored, so 227 sends the sender nothing"
+    );
+
+    route.close();
+    drop(feed);
+    presence.dispose();
+    store.dispose();
+
+    // The ordinary grid behavior, through the same constructor: the same
+    // region, the same script and the same probes, with the ini naming no
+    // transfer module — the pin's absent-key default, which
+    // `MessageTransferModule`'s own `Initialise` 70-88 selects — and the
+    // confirmed-absent recipient is stored once, the 519 lookup having
+    // answered first.
+    let store = StoreProbe::new();
+    let presence = PresenceProbe::absent();
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, Uuid::from_u128(SENDER), &feed).await;
+    let config = arm_config(
+        &format!(
+            "OfflineMessageModule={module}\nOfflineMessageURL={url}\n",
+            module = OFFLINE_MODULE,
+            url = store.url(),
+        ),
+        presence.url(),
+    );
+    let arm = OfflineArm::from_config(&config, tokio::runtime::Handle::current())
+        .expect("the ordinary ini reads")
+        .expect("the ordinary ini selects the V2 module and gives it a URL");
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
+        .await
+        .expect("the door installs on a running region");
+    start_script(&frame, &source()).await;
+
+    wait_for_post(&store, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the ordinary grid stores the confirmed undeliverable recipient");
+    assert_eq!(store.posts(), 1, "one lookup, one store");
+    assert_eq!(presence.calls(), 1, "the 519 lookup ran before the store");
+
+    route.close();
+    drop(feed);
+    presence.dispose();
+    store.dispose();
+}
+
 /// A local message arrives while a store call is still pending.
 ///
 /// Q869's first cut ran the store on the delivery thread, so one unresponsive
@@ -1537,6 +1698,9 @@ fn notice_for_a_recorded_case(case: &str) {
         OfflineMessages::from_config(&store.settings(), handle.clone())
             .unwrap()
             .expect("the ini selects the offline module and gives it a URL"),
+        // The ini names no transfer module, so this is the ordinary grid's
+        // arm and the 519 lookup below is the pin's question.
+        false,
         PresenceClient::new(presence.url()),
         handle,
     );
