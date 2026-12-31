@@ -145,10 +145,10 @@
 //! Three bounds stand where the pin has none, and each is a row in
 //! `docs/limits/`: `transfer.inflight` counts the reads one viewer holds open,
 //! `region.transfer-jobs` the depth of the queue they sit on, and
-//! `transfer.bytes` what one arrival may be sent. All three refuse with silence,
-//! for the reason `docs/limits/transfer.inflight.md` gives: the pin's answer to
-//! a read it has not served is nothing, and a status word a viewer has no name
-//! for would be an answer the pin never gives.
+//! `transfer.bytes` the answer bytes that viewer's feed still carries. All three
+//! refuse with silence, for the reason `docs/limits/transfer.inflight.md` gives:
+//! the pin's answer to a read it has not served is nothing, and a status word a
+//! viewer has no name for would be an answer the pin never gives.
 //!
 //! The answers themselves are [`crate::asset_transfer`]'s: `send_asset`,
 //! `send_asset_not_found` and `send_transfer_abort` are the pin's three

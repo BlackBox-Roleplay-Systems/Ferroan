@@ -79,7 +79,7 @@
 //!   viewer and an arbitrary asset id on that road.
 //! - The three bounds Ferroan adds where the pin has none: `transfer.inflight`
 //!   (8, per viewer), `region.transfer-jobs` (64, shared) and `transfer.bytes`
-//!   (1 MiB, per arrival). All three refuse with silence and report through
+//!   (1 MiB, outstanding on the feed). All three refuse with silence, reporting
 //!   `ferroan_diag`, so each test takes [`crate::parcels::limits_lock`] and reads
 //!   the counter's delta beside the feed's emptiness.
 //! - [`Scene::apply_transfer_abort`]'s empty handler against a read that is still

@@ -119,8 +119,8 @@ leaves the viewer's figure charged until departure, where
 is not in that tally and is not released here either: it is the feed's own
 figure and the feed leaves with the seat.
 
-The door in front is this crate's `scene_call.rs`, whose two arms (926
-and 936) carry the packet's four fields and the abort's two to
+The door in front is this crate's `scene_call.rs`, whose two arms (934
+and 944) carry the packet's four fields and the abort's two to
 `TerrainFrame::transfer_request` and `transfer_abort`
 (`crates/ferroan-scene/src/frame.rs` 8768 and 8790) and return no
 reply, as Q735's and Q856's do. The thirteen tests in
