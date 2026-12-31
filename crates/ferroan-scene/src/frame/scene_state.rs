@@ -1586,6 +1586,26 @@ pub(super) struct Scene {
     /// never replaces its map; the default extent stands for a region with no
     /// terrain, as [`crate::walk::DEFAULT_EXTENT`] does for the stand-in.
     pub(super) character_extent: (f32, f32),
+    /// Whether this region writes the per-step physics record (Q909, row
+    /// P3.15j). Resolved once when the scene opens from `[Startup]
+    /// PhysicsStepLog` on the region's own ini, and false on every frame that
+    /// did not open from one, so the record is a diagnostic and not a behaviour:
+    /// nothing reads it back and no field of a pose depends on it. The live
+    /// harness writes the key into both regions' ini for the physics course and
+    /// into no other run's, which is what makes the two sides' logs comparable.
+    pub(super) physics_step_log: bool,
+    /// How many character drains [`super::character::apply`] has run, which is
+    /// the `step=` number each record line carries. Counted on every drain that
+    /// carried a character state and not on every call, so a frame whose answer
+    /// was only a collision plane spends no number and every line of one drain
+    /// carries the same one; and counted whether or not the record is on, so the
+    /// number a switched-on run starts at is the number of drains this region
+    /// ran before it, and a reader pairing two sides' logs is pairing two
+    /// regions' own counts and not one shared clock. Bounded by nothing because
+    /// nothing comes from outside: it is a `u64` of drain-rate increments on one
+    /// region's lifetime, and it wraps rather than panicking so a diagnostic
+    /// cannot be the reason a frame stops.
+    pub(super) physics_steps: u64,
 }
 
 /// One agent's deferred appearance broadcast and row write

@@ -420,6 +420,12 @@ impl TerrainFrame {
         // frame thread below and D39 keeps it there, so the handle's copy is the
         // only way a test can read what this door decided.
         let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
+        // Q909's fourth item: the per-step physics record, off unless the
+        // region's own ini asks for it. The same door and the same `region_ini`
+        // gate as [`character::PoseOwner::resolve`] above, and for the same
+        // reason: a rig that hands this door a config it built must not be able
+        // to switch a region's readout on.
+        let physics_step_log = character::step_log_from(region_ini, &frame_physics.config);
         // Q842c: the line is the decision's own name, so a region that logs it
         // is a region on Jolt characters and one on the stand-in logs nothing.
         // The live harness reads it back as the Ferroan side of a
@@ -700,6 +706,8 @@ impl TerrainFrame {
             pose_owner,
             characters: HashMap::new(),
             character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
+            physics_step_log,
+            physics_steps: 0,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
