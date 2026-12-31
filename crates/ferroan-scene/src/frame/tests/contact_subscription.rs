@@ -176,13 +176,13 @@ fn cs_part(
     if detect {
         // The bit and the field together, as `prim_flags::set_volume_detect`
         // (574-580) writes them and as every route the region has derives them:
-        // the SQL row at `objects.rs` 1173-1175 sets the bit from the saved
-        // column and 1268 reads the field back off that same 0x4000, and both
-        // OAR arms at `xml_read.rs` 403-407 and 429-436 do the same. A rig that
-        // set the field alone would build a part no production writer produces,
-        // and the pin's own `VolumeDetectActive` getter (`SceneObjectPart.cs`
-        // 310-318) reads the bit and nothing else, which is also what
-        // `scene_collision_raise`'s 3108 gate reads.
+        // the three SQL row readers write both too — SQLite's at `objects.rs`
+        // 1171-1175 and 1268, MySQL's at 2081 and 2201, PostgreSQL's at 2868
+        // and 2962 — and both OAR arms at `xml_read.rs` 403-407 and 429-436 do
+        // the same. A rig that set the field alone would build a part no
+        // production writer produces, and the pin's own `VolumeDetectActive`
+        // getter (`SceneObjectPart.cs` 310-318) reads the bit and nothing else,
+        // which is also what `scene_collision_raise`'s 3108 gate reads.
         part.flags |= crate::prim_flags::VOLUME_DETECT;
     }
     if physical {
@@ -663,11 +663,11 @@ fn the_contact_subscription_gate_follows_the_scripts_published_word() {
 ///
 /// The expected key is the drop's own uuid, which is what the pin's
 /// `CreateDetObject(SceneObjectPart)` fills `keyUUID` at 2852. The two
-/// trailing words are the review's second NIT: they hold that the same record's
-/// pose and velocity come off the worker's live readout and not off the stored
-/// field, which is what `det_object_part`'s actor branch decides at 882 and
-/// 1055. The drop is physical, so 1055's gate is open and both words must be
-/// `actor`.
+/// trailing words are the review's second NIT: they hold that the same
+/// record's pose and velocity come off the worker's live readout and not
+/// off the stored field, which is what `det_object_part`'s actor branch
+/// decides off `SceneObjectPart.cs` 882 and 1055. The drop is physical, so
+/// 1055's gate is open and both words must be `actor`.
 #[test]
 fn a_static_scripted_part_is_told_of_a_contact_by_a_physical_part_that_falls_on_it() {
     let door = Uuid::from_u128(CS_DOOR_UUID);

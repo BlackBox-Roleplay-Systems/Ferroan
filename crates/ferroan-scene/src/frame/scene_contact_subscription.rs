@@ -164,11 +164,12 @@ impl Scene {
     /// `prim_flags::volume_on`, which ORs in the part's `volume_detect` field
     /// as well, and the two cannot disagree on a part the region holds: every
     /// writer keeps them in step on the same 0x4000 — `set_volume_detect`
-    /// (574-580) writes both, the SQL row sets the bit from the saved column
-    /// and reads the field back off it (`objects.rs` 1173-1175 and 1268), and
-    /// both OAR arms do the same (`xml_read.rs` 403-407 and 429-436). It is
-    /// also the same test `hassound`'s first conjunct takes, so the descriptor
-    /// and the store agree on which half of 5439 a part earns.
+    /// (574-580) writes both, each of the three SQL row readers writes both
+    /// too (SQLite's `objects.rs` 1171-1175 and 1268, MySQL's 2081 and 2201,
+    /// PostgreSQL's 2868 and 2962), and both OAR arms do the same
+    /// (`xml_read.rs` 403-407 and 429-436). It is also the same test
+    /// `hassound`'s first conjunct takes, so the descriptor and the store
+    /// agree on which half of 5439 a part earns.
     ///
     /// The pin reads its phantom test off the part's own `m_flags`, and on a
     /// part of a physical linkset that is the root's effective flag, because
