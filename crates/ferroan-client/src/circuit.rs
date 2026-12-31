@@ -116,13 +116,14 @@ use ferroan_protocol::msgs::{
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
     FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
     GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
-    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
-    GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem,
-    LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand,
-    MoneyBalanceRequest, MoveInventoryFolder, MoveInventoryItem, MultipleObjectUpdate, ObjectAdd,
-    ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate,
-    ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    GroupNoticeRequest, GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply,
+    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
+    ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
+    MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MoveInventoryFolder, MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
+    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
     ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop,
     ObjectSpinUpdate, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
     ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
@@ -138,9 +139,9 @@ use ferroan_protocol::msgs::{
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
     UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryFolder, UpdateInventoryItem,
     UpdateUserInfo, UseCircuitCode, ViewerEffect, agent_group_data_update, avatar_interests_reply,
-    avatar_properties_reply, force_object_select, group_profile_reply, group_titles_reply,
-    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    avatar_properties_reply, force_object_select, group_notices_list_reply, group_profile_reply,
+    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1338,6 +1339,21 @@ pub enum SceneCall {
     /// echoes the packet's own `GroupID` and `RequestID`, which the circuit
     /// keeps, so neither rides here.
     GroupTitles(Uuid),
+    /// `GroupNoticesListRequest` (58): the group whose notices the packet asks
+    /// for. `HandleGroupNoticesListRequest` (`LLClientView.cs` 12135-12167)
+    /// reads `Data.GroupID` alone and invokes the module's
+    /// `GroupNoticesListRequest` (1024-1039), which tests no membership at all —
+    /// the pin's own un-actioned "ToDo: check if agent is a member of group and
+    /// is allowed to see notices?" at 1028 — so the post carries the group and
+    /// nothing else, and the (59) echoes the requester and the group back.
+    GroupNoticesList(Uuid),
+    /// `GroupNoticeRequest` (60): the notice the packet asks for.
+    /// `HandleGroupNoticeRequest` (12169-12176) reads `Data.GroupNoticeID` and
+    /// invokes `GroupsModule.GroupNoticeRequest` (1144-1151), which builds the
+    /// `GroupNoticeRequested` instant message and hands it to
+    /// `OutgoingInstantMessage` (1656-1665). The region answers this post with
+    /// no packet of its own: the message leaves on the instant-message door.
+    GroupNotice(Uuid),
     /// `GroupAccountSummaryRequest` (353): the group the packet asks about.
     /// `HandleGroupAccountSummaryRequest` (`LLClientView.cs` 11833-11837)
     /// reads `AgentData.GroupID` alone — the `MoneyData` block's `RequestID`,
@@ -1957,6 +1973,34 @@ pub struct SceneGroupTitle {
     pub selected: bool,
 }
 
+/// One row of `GroupsModule.GroupNoticesListRequest`'s answer (1024-1039): the
+/// six fields `GroupsExtendedData.ExtendedGroupNoticeData.ToGroupNoticeData()`
+/// (`GroupsExtendedData.cs` 87-98) copies out of a stored notice, in the order
+/// `LLClientView.HandleGroupNoticesListRequest` (12152-12165) writes them into
+/// the (59) one `DataBlock` per row.
+///
+/// The row carries no group id and no request id, because the (59) echoes both
+/// from its own `AgentData` and the circuit keeps them. `Message` is not here:
+/// the list answer never carries it, and only `CreateGroupNoticeIM` (1177) joins
+/// it to the subject with a `|`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneGroupNotice {
+    /// `NoticeData.NoticeID`, and the id a following (60) asks for.
+    pub notice_id: Uuid,
+    /// `NoticeData.TMStamp`, the stored wall-clock second
+    /// (`GroupsService.cs` 1148).
+    pub timestamp: u32,
+    /// `NoticeData.FromName`, the sender's name as the notice was stored.
+    pub from_name: String,
+    /// `NoticeData.Subject`, the text before the first `|` of the posted body.
+    pub subject: String,
+    /// `NoticeData.HasAttachment`. The attachment's own item id and owner id
+    /// are stored (`GroupsService.cs` 1198-1216) and never reach the (59).
+    pub has_attachment: bool,
+    /// `NoticeData.AttachmentType`, which the (59) names `AssetType`.
+    pub asset_type: u8,
+}
+
 /// `GroupsModule.GroupProfileRequest`'s answer (891-924): the sixteen fields
 /// `LLClientView.HandleGroupProfileRequest` (11881-11939) copies into packet
 /// 352's `GroupData` block, each string cut to the pin's own length. A group
@@ -2090,6 +2134,14 @@ pub enum SceneReply {
     /// send broken data" case (11903-11904) reached from the region, and sends
     /// nothing.
     GroupProfile(SceneGroupProfile),
+    /// `GroupsModule.GroupNoticesListRequest` (1024-1039) answered: the rows the
+    /// (59) carries, in the order `GetGroupNotices` returned them. The pin sorts
+    /// nothing and caps nothing here; the cap is the region's own read, whose
+    /// bound is `groups.notice-list-rows`. A group with no notices answers the
+    /// empty list, which is the pin's `new DataBlock[0]` at 12150 reached with
+    /// `gn.Length` zero, and a region with no groups module answers
+    /// [`SceneReply::Missing`] and sends nothing (12137-12138).
+    GroupNotices(Vec<SceneGroupNotice>),
     /// `PresenceModule.OnRequestOnlineNotification` (116-146) answered (Q862):
     /// the (322) and (323) rows. A region with no presence service answers
     /// [`SceneReply::Missing`] instead, which is the pin's null
@@ -2274,6 +2326,15 @@ enum GroupRequest {
     Profile {
         group: Uuid,
         profile: SceneGroupProfile,
+    },
+    /// `GroupNoticesListRequest` (58): the group the (59) echoes and the rows it
+    /// carries. The id rides the answer because the serve loop holds no
+    /// per-request state, as the profile's does — but not because the pin tests
+    /// them: `HandleGroupNoticesListRequest` (12135-12167) echoes the request's
+    /// own group without comparing it with anything.
+    Notices {
+        group: Uuid,
+        notices: Vec<SceneGroupNotice>,
     },
 }
 
@@ -7240,6 +7301,23 @@ impl State {
             if let Ok(request) = packet.decode::<GroupTitlesRequest>() {
                 self.request_group_titles(expect, &request)?;
             }
+        } else if packet.id == GroupNoticesListRequest::ID {
+            // `HandleGroupNoticesListRequest` (LLClientView.cs 12135-12167):
+            // the module's null test is the region's, and the handler reads
+            // nothing from the packet beyond `Data.GroupID`. Registered async at
+            // 8691, so the bridge runs off this loop.
+            if let Ok(request) = packet.decode::<GroupNoticesListRequest>() {
+                self.request_group_notices_list(expect, &request)?;
+            }
+        } else if packet.id == GroupNoticeRequest::ID {
+            // `HandleGroupNoticeRequest` (12169-12176): the same module test,
+            // and the handler reads `Data.GroupNoticeID` alone. Registered async
+            // at 8692. The answer is not a packet — the region sends the (37)
+            // instant message itself — so this post carries the notice id and
+            // comes back with [`SceneReply::Applied`].
+            if let Ok(request) = packet.decode::<GroupNoticeRequest>() {
+                self.request_group_notice(expect, &request)?;
+            }
         } else if packet.id == UUIDGroupNameRequest::ID {
             // `HandleUUIDGroupNameRequest` (8967-8981): the module's event test
             // is the region's, and the packet carries no agent ids, so
@@ -11674,6 +11752,14 @@ async fn serve_socket_reporting(
                             state.rewind_group_profile_quiet(group);
                         }
                     }
+                    Some(GroupRequest::Notices { group, notices }) => {
+                        // `HandleGroupNoticesListRequest` (12135-12167): one (59)
+                        // per request however many rows the module returned, out on
+                        // `ThrottleOutPacketType.Task` (12166). The group rides
+                        // because the reply echoes it and the serve loop holds no
+                        // per-request state beside this channel.
+                        state.send_group_notices(&expect, group, notices)?;
+                    }
                     None => group_request_rx = None,
                 }
                 continue;
@@ -12641,7 +12727,9 @@ mod tests {
                 SceneCall::ActivateGroup(_)
                 | SceneCall::GroupNames(_)
                 | SceneCall::GroupProfile(_)
-                | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
+                | SceneCall::GroupTitles(_)
+                | SceneCall::GroupNoticesList(_)
+                | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
                 // Q860's (261) generic messages are answered by the profiles
                 // module, not by a scene, so this pose stub answers them the way
                 // the region's bridge answers with the connector unregistered.
@@ -13674,7 +13762,16 @@ mod tests {
     /// readout `refuse_hits` above takes for `udp.derez-transactions`, for a
     /// bound that drops rather than refuses.
     fn bound_hits(limit: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        hits(limit, "drop")
+    }
+
+    /// The counter for one limit id and action, read out of the same render:
+    /// `ferroan_limit_hits_total{limit,action}` counts every report, so a bound
+    /// that refuses, truncates, drops or delays is read the same way. Only a lower
+    /// bound is assertable with it — the store is process-global and other tests
+    /// on other threads report through it between the two reads.
+    fn hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
@@ -13904,6 +14001,596 @@ mod tests {
         assert_eq!(reply.group_data[1].title, b"Member\0");
         assert_eq!(reply.group_data[1].role_id, owner_role);
         assert!(reply.group_data[1].selected);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// `GroupNoticesListRequest` (58) answers one (59) carrying every row the
+    /// scene returned, in the order it returned them, with the requester and the
+    /// requested group echoed and each of the two strings cut through
+    /// `Util.StringToBytes256` — `LLClientView.HandleGroupNoticesListRequest`
+    /// (12135-12167). The order is the witness that nothing sorted or dropped a
+    /// row: the pin's `foreach` at 12153 walks the array it was given, and
+    /// `groups.notice-list-rows` has already ordered and bounded the read.
+    #[tokio::test]
+    async fn a_group_notices_list_request_answers_one_59_in_the_orders_rows() {
+        use ferroan_protocol::msgs::{GroupNoticesListReply, GroupNoticesListRequest};
+        let group = Uuid::from_u128(0x58);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(asked) if asked == group => {
+                    Ok(SceneReply::GroupNotices(vec![
+                        super::SceneGroupNotice {
+                            notice_id: Uuid::from_u128(0xf1),
+                            timestamp: 1_700_000_001,
+                            from_name: "First Sender".to_string(),
+                            subject: "First subject".to_string(),
+                            has_attachment: true,
+                            asset_type: 7,
+                        },
+                        super::SceneGroupNotice {
+                            notice_id: Uuid::from_u128(0xf2),
+                            timestamp: 1_700_000_000,
+                            from_name: "Second Sender".to_string(),
+                            subject: String::new(),
+                            has_attachment: false,
+                            asset_type: 0,
+                        },
+                    ]))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = group;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 59 per request, however many rows");
+        let reply = &replies[0];
+        assert_eq!(reply.agent_data.agent_id, agent.agent_id);
+        assert_eq!(reply.agent_data.group_id, group, "the request's own group");
+        assert_eq!(reply.data.len(), 2);
+        assert_eq!(reply.data[0].notice_id, Uuid::from_u128(0xf1));
+        assert_eq!(reply.data[0].timestamp, 1_700_000_001);
+        assert_eq!(reply.data[0].from_name, b"First Sender\0");
+        assert_eq!(reply.data[0].subject, b"First subject\0");
+        assert!(reply.data[0].has_attachment);
+        assert_eq!(reply.data[0].asset_type, 7);
+        assert_eq!(reply.data[1].notice_id, Uuid::from_u128(0xf2));
+        assert_eq!(reply.data[1].from_name, b"Second Sender\0");
+        // An empty stored field answers the empty array and not one NUL: both
+        // fields go through `Util.StringToBytes256` (`LLClientView.cs`
+        // 12159-12160), which `Util.cs` 2880-2882 defines as the one-line
+        // wrapper over the capped two-argument form, and
+        // `fixtures/dialog-bytes/dialog-bytes.txt` records that form answering
+        // `str24 empty in= out=-` — the cap at 24 rather than 255, because the
+        // cap only decides a long input and an empty one is empty under any.
+        assert_eq!(
+            reply.data[1].subject, b"",
+            "an empty subject is the empty array"
+        );
+        assert!(!reply.data[1].has_attachment);
+        assert_eq!(reply.data[1].asset_type, 0);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// A stored field past the (59)'s wire allowance goes out cut and reports under
+    /// `client.group-notice-text-bytes`, and one inside the allowance on the same
+    /// reply goes out untouched.
+    ///
+    /// `LLClientView.HandleGroupNoticesListRequest` (12159-12160) writes `FromName`
+    /// and `Subject` through `Util.StringToBytes256`, and both are stored rows:
+    /// `os_groups_notices.FromName` and `Subject` are `varchar(255)` at
+    /// `os_groups_Store.migrations` 68-69, which counts characters and not bytes,
+    /// so 300 bytes is a row the region can hand back and not a rejection.
+    /// `string_to_bytes` cut it and said nothing, which `docs/LIMITS.md` 3 asks a
+    /// bound to report; the bytes are the pin's either way, and this requires them
+    /// to stay the pin's — 254 of the name and the terminator, the same
+    /// `Util.StringToBytes256` answers — while the counter moves. The subject here
+    /// is inside the allowance, so one reply witnesses both halves.
+    ///
+    /// The table of every recorded input and the exact cut each one takes is
+    /// `notice_text_answers_the_bytes_the_pin_recorded_for_every_str2bytes_case` in
+    /// `circuit_groups.rs`; this is the circuit's half, that the field reaching the
+    /// scene is the field that gets cut and that the readout leaves the process.
+    #[tokio::test]
+    async fn the_fifty_nine_reports_a_stored_field_past_the_wire_allowance() {
+        use ferroan_protocol::msgs::{GroupNoticesListReply, GroupNoticesListRequest};
+        let group = Uuid::from_u128(0x5803);
+        let long = "s".repeat(300);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(asked) if asked == group => {
+                    Ok(SceneReply::GroupNotices(vec![super::SceneGroupNotice {
+                        notice_id: Uuid::from_u128(0xf3),
+                        timestamp: 1_700_000_002,
+                        from_name: long.clone(),
+                        subject: "Stored subject".to_string(),
+                        has_attachment: false,
+                        asset_type: 0,
+                    }]))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let before = hits(ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES, "truncate");
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = group;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 59 per request");
+        let block = &replies[0].data[0];
+        assert_eq!(block.notice_id, Uuid::from_u128(0xf3));
+        assert_eq!(block.timestamp, 1_700_000_002);
+        let mut expected = vec![b's'; 254];
+        expected.push(0);
+        assert_eq!(
+            block.from_name, expected,
+            "the stored name is cut to the pin's 254 bytes and terminated, not to \
+             the whole row and not short of the bound"
+        );
+        assert_eq!(
+            block.subject, b"Stored subject\0",
+            "a field inside the allowance is left alone"
+        );
+        assert!(
+            hits(ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES, "truncate") > before,
+            "the cut left no readout under client.group-notice-text-bytes"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The (58)'s reply is one packet however many rows it carries, and the rows
+    /// are not bounded by this circuit: `groups.notice-list-rows` admits 4,096 of
+    /// them on the region's read, and a `Data` block holding two 255-byte strings
+    /// is 534 bytes, so two blocks share one datagram at the 1,200-byte budget and
+    /// the window's 256 carry 512 rows. A list past that is refused whole by the
+    /// splitter under `udp.split-datagrams`, and the refusal is the message's and
+    /// not the circuit's: `send_group_notices` swallows it beside `TooLarge`, as
+    /// this file already does in `take_avatar_packets` (3532),
+    /// `release_wearables` (4019), `answer_cached_texture` (4648) and
+    /// `send_agent_data_update` (4757). Returned instead, it reached the serve
+    /// loop's `?` and ended service over one group's notice list, so this drives
+    /// two requests over one circuit and requires the second to come back — the
+    /// claim the review names, and the one an `is_empty` on the first drain cannot
+    /// make.
+    #[tokio::test]
+    async fn a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit() {
+        use ferroan_protocol::msgs::{
+            GroupNoticesListReply, GroupNoticesListRequest, group_notices_list_reply,
+        };
+
+        const BIG: usize = 1_000;
+        const SMALL: usize = 2;
+        let big_group = Uuid::from_u128(0x5801);
+        let small_group = Uuid::from_u128(0x5802);
+
+        // Two 254-character strings, which `Util.StringToBytes256` puts on the
+        // wire as 255 bytes each with the terminator: 16 + 4 for the two fixed
+        // fields, one length byte and the text for each string, and 1 + 1 for
+        // the flag and the type — 534 bytes a row.
+        fn rows(count: usize) -> Vec<super::SceneGroupNotice> {
+            (0..count)
+                .map(|index| super::SceneGroupNotice {
+                    notice_id: Uuid::from_u128(index as u128 + 1),
+                    timestamp: 1_700_000_000,
+                    from_name: "s".repeat(254),
+                    subject: "b".repeat(254),
+                    has_attachment: false,
+                    asset_type: 0,
+                })
+                .collect()
+        }
+
+        // The packing's own answer rather than a count typed to fit it: 41 fixed
+        // bytes (the 6-byte header, the message number and the 32-byte `AgentData`
+        // Single, and one count byte for the one section) leave 1,159 for the
+        // blocks, two of 534 fit and a third does not, so `BIG` rows need 500
+        // datagrams against a budget of 256.
+        let mut probe = GroupNoticesListReply::default();
+        probe.agent_data.group_id = big_group;
+        for row in rows(BIG) {
+            let block = group_notices_list_reply::Data {
+                notice_id: row.notice_id,
+                timestamp: row.timestamp,
+                from_name: ferroan_protocol::string_to_bytes(&row.from_name, 255),
+                subject: ferroan_protocol::string_to_bytes(&row.subject, 255),
+                has_attachment: row.has_attachment,
+                asset_type: row.asset_type,
+            };
+            probe.data.push(block);
+        }
+        assert!(
+            matches!(
+                probe.split_datagrams(),
+                Err(ferroan_protocol::split::SplitError::TooManyDatagrams { max })
+                    if max == ferroan_protocol::split::MAX_DATAGRAMS
+            ),
+            "the {BIG}-row list is past the whole window, and the packing refuses \
+             it at the budget rather than answering a 257th datagram"
+        );
+
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(asked) if asked == big_group => {
+                    Ok(SceneReply::GroupNotices(rows(BIG)))
+                }
+                SceneCall::GroupNoticesList(asked) if asked == small_group => {
+                    Ok(SceneReply::GroupNotices(rows(SMALL)))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        // The first request: the list past the budget. Nothing of it reaches the
+        // wire, and the refusal is reported under the splitter's own id.
+        let before = hits(ferroan_diag::UDP_SPLIT_DATAGRAMS, "refuse");
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = big_group;
+        send(&sock, addr, 2, &request, true).await;
+        let leaked = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID).then_some(packet.id)
+        })
+        .await;
+        assert!(
+            leaked.is_empty(),
+            "a list the splitter refused queues nothing, so no part of it can go \
+             out: {leaked:?}"
+        );
+        assert!(
+            hits(ferroan_diag::UDP_SPLIT_DATAGRAMS, "refuse") > before,
+            "the refused reply reported udp.split-datagrams"
+        );
+
+        // The second request on the same circuit, answered: this is the half the
+        // review asks for, and the half a test that only watches the refused
+        // reply cannot witness.
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = small_group;
+        send(&sock, addr, 4, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(
+            replies.len(),
+            1,
+            "the circuit is still serving a request after a refused reply"
+        );
+        assert_eq!(
+            replies[0].agent_data.group_id, small_group,
+            "the answer is the second request's own group"
+        );
+        assert_eq!(replies[0].data.len(), SMALL);
+
+        // And the circuit is still a circuit: the logout the pin answers is
+        // answered here, which is the same claim a third way.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The `out key=value` lines of one recorded case, each value running to the
+    /// end of its line as `fixtures/group-notices/group-notices.txt`'s own
+    /// header says. Only the `out` side is read here: the rig's inputs are
+    /// quoted back in it, and the header promises every recorded string, count
+    /// and byte comes from the pin or from the OpenMetaverse assembly.
+    fn fixture_out(case: &str) -> Vec<(String, String)> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut pairs = Vec::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == case || rest.starts_with(&format!("{case} "));
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            if let Some((key, value)) = line
+                .strip_prefix("out ")
+                .and_then(|body| body.split_once('='))
+            {
+                pairs.push((key.to_owned(), value.to_owned()));
+            }
+        }
+        assert!(!pairs.is_empty(), "the fixture holds no case {case}");
+        pairs
+    }
+
+    /// Cases 9 and 10 of that fixture: the pin's `HandleGroupNoticesListRequest`
+    /// (12135-12167) answering the rig's non-member with the three rows the
+    /// rig's connector held, and the rig draining the one datagram that came
+    /// back and decoding it. Ferroan's circuit has to answer the same request
+    /// with the same bytes in the same fields — the requester as
+    /// `AgentData.AgentID`, the request's own group as `AgentData.GroupID`, and
+    /// every row's six fields in the connector's order with nothing truncated.
+    /// The arrays compared here are the pin's own, read back off its own wire.
+    #[tokio::test]
+    async fn the_fifty_nine_carries_the_bytes_the_pin_put_on_its_wire() {
+        use ferroan_protocol::msgs::{GroupNoticesListReply, GroupNoticesListRequest};
+
+        let recorded = fixture_out("10");
+        let text = |key: &str| {
+            recorded
+                .iter()
+                .find(|(found, _)| found == key)
+                .unwrap_or_else(|| panic!("the recorded case has no {key}"))
+                .1
+                .clone()
+        };
+        let number = |key: &str| text(key).parse::<u32>().expect("a recorded number");
+        let id = |key: &str| Uuid::parse_str(&text(key)).expect("a recorded identifier");
+        let bytes = |key: &str| {
+            text(key)
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| {
+                    let hex = std::str::from_utf8(pair).expect("ascii hex");
+                    u8::from_str_radix(hex, 16).expect("a recorded hex pair")
+                })
+                .collect::<Vec<u8>>()
+        };
+
+        let rows = usize::try_from(number("wire_0_reply_rows")).expect("a row count");
+        let mut notices = Vec::new();
+        for index in 0..rows {
+            let prefix = format!("wire_0_row{index}_");
+            notices.push(super::SceneGroupNotice {
+                notice_id: id(&format!("{prefix}notice_id")),
+                timestamp: number(&format!("{prefix}timestamp")),
+                from_name: text(&format!("{prefix}from_name_text")),
+                subject: text(&format!("{prefix}subject_text")),
+                has_attachment: text(&format!("{prefix}has_attachment")) == "1",
+                asset_type: u8::try_from(number(&format!("{prefix}asset_type")))
+                    .expect("an asset type fits a byte"),
+            });
+        }
+        assert_eq!(rows, 3, "the rig gave the connector three notices");
+        let requester = id("wire_0_reply_agent_id");
+        let group = id("wire_0_reply_group_id");
+        let session = Uuid::from_u128(2);
+
+        let server = CircuitServer::bind().await.unwrap();
+        let asked = group;
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(listed) if listed == asked => {
+                    Ok(SceneReply::GroupNotices(notices.clone()))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let expect = CircuitExpect {
+            agent_id: requester,
+            session_id: session,
+            generation: Uuid::nil(),
+            circuit_code: 42,
+            region_id: Uuid::from_u128(9),
+        };
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(
+            &sock,
+            addr,
+            1,
+            &use_circuit(requester.as_u128(), session.as_u128(), 42),
+            true,
+        )
+        .await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = requester;
+        request.agent_data.session_id = session;
+        request.data.group_id = group;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 59 per request, however many rows");
+        let reply = &replies[0];
+        assert_eq!(
+            reply.agent_data.agent_id, requester,
+            "out reply_agent_id_is_the_requester=1"
+        );
+        assert_eq!(
+            reply.agent_data.group_id, group,
+            "out reply_group_id_is_the_echo=1"
+        );
+        assert_eq!(reply.data.len(), rows, "out reply_rows_are_not_truncated=1");
+        for (index, row) in reply.data.iter().enumerate() {
+            let prefix = format!("wire_0_row{index}_");
+            assert_eq!(row.notice_id, id(&format!("{prefix}notice_id")));
+            assert_eq!(row.timestamp, number(&format!("{prefix}timestamp")));
+            assert_eq!(
+                row.from_name,
+                bytes(&format!("{prefix}from_name")),
+                "the name the pin wrote, NUL included"
+            );
+            assert_eq!(
+                row.subject,
+                bytes(&format!("{prefix}subject")),
+                "the subject the pin wrote, NUL included"
+            );
+            assert_eq!(
+                row.has_attachment,
+                text(&format!("{prefix}has_attachment")) == "1"
+            );
+            assert_eq!(
+                row.asset_type,
+                u8::try_from(number(&format!("{prefix}asset_type"))).expect("a byte")
+            );
+        }
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = requester;
+        logout.agent_data.session_id = session;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The (60) reaches the scene and answers with no packet:
+    /// `HandleGroupNoticeRequest` (12169-12176) is `void` after the module call,
+    /// so the only thing a viewer gets back for it is the region's side effect,
+    /// the (37) instant message the module composes and hands to
+    /// `OutgoingInstantMessage` (1656-1665) on the door the region owns. That
+    /// message has its own end-to-end witness —
+    /// `a_60_notice_request_reads_the_stored_row_and_leaves_the_message_on_the_viewers_circuit`
+    /// in `crates/ferroan-region/src/main.rs`, which reads case 7a of
+    /// [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
+    /// and drives the (60) over the region's own circuit — so what this test
+    /// compares is the recorded call, the socket, and the logout reply: the
+    /// notice id arrives whole, and nothing the viewer would act on comes back.
+    ///
+    /// The socket half is a bounded drain that classifies every packet, as the
+    /// money silence window above does, and not a `wait_for` on the logout: that
+    /// wait discards any datagram whose id is not the one it waits for
+    /// (`wait_for` below), so a stray packet on this socket left the test green.
+    /// Changing `request_group_notice`'s reply mapper from `|_| None` to one
+    /// that queues an empty (59) for every request is exactly such a stray
+    /// packet, and this window fails on it by id. Ordinary circuit traffic is
+    /// allowed through and printed with the failure, so a reader can see the
+    /// window was not simply empty.
+    #[tokio::test]
+    async fn a_group_notice_request_reaches_the_scene_and_queues_no_packet() {
+        use ferroan_protocol::msgs::GroupNoticeRequest;
+        let notice = Uuid::from_u128(0x60);
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNotice(id) => {
+                    seen.lock().unwrap().push(format!("notice {id}"));
+                    Ok(SceneReply::Applied)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupNoticeRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_notice_id = notice;
+        send(&sock, addr, 2, &request, true).await;
+        let mut reached = false;
+        for _ in 0..200 {
+            let recorded = asked.lock().unwrap().clone();
+            if recorded.len() == 1 {
+                assert_eq!(
+                    recorded[0],
+                    format!("notice {notice}"),
+                    "the notice id arrives as the packet carried it"
+                );
+                reached = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(reached, "the packet reached the scene");
+        // The window opens once the call is recorded, so a reply a stray mapper
+        // queued lands inside it rather than before it.
+        let window = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            Some(classify(packet.id))
+        })
+        .await;
+        let replies: Vec<ferroan_protocol::MsgId> = window
+            .iter()
+            .filter_map(|packet| match packet {
+                Seen::Application(id) => Some(*id),
+                Seen::Housekeeping(_) => None,
+            })
+            .collect();
+        assert!(
+            replies.is_empty(),
+            "the pin's `HandleGroupNoticeRequest` is void and the circuit queues \
+             nothing for a (60), so no application reply may go out: {replies:?} \
+             (the window saw {window:?})"
+        );
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
