@@ -4,12 +4,15 @@
 //! Q942's create path, replayed against every case of
 //! [fixtures/group-notices/group-notices.txt](../../../../fixtures/group-notices/group-notices.txt)
 //! this row owns: 0a-0c, 1a-1d, 2, 3, 4, 5 and 6. **The list of cases not
-//! replayed is empty.** The three the fixture holds beyond them are named at the
+//! replayed is empty.** The fourteen the fixture holds beyond them are named at the
 //! foot of this module with the row that owns each.
 //!
-//! Every expectation is read out of that file at run time by [`recorded`],
-//! [`rig_value`] and [`env_value`] and not transcribed, so a fixture change fails
-//! a test here rather than passing a stale number. The reader is the shape
+//! Twenty-one of the 33 tests below read their expectations out of that file at run
+//! time by [`recorded`], [`rig_value`] and [`env_value`] and not transcribed, so a
+//! fixture change fails the test rather than passing a stale number. **The other
+//! twelve take theirs from somewhere else** — the C# at the pin, this row's own
+//! `docs/limits/` files, or another fixture — because each witnesses a bound, a
+//! refusal or a conversion no recorded case holds. The reader is the shape
 //! `crates/ferroan-region/src/group_notices.rs`'s own test module carries and is a
 //! copy of it: the two are sibling modules of one binary, neither is a helper
 //! module the other may reach into, and `AGENTS.md` 8 asks for one file per entry
@@ -2810,13 +2813,14 @@ fn bucket_with(document: &str) -> Vec<u8> {
     bucket
 }
 
-/// 468-469's two indexer reads on the six shapes of value no recorded case holds,
+/// 468-469's two indexer reads on the seven shapes of value no recorded case holds,
 /// and 477's zero test on the pair each of them leaves.
 ///
 /// **Not recorded.** Cases 1c, 1d and 6 each hold a map whose two keys are present
 /// and whose two values are `<uuid>` elements, the one shape the fixture reaches, and
 /// case 4 claims nothing at 458 and never enters the `try`. No case puts an absent
-/// key, a non-uuid value or a 16-byte binary value in front of the arm.
+/// key, a non-uuid value, a 16-byte binary value or a uuid text in one of the four
+/// shapes `UUID.TryParse` refuses in front of the arm.
 ///
 /// Every expectation below is read off the pinned C# and off the OpenMetaverse source
 /// the pin calls, and not off a recording: `GroupsModule.cs` 460-461, which declare
@@ -2838,8 +2842,8 @@ async fn a_bucket_whose_map_holds_no_uuid_stores_an_ordinary_notice() {
     use base64::Engine as _;
     let binary = |id: Uuid| base64::engine::general_purpose::STANDARD.encode(id.as_bytes());
     let (item, owner) = (rig_item(), rig_sender());
-    // Each document and the pair 468-469 must answer for it. Four leave one id the
-    // zero id and one leaves both, and 477 tests the pair, so every one of the six
+    // Each document and the pair 468-469 must answer for it. Five leave one id the
+    // zero id and two leave both, and 477 tests the pair, so every one of the seven
     // takes its false branch.
     let documents = [
         (
@@ -2889,6 +2893,23 @@ async fn a_bucket_whose_map_holds_no_uuid_stores_an_ordinary_notice() {
             ),
             (Uuid::nil(), owner),
         ),
+        // The seventh is not a type the pin refuses but a *text* it refuses, and it
+        // is the one that separates this arm from `Uuid::parse_str`: the parser
+        // carries a braced shape among its four and the pin's `UUID.TryParse` takes
+        // two, so under it this pair decoded to two real ids, 477 passed, 480 found
+        // the owner is the sender and 485 was asked — and 495's claim went up on a
+        // notice the pin stores without an attachment. Both keys carry the shape and
+        // not one, because 477 tests the pair: a single braced key leaves the other
+        // nil, and there both sides answer the same ordinary notice and the
+        // divergence is invisible.
+        (
+            "468's two ids are braced uuid texts the pin refuses",
+            format!(
+                "<llsd><map><key>item_id</key><string>{{{item}}}</string>\
+                 <key>owner_id</key><string>{{{owner}}}</string></map></llsd>"
+            ),
+            (Uuid::nil(), Uuid::nil()),
+        ),
     ];
 
     let sender = rig_sender();
@@ -2926,7 +2947,7 @@ async fn a_bucket_whose_map_holds_no_uuid_stores_an_ordinary_notice() {
         assert_eq!(rows.len(), index + 1, "{name}: one row per document");
         // Every row is read and not the last: `read_notices` orders by `NoticeID`,
         // which 453 mints at random, so the order says nothing about which document
-        // wrote which row. All six carry the same four columns, so the assertion is
+        // wrote which row. All seven carry the same four columns, so the assertion is
         // the same for each.
         //
         // The four attachment columns are written only inside
@@ -3106,9 +3127,14 @@ async fn a_bucket_whose_ids_are_uuid_text_is_still_an_attachment() {
 /// canonical uuid text and one that names no uuid at all, and both answers survive a
 /// conversion that reads more than the pin does: [`Uuid::parse_str`] also takes a
 /// braced `{…}` and a `urn:uuid:`, and `str::trim` takes a tab where the pin takes
-/// U+0020 alone. Four of the eighteen rows are those faces, and each would store an
-/// attachment the pin stores none for, so the arm reading them through the generic
-/// parser reddens here and nowhere else.
+/// U+0020 alone. Four of the eighteen rows are those faces, and each decodes to a
+/// real id here where the pin answers `UUID.Zero`.
+///
+/// What that costs is not this arm's to decide. 477 tests the **pair**, so a single
+/// divergent key leaves the other nil and both sides store an ordinary notice and
+/// the divergence is invisible; the end-to-end figure is the seventh document of
+/// [`a_bucket_whose_map_holds_no_uuid_stores_an_ordinary_notice`], which puts a
+/// braced text in both keys, and it is fired at the reverted arm on its own.
 #[test]
 fn the_string_arm_reads_every_spelling_the_pin_answers() {
     let fixtures: serde_json::Value = serde_json::from_str(include_str!(

@@ -851,9 +851,11 @@ fn decode_bucket(bucket: &[u8]) -> Option<(Uuid, Uuid)> {
 /// the pin's own spellings rather than the parser's generic one. The record is
 /// `fixtures/remote-admin/reset-land.json`'s `uuid_probes`, the eighteen spellings
 /// taken from the pinned OpenMetaverse, where a brace, a `urn:uuid:` and a tab at
-/// either end all answer false; the tests hold this arm to all eighteen, and under
-/// the generic parser four of them would store an attachment the pin stores none
-/// for.
+/// either end all answer false; the tests hold this arm to all eighteen, and four
+/// of them decode to a real id here where the pin answers `UUID.Zero`. What that
+/// costs is 477's pair test and not this arm's: one divergent key leaves the other
+/// nil and both sides store an ordinary notice, so the end-to-end figure lives in
+/// the seventh document of the corpus test, which puts the shape in both keys.
 fn osd_uuid(value: &ferroan_llsd::Llsd) -> Uuid {
     match value {
         ferroan_llsd::Llsd::Uuid(id) => *id,
