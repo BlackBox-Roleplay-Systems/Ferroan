@@ -57,7 +57,7 @@
 //! at login and carries the result on the job (Q917), and
 //! [`resolve_assets`] resolves it the way the pin does. The outfit is not empty
 //! for a viewer who arrived: the region posts those rows between the attach and
-//! the arrival (`crates/ferroan-region/src/circuit_dispatch.rs` 1228-1232), and
+//! the arrival (`crates/ferroan-region/src/circuit_dispatch.rs` 1274-1278), and
 //! what it posts is never an empty list — a login the avatar service answered
 //! nothing for posts the constructor's fifteen layers, and a failed read posts
 //! the admitted appearance or the same defaults (`avatar::login_outfit`,
@@ -81,7 +81,7 @@
 //! keeps draining, as C# ignores the `SetAppearance` result. Shutdown abandons a
 //! write in flight, as it abandons a take copy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::set_appearance::{AppearanceSave, WornAttachment};
@@ -233,6 +233,13 @@ pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// The stale row still answers the look the viewer arrives in — throwing it away
 /// would seat them in the constructor's defaults, which the pin never does — but
 /// it can no longer be written back over the write it waited for.
+///
+/// The crossing is not by itself the mark, though (Q917 FIX 6). What marks a row
+/// is a write still in flight when the read is served, which the caller reads off
+/// `region.appearance-save-wait`'s own count at both ends of the read: a crossing
+/// whose write settled a moment before the read started is a read of the record
+/// and is not marked, and a crossing whose write settles inside the read's flight
+/// is. This function reports the bound and warns; the admission decides.
 pub async fn after_queued_writes(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid) -> bool {
     let writes = frame.pending_writes();
     // `timeout` answers `Ok(())` when the count reached zero inside the bound and
@@ -301,28 +308,27 @@ async fn save(
                 agent = job.agent
             ),
             Some(inventory) => {
-                let (wearables, named) =
+                let (wearables, found) =
                     resolve_assets(job.agent, &job.wearables, inventory, window).await;
                 // Q917 FIX 3: the folded set replaces the stored row's wearable
                 // slots whole only when the baseline it was folded into *was*
                 // that row. When the login read did not answer, the baseline is
                 // the admitted appearance or the constructor's own and every
-                // slot the viewer's list did not name is still at it — writing
-                // that over a row that has since answered would take the
-                // resident's stored pants down with the shirt they changed. The
-                // slots are named off the fold the job carries and not off
-                // `wearables`, which is that same fold with the inventory's
-                // assets written into it: the resolution runs over every slot
-                // (`SetAppearanceAssets` 940, after `MergeNowWearing`
-                // 1370-1410) and would call an unlisted slot named wherever the
-                // inventory names an asset the baseline does not hold.
-                appearance.wearables = match &job.seed {
-                    Some(seed) => {
-                        protect_unlisted(&appearance.wearables, &job.wearables, &wearables, seed)
-                    }
-                    None => wearables,
+                // slot the viewer did not list is still at it — writing that
+                // over a row that has since answered would take the resident's
+                // stored pants down with the shirt they changed. The slots are
+                // the ones the viewer's own packets named, carried on the job and
+                // not read back off two layers: a comparison of the folded layer
+                // with the baseline calls an unlisted slot named the moment the
+                // resolution writes an inventory asset into it, and calls a
+                // cleared slot unnamed the moment the clear empties it to what
+                // the baseline already held.
+                appearance.wearables = if job.unreadable {
+                    protect_unlisted(&appearance.wearables, &wearables, &job.named)
+                } else {
+                    wearables
                 };
-                resolved.extend(named);
+                resolved.extend(found);
             }
         }
     }
@@ -364,86 +370,78 @@ async fn save(
 }
 
 /// The folded outfit written over the row the service holds, keeping every slot
-/// the viewer's own list did not name (Q917 FIX 3).
+/// the viewer's own packets did not name (Q917 FIX 3).
 ///
-/// `AvatarFactoryModule.MergeNowWearing` 1391-1396 keeps a slot the viewer's
-/// list did not name at what the agent already has, and `Client_OnAvatarNowWearing`
-/// 1344 assigns the merged set to the presence's own appearance, so the pin's
-/// write carries the resident's stored clothes in every slot they did not touch.
-/// Ferroan's baseline is not always that row: a login whose `getavatar` failed
-/// folds into the admitted appearance or the constructor's own
-/// (`LLLoginService.cs` 1070-1073), and a login whose wait ran out
-/// `region.appearance-save-wait` folds into a row the previous session's write
-/// has not reached. Both leave the unlisted slots at something other than what
-/// the resident wears, and the row read above is the first one that knows.
+/// `AvatarFactoryModule.MergeNowWearing` collects the packet's slot types into
+/// `listedTypes` at `AvatarFactoryModule.cs` 1379 — every `wear.Type` it is
+/// handed, before it looks at an item — skips a listed slot at 1388 so the
+/// unlisted ones keep what the agent already has (1391-1396), and applies the
+/// listed items at 1405. `Client_OnAvatarNowWearing` 1344 assigns the merged set
+/// to the presence's own appearance, so the pin's write carries the resident's
+/// stored clothes in every slot they did not touch. Ferroan's baseline is not
+/// always that row: a login whose `getavatar` failed folds into the admitted
+/// appearance or the constructor's own (`LLLoginService.cs` 1070-1073), and a
+/// login whose wait ran out `region.appearance-save-wait` folds into a row the
+/// previous session's write has not reached. Both leave the unnamed slots at
+/// something other than what the resident wears, and the row read above is the
+/// first one that knows.
 ///
-/// A slot is "named" when its folded layer differs from the baseline the fold
-/// started from, which is the fold's own distinction read back off the two sets:
-/// `merge_now_wearing` replaces a listed slot by exactly the listed items and
-/// leaves an unlisted one at the baseline, so equality is the test and no second
-/// record of the packet's slot list has to travel with the job.
+/// `named` is that same set, carried from the packets rather than derived here,
+/// and the derivation it replaces — a folded layer read against the baseline it
+/// was folded into — answered both of the reviewer's probes wrongly, in opposite
+/// directions:
 ///
-/// The folded layer read here is the one the job carries, before the resolution,
-/// and not the resolved layers the write is made of. The pin runs the two in that
-/// order: `MergeNowWearing` 1370-1410 folds the list into the presence, and
-/// `SaveAppearance` then calls `SetAppearanceAssets` 921, which rewrites the
-/// asset leg of every slot it can resolve. A resolved layer read against a
-/// pre-resolution baseline is unlike with unlike, and it errs in the one direction
-/// this rule exists to close. The fold leaves an unlisted slot at the baseline's
-/// item *and asset*, while the resolution writes the inventory's asset into it, so
-/// every unlisted slot whose item the inventory names an asset for reads as named
-/// and takes the baseline's item over the row the service holds — and the
-/// inventory is the authority, where a baseline came off the login's own packed
-/// appearance (`avatar::login_outfit`, `crates/ferroan-region/src/avatar.rs`
-/// 145-169) or off an `AgentIsNowWearing` list, which carries item ids and no
-/// assets (`now_wearing::Wearing`). That is the resident's stored pants down with
-/// the shirt they changed, the erasure above, reached without the viewer touching
-/// the slot at all.
+/// * a slot the viewer **cleared** read as unnamed, because the clear emptied it
+///   to exactly what the constructor's own baseline held there, and the stored
+///   item came back over the packet. The pin lists the slot at 1379 whatever the
+///   item is and applies the zero at 1405, whose own comment is "Add() ignores
+///   UUID.Zero, so a Zero entry clears".
+/// * a slot the viewer never listed read as named on the **second** save, because
+///   the first one's resolution had written an inventory asset into it
+///   (`SetAppearanceAssets` 970, stamped onto the frame's copy by
+///   [`crate::appearance_save::run`]) and the item and asset pair no longer
+///   matched the baseline. The pin keeps that slot at 1391.
 ///
-/// Two edges of that test, both read off `merge_now_wearing`'s own width rule
-/// (1370-1410: the merged set is as long as the widest of the existing set and
-/// the highest listed slot plus one). A slot past the end of the *folded* set is
-/// one neither the baseline nor the list reached, so it keeps what the row holds
-/// rather than taking an empty layer that `AvatarService.SetAvatar`'s delete
-/// (112) would read as "not worn". A slot past the end of the *baseline* is
-/// named only when the fold put something in it: the baseline had nothing there,
-/// and an empty layer is what an unlisted slot holds. A slot past the end of the
-/// stored row has nothing to keep and takes the resolution's, as the write did
-/// before this rule.
+/// A named slot takes the **resolved** layer, empty ones included: the resolution
+/// is the pin's 921, which runs before 923 and rewrites the asset leg of every
+/// slot it can resolve, so a named slot written with the fold's own zero asset
+/// would store an item with no asset and the row would draw nothing. An unnamed
+/// slot takes the row the service holds, and a slot past the end of that row has
+/// nothing to keep and takes the resolved layer's, as the write did before this
+/// rule. A slot past the end of the resolved set is one the viewer's list and the
+/// baseline neither reached, so it keeps what the row holds rather than taking an
+/// empty layer that `AvatarService.SetAvatar`'s delete (112) would read as "not
+/// worn".
 ///
-/// `folded` and `resolved` are the same set at the same width — the resolution
-/// pushes one layer per layer it is given — and differ only in the asset leg;
-/// `stored` may be narrower or wider than either, which is what the two edges
-/// above are for.
+/// The index is tested against the set's end and not cast: the packet's slot is a
+/// `u8` and `named` is therefore `HashSet<u8>`, while the avatar service's own
+/// reader grows the stored set past 255 slots and `avatar.rows` bounds it at
+/// 4,096 (`docs/limits/avatar.rows.md`). A slot that wide was never listed by a
+/// packet and keeps what the row holds, which is the pin's 1391 answering.
+///
+/// `resolved` and the job's own `wearables` are the same set at the same width —
+/// the resolution pushes one layer per layer it is given — and differ only in the
+/// asset leg; `stored` may be narrower or wider than either, which is what the
+/// two edges above are for.
 fn protect_unlisted(
     stored: &[WearableLayers],
-    folded: &[WearableLayers],
     resolved: &[WearableLayers],
-    seed: &[WearableLayers],
+    named: &HashSet<u8>,
 ) -> Vec<WearableLayers> {
-    let mut next = Vec::with_capacity(folded.len().max(stored.len()));
-    for slot in 0..folded.len().max(stored.len()) {
-        let Some(listed) = folded.get(slot) else {
+    let mut next = Vec::with_capacity(resolved.len().max(stored.len()));
+    for slot in 0..resolved.len().max(stored.len()) {
+        let Some(listed) = resolved.get(slot) else {
             next.push(stored.get(slot).cloned().unwrap_or_default());
             continue;
         };
-        // The layer the write is made of. A caller that hands the same set to
-        // both arguments — a unit test of the rule with nothing resolved over it
-        // — reads the fold here, which is the right layer either way.
-        let worn = resolved.get(slot).unwrap_or(listed);
-        let Some(held) = stored.get(slot) else {
-            next.push(worn.clone());
+        let listed_by_viewer = u8::try_from(slot)
+            .ok()
+            .is_some_and(|slot| named.contains(&slot));
+        if listed_by_viewer {
+            next.push(listed.clone());
             continue;
-        };
-        let named = match seed.get(slot) {
-            Some(baseline) => baseline != listed,
-            None => !listed.items().is_empty(),
-        };
-        if named {
-            next.push(worn.clone());
-        } else {
-            next.push(held.clone());
         }
+        next.push(stored.get(slot).cloned().unwrap_or_else(|| listed.clone()));
     }
     next
 }
@@ -488,6 +486,15 @@ fn protect_unlisted(
 /// earlier one resolved keeps the asset the pin's presence would still be
 /// carrying. Nothing here bounds the count: it is one pair per item the job
 /// listed, and the job's rows are the ones `avatar.rows` bounds.
+///
+/// Both root exits keep it too (Q917 FIX 4), and for the reason the pin gives:
+/// 944's null skips the whole loop at 946-998 and reaches the `else` at
+/// 999-1002, which only logs and rewrites nothing, so 923 stores the appearance
+/// 921 was handed — the one the *preceding* save's 970 wrote its asset into. The
+/// job's own snapshot is a copy taken when the change was queued and carries the
+/// zero asset the viewer sent, so returning it verbatim writes that zero over
+/// the asset the previous save stored. [`preserve_resolved`] is the same read the
+/// "KEEP the slot" leg makes, one layer at a time and under one lock.
 async fn resolve_assets(
     agent: uuid::Uuid,
     wearables: &[WearableLayers],
@@ -500,18 +507,18 @@ async fn resolve_assets(
             tracing::warn!(
                 "ferroan-region: user {agent} has no inventory, appearance isn't going to work"
             );
-            return (wearables.to_vec(), Vec::new());
+            return (window.preserve_resolved(agent, wearables), Vec::new());
         }
         Err(error) => {
             tracing::warn!(
                 "ferroan-region: user {agent} has no inventory, appearance isn't going to work: {error}"
             );
-            return (wearables.to_vec(), Vec::new());
+            return (window.preserve_resolved(agent, wearables), Vec::new());
         }
     }
     let mut resolved = Vec::with_capacity(wearables.len());
     // The pairs the inventory named an asset for, in the resolution's own order.
-    let mut named: Vec<(uuid::Uuid, uuid::Uuid)> = Vec::new();
+    let mut pairs: Vec<(uuid::Uuid, uuid::Uuid)> = Vec::new();
     for (slot, layer) in wearables.iter().enumerate() {
         let mut next = WearableLayers::default();
         for (index, worn) in layer.items().iter().enumerate() {
@@ -533,7 +540,7 @@ async fn resolve_assets(
                         item: worn.item,
                         asset: found.asset_id,
                     });
-                    named.push((worn.item, found.asset_id));
+                    pairs.push((worn.item, found.asset_id));
                 }
                 Ok(None) | Err(_) => {
                     tracing::warn!(
@@ -566,7 +573,7 @@ async fn resolve_assets(
         }
         resolved.push(next);
     }
-    (resolved, named)
+    (resolved, pairs)
 }
 
 /// The presence's worn rows as the appearance record holds them, grouped by
@@ -1062,7 +1069,8 @@ mod tests {
                 // and the job has read them and none to hand on.
                 attachments: Some(Vec::new()),
                 wearables: Vec::new(),
-                seed: None,
+                named: HashSet::new(),
+                unreadable: false,
             };
             let stub = Stub {
                 stored_reply: Some(
@@ -1221,7 +1229,8 @@ mod tests {
                     .collect(),
             ),
             wearables: Vec::new(),
-            seed: None,
+            named: HashSet::new(),
+            unreadable: false,
         };
         let stub = Stub {
             stored_reply: Some(stored),
@@ -1289,7 +1298,8 @@ mod tests {
             height: 1.95,
             attachments: None,
             wearables: Vec::new(),
-            seed: None,
+            named: HashSet::new(),
+            unreadable: false,
         };
         let stub = Stub {
             stored_reply: Some(stored),
@@ -1345,7 +1355,8 @@ mod tests {
             height: 1.95,
             attachments: Some(Vec::new()),
             wearables: Vec::new(),
-            seed: None,
+            named: HashSet::new(),
+            unreadable: false,
         };
         assert!(matches!(
             save(&uri, &job(REFUSED), None, &no_outfit(), &mut Vec::new()).await,
@@ -1378,7 +1389,8 @@ mod tests {
                 height: 1.95,
                 attachments: Some(Vec::new()),
                 wearables: Vec::new(),
-                seed: None,
+                named: HashSet::new(),
+                unreadable: false,
             };
             let stub = Stub {
                 stored_reply: Some(reply),
@@ -1418,7 +1430,8 @@ mod tests {
             height: 1.95,
             attachments: Some(Vec::new()),
             wearables: Vec::new(),
-            seed: None,
+            named: HashSet::new(),
+            unreadable: false,
         };
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         tx.send(job(UNREADABLE)).await.unwrap();
@@ -1695,7 +1708,8 @@ mod tests {
                 // either, so the write replaces none with none.
                 attachments: Some(Vec::new()),
                 wearables: before,
-                seed: None,
+                named: HashSet::new(),
+                unreadable: false,
             };
             save(&uri, &job, Some(&inventory), &no_outfit(), &mut Vec::new())
                 .await
@@ -2173,8 +2187,15 @@ mod tests {
         );
 
         // Nothing resolved over this fold: the same set is the resolution, which
-        // is the one layer a unit test of the rule has to hand it.
-        let kept = protect_unlisted(&held, &folded, &folded, &seed);
+        // is the one layer a unit test of the rule has to hand it. The slots are
+        // the packet's own, which is what `fold` records and `seed` clears.
+        let named: HashSet<u8> = listed.iter().map(|worn| worn.slot).collect();
+        assert_eq!(
+            named,
+            HashSet::from([4u8]),
+            "the recorded list names one slot, and the fixture is the source of that"
+        );
+        let kept = protect_unlisted(&held, &folded, &named);
         assert_eq!(
             kept.len(),
             folded.len().max(held.len()),
@@ -2211,9 +2232,9 @@ mod tests {
             "the fold reproduces the capture's own answer"
         );
         assert_eq!(
-            protect_unlisted(&baseline, &recorded, &recorded, &baseline),
+            protect_unlisted(&baseline, &recorded, &named),
             recorded,
-            "a baseline that is the row changes nothing"
+            "a baseline that is the row changes nothing, named slot or not"
         );
     }
 
@@ -2301,7 +2322,10 @@ mod tests {
             moved,
             "the listed shirt is not the constructor's, so the fold moves"
         );
-        let job = |seed: Option<Vec<WearableLayers>>| AppearanceSave {
+        // The slots the viewer's own packet listed, which is what `fold` records
+        // (`now_wearing::Wearing::slot`, one per entry) and what the save reads.
+        let named: HashSet<u8> = listed.iter().map(|worn| worn.slot).collect();
+        let job = |unreadable: bool| AppearanceSave {
             agent,
             visual_params: vec![1, 2, 3],
             height: 1.9,
@@ -2310,11 +2334,12 @@ mod tests {
             // none and the wearable fields below are the whole of the difference.
             attachments: Some(Vec::new()),
             wearables: folded.clone(),
-            seed,
+            named: named.clone(),
+            unreadable,
         };
         save(
             &uri,
-            &job(Some(seed)),
+            &job(true),
             Some(&inventory_client),
             &no_outfit(),
             &mut Vec::new(),
@@ -2323,7 +2348,7 @@ mod tests {
         .unwrap_or_else(|error| panic!("the save failed: {error}"));
         save(
             &uri,
-            &job(None),
+            &job(false),
             Some(&inventory_client),
             &no_outfit(),
             &mut Vec::new(),
@@ -2372,28 +2397,27 @@ mod tests {
         inventory_task.abort();
     }
 
-    /// Q917 FIX 3's rule read like with like: a slot the viewer's list did not name
-    /// keeps the row the service holds *even where the resolution rewrote the asset
-    /// the baseline held there*. The naming is the fold's own distinction, and the
-    /// fold runs before `SetAppearanceAssets`, so a resolved layer read against a
-    /// pre-resolution baseline calls an unlisted slot named wherever the inventory
-    /// names an asset the baseline does not hold — and writes the baseline's item,
-    /// with the inventory's asset, over the row's own layer. That is the erasure
-    /// the rule exists to stop, and it costs an item and not only an asset.
+    /// Q917 FIX 3's rule read like with like: a slot the viewer's packets did not
+    /// name keeps the row the service holds *even where the resolution rewrote the
+    /// asset the baseline held there*. The naming is the packet's own slot list and
+    /// not a comparison of two layers, so a resolved layer written over an
+    /// unlisted slot cannot make the slot read as named — which is what the
+    /// comparison this replaces did, wherever the inventory named an asset the
+    /// baseline did not hold. That is the erasure the rule exists to stop, and it
+    /// costs an item and not only an asset.
     ///
     /// The baseline is what a failed `getavatar` leaves: the constructor's fifteen
     /// layers with the recorded item the login packed at slot six beside them, and
-    /// that item is one the recording's inventory table names an asset for, which
-    /// is what makes the slot read as named. The row the service holds by save
-    /// time is the recorded seventeen-slot set, whose slot six carries another
-    /// recorded item.
+    /// that item is one the recording's inventory table names an asset for, so the
+    /// resolution answers a layer for slot six that the baseline does not hold. The
+    /// row the service holds by save time is the recorded seventeen-slot set, whose
+    /// slot six carries another recorded item.
     ///
     /// Expectation source: the pinned C# and the capture. `MergeNowWearing`
     /// 1391-1396 leaves an unlisted slot at what the presence already has,
     /// `SaveAppearance` runs `SetAppearanceAssets` 921 after it and 940-1002
-    /// rewrites the asset leg of every slot it resolves, so the item ids a slot
-    /// holds *before* the resolution are the only thing "the viewer named" can
-    /// mean, and `AvatarService.SetAvatar`'s delete (112 at Pin10
+    /// rewrites the asset leg of every slot it resolves, and
+    /// `AvatarService.SetAvatar`'s delete (112 at Pin10
     /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is what writing the baseline's
     /// item over the row's costs. Every id and asset is the recording's:
     /// `an-empty-default-slot-is-not-guarded`'s `before` for what the login packed
@@ -2524,7 +2548,8 @@ mod tests {
             spawn_inventory(Arc::new(Mutex::new(assets)), vec![agent]).await;
         let inventory_client = InventoryClient::new(&inventory_uri, http).unwrap();
 
-        let job = |seed: Option<Vec<WearableLayers>>| AppearanceSave {
+        let named: HashSet<u8> = listed.iter().map(|worn| worn.slot).collect();
+        let job = |unreadable: bool| AppearanceSave {
             agent,
             visual_params: vec![1, 2, 3],
             height: 1.9,
@@ -2532,11 +2557,12 @@ mod tests {
             // wearable fields are the whole of the difference between the writes.
             attachments: Some(Vec::new()),
             wearables: folded.clone(),
-            seed,
+            named: named.clone(),
+            unreadable,
         };
         save(
             &uri,
-            &job(Some(seed)),
+            &job(true),
             Some(&inventory_client),
             &no_outfit(),
             &mut Vec::new(),
@@ -2545,7 +2571,7 @@ mod tests {
         .unwrap_or_else(|error| panic!("the save failed: {error}"));
         save(
             &uri,
-            &job(None),
+            &job(false),
             Some(&inventory_client),
             &no_outfit(),
             &mut Vec::new(),
@@ -2582,7 +2608,7 @@ mod tests {
         assert_ne!(
             worn(protected, 6).as_deref(),
             Some(resolved_six.as_str()),
-            "the asset the inventory names for the baseline's item is no reason to write the baseline's item over the row: reading the resolved layer against the baseline answers that, and it is the control's answer; the fields written were {protected:?}"
+            "the asset the inventory names for the baseline's item is no reason to write the baseline's item over the row: the named set is the packet's own and this fold named slot four alone, whatever the resolution filled in; the control below is the answer writing the resolution whole gives, and it is the wrong one for a row that was read; the fields written were {protected:?}"
         );
         assert_eq!(
             worn(control, 6).as_deref(),
@@ -2592,6 +2618,527 @@ mod tests {
 
         stub_task.abort();
         inventory_task.abort();
+    }
+
+    /// Q917 FIX 3's first probe: a slot the viewer's packet listed with **no
+    /// item** is a clear, and the clear survives the save.
+    ///
+    /// The rule this reddens is the one that used to read the slot back off two
+    /// layers. With slot six empty in the constructor and occupied in storage, a
+    /// packet that changes the shirt and clears slot six leaves the folded layer
+    /// and the baseline **equal** at that slot, and a comparison of the two calls
+    /// the slot unnamed and writes the stored item back over the clear. The pin
+    /// makes no such comparison: `MergeNowWearing` adds every `wear.Type` to
+    /// `listedTypes` at `AvatarFactoryModule.cs` 1379 before it looks at an item,
+    /// skips the listed slot at 1388 and applies the zero at 1405, whose own
+    /// comment is "Add() ignores UUID.Zero, so a Zero entry clears".
+    ///
+    /// Expectation source: the pinned C# and the capture. The packet is
+    /// `a-changed-shirt`'s own list with a zero item at slot six beside it, the
+    /// shirt's asset is the recording's inventory table's answer for it, and the
+    /// row the service holds is `a-slot-past-fifteen`'s recorded `read` —
+    /// seventeen slots, an item at slot six and at slot sixteen, both of them the
+    /// recording's. Every id below is the fixture's; none is invented here.
+    #[tokio::test]
+    async fn an_explicit_clear_of_a_slot_the_row_holds_survives_the_save() {
+        let fixture = viewer_bakes_fixture();
+        let changed = merge_case(&fixture, "a-changed-shirt");
+        let held_case = stored_case(&fixture, "a-slot-past-fifteen");
+        let mut listed = listed_rows(&fixture);
+        // The clear, beside the shirt the recorded list carries.
+        listed.push(ferroan_scene::now_wearing::Wearing {
+            item: uuid::Uuid::nil(),
+            slot: 6,
+        });
+        let pair = |row: &serde_json::Value| {
+            format!(
+                "{}:{}",
+                row["item"].as_str().expect("an item id"),
+                row["asset"].as_str().expect("an asset id")
+            )
+        };
+        let recorded_row = |slot: u64| -> String {
+            let row = held_case["read"]
+                .as_array()
+                .expect("the recorded read")
+                .iter()
+                .find(|row| row["type"].as_u64() == Some(slot))
+                .unwrap_or_else(|| panic!("the recorded set carries a row at slot {slot}"));
+            pair(row)
+        };
+        let held_six = recorded_row(6);
+        // The premise that makes the clear observable: the row holds an item at
+        // the slot the packet cleared, so a write that drops the field is the
+        // clear and not an absence the row never had.
+        assert!(
+            uuid::Uuid::parse_str(held_six.split(':').next().expect("a pair")).expect("an item id")
+                != uuid::Uuid::nil(),
+            "the recorded row carries an item at slot six, so the write below has something to take out of it"
+        );
+        let held = layers_from(
+            &held_case["read"],
+            held_case["read_len"].as_u64().expect("the width") as usize,
+        );
+        assert!(
+            !held[6].items().is_empty(),
+            "and the row as layers holds it too, which is the side `protect_unlisted` reads"
+        );
+        let shirt = changed["listed"][0]["item"]
+            .as_str()
+            .expect("the listed item")
+            .to_owned();
+        let inventory = fixture["is_now_wearing"]["resolution"]["inventory"]
+            .as_array()
+            .expect("the recorded inventory")
+            .clone();
+        let assets: Vec<(uuid::Uuid, uuid::Uuid)> = inventory
+            .iter()
+            .map(|entry| {
+                (
+                    uuid::Uuid::parse_str(entry["item"].as_str().expect("an item id")).unwrap(),
+                    uuid::Uuid::parse_str(entry["asset"].as_str().expect("an asset id")).unwrap(),
+                )
+            })
+            .collect();
+        let listed_asset = inventory
+            .iter()
+            .find(|entry| entry["item"].as_str() == Some(shirt.as_str()))
+            .map(pair)
+            .unwrap_or_else(|| panic!("the recording's inventory names the listed item {shirt}"));
+        let agent = uuid::Uuid::from_u128(0x0917_0007);
+
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let (uri, stub, stub_task) = spawn_stub(Stub {
+            stored_reply: Some(stored_reply(&held_case["read"])),
+            ..Default::default()
+        })
+        .await;
+        let (inventory_uri, inventory_task) =
+            spawn_inventory(Arc::new(Mutex::new(assets)), vec![agent]).await;
+        let inventory_client = InventoryClient::new(&inventory_uri, http).unwrap();
+
+        // The window the frame thread would hold for this viewer: the
+        // constructor's own rows, because the login's read did not answer, and
+        // the one packet the viewer sent.
+        let window = ferroan_scene::outfit_window::OutfitWindow::new();
+        window.seed(agent, AvatarAppearance::default().wearables, true);
+        assert!(
+            window.fold(agent, &listed),
+            "the packet moves the fold, so the save the timer queues is not the baseline"
+        );
+        let outfit = window.held(agent).expect("the window holds the viewer");
+        assert_eq!(
+            outfit.named,
+            HashSet::from([4u8, 6]),
+            "both slots the packet listed, the zero item's one included"
+        );
+        assert!(outfit.unreadable, "the login's read did not answer");
+        assert!(
+            outfit.rows[6].items().is_empty(),
+            "and the fold cleared the slot, as `MergeNowWearing` 1405's zero leg does"
+        );
+
+        let mut resolved = Vec::new();
+        save(
+            &uri,
+            &AppearanceSave {
+                agent,
+                visual_params: vec![1, 2, 3],
+                height: 1.9,
+                // The presence read the rows and wore no attachment, and the
+                // recorded reply carries no `_ap_` key either.
+                attachments: Some(Vec::new()),
+                wearables: outfit.rows.clone(),
+                named: outfit.named.clone(),
+                unreadable: outfit.unreadable,
+            },
+            Some(&inventory_client),
+            &window,
+            &mut resolved,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the save failed: {error}"));
+
+        let post = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone()
+            .into_iter()
+            .next()
+            .expect("the save wrote a row");
+        let worn = |slot: u8| -> Option<String> {
+            post.iter()
+                .find(|(key, _)| key == &format!("Wearable {slot}:0"))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            worn(4).as_deref(),
+            Some(listed_asset.as_str()),
+            "the slot the packet listed takes the item and the asset the inventory names for it; the fields written were {post:?}"
+        );
+        assert_eq!(
+            worn(6),
+            None,
+            "the slot the packet listed with no item is a clear, and `AvatarService.SetAvatar`'s delete (112 at Pin10 `7dbaf74dd6`) is what takes the stored item out of the record; the fields written were {post:?}"
+        );
+        // The slots the packet did not list keep what the service holds, at the
+        // far end of the row as well as beside the clear: the fold is fifteen
+        // wide and the row is seventeen, and 1391-1396 keeps 15 and 16 too.
+        for slot in [0u8, 1, 5, 15, 16] {
+            assert_eq!(
+                worn(slot).as_deref(),
+                Some(recorded_row(u64::from(slot)).as_str()),
+                "slot {slot} was not listed and the write kept what the service holds; the fields written were {post:?}"
+            );
+        }
+
+        stub_task.abort();
+        inventory_task.abort();
+    }
+
+    /// Q917 FIX 3's second probe: the **second** save keeps a slot the viewer
+    /// never listed, after the first one's resolution has been stamped into the
+    /// rows the window holds.
+    ///
+    /// This is the probe the reviewer walked: the first write preserved the
+    /// stored pair ending in `0946:0956`, the worker then stamped the inventory
+    /// resolution into the live rows (`run`'s tail), and the second write
+    /// replaced slot six with the pair ending in `0920:0930` although the viewer
+    /// had never listed it. The comparison this replaces called slot six named the
+    /// moment the stamp landed, because the pair no longer equalled the
+    /// baseline's; the pin keeps the slot at `AvatarFactoryModule.cs` 1391 and
+    /// says nothing about whether the inventory resolved it.
+    ///
+    /// The walk goes through a real [`OutfitWindow`] and not through two jobs
+    /// built by hand, because the stamp is the window's own: `fold` records the
+    /// packet's slots, `resolve` rewrites the asset leg and leaves the set alone,
+    /// and the second job is built from what the window holds after it.
+    ///
+    /// Expectation source: the pinned C# and the capture, every id of them.
+    /// `an-empty-default-slot-is-not-guarded`'s `before` is what the login packed
+    /// at slot six and its `after` is what the inventory answers for it;
+    /// `a-slot-past-fifteen`'s `read` is the row the service holds; and
+    /// `a-changed-shirt`'s `listed` is the only packet the viewer sent.
+    #[tokio::test]
+    async fn the_second_save_keeps_a_slot_the_viewer_never_listed() {
+        let fixture = viewer_bakes_fixture();
+        let changed = merge_case(&fixture, "a-changed-shirt");
+        let past_the_six = resolution_case(&fixture, "an-empty-default-slot-is-not-guarded");
+        let held_case = stored_case(&fixture, "a-slot-past-fifteen");
+        let listed = listed_rows(&fixture);
+        let pair = |row: &serde_json::Value| {
+            format!(
+                "{}:{}",
+                row["item"].as_str().expect("an item id"),
+                row["asset"].as_str().expect("an asset id")
+            )
+        };
+        let uuid_of = |row: &serde_json::Value, key: &str| {
+            uuid::Uuid::parse_str(row[key].as_str().expect("an id")).expect("a uuid")
+        };
+        // The row the service holds: the recorded seventeen-slot set, whose slot
+        // six carries an item the login never packed there.
+        let held_six_row = held_case["read"]
+            .as_array()
+            .expect("the recorded read")
+            .iter()
+            .find(|row| row["type"].as_u64() == Some(6))
+            .unwrap_or_else(|| panic!("the recorded set carries a row at slot six"));
+        let held_six = pair(held_six_row);
+        // The baseline a failed `getavatar` leaves: the constructor's own, with
+        // the recorded slot-six item the login packed and the asset that row
+        // held. It is one the recording's inventory table names an asset for,
+        // which is what the stamp below writes into it.
+        let mut baseline = AvatarAppearance::default().wearables;
+        baseline[6].add(AppearanceItem {
+            item: uuid_of(&past_the_six["before"][0], "item"),
+            asset: uuid_of(&past_the_six["before"][0], "asset"),
+        });
+        let resolved_six = pair(&past_the_six["after"][0]);
+        assert_ne!(
+            held_six, resolved_six,
+            "the row's pair at slot six is not the resolution's, so the two writes below are distinguishable and the second is not a repeat of the first"
+        );
+        let shirt = changed["listed"][0]["item"]
+            .as_str()
+            .expect("the listed item")
+            .to_owned();
+        let inventory = fixture["is_now_wearing"]["resolution"]["inventory"]
+            .as_array()
+            .expect("the recorded inventory")
+            .clone();
+        let assets: Vec<(uuid::Uuid, uuid::Uuid)> = inventory
+            .iter()
+            .map(|entry| {
+                (
+                    uuid::Uuid::parse_str(entry["item"].as_str().expect("an item id")).unwrap(),
+                    uuid::Uuid::parse_str(entry["asset"].as_str().expect("an asset id")).unwrap(),
+                )
+            })
+            .collect();
+        let listed_asset = inventory
+            .iter()
+            .find(|entry| entry["item"].as_str() == Some(shirt.as_str()))
+            .map(pair)
+            .unwrap_or_else(|| panic!("the recording's inventory names the listed item {shirt}"));
+        let agent = uuid::Uuid::from_u128(0x0917_0008);
+
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let (uri, stub, stub_task) = spawn_stub(Stub {
+            stored_reply: Some(stored_reply(&held_case["read"])),
+            ..Default::default()
+        })
+        .await;
+        let (inventory_uri, inventory_task) =
+            spawn_inventory(Arc::new(Mutex::new(assets)), vec![agent]).await;
+        let inventory_client = InventoryClient::new(&inventory_uri, http).unwrap();
+
+        let window = ferroan_scene::outfit_window::OutfitWindow::new();
+        window.seed(agent, baseline, true);
+        assert!(
+            window.fold(agent, &listed),
+            "the packet moves the fold, so a save is queued at all"
+        );
+        let first = window.held(agent).expect("the window holds the viewer");
+        assert_eq!(
+            first.named,
+            HashSet::from([4u8]),
+            "the one packet listed the shirt's slot and nothing else"
+        );
+        let job = |outfit: &ferroan_scene::outfit_window::Outfit| AppearanceSave {
+            agent,
+            visual_params: vec![1, 2, 3],
+            height: 1.9,
+            attachments: Some(Vec::new()),
+            wearables: outfit.rows.clone(),
+            named: outfit.named.clone(),
+            unreadable: outfit.unreadable,
+        };
+
+        let mut resolved = Vec::new();
+        save(
+            &uri,
+            &job(&first),
+            Some(&inventory_client),
+            &window,
+            &mut resolved,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the first save failed: {error}"));
+        assert!(
+            !resolved.is_empty(),
+            "the first save resolved something, or the stamp below has nothing to write"
+        );
+        // The worker's own tail, and the reason the second job is different from
+        // the first: the rows now hold the inventory's asset for the item the
+        // login packed at slot six.
+        window.resolve(agent, &resolved);
+        let second = window.held(agent).expect("the window holds the viewer");
+        assert_eq!(
+            second
+                .rows
+                .get(6)
+                .and_then(|layer| layer.items().first())
+                .map(|worn| format!("{}:{}", worn.item, worn.asset))
+                .as_deref(),
+            Some(resolved_six.as_str()),
+            "the stamp wrote the inventory's asset into the slot the viewer never listed"
+        );
+        assert_eq!(
+            second.named,
+            HashSet::from([4u8]),
+            "what the resolution filled in does not count as named, which is the whole of the fix"
+        );
+        let mut resolved = Vec::new();
+        save(
+            &uri,
+            &job(&second),
+            Some(&inventory_client),
+            &window,
+            &mut resolved,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the second save failed: {error}"));
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(
+            posts.len(),
+            2,
+            "two saves, one per packet the timer fired for"
+        );
+        let worn = |post: &[(String, String)], slot: u8| -> Option<String> {
+            post.iter()
+                .find(|(key, _)| key == &format!("Wearable {slot}:0"))
+                .map(|(_, value)| value.clone())
+        };
+        for (index, post) in posts.iter().enumerate() {
+            assert_eq!(
+                worn(post, 4).as_deref(),
+                Some(listed_asset.as_str()),
+                "write {index}: the slot the viewer listed takes the item and the inventory's asset; the fields written were {post:?}"
+            );
+            assert_eq!(
+                worn(post, 6).as_deref(),
+                Some(held_six.as_str()),
+                "write {index}: the slot the viewer never listed keeps the pair the row holds, which is what `MergeNowWearing` 1391-1396 keeps on the presence; the fields written were {post:?}"
+            );
+        }
+
+        stub_task.abort();
+        inventory_task.abort();
+    }
+
+    /// Q917 FIX 4 on the two root-lookup exits: a change queued while an earlier
+    /// write was in flight keeps the asset that write resolved, when the root
+    /// look-up the next save makes answers no folder or cannot be served at all.
+    ///
+    /// `AvatarFactoryModule.cs` 944's null skips the whole resolution loop at
+    /// 946-998 and reaches the `else` at 999-1002, which logs and rewrites
+    /// nothing, so 923 stores the appearance 921 was handed — the one the
+    /// *preceding* save's 970 wrote its asset into. A job the frame queues before
+    /// that resolution exists carries the zero asset the viewer sent, and writing
+    /// it verbatim puts that zero over the asset the previous save stored. The
+    /// "KEEP the slot" leg already answers this for an item the inventory refuses
+    /// (`a_later_save_keeps_the_asset_an_earlier_one_resolved`); these are the two
+    /// exits that never reach that leg.
+    ///
+    /// The three saves drive [`save`] directly and share one window, because the
+    /// region's worker holds one inventory client for the jobs it drains and the
+    /// three exits need three different ones. The queued job's snapshot is the
+    /// window's rows as they were before the first save resolved, which is what
+    /// the frame's own queue holds when a second change lands while the first
+    /// write is still inside its service call.
+    ///
+    /// Expectation source: the pinned C# and the recording. The shirt and its
+    /// asset are ids the sibling test above uses, the root refusal is
+    /// `inventory_reply`'s `RESULT` false — the connector's null at
+    /// `XInventoryServicesConnector.cs` 180-188 — and the third exit is the
+    /// transport failure the same doc maps to that leg.
+    #[tokio::test]
+    async fn a_queued_change_survives_a_root_lookup_that_answers_no_folder() {
+        let agent = uuid::Uuid::from_u128(0x0917_0009);
+        let shirt = uuid::Uuid::from_u128(0x5171);
+        let shirt_asset = uuid::Uuid::from_u128(0xa558);
+        let pants = uuid::Uuid::from_u128(0x9a05);
+
+        let (uri, stub, stub_task) = spawn_stub(Stub::default()).await;
+        let table: Arc<Mutex<Vec<(uuid::Uuid, uuid::Uuid)>>> =
+            Arc::new(Mutex::new(vec![(shirt, shirt_asset)]));
+        let (rooted_uri, rooted_task) = spawn_inventory(Arc::clone(&table), vec![agent]).await;
+        // A root that refuses: the service is up and answers `RESULT` false,
+        // which the connector maps to the null at 180-188.
+        let (refusing_uri, refusing_task) = spawn_inventory(Arc::clone(&table), vec![]).await;
+        // A root that cannot be asked at all: a port nothing listens on.
+        let dead_port = {
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            socket.local_addr().unwrap().port()
+        };
+        let dead_uri = format!("http://127.0.0.1:{dead_port}/xinventory");
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        // `reqwest::Client` is a handle over a shared pool, so the three
+        // clients share one and cloning it is a reference count.
+        let rooted = InventoryClient::new(&rooted_uri, http.clone()).unwrap();
+        let refusing = InventoryClient::new(&refusing_uri, http.clone()).unwrap();
+        let dead = InventoryClient::new(&dead_uri, http).unwrap();
+
+        // The snapshot the frame queued when the viewer changed into the shirt:
+        // an `AgentIsNowWearing` list carries item ids and no assets
+        // (`now_wearing::Wearing`), so both worn items are at zero.
+        let mut queued = vec![WearableLayers::default(); 9];
+        queued[4].add(AppearanceItem {
+            item: shirt,
+            asset: uuid::Uuid::nil(),
+        });
+        queued[5].add(AppearanceItem {
+            item: pants,
+            asset: uuid::Uuid::nil(),
+        });
+        let window = ferroan_scene::outfit_window::OutfitWindow::new();
+        window.seed(agent, queued.clone(), false);
+        let job = AppearanceSave {
+            agent,
+            visual_params: vec![1, 2, 3],
+            height: 1.9,
+            attachments: Some(Vec::new()),
+            wearables: queued.clone(),
+            named: HashSet::new(),
+            // The login's read answered, so the resolved set replaces the row
+            // whole and the two exits below are the only thing under test.
+            unreadable: false,
+        };
+
+        let mut resolved = Vec::new();
+        save(&uri, &job, Some(&rooted), &window, &mut resolved)
+            .await
+            .unwrap_or_else(|error| panic!("the first save failed: {error}"));
+        assert_eq!(
+            resolved,
+            vec![(shirt, shirt_asset)],
+            "the first save resolved the shirt and nothing else: the pants are not in the table, so the KEEP leg holds them and the pairs stay empty of them"
+        );
+        window.resolve(agent, &resolved);
+
+        // The queued change, against a root that answers no folder.
+        let mut resolved = Vec::new();
+        save(&uri, &job, Some(&refusing), &window, &mut resolved)
+            .await
+            .unwrap_or_else(|error| panic!("the save with no root folder failed: {error}"));
+        assert!(
+            resolved.is_empty(),
+            "the exit resolved nothing, which is the pin's own: 944's null skips 946-998"
+        );
+        // And against a root that cannot be asked.
+        let mut resolved = Vec::new();
+        save(&uri, &job, Some(&dead), &window, &mut resolved)
+            .await
+            .unwrap_or_else(|error| panic!("the save with no inventory service failed: {error}"));
+        assert!(
+            resolved.is_empty(),
+            "a transport failure is the same leg as a refusal, as the connector's own comment at `XInventoryServicesConnector.cs` 180-188 says"
+        );
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(
+            posts.len(),
+            3,
+            "three saves, one per exit, and the wire is the only witness of what each wrote"
+        );
+        for (index, post) in posts[1..].iter().enumerate() {
+            assert_eq!(
+                worn_asset(post, 4),
+                Some(shirt_asset),
+                "write {}: the root-lookup exit wrote the zero asset the queued snapshot carried over the one the save before it resolved and stored, which is the erasure `AvatarFactoryModule.cs` 944 into 999-1002 and 923 cannot make; the fields written were {post:?}",
+                index + 2
+            );
+            assert_eq!(
+                worn_asset(post, 5),
+                Some(uuid::Uuid::nil()),
+                "write {}: the pants were resolved by nothing, so the zero the viewer sent stands, as the sibling test above holds; the fields written were {post:?}",
+                index + 2
+            );
+        }
+
+        stub_task.abort();
+        rooted_task.abort();
+        refusing_task.abort();
     }
 
     /// Q917 FIX 4's leg at the call site rather than at the map. `asset_in_slot` is
@@ -2696,7 +3243,8 @@ mod tests {
                 attachments: Some(Vec::new()),
                 wearables: folded,
                 // No baseline: this is the resolution's own leg and nothing else.
-                seed: None,
+                named: HashSet::new(),
+                unreadable: false,
             },
             Some(&inventory_client),
             &window,
@@ -2928,7 +3476,8 @@ mod tests {
                     height: 1.9,
                     attachments: Some(Vec::new()),
                     wearables,
-                    seed: None,
+                    named: HashSet::new(),
+                    unreadable: false,
                 };
                 save(uri, &job, None, &no_outfit(), &mut Vec::new())
                     .await

@@ -13984,7 +13984,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1071, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1171, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -22666,24 +22666,30 @@ impl Scene {
         };
         // Q917 FIX 3: the outfit the viewer's last `AgentIsNowWearing` folded
         // into, which is what the worker writes through `SetAppearanceAssets`,
-        // and the baseline that fold started from when the baseline was not a
-        // stored read. An agent with no entry carries none, and the worker
-        // writes the stored rows back untouched; every viewer who arrived has
-        // one, because the region posts the stored rows between the attach and
-        // the arrival (`circuit_dispatch.rs` 1228-1232), so an
+        // the slots those packets listed, and whether the rows are a read of
+        // the record at all. An agent with no entry carries none, and the
+        // worker writes the stored rows back untouched; every viewer who
+        // arrived has one, because the region posts the stored rows between
+        // the attach and the arrival (`circuit_dispatch.rs` 1274-1278), so an
         // `AgentSetAppearance`-only change carries the seeded outfit like any
-        // other. The two are read together, under one lock inside the
-        // window, so a fold landing between them cannot pair one session's rows
-        // with another's baseline.
+        // other. The three are read together, under one lock inside the
+        // window, so a fold landing between them cannot pair one session's
+        // rows with another's listings.
         let outfit = self.now_wearing.held(agent);
-        let seed = outfit.as_ref().and_then(|held| held.seed.clone());
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),
             height: look.height,
             attachments,
-            wearables: outfit.map(|held| held.rows).unwrap_or_default(),
-            seed,
+            wearables: outfit
+                .as_ref()
+                .map(|held| held.rows.clone())
+                .unwrap_or_default(),
+            named: outfit
+                .as_ref()
+                .map(|held| held.named.clone())
+                .unwrap_or_default(),
+            unreadable: outfit.as_ref().is_some_and(|held| held.unreadable),
         };
         // Q917 FIX 6: raised before the send and not after. The worker can take
         // the job and write the row while this thread is still between the two

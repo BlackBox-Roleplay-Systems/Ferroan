@@ -314,8 +314,25 @@ pub struct AppearanceSave {
     /// too; an empty one is an agent the frame's window holds nothing for, and
     /// the worker then writes the stored rows back untouched.
     pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
-    /// The rows that fold started from, when it did not start from a stored read
-    /// (Q917 FIX 3), and `None` when it did.
+    /// The slot types every `AgentIsNowWearing` this login sent listed, and
+    /// nothing inferred from the rows (Q917 FIX 3).
+    ///
+    /// `AvatarFactoryModule.MergeNowWearing` collects them into `listedTypes` at
+    /// `AvatarFactoryModule.cs` 1379 — every `wear.Type` it is handed, before it
+    /// looks at an item, so a slot listed with no item is listed and empty, which
+    /// is the clear its own comment at 1401 describes — skips a listed slot at
+    /// 1388, and applies the listed items at 1405. The pin's set is a local of
+    /// that one call and a save runs a five second timer after it, over rows the
+    /// inventory resolution has since rewritten, so the set travels with the job
+    /// rather than being read back off two layers: a slot the viewer never named
+    /// reads as named the moment an asset lands in it, and a slot they cleared
+    /// reads as unnamed the moment the clear empties it to what the baseline
+    /// already held.
+    ///
+    /// `ferroan_scene::outfit_window::Outfit::named` is the set; this is the
+    /// copy the worker reads, taken under the same lock as `wearables`.
+    pub named: std::collections::HashSet<u8>,
+    /// Whether the rows above are **not** a read of the record (Q917 FIX 3).
     ///
     /// A login whose `getavatar` failed seeds the frame's outfit window with the
     /// admitted appearance or the constructor's own (`LLLoginService.cs`
@@ -328,10 +345,10 @@ pub struct AppearanceSave {
     /// the login service's own read is the baseline and it does not fail there;
     /// where it does, `MergeNowWearing` 1391-1396 keeps every slot the viewer's
     /// list did not name at what the agent already has. This is that rule applied
-    /// to the row Ferroan reads at save time: a slot whose layer equals the
-    /// baseline is one the viewer's list did not name, and the stored row's layer
-    /// stands for it.
-    pub seed: Option<Vec<ferroan_services::avatar::WearableLayers>>,
+    /// to the row Ferroan reads at save time: the slots [`AppearanceSave::named`]
+    /// holds are the avatar's, empty ones included, and every other slot stands
+    /// at what the service holds.
+    pub unreadable: bool,
 }
 
 #[cfg(test)]
