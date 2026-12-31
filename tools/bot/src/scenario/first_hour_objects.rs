@@ -288,17 +288,22 @@ mod tests {
         }
     }
 
-    /// A packet carrying the step's message number and no body at all.
-    fn empty_body(id: MsgId) -> IncomingPacket {
+    /// A packet carrying this body under the step's message number.
+    fn body_packet(id: MsgId, body: Vec<u8>) -> IncomingPacket {
         IncomingPacket {
             flags: 0,
             sequence: 1,
             id,
-            body: Vec::new(),
+            body,
             acks: Vec::new(),
             extra: Vec::new(),
             expanded_len: 0,
         }
+    }
+
+    /// A packet carrying the step's message number and no body at all.
+    fn empty_body(id: MsgId) -> IncomingPacket {
+        body_packet(id, Vec::new())
     }
 
     /// The 267 the pin builds for a take, with only the three fields the predicate
@@ -381,6 +386,34 @@ mod tests {
             take_read(&empty_body(UpdateCreateInventoryItem::ID), AGENT.agent_id),
             TakeRead::Other
         );
+    }
+
+    /// A create the region cut inside the block its own count names is a wrong
+    /// answer, and not the traffic an empty body is.
+    ///
+    /// A field that *starts* at the end of a body reads as zeroes, which is why
+    /// the empty body above is [`TakeRead::Other`]; a field that starts part-way
+    /// into what is missing is refused, and that is the truncation this arm exists
+    /// for. The body here is the walker's own `AgentData`, the count of one block,
+    /// and eight of that block's sixteen `ItemID` bytes. Mutating the arm to
+    /// `Other` reddens this: a create the region cut short of the item it numbers
+    /// cannot answer the take either way.
+    #[test]
+    fn a_create_cut_inside_its_block_is_wrong() {
+        let mut message = UpdateCreateInventoryItem::default();
+        message.agent_data.agent_id = AGENT.agent_id;
+        let mut agent = Writer::new();
+        message.agent_data.encode(&mut agent);
+        let mut body = agent.buf;
+        body.push(1);
+        body.extend_from_slice(&ITEM.as_bytes()[..8]);
+        assert!(matches!(
+            take_read(
+                &body_packet(UpdateCreateInventoryItem::ID, body),
+                AGENT.agent_id
+            ),
+            TakeRead::Wrong(_)
+        ));
     }
 
     /// A create addressed to another agent is the region answering the walker's
