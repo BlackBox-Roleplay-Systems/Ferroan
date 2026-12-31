@@ -988,7 +988,11 @@ async fn a_refused_post_puts_nothing_on_the_frame() {
         "the accepted posts did not each put one sender-feed lookup on the frame, \
          so the count below is not witnessing anything"
     );
-    assert_eq!(inbox.len(), DELIVERY_QUEUE, "the fill did not fill the queue");
+    assert_eq!(
+        inbox.len(),
+        DELIVERY_QUEUE,
+        "the fill did not fill the queue"
+    );
 
     // The queue is at its bound, so these three are refused and must cost the
     // frame nothing at all.
@@ -1008,7 +1012,10 @@ async fn a_refused_post_puts_nothing_on_the_frame() {
 
     // One delivery out, so there is room, and the next post is accepted: it takes
     // its place, posts its lookup and is queued.
-    let _first = inbox.recv().await.expect("the fill left a delivery to take");
+    let _first = inbox
+        .recv()
+        .await
+        .expect("the fill left a delivery to take");
     lane.post(packet(0x20_0005, DIALOG_MESSAGE_FROM_AGENT));
     assert_eq!(
         module.lookups_posted(),
