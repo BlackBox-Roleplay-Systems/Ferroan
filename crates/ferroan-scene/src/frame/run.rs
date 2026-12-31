@@ -19,6 +19,7 @@
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md).
 
 use super::physics_sit::submit_sit_rays;
+use super::scene_contact_subscription::refresh_contact_subscriptions;
 use super::scene_state::FrameBridge;
 use super::script_ends::drain_script_ends;
 use super::*;
@@ -98,6 +99,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     let mut materials = Vec::new();
     let mut recook = Vec::new();
     let mut buoyancies = Vec::new();
+    // Q932: the gates that moved and nothing else did, one `(local, wants)` per
+    // part, pushed to the worker in one call after the loop. Bounded by the
+    // placed set, which `physics.scene-bodies` caps; the seam's own admission
+    // bound is `physics.contact-batch`.
+    let mut subscriptions = Vec::new();
     // The roots whose record this call wrote from what it asked the worker to
     // place. The sync's own answer corrects those records below; the
     // keep-the-bodies branches above do not need it, because the bodies they
@@ -116,7 +122,13 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     // gives nothing.
     let mut repush_roots: Vec<u32> = Vec::new();
     for (root, reason) in marks {
-        let prims = scene.objects.physics_prims(root);
+        let mut prims = scene.objects.physics_prims(root);
+        // Q932: the store builds the descriptor carrying `hassound`, the first
+        // disjunct of the pin's subscribe test, and the mask half needs the
+        // script thread's words, which only this thread reads. The two meet
+        // here and nowhere else, so every descriptor the diff below compares and
+        // every descriptor `physics_placed` keeps has been through it.
+        scene.apply_contact_subscription(&mut prims);
         // Read before the record goes: whether the worker held this root's own
         // body is the pin's `PhysActor` at the hand-off, and the record is the
         // frame's answer to that question (`holds_actor`'s note).
@@ -173,6 +185,25 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 scene.physics_placed.insert(root, prims);
                 continue;
             }
+            if subscription_only(&old, &prims) {
+                // Q932: `JoltPrim.SubscribeEvents` and `UnSubscribeEvents`
+                // (`JoltPrim.cs` 2286–2296 at Pin9 `41f18f983b`) flip the
+                // contact-event gate where the part stands and recreate no body,
+                // so the pose a fall left the part at survives the flip. This
+                // branch is what keeps the fall-through below from putting a
+                // part back at its stored pose because a script in it changed
+                // state: the pin's `UpdatePhysicsSubscribedEvents` (5415–5449)
+                // subscribes and unsubscribes an actor and never re-places one.
+                // The changed gates go to the worker after the loop, in one call.
+                subscriptions.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was.wants_contact_events != now.wants_contact_events)
+                        .map(|(_, now)| (now.local, now.wants_contact_events)),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
             remove.extend(old.iter().map(|prim| prim.local));
         }
         if !prims.is_empty() {
@@ -218,6 +249,25 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             if let Err(error) = physics.set_scene_prim_buoyancy(local, value) {
                 log::error!("ferroan-scene: physics buoyancy: {error}");
             }
+        }
+    }
+    if !subscriptions.is_empty() {
+        // Q932: one call for the whole pass, because a script's word moving can
+        // move several parts' gates at once — a group whose root's script changed
+        // state moves every member's — and one seam call per part would be one
+        // blocking round trip each (`Physics::with_scene` posts and waits). A
+        // refused batch leaves `physics_placed` claiming gates the worker does
+        // not hold, which is the shortfall the re-cook branch above discloses in
+        // the same terms: the part keeps the gate it was placed with until its
+        // next change, and the warning is what makes that visible.
+        let wanted = subscriptions.len();
+        match physics.set_scene_prim_contact_events(subscriptions) {
+            Ok(applied) if applied < wanted => log::warn!(
+                "ferroan-scene: {applied} of {wanted} prims changed their contact subscription \
+                 in place; the rest keep the gate the physics scene placed them with"
+            ),
+            Ok(_) => {}
+            Err(error) => log::error!("ferroan-scene: physics contact subscriptions: {error}"),
         }
     }
     if remove.is_empty() && place.is_empty() {
@@ -418,6 +468,12 @@ pub(super) fn reconcile_placed(
 
 /// Bring the worker's prims up to date, then hand it the new camera rays.
 pub(super) fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
+    // Q932: before the diff, so a pass that a running script's subscription word
+    // moved marks the placed roots and the diff below re-derives them. The pin
+    // re-derives inside the script's own call; here the word is published on the
+    // script thread and taken on this one, which is a frame later at the most
+    // and never a stale gate (`SharedRuntime::take_subscription_change`).
+    refresh_contact_subscriptions(scene);
     sync_prim_bodies(physics, scene, false);
     apply_complexity_refusals(physics, scene);
     submit_camera_rays(physics, scene);

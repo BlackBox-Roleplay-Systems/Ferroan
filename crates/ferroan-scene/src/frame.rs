@@ -1040,6 +1040,15 @@ mod scene_collision_detect;
 // `SendCollisionEvent`'s detect array reads and the reason this row touches a
 // signature Q611 and Q842b2 left alone.
 mod scene_collision_raise;
+// Q932's review FIX 1: which prims the worker tells about a contact at all -
+// the mask half of `UpdatePhysicsSubscribedEvents`' subscribe test
+// (`SceneObjectPart.cs` 5425-5439) and the refresh that keeps it true while a
+// script's own word moves - out of this file and out of `stored_scene.rs` for
+// the same reason the two rows above gave: the bodies are ports and neither of
+// those files is. The declaration, the one call in `sync_prim_bodies` that ORs
+// the mask half into a descriptor the store built, and the one call in
+// `hand_to_physics` that asks for the refresh are the whole of its edit here.
+mod scene_contact_subscription;
 // Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
 // read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
 // `llSetContentType` and `osSetContentType` — with the mime table and the
@@ -18386,15 +18395,26 @@ fn take_physics_heartbeat(
 /// separate threads (D6), so the deliveries cross the bounded post
 /// `ferroan_physics::COLLISION_DELIVERIES` holds and this drains it.
 ///
-/// The drain never waits, on the post or on the worker: it is a `try_recv` loop
-/// over a channel the worker fills with `try_send`, so the frame's one wait per
-/// heartbeat stays the pose reply it already made and a region whose worker has
-/// stopped answers nothing here. A delivery the post refused is counted under
-/// `physics.collision-deliveries` by the worker and is gone; what the door keeps
-/// between deliveries is its own started and ended state
-/// (`SceneObjectPart.cs` 363), so a lost delivery costs the events of the frame
-/// it belonged to and leaves the next frame's to be derived from what the door
-/// still holds.
+/// The drain never waits **on the post**: it is a `try_recv` loop over a channel
+/// the worker fills with `try_send`, so a region whose worker has stopped answers
+/// nothing here and the frame's one wait per heartbeat stays the pose reply it
+/// already made. It does wait **on the worker** once a delivery is in hand, and
+/// this comment said it did not until Q932's review measured the cost: a
+/// delivery's `Scene::send_collision_event` reads the colliders' live pose and
+/// velocity back through `Scene::actor_states`, a blocking round trip taken
+/// before the post and taken for a struck part that holds no script item on
+/// itself or on its root just the same, because the post that follows notifies
+/// nobody in that case. The review put 200 unscripted boxes landing together at
+/// 3.5 to 4 ms of frame time in a debug build over the few frames before they
+/// slept, saw no queue refusal, and suggested returning early when neither part
+/// holds a script item. That is not taken here: it changes what a region posts
+/// and therefore what `script.command-queue` and `script.event-queue` count, it
+/// is a NIT and not the row's FIX, and it wants a test of its own. A delivery
+/// the post refused is counted under `physics.collision-deliveries` by the
+/// worker and is gone; what the door keeps between deliveries is its own started
+/// and ended state (`SceneObjectPart.cs` 363), so a lost delivery costs the
+/// events of the frame it belonged to and leaves the next frame's to be derived
+/// from what the door still holds.
 ///
 /// A tick with nothing to tell costs one empty `Vec` and no allocation: the
 /// worker's dispatch accumulates nothing when no actor in the frame's list is
@@ -18494,6 +18514,30 @@ fn buoyancy_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
                 was_dyn.buoyancy = now_dyn.buoyancy;
             }
             was == *now
+        })
+}
+
+/// Whether `now` is `was` with only parts' contact-event subscription changed —
+/// the `wants_contact_events` field, which is `UpdatePhysicsSubscribedEvents`'
+/// `hassound || CombinedEvents != 0` (`SceneObjectPart.cs` 5439 at Pin10) after
+/// `frame/scene_contact_subscription.rs` has ORed the mask half in. Such a root
+/// keeps its bodies and gives them the new gate in place, as the pin's
+/// `JoltPrim.SubscribeEvents` and `UnSubscribeEvents` (`JoltPrim.cs`
+/// 2286–2296 at Pin9 `41f18f983b`) do: `_subscribedMs` and the live body's
+/// record move, the body does not. A pose, a material, a shape, a buoyancy or a
+/// part count takes the path it has, and a part whose subscription moved
+/// because its physics or phantom flag moved is not a subscription change — the
+/// flag is another field of the descriptor too, and this predicate answers false.
+fn subscription_only(
+    was: &[ferroan_physics::ScenePrim],
+    now: &[ferroan_physics::ScenePrim],
+) -> bool {
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(was, now)| {
+            ferroan_physics::ScenePrim {
+                wants_contact_events: now.wants_contact_events,
+                ..*was
+            } == *now
         })
 }
 
@@ -44078,6 +44122,7 @@ mod tests {
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;
+    mod contact_subscription;
     mod controls_replay;
     mod controls_state;
     mod convert_numbers_replay;

@@ -674,15 +674,25 @@ fn scene_prim(
         } else {
             0
         },
-        // `hassound`, the half of `UpdatePhysicsSubscribedEvents`' subscribe
-        // rule Ferroan can carry (`SceneObjectPart.cs` 5423, Pin9):
+        // `hassound`, the first disjunct of `UpdatePhysicsSubscribedEvents`'
+        // subscribe rule (`SceneObjectPart.cs` 5423 and 5439, Pin9 and Pin10):
         // `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
         // PrimFlags.Physics) != 0`. `VolumeDetectActive` is
         // [`crate::prim_flags::volume_on`], which the `sensor` field above
         // already ORs, and `m_flags` is this part's own flags column, which
-        // `update_prim_flags` writes on every part of the group. The other
-        // half, `CombinedEvents != 0`, needs a per-group aggregated event
-        // mask this region does not hold; Q842b (P4.20d2) owns it.
+        // `update_prim_flags` writes on every part of the group.
+        //
+        // The second disjunct, `CombinedEvents != 0`, is **not** here and cannot
+        // be: it merges the part's aggregated script-event mask with its root's
+        // and cuts the merge by the part's kind (5425-5437), and the words live
+        // in the script thread's run-time marks, which the frame reads and the
+        // store does not. `frame/scene_contact_subscription.rs` owns that half
+        // and ORs it into this field before the descriptor reaches
+        // `Scene::physics_placed`, so the two disjuncts meet in one place and a
+        // descriptor that has been through it is never diffed against one that
+        // has not (Q932's review FIX 1). This field on its own is therefore the
+        // `hassound` half only, which is what a reader of `physics_prims` alone
+        // — the unit tests, and a region with no script thread — sees.
         wants_contact_events: part.collision_sound_type >= 0
             && part.flags & crate::prim_flags::PHYSICS != 0
             && !crate::prim_flags::volume_on(part),
@@ -11605,6 +11615,33 @@ impl StoredScene {
         std::mem::take(&mut self.runtime().physics_dirty)
             .into_iter()
             .collect()
+    }
+
+    /// Marks every root in `roots` for the sync's next pass, under the reason
+    /// that passes no `applyDynamics` (Q932).
+    ///
+    /// The one caller is the frame's contact-subscription refresh
+    /// (`frame/scene_contact_subscription.rs`), which marks the roots the worker
+    /// holds on the pass a running script's subscription word moved. The pin's
+    /// answer to that is `SceneObjectGroup.aggregateScriptEvents` walking
+    /// **every** part of the group when the root's masked events change
+    /// (`SceneObjectGroup.cs` 3118-3125 at Pin10) and each part re-reading its
+    /// own at `SceneObjectPart.cs` 5499, so the walk is the pin's and not
+    /// Ferroan's; what narrows it is that Ferroan's descriptor build cooks
+    /// nothing and the sync's own diff answers which gates moved.
+    ///
+    /// A root already marked keeps the reason it was marked unless that reason
+    /// is [`PhysicsDirty::ApplyPhysics`], which
+    /// [`mark_physics_dirty`]'s own merge gives: a ground detach's pair push
+    /// outranks a subscription refresh, and the reverse would lose the pair.
+    pub(crate) fn mark_subscription_refresh(&self, roots: &[u32]) {
+        if roots.is_empty() {
+            return;
+        }
+        let mut dirty = self.runtime();
+        for root in roots {
+            mark_physics_dirty(&mut dirty.physics_dirty, *root, PhysicsDirty::Flags);
+        }
     }
 
     /// The region-scene bodies for the live group whose root is `root`, as

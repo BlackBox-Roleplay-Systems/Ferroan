@@ -106,13 +106,19 @@
 //! What is **not** here is the raise. `PhysicsCollision` (2982-3129) keeps
 //! five lists between frames — the started, the ended, the continuing and the
 //! two land halves — and calls `SendCollisionEvent` once per list with the
-//! list it built; that state and those three calls are Q932, the item that
-//! raises the events from contacts. This file is the array and the route the
-//! calls need, and [`TerrainFrame::collision_events`] is the door they will
-//! reach it through. `SendLandCollisionEvent` (2963-2980) and its
-//! `CreateDetObjectForGround` (2887-2901) go with Q932: the ground record has
-//! no builder-side caller before the land raise does, and a port with no
-//! caller is dead code this crate's `-D warnings` refuses.
+//! list it built; the three collision lists, that state and the mask gate are
+//! Q932 (P4.20d3d), which has landed them in `scene_collision_raise.rs` and
+//! takes the subscription that decides who is told in
+//! `scene_contact_subscription.rs`. This file is the array and the route those
+//! calls need, and [`TerrainFrame::collision_events`] is the door they reach
+//! them through. `SendLandCollisionEvent` (2963-2980) and its
+//! `CreateDetObjectForGround` (2887-2901) are still out, and Q932 landed
+//! without them: the ground record has no builder-side caller before the land
+//! raise does, and a port with no caller is dead code this crate's `-D
+//! warnings` refuses. Which item takes them is open — the review of this row
+//! records the 31 December ruling on Q928 naming Q932 and the 29 December
+//! ruling with the held Q933 brief naming Q933 — so they go with whichever
+//! item takes them.
 
 use super::*;
 
