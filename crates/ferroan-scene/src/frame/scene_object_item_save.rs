@@ -50,7 +50,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
-use crate::notecard::ASSET_TYPE_NOTECARD;
+use crate::notecard::{ASSET_TYPE_NOTECARD, INV_TYPE_NOTECARD};
 use crate::object_item_save::{
     ObjectItemCommit, ObjectItemFacts, ObjectItemPhase, ObjectItemRefusal, ObjectItemSave,
     ObjectItemSaveAnswer,
@@ -244,11 +244,20 @@ impl Scene {
         // the gate the offer's handler does not run, so a save whose item's own
         // bits refuse it is admitted at the offer, mints an uploader, and is
         // refused here — which is the shape the recording of that case carries.
-        if !self
-            .object_item_gate(agent, local_id, |actor, target| {
-                actor.can_edit_notecard(target, Some(&row))
-            })
-            .unwrap_or(false)
+        //
+        // 777's switch reads the row's `InvType` and not its `Type`, so the arm
+        // is reached only by a row whose inventory type is a notecard's, and a
+        // row of another inventory type falls through every case to the store at
+        // 852 with neither this gate nor 788's chat. The offer cannot have
+        // refused such a row: `ItemAssetType` (145-155) reads `Type`, so a row
+        // carrying a notecard's asset type under another inventory type passes
+        // 106-114 and reaches here.
+        if row.inv_type == INV_TYPE_NOTECARD
+            && !self
+                .object_item_gate(agent, local_id, |actor, target| {
+                    actor.can_edit_notecard(target, Some(&row))
+                })
+                .unwrap_or(false)
         {
             return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoNotecard);
         }
@@ -435,7 +444,8 @@ impl Scene {
     ///
     /// Two of the branch's alerts are the region's to send and both texts are
     /// already beside the agent arm's: `Insufficient permissions to edit
-    /// notecard`, modal, on the `CanEditNotecard` refusal (784), and `Notecard
+    /// notecard`, non-modal on the `CanEditNotecard` refusal (784, whose
+    /// `false` is `SendAgentAlertMessage`'s `modal` argument), and `Notecard
     /// updated`, chat, on the admission (788). The switch's AnimationSet, Gesture,
     /// Settings and Material arms are out of this row's three names and stay open,
     /// as does its LSL arm (791-800), which no name in the row reaches: the script
@@ -467,19 +477,24 @@ impl Scene {
         if !self.can_edit_object_inventory(agent, local_id) {
             return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoInventory);
         }
-        if !self
-            .object_item_gate(agent, local_id, |actor, target| {
-                actor.can_edit_notecard(target, Some(&row))
-            })
-            .unwrap_or(false)
+        // 782 sits inside the switch's notecard case and not inside the cap's
+        // name, so this gate belongs to a row whose inventory type is a notecard's
+        // and to no other: a row of another inventory type reaches no arm of the
+        // switch and falls through all six with no check at all — the pin's
+        // defaultless switch (777-850) has no default — and the offer's
+        // `ItemAssetType` comparison is then the only type gate this arm has, and
+        // it ran before the uploader was minted. The gate runs here as well as at
+        // the `Save` phase because the pin runs 782 once and Ferroan asks the door
+        // twice, and both asks stand in for that one line.
+        if row.inv_type == INV_TYPE_NOTECARD
+            && !self
+                .object_item_gate(agent, local_id, |actor, target| {
+                    actor.can_edit_notecard(target, Some(&row))
+                })
+                .unwrap_or(false)
         {
             return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoNotecard);
         }
-        // The type the branch's switch chose. A row of another type reaches no arm
-        // of the switch and falls through it with no check at all — the pin's
-        // defaultless switch (777-850) has no default — so the offer's
-        // `ItemAssetType` comparison is the only type gate this arm has, and it ran
-        // before the uploader was minted.
         let written = self
             .objects
             .set_item_asset(
@@ -553,6 +568,7 @@ fn object_item_facts(row: &InventoryItem) -> ObjectItemFacts {
         name: row.name.clone(),
         description: row.description.clone(),
         asset_type: row.asset_type,
+        inv_type: row.inv_type,
         flags: row.flags,
         running: row.running,
         experience_id: row.experience_id,

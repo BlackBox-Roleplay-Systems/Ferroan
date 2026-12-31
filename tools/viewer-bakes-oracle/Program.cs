@@ -1704,33 +1704,50 @@ static class Program
                 Name = "an-object-item-of-another-type", Cap = "UpdateNotecardTaskInventory",
                 InPrim = true, InvType = InventoryType.Texture, Asset = AssetType.Texture
             }),
-            // The one case whose two type fields disagree, and so the only
-            // witness that tells the pin's reading of the row from the other
-            // one's. `ItemAssetType` (145-155) answers `(sbyte)taskItem.Type`,
-            // the **asset** type, and `CreateAsset` at `Scene.Inventory.cs` 852
-            // stores `(sbyte)item.Type` as the stored asset's own type;
-            // `InvType` is the number the scene call's switch reads at 777 and
-            // nothing the offer runs compares. Every case above seeds the two
-            // equal, because a notecard is 7 in both enums and a texture 1 in
-            // both, so a gate that read `InvType` instead would record the same
-            // bytes as one that reads `Type` — the same shape Q536's recording
-            // closed with its gesture (`Type` 21 over `InvType` 20). This row is
-            // a notecard's inventory type over a texture's asset type: the pin
-            // refuses it "item is not of this type" at 106-114 and mints no
-            // uploader, and a gate that read `InvType` would admit it.
+            // Two cases set the row's two type fields apart, one in each
+            // direction, and between them they say which number each leg of the
+            // pin's path reads. `ItemAssetType` (145-155) answers
+            // `(sbyte)taskItem.Type`, the **asset** type, and `CreateAsset` at
+            // `Scene.Inventory.cs` 852 stores `(sbyte)item.Type` as the stored
+            // asset's own type; `InvType` is the number the scene call's switch
+            // reads at 777. Every object case elsewhere seeds the two equal, a
+            // notecard being 7 in both enums and a texture 0 in both — the
+            // figures this recording's own `notecard` and
+            // `a-texture-at-the-notecard-cap` cases carry — so on those a leg
+            // that read the other field would record the same bytes as one that
+            // reads the right one, the shape Q536's recording closed with its
+            // gesture (`Type` 21 over `InvType` 20).
             //
-            // The other direction is not recorded and would not be served. A row
-            // whose asset type is a notecard's and whose inventory type is not
-            // reaches the scene call, whose switch (777-850) then reads that
-            // inventory type and matches no arm: no gate, no alert, and the
-            // store at 852-856 all the same. Ferroan's object arm serves the
-            // notecard row and gates and alerts as 777-788 does, so that row is
-            // outside this item's scope rather than a divergence from it.
+            // The first of the two is a notecard's inventory type over a
+            // texture's asset type: the pin refuses it "item is not of this
+            // type" at 106-114 and mints no uploader, so it witnesses the offer
+            // reading `Type` and not `InvType`, and a gate that read `InvType`
+            // would admit it.
+            //
+            // The second is the other direction, and it is the reason the two
+            // fields are seeded apart at all. A row whose asset type is a
+            // notecard's and whose inventory type is not passes the offer —
+            // 106-114 compares `ItemAssetType`, which reads `Type` — and the
+            // scene call's switch (777-850) then reads that inventory type,
+            // matches none of its six cases and, having no default, falls
+            // through to the store at 852-856: no gate, no alert, and the asset
+            // stored under the row's own words and its own asset type. It is the
+            // only case that stores anything whose two type fields differ, so it
+            // is the only one that tells a store reading `InvType` from one
+            // reading `Type`, and the only one that tells 788's chat — which sits
+            // inside the switch's notecard case and not inside the cap's name —
+            // from one sent unconditionally.
             SaveCase(obj, new()
             {
                 Name = "an-object-item-whose-asset-type-is-another",
                 Cap = "UpdateNotecardTaskInventory", InPrim = true,
                 InvType = InventoryType.Notecard, Asset = AssetType.Texture
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-whose-inventory-type-is-another",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                InvType = InventoryType.Texture, Asset = AssetType.Notecard
             }),
             SaveCase(obj, new()
             {
@@ -1746,6 +1763,23 @@ static class Program
             {
                 Name = "an-object-notecard-the-item-bits-refuse",
                 Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The gate's own witness, and the case above it is its pair: the same
+            // prim, the same asset type and the same bits `CanEditNotecard`'s
+            // prim-inventory branch refuses (1466-1469 wants Modify *and* Copy),
+            // differing only in the inventory type, 7 in that one and 0 in this.
+            // The pin's 782 sits inside the switch's notecard case, so the branch
+            // never runs on this row and the save stores it, while on the case
+            // above it the branch runs and refuses at the upload. A completion
+            // that asked `CanEditNotecard` on the cap's name rather than on the
+            // switch's arm would refuse this one too and record a failed upload
+            // where the pin recorded a store.
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-of-another-inventory-type-the-bits-refuse",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                InvType = InventoryType.Texture, Asset = AssetType.Notecard,
                 Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
             }),
             SaveCase(seated, new()
@@ -2885,8 +2919,17 @@ static class Program
         }
         result["item_after"] = after is null ? null : rig.Describe(after);
         result["object_after"] = s.InPrim ? rig.DescribePrim(s, row) : null;
-        result["stored"] = !s.InPrim && saved
-            ? SaveRig.Stored(rig.Scene, after.AssetID)
+        // The object arm reaches 852-854 through the scene's own `AssetService`
+        // and not through the inventory module, so its stored asset is recorded
+        // the same way and off the id 856 wrote into the row. The row alone says
+        // what was repointed and not what was stored under the new id, and 856
+        // writes the id and nothing else, so without this every object case that
+        // stores anything would leave the store itself unrecorded. The document
+        // tells itself apart from the seeded one beside it, which is named
+        // `the notecard` and not the `the notecard <n>` the row was rewritten
+        // to, and holds the seed's thirteen bytes and not the body uploaded.
+        result["stored"] = saved
+            ? SaveRig.Stored(rig.Scene, s.InPrim ? row.AssetID : after.AssetID)
             : null;
         result["alerts"] = rig.AlertFacts();
     }

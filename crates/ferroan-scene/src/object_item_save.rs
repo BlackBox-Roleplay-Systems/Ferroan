@@ -223,6 +223,13 @@ pub struct ObjectItemFacts {
     /// `AssetType.LSLText` whatever this is; the notecard arm stores it as the
     /// asset's own type.
     pub asset_type: i32,
+    /// `TaskInventoryItem.InvType`, the number `Scene.Inventory.cs` 777's switch
+    /// reads to choose the arm. It is not the asset type above and takes a
+    /// different one for the same row, so the region reads it to tell 780-790's
+    /// notecard arm — the `CanEditNotecard` gate and the 788 chat — from the
+    /// fall-through the six cases leave, which reaches the store at 852 and
+    /// speaks nothing.
+    pub inv_type: i32,
     /// `TaskInventoryItem.Flags` as the row stood when the offer read it. The
     /// completion's write starts from the row it re-reads and not from this.
     pub flags: u32,

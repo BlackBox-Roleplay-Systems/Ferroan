@@ -109,6 +109,7 @@ use ferroan_scene::{InventoryItem, ObjectGroup, ObjectPart, blank_item, blank_pa
 use ferroan_scene::{
     ViewerAlert,
     money::{MoneyModule, UploadMoney},
+    notecard::INV_TYPE_NOTECARD,
     object_item_save::{
         ObjectItemCommit, ObjectItemPhase, ObjectItemRefusal, ObjectItemSave, ObjectItemSaveAnswer,
     },
@@ -219,13 +220,15 @@ const SAVE_INV_MATERIAL: i32 = 26;
 ///
 /// The three the object-side arms send (Q896) are the same words from the same
 /// pin methods and so the same constants: `Scene.CapsUpdateItemAsset`'s object
-/// branch sends `Insufficient permissions to edit notecard` modal on
+/// branch sends `Insufficient permissions to edit notecard` on
 /// `CanEditNotecard`'s refusal (`Scene.Inventory.cs` 784) and `Notecard
 /// updated` as chat on the admission (788), and
 /// `Scene.CapsUpdateTaskInventoryScriptAsset` sends `Insufficient permissions
-/// to edit script` modal on `CanEditScript`'s refusal (892). The task-script
-/// arm sends no alert of its own on a success: its answer carries the compile
-/// errors instead.
+/// to edit script` on `CanEditScript`'s refusal (892). Neither refusal blocks
+/// the viewer: both pass `false` as `SendAgentAlertMessage`'s `modal` argument
+/// (`IClientAPI.cs` 1243), which is what [`ViewerAlert::Dialog`] carries and
+/// what the recording names. The task-script arm sends no alert of its own on
+/// a success: its answer carries the compile errors instead.
 const SAVE_REFUSE_NOTECARD: &str = "Insufficient permissions to edit notecard";
 const SAVE_REFUSE_SCRIPT: &str = "Insufficient permissions to edit script";
 const SAVE_ALERT_NOTECARD: &str = "Notecard updated";
@@ -2090,11 +2093,16 @@ impl FetchCaps {
                 // 788: `SendAlertMessage("Notecard updated")`, on the saving
                 // avatar's own client and before the store runs. The script
                 // arm's twin at 790-797 sends nothing, and this arm has no
-                // script rows: the offer's type check refused them.
-                self.alert(
-                    &pending.agent_id,
-                    ViewerAlert::Chat(SAVE_ALERT_NOTECARD.to_owned()),
-                );
+                // script rows: the offer's type check refused them. It sits
+                // inside 777's switch and not inside the cap's name, so a row
+                // whose inventory type is another's falls through every case,
+                // is stored at 852-856 like any other, and speaks nothing.
+                if facts.inv_type == INV_TYPE_NOTECARD {
+                    self.alert(
+                        &pending.agent_id,
+                        ViewerAlert::Chat(SAVE_ALERT_NOTECARD.to_owned()),
+                    );
+                }
                 // 852-853: `CreateAsset` takes the row's own name and
                 // description, the row's own **asset** type — `(sbyte)item.Type`,
                 // the number `ItemAssetType` (153-154) compared at the offer and
@@ -5659,7 +5667,7 @@ mod tests {
         /// The path the object arm's notecard cap answers
         /// (`BunchOfCaps.cs` 254, the pin's own "// a object inv", on the same
         /// handler and delegate as the agent name above). Exchanged beside
-        /// [`Self::names`] and not in place of it: the seven `an-object-*` cases
+        /// [`Self::names`] and not in place of it: the nine `an-object-*` cases
         /// name this one cap and the agent arm's cases name the other, so a rig
         /// that holds prims asks for both.
         async fn object_name(&self, http: &reqwest::Client) -> String {
@@ -5766,6 +5774,55 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The eight fields of the document the save stored, against what the
+    /// recording says the pin stored under the id it named. Both arms reach
+    /// `AssetService.Store` — the object branch at `Scene.Inventory.cs`
+    /// 852-854 through the scene itself and the inventory module's at 412-414 —
+    /// and both mint it from the item's own name, description and **asset** type
+    /// with the saving agent as creator, so one comparison serves the two and
+    /// neither arm's store is witnessed by the other's case.
+    fn assert_stored_document(name: &str, recorded: &serde_json::Value, asset: &Asset) {
+        use sha2::{Digest, Sha256};
+
+        assert_eq!(
+            asset.type_code,
+            recorded["type"].as_i64().unwrap() as i8,
+            "{name}: the stored asset's type"
+        );
+        assert_eq!(
+            asset.name,
+            recorded["name"].as_str().unwrap(),
+            "{name}: the stored asset's name"
+        );
+        assert_eq!(
+            asset.description,
+            recorded["description"].as_str().unwrap(),
+            "{name}: the stored asset's description"
+        );
+        assert!(!asset.local, "{name}: a local asset is not stored");
+        assert!(!asset.temporary, "{name}: a temporary asset is not stored");
+        assert_eq!(
+            asset.flags,
+            recorded["flags"].as_i64().unwrap() as i32,
+            "{name}: the stored asset's flags"
+        );
+        assert_eq!(
+            asset.creator_id,
+            pin_agent(recorded["creator"].as_str().unwrap()).to_string(),
+            "{name}: the stored asset's creator is the agent whose cap it was"
+        );
+        assert_eq!(
+            asset.data.len(),
+            recorded["data_len"].as_u64().unwrap() as usize,
+            "{name}: the stored asset's length"
+        );
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&asset.data)),
+            recorded["data_sha256"].as_str().unwrap(),
+            "{name}: the stored asset's bytes"
+        );
     }
 
     /// Seat `agent` and open its viewer circuit, and hand back the feed the
@@ -8502,7 +8559,7 @@ mod tests {
         let administrator_paths = administrator.names(&http).await;
         let no_choices_paths = no_choices.names(&http).await;
         let refusing_paths = refusing.names(&http).await;
-        // The region the seven `an-object-*` cases were recorded on: the prims they
+        // The region the nine `an-object-*` cases were recorded on: the prims they
         // name, admitted before the first avatar attaches, and nothing else in it.
         // Its rows come out of the recording and not out of a figure this test
         // chose, so a save is replayed against the row the pin's own rig held.
@@ -8917,13 +8974,13 @@ mod tests {
                     "{name}: the object arm writes the prim's row, and not the \
                      inventory service"
                 );
-                // Two of the seven leave no row behind after the offer — one
+                // Two of the nine leave no row behind after the offer — one
                 // because its item is not there and one because its prim is not
-                // — and the other five do. Three of those five are rows the
+                // — and the other seven do. Three of those seven are rows the
                 // offer's own gates left exactly as they were seeded, because
                 // 760-786 answers before 852 stores anything; a fourth reached
-                // the write and was refused at 782; the fifth ran to 852-856
-                // and names the asset it stored.
+                // the write and was refused at 782; three ran to 852-856 and name
+                // the asset they stored.
                 if let Some(recorded) = case.get("object_after").filter(|row| !row.is_null()) {
                     let prim = case["prim_id"]
                         .as_str()
@@ -8948,9 +9005,9 @@ mod tests {
                     // The asset the recording labels, named here in the region's own
                     // words: `NEW-ASSET` is the document 854 stored and
                     // `OLD-ASSET` the one the row was seeded with. A case that
-                    // refused at 782 stored nothing, so only the case that reached
-                    // 852-856 may name a stored asset, and `stored_asset` is the one
-                    // store's own answer.
+                    // refused at 782 stored nothing, so only the cases that
+                    // reached 852-856 may name a stored asset, and
+                    // `stored_asset` is the one store's own answer.
                     let label = recorded["asset_id"].as_str().expect("the row's asset");
                     let expected = match label {
                         NEW_ASSET_LITERAL => rig.mock.stored_asset().id,
@@ -9011,47 +9068,32 @@ mod tests {
                         "{name}: the save left the row's experience"
                     );
                 }
+                // 853-854 stores the document 852 minted from the row's own
+                // words, and the recording now carries it: 856 writes the asset
+                // id and nothing else, so the row above witnesses the repoint and
+                // not the asset. The cases that were refused or minted no uploader
+                // name none, and `stored` counts the store's own POSTs, so this
+                // match is the recording and the run agreeing about how many
+                // documents were stored and, where one was, what it holds.
+                match (case.get("stored").filter(|row| !row.is_null()), stored) {
+                    (Some(recorded), 1) => {
+                        assert_stored_document(name, recorded, &rig.mock.stored_asset());
+                    }
+                    (None, 0) => {}
+                    (recorded, count) => panic!(
+                        "{name}: the recording says {} and the run says {count} stored",
+                        if recorded.is_some() {
+                            "one asset"
+                        } else {
+                            "no asset"
+                        }
+                    ),
+                }
             } else {
                 match (case.get("stored").filter(|s| !s.is_null()), stored) {
                     (Some(recorded), 1) => {
                         let asset = rig.mock.stored_asset();
-                        assert_eq!(
-                            asset.type_code,
-                            recorded["type"].as_i64().unwrap() as i8,
-                            "{name}: the stored asset's type"
-                        );
-                        assert_eq!(
-                            asset.name,
-                            recorded["name"].as_str().unwrap(),
-                            "{name}: the stored asset's name"
-                        );
-                        assert_eq!(
-                            asset.description,
-                            recorded["description"].as_str().unwrap(),
-                            "{name}: the stored asset's description"
-                        );
-                        assert!(!asset.local, "{name}: a local asset is not stored");
-                        assert!(!asset.temporary, "{name}: a temporary asset is not stored");
-                        assert_eq!(
-                            asset.flags,
-                            recorded["flags"].as_i64().unwrap() as i32,
-                            "{name}: the stored asset's flags"
-                        );
-                        assert_eq!(
-                            asset.creator_id,
-                            pin_agent(recorded["creator"].as_str().unwrap()).to_string(),
-                            "{name}: the stored asset's creator is the agent whose cap it was"
-                        );
-                        assert_eq!(
-                            asset.data.len(),
-                            recorded["data_len"].as_u64().unwrap() as usize,
-                            "{name}: the stored asset's length"
-                        );
-                        assert_eq!(
-                            format!("{:x}", Sha256::digest(&asset.data)),
-                            recorded["data_sha256"].as_str().unwrap(),
-                            "{name}: the stored asset's bytes"
-                        );
+                        assert_stored_document(name, recorded, &asset);
                         let before = case["item"]
                             .as_object()
                             .expect("the item the save read before it wrote");
