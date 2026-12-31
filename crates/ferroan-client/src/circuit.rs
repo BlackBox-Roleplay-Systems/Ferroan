@@ -82,9 +82,10 @@ use crate::entity_feed::{
 };
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::server_teleport::{
-    HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource, ServerTeleportCommand,
-    ServerTeleportHub, ServerTeleportSeat, TeleportLandmarkDestination, TeleportNameDestination,
-    TeleportNameOutcome, TeleportNameSource,
+    HomeFailedRead, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
+    LandmarkRegionOutcome, LandmarkRegionSource, RegionHandleOutcome, RegionHandleSource,
+    ServerTeleportCommand, ServerTeleportHub, ServerTeleportSeat, TeleportLandmarkDestination,
+    TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
 };
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
@@ -101,9 +102,9 @@ use crate::world_map::{
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD, UDP_CIRCUIT_INBOX,
-    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_GROUP_MEMBER_HOLD, UDP_LAND_ADMISSION, UDP_MAP_HOLD,
-    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX,
-    UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED, UDP_WEARABLES_PENDING,
+    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_GROUP_MEMBER_HOLD, UDP_LAND_ADMISSION, UDP_LAND_REPLY_HOLD,
+    UDP_MAP_HOLD, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS,
+    UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, AcceptFriendship, ActivateGestures, ActivateGroup, AgentAnimation,
@@ -133,19 +134,19 @@ use ferroan_protocol::msgs::{
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    PurgeInventoryDescendents, RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem,
-    RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
+    PurgeInventoryDescendents, RegionHandleRequest, RegionHandshakeReply, RemoveInventoryFolder,
+    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
     RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezScript, RezSingleAttachmentFromInv,
     ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
-    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, TeleportLureRequest, TransferAbort, TransferRequest,
-    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryFolder,
-    UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, UserInfoReply, UserInfoRequest,
-    ViewerEffect, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
-    force_object_select, group_members_reply, group_notices_list_reply, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
+    TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest,
+    UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, UserInfoReply,
+    UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
+    avatar_properties_reply, force_object_select, group_members_reply, group_notices_list_reply,
+    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
+    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -187,6 +188,16 @@ mod circuit_avatar_properties;
 pub use circuit_avatar_properties::{
     avatar_groups_reply_event, avatar_interests_packet, avatar_properties_packet,
 };
+
+// Q916's two viewer-opened grid reads: the (65) `TeleportLandmarkRequest`, whose
+// home form is the seat's own `ServerTeleport::Home` and whose landmark form
+// reads the asset before the destination, and the (309) `RegionHandleRequest`,
+// whose reply the seat carries back. New methods of either door land there and
+// not in this file, by the rule the comment above gives for Q885's; the
+// declarations, the two packet arms in the decode chain and the two serve-loop
+// drain arms are the whole of this file's edit.
+#[path = "circuit_landmarks.rs"]
+mod circuit_landmarks;
 
 // Q914's friendship doors: the offer a viewer raises as an instant message and
 // the accept and the decline that answer it, three packets the pin registers
@@ -587,6 +598,78 @@ const MAX_NAME_READS: usize = 16;
 /// `SlTeleportBurst = 4` (`LSLSystemAPI.cs` 4383). A command past the cap is
 /// dropped with a readout and no packet.
 const MAX_LANDMARK_READS: usize = 16;
+
+/// Landmark asset reads running now for this circuit, against the
+/// `TeleportLandmarkRequest` (65) the viewer opens a landmark teleport with
+/// (Q916). The same argument as [`MAX_LANDMARK_READS`']s, one step earlier
+/// along the pin's path: `HandleTeleportLandmarkRequest` runs
+/// `c.m_assetService.Get(lmid.ToString())` synchronously on the viewer's own
+/// packet thread (`LLClientView.cs` 10717 at Pin10
+/// `7dbaf74dd6`) and the destination lookup it then invokes (10754) is
+/// [`MAX_LANDMARK_READS`]'s. Ferroan's circuit runs both off its own loop
+/// (D6), so neither the seat queue's bound nor the sibling's bound covers
+/// them and each needs its own count. Sixteen is the three siblings' number
+/// and four times the pin's `SlTeleportBurst = 4` (`LSLSystemAPI.cs` 4383).
+/// A request past the cap is dropped with a readout and no packet.
+const MAX_LANDMARK_ASSET_READS: usize = 16;
+
+/// Region-handle reads running now for this circuit, against the
+/// `RegionHandleRequest` (309) a viewer sends before it shows or uses a
+/// landmark (Q916). `ServiceThrottleModule.OnRegionHandleRequest`
+/// (`ServiceThrottleModule.cs` 107-134 at Pin10 `7dbaf74dd6`) queues the read
+/// on its own processor job engine rather than running it on the packet
+/// thread, so the pin already has one bound of its own here — a job per
+/// request, drained by that engine's worker count — and this is the same
+/// bound on the same shape. Sixteen, the four siblings' number. A request past
+/// the cap is dropped with a readout and no packet, which is what the pin does
+/// for a job its engine cannot queue: silence, and the viewer's own timeout.
+const MAX_REGION_HANDLE_READS: usize = 16;
+
+/// Region-handle replies held because the Land bucket had no room for them
+/// (Q916). `LLClientView.SendRegionHandle` writes packet 310 on the Land
+/// category (`LLClientView.cs` 3833 at Pin10 `7dbaf74dd6`) and
+/// `LLUDPClient.EnqueueOutgoing` queues it there (`LLUDPClient.cs` 520), so
+/// the reply waits behind the bucket's ack gate and LAND budget like every
+/// other Land message. `pending_land` is that queue, and its own bound is the
+/// room the reliable window leaves — the subtraction Q884 added, without which
+/// a stalled ack backlog let the bucket grow to 4,096 datagrams against a 256
+/// window. A reply refused there would be lost for good, because the viewer's
+/// landmark list waits on it and no later acknowledgement brings it back, so
+/// it waits in here instead and leaves when the bucket resumes.
+///
+/// Sixteen, the seat queue's own depth (`server_teleport::SERVER_TELEPORT_QUEUE`)
+/// and the four siblings' number, so a stall that fills the hold fills it to the
+/// depth the rest of this path is already bounded at. The cap is reachable: a
+/// reply that leaves the seat's channel for here frees the slot that read was
+/// holding, so reads keep being spawned and keep being answered while the hold
+/// stays full.
+///
+/// The pin's Land outbox has no such cap — `EnqueueOutgoing` appends to
+/// `m_packetOutboxes[Land]` for every valid category (`LLUDPClient.cs`
+/// 517-521) and a stall only slows `DequeueOutgoing` — so this is a bound
+/// Ferroan added, and AGENTS.md section 6 is what asks for it. A reply past it
+/// is dropped with a readout (`udp.land-reply-hold`) rather than queued without
+/// end; the viewer's landmark list waits out its own timeout for a reply that
+/// never comes, which is the silence the pin gives a region whose handle read
+/// answered nothing.
+const MAX_HELD_LAND_REPLIES: usize = 16;
+
+/// The depth the hold's refusal reports as the value that crossed the cap: the
+/// cap, and the reply that arrived at a full hold. Its own entry under
+/// `docs/limits/` names both figures — the cap is 16, and a reply past it "is
+/// dropped and reported here with the cap plus one" (`udp.land-reply-hold.md`) —
+/// and the saturation case in `circuit_tests.rs` asserts the two beside the loop
+/// that reads them.
+///
+/// Naming the second figure is what makes it checkable, because the ring line
+/// that carries it is not a witness this crate's test binary can take:
+/// `ferroan_diag`'s log slot is keyed on the limit id alone and throttled at
+/// `RATE_INTERVAL`, 60 seconds (`ferroan-diag/src/lib.rs` 27 and 507-522), and
+/// this id reports a `delay` when the hold takes its first reply as well as a
+/// `drop` when the hold is full, so which of the two lines reaches the ring is
+/// the scheduler's and not the test's. The drop counter carries every refusal
+/// whatever the ring does: the case counts those, and this const is the figure.
+const LAND_HOLD_REFUSED_DEPTH: u64 = MAX_HELD_LAND_REPLIES as u64 + 1;
 
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
@@ -3920,6 +4003,16 @@ struct State {
     /// for nothing; the tail waits here instead and leaves as the slots come
     /// back, in the order the worker wrote it.
     held_map: Option<HeldMap>,
+    /// Region-handle replies the land bucket could not carry, waiting for the
+    /// slots the acknowledgements free (`udp.land-reply-hold`).
+    ///
+    /// The reply to a `RegionHandleRequest` (309) is written on the Land
+    /// category (`LLClientView.cs` 3833 at Pin10 `7dbaf74dd6`) and queued there
+    /// (`LLUDPClient.cs` 520), so it joins `pending_land` and leaves on the ack
+    /// gate. A reply that does not fit waits here in the order the seat
+    /// answered it: unlike the map tail it has no later pass that will ask for
+    /// it again, and the viewer's landmark list is waiting on it.
+    held_land: VecDeque<Payloads>,
     /// The (366) answers the task outbox has not taken whole, oldest first, with
     /// their rows unencoded (`udp.group-member-hold`, Q762).
     ///
@@ -3963,6 +4056,20 @@ struct State {
     /// [`MAX_LANDMARK_READS`], on the same slot-and-task shape as
     /// [`Self::name_reads`].
     landmark_reads: Arc<AtomicUsize>,
+    /// The region's landmark-asset read for a `TeleportLandmarkRequest` (Q916).
+    /// Absent in tests and on a circuit the region has not armed.
+    landmark_asset_source: Option<Arc<dyn LandmarkAssetSource>>,
+    /// Landmark asset reads running now for this circuit, against
+    /// [`MAX_LANDMARK_ASSET_READS`], on the same slot-and-task shape as
+    /// [`Self::landmark_reads`].
+    landmark_asset_reads: Arc<AtomicUsize>,
+    /// The region's region-handle read for a `RegionHandleRequest` (Q916).
+    /// Absent in tests and on a circuit the region has not armed.
+    region_handle_source: Option<Arc<dyn RegionHandleSource>>,
+    /// Region-handle reads running now for this circuit, against
+    /// [`MAX_REGION_HANDLE_READS`], on the same slot-and-task shape as
+    /// [`Self::landmark_reads`].
+    region_handle_reads: Arc<AtomicUsize>,
     /// Ferroan's mark that this circuit is running a source hop: raised on the
     /// viewer's request, cleared when that task settles. The pin keeps two
     /// windows apart and this one covers the wider, `EntityTransferModule`
@@ -4257,6 +4364,7 @@ impl State {
             pending_asset: VecDeque::new(),
             held_avatar: [None, None, None],
             held_map: None,
+            held_land: VecDeque::new(),
             held_members: VecDeque::new(),
             pending_teleports: 0,
             pending_chat: None,
@@ -4269,6 +4377,10 @@ impl State {
             name_reads: Arc::new(AtomicUsize::new(0)),
             landmark_source: None,
             landmark_reads: Arc::new(AtomicUsize::new(0)),
+            landmark_asset_source: None,
+            landmark_asset_reads: Arc::new(AtomicUsize::new(0)),
+            region_handle_source: None,
+            region_handle_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
             // 1112's `m_inTransit` carries no initialiser, so a fresh presence
             // starts at `false` and the pair the cap reads starts unraised
@@ -4447,6 +4559,10 @@ impl State {
             self.send_ping(sock, peer).await?;
         }
         self.take_initial_land();
+        // Ahead of the frame's patches, because a reply held in an earlier pass
+        // is older than one this pass takes and the bucket is a FIFO
+        // (`udp.land-reply-hold`).
+        self.take_held_land();
         self.take_terrain_patches();
         self.drain_land(sock, peer).await?;
         self.take_wind();
@@ -4888,6 +5004,33 @@ impl State {
             if let Ok(payloads) = encode_payload(&message) {
                 self.pending_land.extend(payloads);
             }
+        }
+    }
+
+    /// The held region-handle replies, onto the land bucket (Q916).
+    ///
+    /// The pin queues packet 310 on the Land category and its queue has no
+    /// depth bound, so a reply waits behind the ack gate and the LAND budget
+    /// and then leaves. `pending_land` is that queue and
+    /// [`Self::land_room`] bounds what may join it, so a reply that does not
+    /// fit waits in [`Self::held_land`] instead of being refused: the viewer's
+    /// landmark list is waiting on it, and the acknowledgement that would free
+    /// the room frees it for nothing once the reply is gone.
+    ///
+    /// The room is read again for every reply and the ack gate is
+    /// [`Self::drain_land`]'s own, so this pass never spends a slot the bucket
+    /// cannot carry. A reply admitted here rides out on the same `drain_land`
+    /// call the arrival's land packets use, ahead of nothing and behind the
+    /// bucket's own head, which is the order the pin's queue gives it.
+    fn take_held_land(&mut self) {
+        while let Some(front) = self.held_land.front() {
+            if front.0.len() > self.land_room() {
+                break;
+            }
+            let Some(payloads) = self.held_land.pop_front() else {
+                break;
+            };
+            self.pending_land.extend(payloads);
         }
     }
 
@@ -6623,6 +6766,25 @@ impl State {
                     &places,
                 );
             }
+        } else if packet.id == TeleportLandmarkRequest::ID {
+            // HandleTeleportLandmarkRequest (LLClientView.cs 10709-10755): a
+            // zero `Info.LandmarkID` is the home request and invokes
+            // `OnTeleportHomeRequest` (10750) and nothing else; a non-zero one
+            // reads the landmark asset, then invokes `OnTeleportLandmarkRequest`
+            // (10754). Both legs are grid reads the pin runs on the viewer's own
+            // packet thread, so both leave this loop and their answers come back
+            // on the agent's seat (Q916).
+            //
+            // The arm compares neither embedded id, as the one above does not:
+            // `TeleportLandmarkRequestPacket` leaves `NeedValidateIDs` false
+            // (the template's `Info` block is not an `AgentData` block, and
+            // `ferroan_protocol::id_check` answers `None` for 65, which is what
+            // `valid_packet_ids` above consulted), so `LLUDPServer.cs`
+            // 1327-1331 does not validate it either and this arm must not.
+            if let Ok(request) = packet.decode::<TeleportLandmarkRequest>() {
+                self.teleport_landmark_request(sock, from, expect, request.info.landmark_id)
+                    .await?;
+            }
         } else if packet.id == TeleportLocationRequest::ID {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
                 self.local_teleport(sock, from, expect, &request).await?;
@@ -7071,6 +7233,25 @@ impl State {
         } else if packet.id == RegionHandshakeReply::ID {
             if let Ok(reply) = packet.decode::<RegionHandshakeReply>() {
                 self.forward_handshake_reply(expect, reply.region_info.flags);
+            }
+        } else if packet.id == RegionHandleRequest::ID {
+            // HandleRegionHandleRequest (LLClientView.cs 10822-10826) raises
+            // `OnRegionHandleRequest` with `RequestBlock.RegionID` and nothing
+            // else. The tree's one subscriber is
+            // `ServiceThrottleModule.OnRegionHandleRequest`
+            // (`ServiceThrottleModule.cs` 107-134 at Pin10
+            // `7dbaf74dd6`), which queues the row read on its processor engine
+            // and sends `SendRegionHandle` only for a live client, a row that
+            // answered and a handle that is not zero; every other answer is
+            // silence (Q916).
+            //
+            // The arm reads no id at all: the packet carries one block with one
+            // field, `ferroan_protocol::id_check` answers `None` for 309 and
+            // `valid_packet_ids` above therefore let it through unvalidated, as
+            // the pin's `LLUDPServer.cs` 1327-1331 does.
+            if let Ok(request) = packet.decode::<RegionHandleRequest>() {
+                self.region_handle_request(request.request_block.region_id)
+                    .await?;
             }
         } else if packet.id == RequestMultipleObjects::ID {
             if let Ok(request) = packet.decode::<RequestMultipleObjects>() {
@@ -10210,6 +10391,15 @@ impl State {
                 self.teleport_landmark_resolved(sock, to, expect, destination, outcome)
                     .await
             }
+            ServerTeleportCommand::LandmarkAssetResolved(outcome) => {
+                self.teleport_landmark_asset_resolved(sock, to, expect, outcome)
+                    .await
+            }
+            ServerTeleportCommand::RegionHandleResolved { region_id, outcome } => {
+                // Not a send: the reply joins the Land bucket and leaves on its
+                // ack gate, as the pin's queue does (`LLClientView.cs` 3833).
+                self.teleport_region_handle_resolved(region_id, outcome)
+            }
             // The estate handler's pre-start (Q663): `SendTeleportStart(16)`
             // is the pin's queue-and-send on the prey's own client
             // (`EstateRequestHandler.cs` 162 and 196 at Pin10
@@ -10380,8 +10570,9 @@ impl State {
     /// This leg repeats the wrapper's order: the sentence before the read,
     /// the child's silence after it. The viewer's `OnTeleportLandmarkRequest`
     /// goes to the module's two-argument overload (1638-1641) and never to
-    /// the wrapper, but no viewer landmark request rides this branch, so the
-    /// wrapper's order is the one this door measures.
+    /// the wrapper, so a viewer landmark request does not ride this branch at
+    /// all: [`Self::teleport_landmark_viewer`] carries the module's own silent
+    /// guard for it, and the two legs share the read below.
     ///
     /// The name leg and this one answer the state with the same sentence;
     /// where the check sits differs with the pin's two paths. The name leg's
@@ -10433,6 +10624,65 @@ impl State {
         {
             return Ok(());
         }
+        self.start_landmark_read(destination).await
+    }
+
+    /// The viewer's own leg of the same module method, and the one
+    /// `EntityTransferModule.RequestTeleportLandmark` (1643-1652 at Pin10
+    /// `7dbaf74dd6`) answers when the caller is the viewer rather than a
+    /// script: [`Self::teleport_landmark_asset_resolved`] reaches it once the
+    /// landmark asset is decoded.
+    ///
+    /// The module's guard and the `Scene` wrapper's are not the same guard, and
+    /// the difference is the whole of this method. The wrapper answers an agent
+    /// already in transit `FAIL_INCOMPLETE` (`Scene.cs` 5466-5469); the module —
+    /// which is what the viewer's `OnTeleportLandmarkRequest` reaches,
+    /// subscribed at `EntityTransferModule.cs` 539 and invoked at
+    /// `LLClientView.cs` 10754 — returns **silently** for the same agent
+    /// (1649-1650), and so for a child agent and an NPC beside it. A viewer who
+    /// asks for a landmark while a teleport is already running therefore spends
+    /// the asset read and gets no packet, which is what the pin does. The
+    /// sentence the script leg sends belongs to `llTeleportAgent` and the `os*`
+    /// callers behind the wrapper, and sending it here would tell this viewer a
+    /// refusal the grid never gave.
+    ///
+    /// The guard sits after the decode and before the destination read because
+    /// that is the pin's order: `HandleTeleportLandmarkRequest` reads the asset
+    /// at 10717 and only then invokes the module at 10754, whose first act is
+    /// the guard at 1649. Ahead of the decode it would skip a read the pin
+    /// runs; behind the lookup it would run a lookup the pin does not.
+    async fn teleport_landmark_viewer(
+        &mut self,
+        destination: TeleportLandmarkDestination,
+    ) -> Result<(), CircuitError> {
+        // Both halves of the module's guard answer silence, and they are one
+        // test there (1649): `sp.IsInTransit || sp.IsChildAgent || sp.IsNPC`.
+        // The NPC half has no counterpart to read here for the reason
+        // `teleport_landmark`'s doc gives — Ferroan seats an NPC with no viewer
+        // circuit — and `sp == null || sp.IsDeleted` is this serve's own
+        // liveness, the same reading `ServiceThrottleModule`'s `client.IsActive`
+        // gate takes.
+        if self.in_transit
+            || self
+                .return_slot
+                .as_ref()
+                .is_some_and(|slot| slot.is_child())
+        {
+            return Ok(());
+        }
+        self.start_landmark_read(destination).await
+    }
+
+    /// The destination read both landmark legs share: the
+    /// `GetRegionByUUID(UUID.Zero, lm.RegionID)` the module makes at
+    /// `EntityTransferModule.cs` 1652, on a spawned task whose answer returns
+    /// on this seat for [`Self::teleport_landmark_resolved`] to reduce and
+    /// send from. Neither leg's guard is in here — the two guards differ, and
+    /// each applies its own before the read leaves.
+    async fn start_landmark_read(
+        &mut self,
+        destination: TeleportLandmarkDestination,
+    ) -> Result<(), CircuitError> {
         let (Some(source), Some(tx)) = (
             self.landmark_source.clone(),
             self.teleport_seat.as_ref().map(ServerTeleportSeat::sender),
@@ -10509,13 +10759,33 @@ impl State {
     /// arm adds, because the spec carries no flags and the pin's two are the
     /// module's and not the script's. The circuit does the reduction because
     /// the grid source supplies the rectangle and the circuit holds the one
-    /// rule. A failed read sends nothing, which is where
-    /// this leg parts from the pin: the pin's connector catches its own
-    /// transport failure and answers null (`GridServicesConnector.cs`
-    /// 229-248), and a null is the miss at 1653, so the pin sends the same
-    /// sentence it sends for a grid that has no such region.
-    /// [`LandmarkRegionOutcome::Failed`] carries that reading and the reason;
-    /// this arm follows the two sibling doors rather than settling it alone.
+    /// rule. A failed read answers the miss's own sentence, and so does the grid
+    /// miss beside it, because the pin has one answer for both: its connector
+    /// catches its own transport failure and returns null
+    /// (`GridServicesConnector.cs` 229-248, the catch at 243 and the
+    /// `return null` at 248), 1653 tests that null and 1656 sends the sentence.
+    /// [`LandmarkRegionOutcome::Failed`] keeps the outage apart from a grid with
+    /// no such region for the region's log and not for the wire, which is how
+    /// [`LandmarkAssetOutcome::Failed`] and [`HomeOutcome::Failed`] read as well.
+    ///
+    /// The review's finding 2 named all three doors and asked that each viewer
+    /// request finish with its stage-specific answer. This arm was still silent
+    /// when the other two were applied, on the recorded ground that the command
+    /// had left the seat queue by the time the failure reached the source. That
+    /// ground does not hold here: the seat carries the answer back to this loop,
+    /// which holds the viewer's socket and identity, so the sentence is sendable
+    /// and the pin sends it — on the script leg too, since
+    /// `Scene.RequestTeleportLandmark` reaches the same 1652-1657 at 5472 and
+    /// the `remoteClient` it hands the module is the viewer's.
+    ///
+    /// The name leg's own `Failed` arm stays as it is. It is a different pin
+    /// call site — the `string regionName` overload of
+    /// `Scene.RequestTeleportLocation` and its zero-handle refusal at
+    /// `Scene.cs` 5412-5417 — the review did not name it, and its sentence
+    /// interpolates the name the caller asked for, so carrying this one across
+    /// would settle a door no finding asked about. `docs/found/Q916.md` records
+    /// it. The test reads the sentence out of the recording's
+    /// `landmark-region-not-found` row rather than restating it.
     async fn teleport_landmark_resolved(
         &mut self,
         sock: &impl DatagramIo,
@@ -10545,12 +10815,15 @@ impl State {
                 // landmark's own position is the destination.
                 (handle, reduced.unwrap_or(destination.position))
             }
-            LandmarkRegionOutcome::NotFound => {
+            // `info == null` (1653), and with it the connector's null for a
+            // transport failure (`GridServicesConnector.cs` 229-248, the catch
+            // at 243 and the `return null` at 248). The pin has one answer for
+            // both, so the two variants share one arm and one sentence: 1656's.
+            LandmarkRegionOutcome::NotFound | LandmarkRegionOutcome::Failed => {
                 return self
                     .send_teleport_failed(sock, to, expect, teleport::LANDMARK_NO_REGION)
                     .await;
             }
-            LandmarkRegionOutcome::Failed => return Ok(()),
         };
         self.teleport_to(
             sock,
@@ -10670,8 +10943,13 @@ impl State {
     /// The home resolution's answer: the pin's three refusals carry its own
     /// `SendTeleportFailed` sentences (1728, 1738, 1749 — "Home set not" is
     /// the pin's own missing-object wording, kept and recorded in
-    /// `docs/TRANQUILLITY_BUGS.md`), and a failed read sends nothing, as
-    /// C#'s exception does. What remains is `Teleport(sp, regionInfo
+    /// `docs/TRANQUILLITY_BUGS.md`), and a failed read answers the sentence of
+    /// the stage that failed: the pin's connectors catch their own exception and
+    /// return null (`GridUserServicesConnector.cs` 240,
+    /// `GridServicesConnector.cs` 248), and that null is the refusal at 1723 or
+    /// 1743, so the viewer hears "Your home region not found" or "Home region
+    /// not found" for an outage exactly as it hears them for the nulls. What
+    /// remains is `Teleport(sp, regionInfo
     /// .RegionHandle, uinfo.HomePosition, uinfo.HomeLookAt, SetLastToTarget |
     /// ViaHome)` (1753-1754), which is the core with those flags — its own
     /// child and in-transit checks included, since the read may have taken
@@ -10700,7 +10978,16 @@ impl State {
                     .send_teleport_failed(sock, to, expect, teleport::HOME_NO_REGION)
                     .await;
             }
-            HomeOutcome::Failed => return Ok(()),
+            HomeOutcome::Failed(read) => {
+                // The connector's null for an outage, which is the refusal the
+                // matching arm above sends: `uinfo == null` at 1723 for the user
+                // read and `regionInfo == null` at 1743 for the region read.
+                let reason = match read {
+                    HomeFailedRead::UserInfo => teleport::HOME_NO_USER,
+                    HomeFailedRead::Region => teleport::HOME_NO_REGION,
+                };
+                return self.send_teleport_failed(sock, to, expect, reason).await;
+            }
         };
         self.teleport_to(
             sock,
@@ -12113,6 +12400,12 @@ struct CircuitInner {
     /// The region's region-by-uuid read for `ServerTeleport::Landmark`
     /// (Q482e). Empty with the hub.
     landmark_source: Mutex<Option<Arc<dyn LandmarkRegionSource>>>,
+    /// The region's landmark-asset read for a `TeleportLandmarkRequest`
+    /// (Q916). Empty with the hub.
+    landmark_asset_source: Mutex<Option<Arc<dyn LandmarkAssetSource>>>,
+    /// The region's region-handle read for a `RegionHandleRequest` (Q916).
+    /// Empty with the hub.
+    region_handle_source: Mutex<Option<Arc<dyn RegionHandleSource>>>,
 }
 
 impl Drop for CircuitInner {
@@ -12518,6 +12811,8 @@ impl CircuitServer {
                 home_source: Mutex::new(None),
                 name_source: Mutex::new(None),
                 landmark_source: Mutex::new(None),
+                landmark_asset_source: Mutex::new(None),
+                region_handle_source: Mutex::new(None),
             }),
         })
     }
@@ -12728,16 +13023,28 @@ impl CircuitServer {
     /// `ServerTeleport::RegionName`'s `GetRegionByName` read (`Scene.cs` 5407,
     /// Q511) and `landmark` resolves `ServerTeleport::Landmark`'s
     /// `GetRegionByUUID` read (`EntityTransferModule.RequestTeleportLandmark`
-    /// 1652, Q482e). The region installs all four before logins are enabled,
-    /// the way it installs the parcel sink; a hub installed later seats only
-    /// the serves that start after it. An installed hub or source is left as
-    /// it was.
+    /// 1652, Q482e), `landmark_asset` resolves a
+    /// `TeleportLandmarkRequest`'s `m_assetService.Get` read
+    /// (`LLClientView.cs` 10717, Q916) and `region_handle` resolves a
+    /// `RegionHandleRequest`'s `GetRegionByUUID` read
+    /// (`ServiceThrottleModule.cs` 125, Q916). The region installs all six
+    /// before logins are enabled, the way it installs the parcel sink; a hub
+    /// installed later seats only the serves that start after it. An installed
+    /// hub or source is left as it was.
+    ///
+    /// The last two are not `ServerTeleport` specs and never reach the frame:
+    /// their packets arrive on the viewer's own circuit and the pin runs both
+    /// reads from `LLClientView`'s handler, so the reads join the same install
+    /// and the same seat as the four they resemble.
+    #[allow(clippy::too_many_arguments)]
     pub fn install_server_teleport(
         &self,
         hub: ServerTeleportHub,
         home: Arc<dyn HomeSource>,
         name: Arc<dyn TeleportNameSource>,
         landmark: Arc<dyn LandmarkRegionSource>,
+        landmark_asset: Arc<dyn LandmarkAssetSource>,
+        region_handle: Arc<dyn RegionHandleSource>,
     ) {
         let mut slot = self
             .inner
@@ -12770,6 +13077,22 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner());
         if landmark_slot.is_none() {
             *landmark_slot = Some(landmark);
+        }
+        let mut landmark_asset_slot = self
+            .inner
+            .landmark_asset_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if landmark_asset_slot.is_none() {
+            *landmark_asset_slot = Some(landmark_asset);
+        }
+        let mut region_handle_slot = self
+            .inner
+            .region_handle_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if region_handle_slot.is_none() {
+            *region_handle_slot = Some(region_handle);
         }
     }
 
@@ -13147,6 +13470,18 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let landmark_asset = self
+            .inner
+            .landmark_asset_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let region_handle = self
+            .inner
+            .region_handle_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         serve_socket_reporting(
             &session,
             expect,
@@ -13172,6 +13507,8 @@ impl CircuitServer {
                 home,
                 name,
                 landmark,
+                landmark_asset,
+                region_handle,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
                 peers: Some(Arc::clone(&self.inner.peers)),
                 #[cfg(test)]
@@ -13213,6 +13550,12 @@ struct ServeExtra<'a> {
     /// The region's region-by-uuid read for `ServerTeleport::Landmark`
     /// (Q482e). Absent with `home`.
     landmark: Option<Arc<dyn LandmarkRegionSource>>,
+    /// The region's landmark-asset read for a `TeleportLandmarkRequest`
+    /// (Q916). Absent with `home`.
+    landmark_asset: Option<Arc<dyn LandmarkAssetSource>>,
+    /// The region's region-handle read for a `RegionHandleRequest` (Q916).
+    /// Absent with `home`.
+    region_handle: Option<Arc<dyn RegionHandleSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
     /// The region's viewer-address board, published on `UseCircuitCode` so the
     /// scene can read the owner viewer's circuit address back (Q374a). Absent in
@@ -13261,6 +13604,8 @@ async fn serve_socket(
             home: None,
             name: None,
             landmark: None,
+            landmark_asset: None,
+            region_handle: None,
             throttles: None,
             peers: None,
             #[cfg(test)]
@@ -13382,6 +13727,8 @@ async fn serve_socket_reporting(
     state.home_source = extra.home;
     state.name_source = extra.name;
     state.landmark_source = extra.landmark;
+    state.landmark_asset_source = extra.landmark_asset;
+    state.region_handle_source = extra.region_handle;
     #[cfg(test)]
     if let Some(seated) = extra.seated {
         state.peer = Some(seated.peer);
@@ -14136,6 +14483,8 @@ impl SeatedSend {
                     home: None,
                     name: None,
                     landmark: None,
+                    landmark_asset: None,
+                    region_handle: None,
                     throttles: None,
                     peers: None,
                     seated: Some(SeatedViewer { peer, seat }),

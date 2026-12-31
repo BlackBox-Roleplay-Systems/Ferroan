@@ -90,8 +90,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use ferroan_client::{
-    HomeInfo, HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource, MapBlockRow,
-    REGION_SIZE, TeleportNameOutcome, TeleportNameSource,
+    HomeFailedRead, HomeInfo, HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource,
+    MapBlockRow, REGION_SIZE, TeleportNameOutcome, TeleportNameSource,
 };
 use ferroan_diag::{
     Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_AVATAR_PICKER_ROWS,
@@ -1397,10 +1397,9 @@ impl GridClient {
     /// `SendTeleportFailed("Landmark region not found")`
     /// (`EntityTransferModule.cs` 1656). A transport failure reaches the same
     /// null in the pin and therefore the same sentence, and is
-    /// [`LandmarkRegionOutcome::Failed`] here instead: the circuit drops the
-    /// command and logs the read rather than telling the viewer a region is
-    /// missing when the grid never answered. [`LandmarkRegionOutcome`] records
-    /// which is which.
+    /// [`LandmarkRegionOutcome::Failed`] here instead: the circuit sends that
+    /// same sentence and logs the read, the two told apart in the region's log
+    /// and not on the wire. [`LandmarkRegionOutcome`] records which is which.
     ///
     /// A negative `locX`/`locY` is this reader's `None` too, and the pin
     /// teleports to that row: its constructor reads the cell with
@@ -1662,12 +1661,13 @@ impl GridClient {
 /// for the `Home*` fields, then `GridServicesConnector.GetRegionByUUID` for
 /// the home region's handle — the two reads `EntityTransferModule.TeleportHome`
 /// makes (1722, 1742), in the pin's order, with the pin's three refusals
-/// (1728, 1738, 1749). A transport failure is [`HomeOutcome::Failed`]: C#
-/// lets the connector's exception kill the script and sends no packet, so
-/// the circuit drops the command without one either. The failed read is
-/// logged at `warn` naming the agent and the read, the way the lane
-/// simulator's region-by-name catch below logs its own, so an outage leaves
-/// a server-log line even though the command carries no packet.
+/// (1728, 1738, 1749). A transport failure is [`HomeOutcome::Failed`] naming
+/// the read that failed: C#'s connector catches its own exception and answers
+/// null, and that null is the stage's own refusal, so the circuit sends the
+/// sentence the stage's null reaches. The failed read is logged at `warn`
+/// naming the agent and the read, the way the lane simulator's region-by-name
+/// catch below logs its own, so an outage leaves a server-log line beside the
+/// sentence the viewer hears.
 pub struct GridHomeSource {
     grid_user: GridUserClient,
     grid: GridClient,
@@ -1692,9 +1692,10 @@ impl HomeSource for GridHomeSource {
                 Err(error) => {
                     // The connector's exception surfaces where the script
                     // engine logs it in C#, so name the agent and the read
-                    // here too; the outcome still carries no packet.
+                    // here too; the outcome names the read that failed, and
+                    // the pin's own null for it is `uinfo == null` (1723).
                     tracing::warn!(agent = %agent, "grid user home read failed: {error}");
-                    return HomeOutcome::Failed;
+                    return HomeOutcome::Failed(HomeFailedRead::UserInfo);
                 }
             };
             // `uinfo.HomeRegionID.IsZero()` (1732-1739): the pin's own
@@ -1716,7 +1717,9 @@ impl HomeSource for GridHomeSource {
                         region = %info.region_id,
                         "grid region-handle read failed: {error}"
                     );
-                    return HomeOutcome::Failed;
+                    // The same reading one read later: the pin's null for it is
+                    // `regionInfo == null` (1743).
+                    return HomeOutcome::Failed(HomeFailedRead::Region);
                 }
             };
             HomeOutcome::Found(HomeInfo {
@@ -1832,15 +1835,15 @@ impl LandmarkRegionSource for GridLandmarkSource {
             let region = match self.grid.region_by_uuid(Uuid::nil(), region_id).await {
                 Ok(region) => region,
                 // The connector catches its own transport failure and answers
-                // null (`GridServicesConnector.cs` 229-248), and the module
-                // reads a null as the miss at 1653, so the pin answers an
-                // outage with `SendTeleportFailed("Landmark region not
-                // found")` (1656) while this leg answers nothing: by the time
-                // the failure reaches the source the command has left the seat
-                // queue, and the two sibling doors below and above part from
-                // the pin the same way. [`LandmarkRegionOutcome::Failed`]
-                // records the split, and the failure is logged at `warn`
-                // naming the region and the read, the way they log theirs.
+                // null (`GridServicesConnector.cs` 229-248, the catch at 243
+                // and the `return null` at 248), and the module reads a null as
+                // the miss at 1653 and answers an outage with
+                // `SendTeleportFailed("Landmark region not found")` (1656). This
+                // source holds no socket, so it carries the outage as
+                // [`LandmarkRegionOutcome::Failed`] and logs it at `warn`
+                // naming the region and the read; the circuit's arm sends the
+                // miss's own sentence, as the pin does, and the two stay told
+                // apart in this log and not on the wire.
                 Err(error) => {
                     tracing::warn!(
                         region_id = %region_id,
@@ -4976,14 +4979,18 @@ mod tests {
             })
         );
 
-        // A failed read: C# lets the exception kill the script and sends no
-        // packet, so this is the outcome the circuit drops on. The read's
-        // error is logged the way the pin's connector exception surfaces
-        // where the script engine logs it, so an operator-triggered home
-        // teleport that cannot reach the grid leaves this line naming the
-        // agent and the read even though the command carries no packet.
+        // A failed read on the user leg. The pin's connector answers a transport
+        // failure with null (`GridUserServicesConnector.cs` 240), which is what
+        // 1723's `uinfo == null` tests, so the circuit tells the viewer 1728's
+        // sentence and the read is named here rather than on the wire. The
+        // error is logged the way the pin's connector exception surfaces where
+        // the script engine logs it, so an operator-triggered home teleport that
+        // cannot reach the grid leaves this line naming the agent and the read.
         bodies.lock().unwrap().push("error".to_owned());
-        assert_eq!(source.home(agent).await, HomeOutcome::Failed);
+        assert_eq!(
+            source.home(agent).await,
+            HomeOutcome::Failed(HomeFailedRead::UserInfo)
+        );
         let logged = String::from_utf8(
             lines
                 .lock()
@@ -5001,10 +5008,16 @@ mod tests {
         );
 
         // The second read's transport failure logs its own line: the home
-        // user resolves, the region-handle read does not.
+        // user resolves, the region-handle read does not. Its null is what
+        // 1743's `regionInfo == null` tests, so the circuit tells the viewer
+        // 1749's sentence and not 1728's — the stage is the difference the
+        // region's log keeps and the wire does not.
         bodies.lock().unwrap().push(user_row(home_id));
         bodies.lock().unwrap().push("error".to_owned());
-        assert_eq!(source.home(agent).await, HomeOutcome::Failed);
+        assert_eq!(
+            source.home(agent).await,
+            HomeOutcome::Failed(HomeFailedRead::Region)
+        );
         let logged = String::from_utf8(
             lines
                 .lock()
@@ -5181,8 +5194,8 @@ mod tests {
 
         // A transport failure: the pin's connector catches it and answers null,
         // so the pin sends the same sentence it sends for a miss (1653-1656).
-        // This leg cannot — the command has left the seat queue by then — so it
-        // carries the failure and the log line names the region.
+        // This source holds no socket, so it carries the failure and the log
+        // line names the region; the circuit's arm is what sends the sentence.
         assert_eq!(
             source.region_by_uuid(region_id).await,
             LandmarkRegionOutcome::Failed
