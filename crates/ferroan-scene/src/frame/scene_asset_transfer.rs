@@ -583,7 +583,7 @@ impl Scene {
             // The seat generation, read off the seat this request arrived on.
             // `None` is a request the frame holds no seat for; the circuit posts
             // a (153) with the authenticated circuit's own agent id
-            // (`crates/ferroan-client/src/circuit.rs` 7738-7747) and holds no rule
+            // (`crates/ferroan-client/src/circuit.rs` 7966-7988) and holds no rule
             // that the seat exists, so the arm is reachable -- and
             // [`Self::admit_transfer`] refuses such a claim at the door rather
             // than queueing an answer nothing can tie to a seat, which would spend
@@ -642,9 +642,9 @@ impl Scene {
     fn admit_transfer(&mut self, agent: Uuid, job: TransferJob) {
         // A (153) carries the authenticated circuit's own agent id and the circuit
         // holds no rule that the seat exists
-        // (`crates/ferroan-client/src/circuit.rs` 7738-7747), so the frame can be
+        // (`crates/ferroan-client/src/circuit.rs` 7966-7988), so the frame can be
         // asked to read for an agent it does not seat. Refusing here costs nothing
-        // on the wire -- `Scene::send` reads the same seat at `frame.rs` 21417, so
+        // on the wire -- `Scene::send` reads the same seat at `frame.rs` 21435, so
         // the answer would go nowhere either way -- and it is the only place the
         // read can be turned away without spending: `reserve_transfer` creates the
         // tally it counts in, the worker fetches the asset, and
@@ -652,7 +652,7 @@ impl Scene {
         // because a claim with no generation cannot be tied to a seat. The queue
         // slot comes back through the worker's `try_recv`; the in-flight slot does
         // not, and the only thing that removes the entry is the agent's own
-        // `Request::Remove` (`frame.rs` 15796), which for an agent that never
+        // `Request::Remove` (`frame.rs` 15815), which for an agent that never
         // seated is its disconnect. A seat-less circuit could otherwise put fetches
         // on the shared `region.transfer-jobs` queue and burn its eight
         // `transfer.inflight` slots on reads no viewer receives.
@@ -815,7 +815,7 @@ impl Scene {
         // stamps and which attach writes and departure takes with the seat, so the
         // two can never part company: `LocalIds::allocate` is a monotonic counter
         // that skips zero and never answers the same id twice (`frame.rs`
-        // 18431-18437), and a re-arrival draws a fresh one. A claim with no
+        // 18450-18457), and a re-arrival draws a fresh one. A claim with no
         // generation at all is refused at the door by `Self::admit_transfer` and
         // never queues, so `seat` is a generation by the time an answer reaches
         // here; `seated.is_none()` above is kept because a `None` matched against
@@ -823,7 +823,7 @@ impl Scene {
         // produces one. The drop runs ahead of both figures and of the match, so
         // a stale answer releases no slot, is charged nothing and sends nothing.
         //
-        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21417,
+        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21435,
         // so the drop and the silence it replaces are one condition and not two:
         // an answer that would have reached nobody is the answer that is not
         // charged.
