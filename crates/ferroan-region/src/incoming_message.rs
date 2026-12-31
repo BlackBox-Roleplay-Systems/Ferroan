@@ -80,6 +80,8 @@
 //! consumes it and saturation is reported under `im.grid-inflight` rather than
 //! left to grow the channel.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -164,7 +166,25 @@ pub trait Subscriber: Send + Sync + 'static {
     /// the message rather than the raise. A slot that no subscription takes is
     /// dropped when the raise ends, which frees it: the round trip it stood for
     /// is over.
-    fn receive(&self, message: &mut GridInstantMessage, slot: &mut Option<FramePermit>) -> Outcome;
+    ///
+    /// The answer is a boxed future and not an `Outcome`, because a subscription
+    /// has to cross into the frame to answer and the frame's reads are not
+    /// synchronous here: Q942's first finding mounts
+    /// [`crate::group_notice_delivery::GroupNoticeSubscriber`], whose 745 root
+    /// read is a `TerrainFrame` request. The pin's delegate is a synchronous call,
+    /// but what it is called **on** is not — `processXMLRPCGridInstantMessage`
+    /// runs on the client stack's async packet queue (`LLClientView.cs` 786 and
+    /// 801 over the engine 555 builds) — and the three other seams in this crate
+    /// that cross into the frame (`ActiveRoots::is_root`, `Presence::get_agents`
+    /// and `EstateAsk::parent_estate`) answer the same way. A subscription that
+    /// never awaits still allocates one box per raise, which is not a new class
+    /// of cost on this path: [`TextSubscriber`]'s own delivery boxes the viewer
+    /// message it posts.
+    fn receive<'a>(
+        &'a self,
+        message: &'a mut GridInstantMessage,
+        slot: &'a mut Option<FramePermit>,
+    ) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>>;
 }
 
 /// What one [`Dispatch::trigger`] did.
@@ -226,11 +246,22 @@ impl Dispatch {
     /// message holds one slot however many subscriptions the list carries, and
     /// the first that takes the message and has somewhere to post takes it; a
     /// subscription behind it that also would post finds the slot gone and
-    /// answers [`Outcome::Undelivered`]. Today one subscription posts —
-    /// `Handler::new` builds the text one and nothing else — and the two Q907
-    /// subscriptions that would post are the inventory offer and the remote
-    /// teleport invitation, which is where a second bound belongs.
-    pub fn trigger(
+    /// answers [`Outcome::Undelivered`].
+    ///
+    /// Two subscriptions are built today. `Handler::new` builds the text one,
+    /// which posts through the slot, and the group notice one Q942's first finding
+    /// mounts while the connector is registered, whose delivery rides Q754's
+    /// `Delivery` seam and the region's delivery budget and **not** this message's
+    /// slot: 745's root read and 524's are the same read and neither carries a
+    /// slot, so `im.grid-inflight` counts the presence question and not the group
+    /// arm's own read. The two Q907 subscriptions that would post through the slot
+    /// are the inventory offer and the remote teleport invitation, which is where
+    /// a second bound belongs.
+    ///
+    /// The raise is awaited and runs on the handler's own task, one subscription
+    /// after another in the order it was subscribed, so a subscription that holds
+    /// the frame's answer holds the request and not a thread.
+    pub async fn trigger(
         &self,
         message: &mut GridInstantMessage,
         mut slot: Option<FramePermit>,
@@ -238,7 +269,7 @@ impl Dispatch {
         let mut taken = false;
         let mut delivered = false;
         for subscriber in &self.subscribers {
-            match subscriber.receive(message, &mut slot) {
+            match subscriber.receive(message, &mut slot).await {
                 Outcome::Taken => {
                     taken = true;
                     delivered = true;
@@ -367,36 +398,75 @@ impl TextSubscriber {
 }
 
 impl Subscriber for TextSubscriber {
-    fn receive(&self, message: &mut GridInstantMessage, slot: &mut Option<FramePermit>) -> Outcome {
-        // 141-190, and `default: return;` at 155 is the subscription's own
-        // refusal: the message reached the event and nothing took it. The slot
-        // is left where it is, for the subscription behind this one and for the
-        // handler's bound to drop.
-        let incoming = on_incoming(message, unix_seconds());
-        if !incoming.passed {
-            return Outcome::Refused;
-        }
-        // 165-188's `SendInstantMessage`. The client is null on this path, so
-        // the callback at 168-169 answers immediately and no `BusyAutoResponse`
-        // goes back to the sending region. A region with no frame has no client
-        // to send to, so the filter still ran and the edits still happened and
-        // no delivery can follow. That is [`Outcome::Undelivered`] and not
-        // [`Outcome::Taken`], because `Taken` is the subscription having got its
-        // delivery into the frame and this is the one case in which it cannot.
-        // The handler never raises on one — its `scenes` answers an empty list,
-        // so 402-411's loop raises on nothing and `report.raises()` is zero — so
-        // no reply turns on this arm and it answers the variant that says what
-        // happened rather than the one its own documentation denies.
-        let Some(frame) = self.frame.as_ref() else {
-            return Outcome::Undelivered;
-        };
-        deliver(
-            frame,
-            message,
-            incoming.offline,
-            incoming.timestamp,
-            slot.take(),
-        )
+    fn receive<'a>(
+        &'a self,
+        message: &'a mut GridInstantMessage,
+        slot: &'a mut Option<FramePermit>,
+    ) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>> {
+        Box::pin(async move {
+            // 141-190, and `default: return;` at 155 is the subscription's own
+            // refusal: the message reached the event and nothing took it. The slot
+            // is left where it is, for the subscription behind this one and for the
+            // handler's bound to drop.
+            let incoming = on_incoming(message, unix_seconds());
+            if !incoming.passed {
+                return Outcome::Refused;
+            }
+            // 165-188's `SendInstantMessage`. The client is null on this path, so
+            // the callback at 168-169 answers immediately and no `BusyAutoResponse`
+            // goes back to the sending region. A region with no frame has no client
+            // to send to, so the filter still ran and the edits still happened and
+            // no delivery can follow. That is [`Outcome::Undelivered`] and not
+            // [`Outcome::Taken`], because `Taken` is the subscription having got its
+            // delivery into the frame and this is the one case in which it cannot.
+            // The handler never raises on one — its `scenes` answers an empty list,
+            // so 402-411's loop raises on nothing and `report.raises()` is zero — so
+            // no reply turns on this arm and it answers the variant that says what
+            // happened rather than the one its own documentation denies.
+            let Some(frame) = self.frame.as_ref() else {
+                return Outcome::Undelivered;
+            };
+            deliver(
+                frame,
+                message,
+                incoming.offline,
+                incoming.timestamp,
+                slot.take(),
+            )
+        })
+    }
+}
+
+/// `GridInstantMessage` as the [`OutboundMessage`] the delivery seam takes.
+///
+/// One type at the pin and two here. `GridInstantMessage.cs` 35-48 is
+/// [`crate::instant_message`]'s, and the argument `LLClientView.SendInstantMessage`
+/// takes is `ferroan_scene::instant_message::OutboundMessage`; the thirteen fields
+/// agree name for name and this is the whole of the crossing.
+///
+/// [`TextSubscriber`] does not use it. 158-163's two edits are that subscription's
+/// own and it posts `Incoming`'s `offline` and `timestamp` rather than the
+/// message's — the same two values today, since `on_incoming` writes the stamp it
+/// reports back into the message, but the subscription's answer and not the
+/// message's is what 165-188 sends. [`crate::group_notice_delivery::GroupNoticeSubscriber`]
+/// has no edits of its own: 748 hands `msg` on unedited and case 11a records
+/// `sent_is_the_same_object=1`, so its outbound is the message as the event holds
+/// it after every subscription ahead of it in the list has had its turn.
+pub fn outbound(message: &GridInstantMessage) -> OutboundMessage {
+    OutboundMessage {
+        from_agent_id: message.from_agent_id,
+        from_agent_name: message.from_agent_name.clone(),
+        to_agent_id: message.to_agent_id,
+        dialog: message.dialog,
+        from_group: message.from_group,
+        message: message.message.clone(),
+        im_session_id: message.im_session_id,
+        offline: message.offline,
+        position: message.position,
+        binary_bucket: message.binary_bucket.clone(),
+        parent_estate_id: message.parent_estate_id,
+        region_id: message.region_id,
+        timestamp: message.timestamp,
     }
 }
 
@@ -433,21 +503,9 @@ fn deliver(
         );
         return Outcome::Undelivered;
     };
-    let outbound = OutboundMessage {
-        from_agent_id: message.from_agent_id,
-        from_agent_name: message.from_agent_name.clone(),
-        to_agent_id: message.to_agent_id,
-        dialog: message.dialog,
-        from_group: message.from_group,
-        message: message.message.clone(),
-        im_session_id: message.im_session_id,
-        offline,
-        position: message.position,
-        binary_bucket: message.binary_bucket.clone(),
-        parent_estate_id: message.parent_estate_id,
-        region_id: message.region_id,
-        timestamp,
-    };
+    let mut outbound = outbound(message);
+    outbound.offline = offline;
+    outbound.timestamp = timestamp;
     if let Err(error) = frame.send_instant_message_inbound(
         message.to_agent_id,
         Box::new(viewer_message(&outbound)),
@@ -484,6 +542,8 @@ mod tests {
     use crate::instant_message::GridInstantMessage;
     use ferroan_diag::IM_GRID_INFLIGHT;
     use ferroan_scene::{FramePermit, ObjectGroup, TerrainFrame};
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use uuid::Uuid;
@@ -513,16 +573,18 @@ mod tests {
     }
 
     impl Subscriber for Recorder {
-        fn receive(
-            &self,
-            message: &mut GridInstantMessage,
-            _slot: &mut Option<FramePermit>,
-        ) -> Outcome {
-            self.seen
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push((message.dialog, message.timestamp));
-            self.outcome
+        fn receive<'a>(
+            &'a self,
+            message: &'a mut GridInstantMessage,
+            _slot: &'a mut Option<FramePermit>,
+        ) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((message.dialog, message.timestamp));
+                self.outcome
+            })
         }
     }
 
@@ -540,12 +602,12 @@ mod tests {
     /// pin's own `m_Scenes[0]` at 421 is the other empty case and it throws into
     /// the catch at 425-429, so the reply is false either way; what this pins is
     /// that an empty list raises nothing and edits nothing.
-    #[test]
-    fn an_empty_dispatch_point_raises_on_nothing() {
+    #[tokio::test]
+    async fn an_empty_dispatch_point_raises_on_nothing() {
         let dispatch = Dispatch::new();
         assert_eq!(dispatch.subscribers(), 0);
         let mut message = message(0, 0, 0);
-        let triggered: Triggered = dispatch.trigger(&mut message, None);
+        let triggered: Triggered = dispatch.trigger(&mut message, None).await;
         assert_eq!(
             triggered,
             Triggered {
@@ -563,15 +625,15 @@ mod tests {
     /// 2130-2134 walks `GetInvocationList()` and invokes every delegate, so a
     /// subscription added second is invoked second and one that refuses does not
     /// stop the next. `trigger` is the raise and not a search for a handler.
-    #[test]
-    fn every_subscription_is_invoked_and_one_taking_takes_the_raise() {
+    #[tokio::test]
+    async fn every_subscription_is_invoked_and_one_taking_takes_the_raise() {
         let first = Recorder::new(Outcome::Refused);
         let second = Recorder::new(Outcome::Taken);
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(std::sync::Arc::new(first.clone()));
         dispatch.subscribe(std::sync::Arc::new(second.clone()));
         assert_eq!(dispatch.subscribers(), 2);
-        let triggered = dispatch.trigger(&mut message(0, 0, 0), None);
+        let triggered = dispatch.trigger(&mut message(0, 0, 0), None).await;
         assert_eq!(triggered.invoked, 2);
         assert!(triggered.taken, "one subscription took the message");
         assert!(
@@ -587,8 +649,8 @@ mod tests {
     /// the pair the handler turns into `FALSE`. The pin has no case for it —
     /// `EventManager.cs` 2130-2141 invokes and reads nothing back — so the pair
     /// is Ferroan's and what it decides is the reply and not the raise.
-    #[test]
-    fn a_subscription_that_took_the_message_and_posted_nothing_is_undelivered() {
+    #[tokio::test]
+    async fn a_subscription_that_took_the_message_and_posted_nothing_is_undelivered() {
         for (outcome, taken, delivered) in [
             (Outcome::Taken, true, true),
             (Outcome::Undelivered, true, false),
@@ -597,7 +659,7 @@ mod tests {
             let only = Recorder::new(outcome);
             let mut dispatch = Dispatch::new();
             dispatch.subscribe(Arc::new(only.clone()));
-            let triggered = dispatch.trigger(&mut message(0, 0, 0), None);
+            let triggered = dispatch.trigger(&mut message(0, 0, 0), None).await;
             assert_eq!(
                 triggered,
                 Triggered {
@@ -615,8 +677,8 @@ mod tests {
     /// the frame its ownership, and one that refuses leaves it for the next. A
     /// raise in which nothing takes it ends with the slot dropped, which frees it
     /// — the round trip it stood for is over and no delivery follows.
-    #[test]
-    fn the_slot_travels_inside_the_raise_and_only_a_posting_subscription_takes_it() {
+    #[tokio::test]
+    async fn the_slot_travels_inside_the_raise_and_only_a_posting_subscription_takes_it() {
         let admission = Admission::new();
         // What the frame would hold: a post gives the slot to the request and the
         // request owns it until the frame consumes it, so the test stands in for
@@ -628,20 +690,22 @@ mod tests {
                 held: Arc<Mutex<Vec<FramePermit>>>,
             }
             impl Subscriber for Post {
-                fn receive(
-                    &self,
-                    _message: &mut GridInstantMessage,
-                    slot: &mut Option<FramePermit>,
-                ) -> Outcome {
-                    if self.outcome == Outcome::Taken
-                        && let Some(permit) = slot.take()
-                    {
-                        self.held
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .push(permit);
-                    }
-                    self.outcome
+                fn receive<'a>(
+                    &'a self,
+                    _message: &'a mut GridInstantMessage,
+                    slot: &'a mut Option<FramePermit>,
+                ) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>> {
+                    Box::pin(async move {
+                        if self.outcome == Outcome::Taken
+                            && let Some(permit) = slot.take()
+                        {
+                            self.held
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .push(permit);
+                        }
+                        self.outcome
+                    })
                 }
             }
             Arc::new(Post {
@@ -656,7 +720,7 @@ mod tests {
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(poster(Outcome::Refused));
         dispatch.subscribe(poster(Outcome::Taken));
-        let triggered = dispatch.trigger(&mut message(0, 0, 0), Some(permit));
+        let triggered = dispatch.trigger(&mut message(0, 0, 0), Some(permit)).await;
         assert!(
             triggered.taken && triggered.delivered,
             "the refusing one ran and the one behind it took and delivered"
@@ -693,7 +757,7 @@ mod tests {
         let permit = admission.admit().expect("the bound has room");
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(poster(Outcome::Refused));
-        let _ = dispatch.trigger(&mut message(0, 0, 0), Some(permit));
+        let _ = dispatch.trigger(&mut message(0, 0, 0), Some(permit)).await;
         assert_eq!(
             admission.outstanding(),
             0,
@@ -705,12 +769,12 @@ mod tests {
     /// `crate::grid_instant_message` reports: the raise happened, a recipient was
     /// here, and nothing took it. Q907's two subscriptions are the ones missing
     /// for the dialogs only they take.
-    #[test]
-    fn a_raise_no_subscription_took_is_reported_untaken() {
+    #[tokio::test]
+    async fn a_raise_no_subscription_took_is_reported_untaken() {
         let only = Recorder::new(Outcome::Refused);
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(Arc::new(only.clone()));
-        let triggered = dispatch.trigger(&mut message(33, 0, 0), None);
+        let triggered = dispatch.trigger(&mut message(33, 0, 0), None).await;
         assert_eq!(
             triggered,
             Triggered {
@@ -725,8 +789,8 @@ mod tests {
     /// `InstantMessageModule.OnInstantMessage` 146-156: `GroupInvitation` 3 is
     /// not one of the five, so the subscription returns before either edit and
     /// the message keeps the timestamp and the offline byte the wire gave it.
-    #[test]
-    fn the_text_subscription_refuses_a_dialog_the_viewer_does_not_show() {
+    #[tokio::test]
+    async fn the_text_subscription_refuses_a_dialog_the_viewer_does_not_show() {
         let subscriber = TextSubscriber::new(None);
         let mut message = message(3, 1_700_000_000, 1);
         // A slot this refusal could have taken and did not. Handed `None`, the
@@ -735,7 +799,7 @@ mod tests {
         let admission = Admission::new();
         let mut slot = Some(admission.admit().expect("the bound has room"));
         assert_eq!(
-            subscriber.receive(&mut message, &mut slot),
+            subscriber.receive(&mut message, &mut slot).await,
             Outcome::Refused
         );
         assert!(
@@ -763,13 +827,13 @@ mod tests {
     /// `scenes` answers an empty list and 402-411's loop raises on nothing — so
     /// no reply turns on this arm and the test decides the subscription's own
     /// answer and its two edits and nothing else.
-    #[test]
-    fn the_text_subscription_takes_one_of_the_five_and_edits_only_the_stamp() {
+    #[tokio::test]
+    async fn the_text_subscription_takes_one_of_the_five_and_edits_only_the_stamp() {
         let subscriber = TextSubscriber::new(None);
         let mut slot = None;
         let mut filled = message(0, 0, 1);
         assert_eq!(
-            subscriber.receive(&mut filled, &mut slot),
+            subscriber.receive(&mut filled, &mut slot).await,
             Outcome::Undelivered
         );
         assert!(
@@ -781,7 +845,7 @@ mod tests {
 
         let mut carried = message(19, 1_700_000_000, 0);
         assert_eq!(
-            subscriber.receive(&mut carried, &mut slot),
+            subscriber.receive(&mut carried, &mut slot).await,
             Outcome::Undelivered
         );
         assert_eq!(
@@ -897,7 +961,7 @@ mod tests {
             held.push(permit);
         }
         let permit = admission.admit().expect("the last slot had room");
-        let triggered = dispatch.trigger(&mut message, Some(permit));
+        let triggered = dispatch.trigger(&mut message, Some(permit)).await;
         assert!(
             triggered.taken,
             "dialog 0 is one of the five, so the text subscription took it"
@@ -965,7 +1029,7 @@ mod tests {
             dialog: 0,
             ..GridInstantMessage::new(Uuid::nil(), Uuid::nil())
         };
-        let triggered = dispatch.trigger(&mut message, Some(permit));
+        let triggered = dispatch.trigger(&mut message, Some(permit)).await;
         assert!(
             triggered.taken,
             "146-156 ran and dialog 0 is one of the five, so the message was taken"

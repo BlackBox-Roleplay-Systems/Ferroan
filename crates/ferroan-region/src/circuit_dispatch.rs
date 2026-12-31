@@ -92,6 +92,16 @@ pub(super) async fn dispatch_circuits(
     // precedes the build at 88 — or the token unset,
     // which Ferroan does not post with (docs/found/Q725.md).
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame and clones it into `stage_http`, where
+    // `grid_instant_message::attach` mounts the group subscription that forwards a
+    // grid notice to the local root; the original is moved here and cloned into
+    // `GroupChat` and into `GroupNoticeSend` below. All three spend from the one
+    // `DeliveryBudget`, because a construction allocates a fresh one and a clone
+    // shares the `Arc`, and `docs/limits/region.group-chat-deliveries.md`
+    // registers one aggregate for the region. `None` is a region with no frame,
+    // which is the same `Option` this block's `terrain` reads.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -226,7 +236,12 @@ pub(super) async fn dispatch_circuits(
     // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
     // the terrain branch below.
     circuit.set_caps_registry(caps.clone());
-    if let Some(frame) = terrain.as_ref() {
+    // The handle arrives from `serve` rather than being built here, so the three
+    // paths that deliver share one `DeliveryBudget`. Both halves of the `if let`
+    // come from the same `Option` upstream — `serve` builds the handle from the
+    // frame it hands down — so the pair is `Some` together and a region with a
+    // frame always reaches the block.
+    if let (Some(frame), Some(delivery)) = (terrain.as_ref(), group_delivery.as_ref()) {
         let frame = Arc::clone(frame);
         // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
         // and that neither the circuit nor the module carries, because the
@@ -246,11 +261,9 @@ pub(super) async fn dispatch_circuits(
         // path's bound is the region's whole figure on its own: chat spending all
         // 4,096 places left the notice path free to spend 4,096 more, and
         // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
-        // The handle is built here, cloned into `GroupChat` below and into
-        // `GroupNoticeSend` after it, and a clone shares the budget's `Arc`.
-        let delivery: Arc<dyn ferroan_region::group_chat::Delivery> = Arc::new(
-            ferroan_region::group_chat::FrameDelivery::new(Arc::clone(&frame)),
-        );
+        // `serve` builds it and clones it into the group subscription
+        // `grid_instant_message::attach` mounts; the two clones below share its
+        // `Arc`, and building one here instead would be a second budget.
         let group_chat = ferroan_region::group_chat::GroupChat::new(
             config.group_chat.clone(),
             groups.clone(),
@@ -258,7 +271,7 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::RegionPresence::new(
                 presence.clone(),
             )),
-            Arc::clone(&delivery),
+            Arc::clone(delivery),
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
@@ -279,7 +292,7 @@ pub(super) async fn dispatch_circuits(
             groups.clone(),
             Arc::clone(&frame),
             walk_inventory.clone(),
-            Arc::clone(&delivery),
+            Arc::clone(delivery),
         );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.

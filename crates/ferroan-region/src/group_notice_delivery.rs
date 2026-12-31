@@ -68,34 +68,47 @@
 //! either, and `crates/ferroan-region/src/region_info_write.rs` names
 //! the same two facts). A presence the frame no longer holds is the deleted one.
 //!
-//! # What is not mounted
+//! # The subscription, and what the arm does not reach
 //!
-//! `OnGridInstantMessage` has **no production caller here**, and the reason is
-//! recorded rather than left to be rediscovered. The pin subscribes it to
-//! `scene.EventManager.OnIncomingInstantMessage` (`GroupsModule.cs` 177, the
-//! XmlRpcGroups copy of the same name subscribing at 203), and that event is raised from
-//! `processXMLRPCGridInstantMessage` — which Ferroan ports as
-//! [`super::instant_message::MessageTransfer::accept`] and which has no production
-//! caller either: nothing turns an inbound report into a scene event. That seam is
-//! [D-Q666](../../../docs/decisions/D-Q666-the-grid-arm-waits-for-an-inbound-dispatch.md),
+//! The pin subscribes this arm to `scene.EventManager.OnIncomingInstantMessage`
+//! (`GroupsModule.cs` 177, the XmlRpcGroups copy of the same name subscribing at
+//! 203) from `RegionLoaded`, gated at 130-131 by `m_groupsEnabled` and turned off
+//! at 141-144 when the connector answers null. [`GroupNoticeSubscriber`] is that
+//! subscription, and
+//! [`crate::grid_instant_message::group_subscriber`] builds it while the groups
+//! connector is registered: a message carrying dialog 32 or 3 **from a group**
+//! that arrives over `grid_instant_message` is forwarded to the root avatar it
+//! names, which is cases 11a-11e of
+//! [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
+//! reached through the production handler and not by calling the arm.
+//!
+//! **Q942's first finding was that this arm had no production caller**, and the
+//! shape of the loss is worth recording because the reply hid it. The dispatch
+//! point carried the text subscription alone, and `InstantMessageModule.cs`
+//! 146-156's `default: return;` refuses dialog 32 and dialog 3 — neither is one of
+//! the five the viewer shows — so a group notice arriving from another region was
+//! acknowledged and dropped, and the answer the sending region got was the
+//! presence search's (`MessageTransferModule.cs` 409), which is the pin's own
+//! answer and reads as a delivery. An earlier revision of this file put the reason
+//! in [D-Q666](../../../docs/decisions/D-Q666-the-grid-arm-waits-for-an-inbound-dispatch.md),
 //! which deferred `InventoryTransferModule.OnGridInstantMessage` (413-513) to "the
-//! row that lands an inbound `grid_instant_message` dispatch" for exactly this
-//! reason, and whose own words are that "an arm ported beside them would inherit
-//! bounds no production path exercises end to end".
+//! row that lands an inbound `grid_instant_message` dispatch" and said that "an arm
+//! ported beside them would inherit bounds no production path exercises end to
+//! end". That dispatch has landed — Q868 built it, and
+//! [`super::instant_message::MessageTransfer::accept_message`]'s production caller
+//! is `crate::grid_instant_message`'s handler — so the deferral's own condition is
+//! met and the arm is mounted on it. The inventory offer and the remote teleport
+//! invitation are still Q907's, still unbuilt, and still what the warning line at
+//! `crate::grid_instant_message` names when nothing took a message.
 //!
-//! So this file is the same shape as the one it is named beside: a ported arm, in
-//! the library, whose only callers are fixture tests — cases 11a-11e of
-//! [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt),
-//! read against a fake seam that answers what the pin's `GetActiveRootClient`
-//! would have answered for a root, a child agent and a deleted presence. The row
-//! that lands the dispatch subscribes this arm and no bound here changes.
+//! What the arm does **not** reach is the away queue. 738-751 has none and 747's
+//! null is the end of it, so a member outside this process is not this arm's to
+//! queue; the create path's 527-531 is the queue, and it is P5.28b (Q768) and
+//! depends on P4.30.
 //!
-//! The create path's own fan-out **is** reachable in a running region, and that is
-//! the door this row is about: a viewer's `ImprovedInstantMessage` carrying dialog
-//! `GroupNotice` arrives on the circuit, and 524's read is the same read 745's
-//! is. What the fixture does not carry is the away queue — 527-531, which is
-//! P5.28b (Q768) and depends on P4.30 — and the members outside this process are
-//! the same queue.
+//! The create path's own fan-out is the other door this row owns: a viewer's
+//! `ImprovedInstantMessage` carrying dialog `GroupNotice` arrives on the circuit,
+//! and 524's read is the same read 745's is.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -103,10 +116,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use ferroan_scene::TerrainFrame;
 use ferroan_scene::instant_message::OutboundMessage;
+use ferroan_scene::{FramePermit, TerrainFrame};
 
 use crate::group_chat::{Delivery, DeliveryError};
+use crate::incoming_message::{Outcome, Subscriber, outbound};
+use crate::instant_message::GridInstantMessage;
 
 /// `InstantMessageDialog.GroupInvitation`, 3, the other case the pin's switch at
 /// 742-743 admits. Measured on the pin's own `UtopiaSkye.OpenMetaverse` 1.2.9
@@ -258,16 +273,23 @@ impl GroupNoticeDelivery {
     /// `fromAgentID`. That is what distinguishes this arm from the create path's
     /// fan-out, where 522 builds a fresh `CreateGroupNoticeIM` per member and 523
     /// then overwrites its destination.
-    pub async fn on_grid_instant_message(&self, msg: &OutboundMessage) {
+    ///
+    /// The answer is [`Forwarded`] and not nothing, because a caller that has to
+    /// say what happened to the message cannot read a `()` for four different
+    /// outcomes. The pin's method returns void and its `EventManager.cs`
+    /// 2130-2141 reads nothing back; the four are Ferroan's, and
+    /// [`GroupNoticeSubscriber`] is what turns them into the answers the raise
+    /// carries.
+    pub async fn on_grid_instant_message(&self, msg: &OutboundMessage) -> Forwarded {
         // 728-732. The eject notice is not ported; the return is, so that a dialog
         // 210 arriving here is not read as a notice by the switch below.
         if msg.dialog == EJECT_NOTICE_DIALOG {
-            return;
+            return Forwarded::Refused;
         }
         // 735: `OnInstantMessage(null, msg)`, which answers at 347-348.
         // 738: `if (msg.fromGroup == true)`.
         if !msg.from_group {
-            return;
+            return Forwarded::Refused;
         }
         // 740-751's switch, whose two cases are 742's `GroupInvitation` and 743's
         // `GroupNotice`. Every other dialog — case 11c's 33, which the fixture's
@@ -276,7 +298,7 @@ impl GroupNoticeDelivery {
         if msg.dialog != ferroan_client::DIALOG_GROUP_NOTICE
             && msg.dialog != DIALOG_GROUP_INVITATION
         {
-            return;
+            return Forwarded::Refused;
         }
         // 744-745: `UUID toAgentID = new UUID(msg.toAgentID);` and the walk.
         let to = msg.to_agent_id;
@@ -284,12 +306,102 @@ impl GroupNoticeDelivery {
             // 747's null: the agent holds no root here, so the pin forwards
             // nothing. A member elsewhere is P5.28b (Q768) for a notice and is not
             // reached by this arm at all — 738-751 has no away queue.
-            return;
+            return Forwarded::NoRoot;
         }
         // 748. A refusal is logged and the arm ends, as 526's does.
         if let Err(error) = self.send(to, msg) {
             tracing::warn!("ferroan-region: group notice forward to {to} failed: {error:?}");
+            return Forwarded::NotSent;
         }
+        Forwarded::Sent
+    }
+}
+
+/// What [`GroupNoticeDelivery::on_grid_instant_message`] did with the message it
+/// was handed.
+///
+/// Four and not three, because the pin's one void return covers two different
+/// silences and a caller has to tell them apart: 728-732, 738 and 740-751's
+/// switch are the arm's **filter** declining a message, while 747's null is the
+/// arm's **walk** finding nobody to hand it to. Both forward nothing and both
+/// leave the message unedited, and the difference is only visible to a caller
+/// that wants to know whether the region would have forwarded it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forwarded {
+    /// 728-732's eject notice, 738's `msg.fromGroup == false`, or 740-751's
+    /// switch finding no case — 11c's dialog 33. The arm's filter declined the
+    /// message and edited nothing.
+    Refused,
+    /// 745's walk found no active root here, so 747 answered null and nothing was
+    /// forwarded. The message is the event's and unedited, and the pin's reply is
+    /// the presence search's either way.
+    NoRoot,
+    /// 748 forwarded it to the root avatar the message names.
+    Sent,
+    /// 748 could not, which the pin has no case for: its `SendInstantMessage`
+    /// returns void on a client the walk found, and Ferroan's can refuse —
+    /// [`DeliveryError`] names the two ways.
+    NotSent,
+}
+
+/// `GroupsModule.cs` 177's
+/// `scene.EventManager.OnIncomingInstantMessage += OnGridInstantMessage;`, as one
+/// subscription of [`crate::incoming_message::Dispatch`].
+///
+/// The gate is the pin's `RegionLoaded` 130-131, `m_groupsEnabled`, which
+/// 141-144 turns off when the connector answers null:
+/// [`crate::groups::GroupsClient::registered`]. It is **not** 429-430's
+/// `m_groupNoticesEnabled`, which gates the create path and not this — a region
+/// with `[Groups] NoticesEnabled = false` still forwards a grid group notice,
+/// because 177 subscribes regardless and 738-751 reads no notice switch.
+///
+/// The subscription holds no bound of its own and takes no slot. Its delivery
+/// rides Q754's `Delivery` seam and the region's one delivery budget, because
+/// 745's root read and 524's are the same read and neither carries the message's
+/// place at the frame; `im.grid-inflight` therefore counts the handler's presence
+/// question and not this arm's read, which
+/// [`crate::incoming_message::Dispatch::trigger`] records.
+pub struct GroupNoticeSubscriber {
+    delivery: GroupNoticeDelivery,
+}
+
+impl GroupNoticeSubscriber {
+    /// The two seams 745-748 reach as one pair.
+    pub fn new(delivery: GroupNoticeDelivery) -> Self {
+        Self { delivery }
+    }
+}
+
+impl Subscriber for GroupNoticeSubscriber {
+    fn receive<'a>(
+        &'a self,
+        message: &'a mut GridInstantMessage,
+        _slot: &'a mut Option<FramePermit>,
+    ) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>> {
+        Box::pin(async move {
+            // 177's `msg` is the event's message and 748 hands it on unedited, so
+            // the outbound is the message as the event holds it — whatever
+            // subscriptions ahead of this one in the list have already written.
+            // The text subscription's two edits (158-163) cannot have run on a
+            // dialog this arm admits, since neither 32 nor 3 is one of the five
+            // `PASSED_DIALOGS` holds, and the arm reads no other.
+            let forwarded = self
+                .delivery
+                .on_grid_instant_message(&outbound(message))
+                .await;
+            match forwarded {
+                // The pin's raise reads nothing back and its reply is the presence
+                // search's, so a filter's refusal and a walk that found nobody
+                // both leave the answer where it was.
+                Forwarded::Refused | Forwarded::NoRoot => Outcome::Refused,
+                Forwarded::Sent => Outcome::Taken,
+                // The pin cannot fail at 748, so this is Ferroan's: the message
+                // was taken and no delivery entered the frame, which is the one
+                // case the handler answers `FALSE` for rather than with the
+                // presence answer.
+                Forwarded::NotSent => Outcome::Undelivered,
+            }
+        })
     }
 }
 

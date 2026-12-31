@@ -19948,6 +19948,20 @@ mod tests {
                 &ferroan_client::ServerTeleportHub::new(),
                 None,
             );
+            // Q942's second finding, at the harness's own copy of `serve`'s split:
+            // the handle is built from the frame and not inside the frame block,
+            // because `serve` builds one for the region and shares it with the grid
+            // instant message route. The harness serves no such route, so nothing
+            // subscribes here and the handle's only consumers are the two clones
+            // inside `dispatch_circuits` — but a harness with no scene builds none,
+            // exactly as `serve` does, so the pair stays `Some` together.
+            let group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>> =
+                scene.as_ref().map(|frame| {
+                    let delivery: Arc<dyn ferroan_region::group_chat::Delivery> = Arc::new(
+                        ferroan_region::group_chat::FrameDelivery::new(Arc::clone(frame)),
+                    );
+                    delivery
+                });
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
                 config,
@@ -19961,6 +19975,7 @@ mod tests {
                 caps.clone(),
                 estate_handler,
                 None,
+                group_delivery,
                 None,
                 state.clone(),
             ));
