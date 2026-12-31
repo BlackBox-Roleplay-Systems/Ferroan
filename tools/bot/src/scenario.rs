@@ -12,6 +12,7 @@ pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
+mod first_hour;
 mod group_activate;
 mod material_override;
 #[path = "object_cross.rs"]
@@ -262,6 +263,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::PermDeny) => perm_deny::run(&http, harness).await,
         Some(Bot::PhysicsCourse) => physics_course::run(&http, harness).await,
         Some(Bot::TempObjects) => temp_objects::run(&http, harness).await,
+        Some(Bot::FirstHour) => first_hour::run(&http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
@@ -3014,6 +3016,42 @@ fn limit_hits(limit: &str, action: &str) -> u64 {
         .find_map(|line| line.strip_prefix(&row))
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0)
+}
+
+/// The three tests that move `bot.known-prims`'s counter take this, one at a time.
+///
+/// [`limit_hits`] reads a registry that is process-global and that every bound in
+/// the workspace reports through, so a delta measured inside one bracket counts
+/// every other test's refusal of that same id which lands in it. One test reads a
+/// delta of this id and two drive the refusal without reading one -- the walk at
+/// its bound and the crossing of it, both in `first_hour` -- and keeping the
+/// readers apart, which [`limit_hits`]'s own note is about, keeps a reader from
+/// another reader and not from a driver: libtest runs a crate's tests on several
+/// threads, so a driver landing inside the reader's bracket reddens it with a
+/// refusal it did not cause.
+///
+/// Measured and not reasoned. The overflow-checks profile of
+/// `cargo test -p ferroan-bot --lib` failed
+/// `the_known_prim_drain_counts_prims_and_refuses_past_its_bound` at
+/// `edit_transform.rs` 411 with `left: 2` and `right: 1`, the right-hand side
+/// being the count already in the registry when the bracket opened: one refusal
+/// had landed before it and one landed inside it. The test's own two calls can
+/// produce neither -- the first fills the set to exactly the bound and the second
+/// meets a prim it already holds -- so both are another thread's. Ten debug runs
+/// of the same library passed 234 of 234 each, so the window is narrow and the
+/// profile's timing is what opened it.
+///
+/// A lock and not a filter over the two drivers, because each is measuring
+/// something the refusal is part of and neither can stop recording the one it
+/// exists to record. The guard is `cfg(test)` and no production call reaches it.
+#[cfg(test)]
+fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
+    static BOUND: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A poisoned guard means an earlier holder of it panicked, which is that
+    // holder's own failure to report and not a reason to lose this test's.
+    BOUND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]

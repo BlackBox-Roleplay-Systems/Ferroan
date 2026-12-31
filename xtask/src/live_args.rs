@@ -698,6 +698,9 @@ fn run_spec(spec: RunSpec) -> ExitCode {
 }
 
 fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCode {
+    if service == "first-hour" {
+        return crate::first_hour::compare();
+    }
     if service == "region" {
         return crate::region_report::compare();
     }
@@ -776,7 +779,7 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "inventory-tree" => crate::inventory_tree::compare_inventory_tree(),
         "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
+            "live compare serves region, first-hour, assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
         ))),
     }
 }
@@ -2800,6 +2803,7 @@ mod tests {
             "physics-course",
             "temp-objects",
             "not-a-scenario",
+            "first-hour",
         ];
         for scenario in KNOWN {
             for grid in [false, true] {
