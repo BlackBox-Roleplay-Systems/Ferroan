@@ -22332,9 +22332,12 @@ mod tests {
         // and cannot tell the two apart. With the entry gone the settled row is the
         // record, so nothing is laid over it and the row is read again.
         //
-        // The five reads and five principals are the walk's own timeline: the
-        // changing viewer's login, the watcher's login, the save worker's read-back
-        // and write, the returning admission's first read, and its second.
+        // The six calls below carry two principals, and five of the six are the
+        // changing viewer's own: its login read, the save worker's read-back and
+        // write, and the returning admission's first read and its second. The
+        // sixth is the watcher's login read against the same endpoint, so the
+        // first vector — which records the method and not the caller — shows five
+        // reads and one write, and the second shows who made each of the six.
         assert_eq!(
             log.lock().unwrap().clone(),
             vec!["read", "read", "read", "write", "read", "read"],
@@ -22350,7 +22353,7 @@ mod tests {
                 agent.to_string(),
                 agent.to_string(),
             ],
-            "the six calls above, each for the principal that made it: the two logins, the save worker's read-back and write, and the returning admission's two reads — all four of the changing viewer's own"
+            "the six calls above, each for the principal that made it: the two logins, the save worker's read-back and write, and the returning admission's two reads — five of them the changing viewer's own, the sixth the watcher's login"
         );
 
         // And the wearables reply that names it. `WEARABLES_DELAY` is four
