@@ -693,9 +693,10 @@ pub fn joined_owner_name(pair: Option<&(String, String)>, owner: Uuid) -> String
 /// above `i32::MAX`, a byte count past 2^24 with `Urls` at `int.MaxValue`, and
 /// the two figures Q754 measured against the pin's tie rule — and
 /// `the_event_is_the_bytes_the_pin_enqueued` requires this element to be them.
-/// Five of the six carry report type 0 or 2 and are answers the handler makes;
-/// the sixth carries type 1, which 1929-1933 delegates and which the handler
-/// answers with no rows, and it stands for the builder family's four empty rules.
+/// Five of the six carry report type 0 or 2 and are answers
+/// `HandleLandStatRequest` makes for the script report; the sixth carries type 1,
+/// which 1929-1933 delegates to `LandCollidersStatRequest` and which this module
+/// does not port, and it stands for the builder family's four empty rules.
 /// `tools/land-stat-oracle` records them from the assembly the pin's
 /// `Directory.Build.props` 32 binds, so the comparison is against the encoder's own
 /// code and not against a Ferroan round trip. The walk is not in the recording and

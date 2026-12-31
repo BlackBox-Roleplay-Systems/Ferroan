@@ -882,14 +882,14 @@ fn recorded_cases() -> Vec<(&'static str, LandStatSend)> {
                 }],
             },
         ),
-        // An encoder input and not a reply the pin sends. Report type 1 is
-        // Q742a's report, which 1929-1933 delegates and which `land_stat_plan`
-        // answers with no send at all, so no send of that type ever carries a row;
-        // and the empty merged figure's own answer at 1981-1986 carries the literal
-        // 0 and `new LandStatReportItem[0]`, not a row. What this case witnesses is
-        // the four shapes the builder family reduces to `<real>0</real>`,
-        // `<string />`, `<uuid />` and `<integer />`, and the other serializers do
-        // not.
+        // An encoder input, and not a report this module carries. Type 1 is
+        // Q742a's: 1929-1933 delegates it to `LandCollidersStatRequest`, which
+        // answers at 2195 with the colliders' own rows, and `land_stat_plan`
+        // answers type 1 with no send at all. Nor is the case the empty merged
+        // figure's answer, 1981-1986, which carries the literal 0 and
+        // `new LandStatReportItem[0]`. What it witnesses is the four shapes the
+        // builder family reduces to `<real>0</real>`, `<string />`, `<uuid />` and
+        // `<integer />`, and the other serializers do not.
         (
             "zero-nil-empty",
             LandStatSend {
