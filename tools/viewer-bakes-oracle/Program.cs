@@ -17,6 +17,7 @@ using OpenSim.Framework.Capabilities;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.AvatarFactory;
+using OpenSim.Region.CoreModules.Avatar.Gestures;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
@@ -113,6 +114,7 @@ static class Program
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["saved_item_asset"] = SavedItemAsset(),
+            ["gesture_toggles"] = GestureToggles(),
             ["user_set_parse"] = UserSetParse(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
@@ -1412,6 +1414,10 @@ static class Program
             return new Wire(scene, udp, client);
         }
 
+        public Scene Scene => scene;
+
+        public LLClientView Client => client;
+
         public void Seat()
         {
             presence = SceneHelpers.AddScenePresence(scene, Agent);
@@ -1464,6 +1470,35 @@ static class Program
             if (sent.Length != 1)
                 throw new InvalidOperationException(name + " produced " + sent.Length + " cached-texture replies");
             return sent[0];
+        }
+
+        /// <summary>
+        /// Sends a packet through the pin's real dispatch and returns once the
+        /// pin's async queue has drained past it. The two gesture handlers are
+        /// registered async (`LLClientView.cs` 8657-8658:
+        /// `new(HandleActivateGestures, true)`), and `ProcessPacketMethod`
+        /// (777-812) hands an async packet to `m_asyncPacketProcess.QueueJob`,
+        /// discarding the result — so a packet sent to an engine nobody started
+        /// is dropped in silence (`JobEngine.cs`: `if (!IsRunning) return
+        /// false;`). The engine is a public field (326) and `Start()` (818) is
+        /// what `Client.Start` runs; starting it here and queueing a probe job
+        /// behind the packet's job gives a deterministic wait: the engine runs
+        /// one worker over a FIFO queue (concurrency defaults to 1, and
+        /// `QueueJob` spawns a second worker only while `m_numberThreads` is
+        /// under it), and `ProcessRequests` catches a job's exception and goes
+        /// on, so a throwing handler leaves the rows unmarked instead of hanging
+        /// the wait. `Close` stops the engine (`LLClientView.cs` 637), which
+        /// `Dispose` already runs.
+        /// </summary>
+        public void SendThroughDispatch(Packet packet)
+        {
+            var drained = new ManualResetEventSlim();
+            client.m_asyncPacketProcess.Start();
+            client.ProcessInPacket(packet);
+            if (!client.m_asyncPacketProcess.QueueJob("oracle-drain-probe", () => drained.Set()))
+                throw new InvalidOperationException("the async packet engine refused the drain probe");
+            if (!drained.Wait(30_000))
+                throw new InvalidOperationException("the async packet engine did not drain within 30 seconds");
         }
 
         public void Dispose()
@@ -1835,7 +1870,150 @@ static class Program
             }),
             SaveCase(seated, new() { Name = "an-empty-body", Body = Array.Empty<byte>() }),
             SaveCase(seated, new() { Name = "one-byte-over-the-bound", Body = new byte[10000001] }),
-            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] })
+            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] }),
+            // ---- Q929: the four savers Q857 left ----
+            // The gesture, the environment settings and the material each save
+            // end to end on the region the notecard and the script run on, and
+            // each sends the alert its own arm names: 387 "gesture updated" in
+            // lower case, 398 "Setting updated", and nothing at all for the
+            // material, whose arm (401-409) breaks without sending.
+            SaveCase(seated, new()
+            {
+                Name = "gesture", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture
+            }),
+            // The one bit the gesture's arm asks. `an-item-without-copy` above
+            // is refused with Modify and Transfer and no Copy, because
+            // `CanEditNotecard` (1448-1471) wants both, while 381 wants Modify
+            // alone — so this case is admitted where that one is refused, and
+            // the pair fixes the gesture's question to the bit and no other.
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-with-modify-but-no-copy", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Modify
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-the-bits-refuse", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The three configurations the notecard's and the script's arms move
+            // on and the gesture's does not. 381 reads `item.CurrentPermissions`
+            // and nothing else, so no bypass flag, no account level and no
+            // configured editor set reaches it, and each of these three refuses
+            // where `bypassed-region`,
+            // `a-script-an-administrator-saves-what-the-bits-refuse` and
+            // `a-script-the-configured-editor-set-refuses` admit.
+            SaveCase(bypassed, new()
+            {
+                Name = "a-gesture-the-bypassed-region-still-refuses",
+                Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-gesture-an-administrator-cannot-save-what-the-bits-refuse",
+                Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "settings", Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-setting-the-bits-refuse", Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "a-setting-the-bypassed-region-still-refuses",
+                Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "material", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material
+            }),
+            // 405: the material arm's refusal is the settings' text copied, so
+            // these two carry one message between them and only the case's own
+            // `inv_type` tells them apart.
+            SaveCase(seated, new()
+            {
+                Name = "a-material-the-bits-refuse", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "a-material-the-bypassed-region-still-refuses",
+                Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The cap's own asset type against the item's, for the three new
+            // types. Each is the shape `a-notecard-at-the-script-cap` already
+            // carries, and together they fix `ItemAssetType` (145-155) to the
+            // number the cap was registered with and not to the item's.
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-at-the-notecard-cap",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-notecard-at-the-gesture-cap", Cap = "UpdateGestureAgentInventory"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-setting-at-the-material-cap", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings
+            }),
+            // ---- Q929: the anim-set, whose delegate is commented out ----
+            // `UpdateAnimSetItemAsset` (26-29) is one commented-out call, so the
+            // cap is registered and answered (257, with no partner: 258 is
+            // commented out too) and nothing else happens. The item is seeded as
+            // an anim-set on both numbers — 96 for `InvType` and 96 for
+            // `AssetType`, `CustomInventoryType.AnimationSet` and
+            // `CustomAssetType.AnimationSet` (`CustomTypes.cs` 30-40) — so a
+            // region that ran the save instead would have to match asset type 96
+            // at the offer and would answer an `LLSDAssetUploadResponse` here,
+            // which the recording reads as no body at all, one uploader and a
+            // repointed item.
+            SaveCase(seated, new()
+            {
+                Name = "anim-set", Cap = "UpdateAnimSetAgentInventory",
+                InvType = (InventoryType)OpenSim.Framework.CustomInventoryType.AnimationSet,
+                Asset = (AssetType)OpenSim.Framework.CustomAssetType.AnimationSet
+            }),
+            // The handler's own three gates still run ahead of the delegate, so
+            // the two refusals above it are the anim-set cap's as well.
+            SaveCase(seated, new()
+            {
+                Name = "get-on-the-anim-set-cap", Cap = "UpdateAnimSetAgentInventory",
+                OfferMethod = "GET"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-body-that-will-not-parse-on-the-anim-set-cap",
+                Cap = "UpdateAnimSetAgentInventory", Raw = "not llsd at all"
+            }),
+            // An anim-set item at a cap whose asset type is the gesture's, which
+            // is the one place the anim-set's number is compared with anything.
+            SaveCase(seated, new()
+            {
+                Name = "an-anim-set-at-the-gesture-cap", Cap = "UpdateGestureAgentInventory",
+                InvType = (InventoryType)OpenSim.Framework.CustomInventoryType.AnimationSet,
+                Asset = (AssetType)OpenSim.Framework.CustomAssetType.AnimationSet
+            }),
         };
         return new JsonObject
         {
@@ -1845,16 +2023,207 @@ static class Program
                 ["asset_type_notecard"] = (int)AssetType.Notecard,
                 ["asset_type_lsl_text"] = (int)AssetType.LSLText,
                 ["asset_type_texture"] = (int)AssetType.Texture,
+                // The three Q929 adds, and the anim-set's, which is not an
+                // `OpenMetaverse.AssetType` member at all: 28's commented-out
+                // call passes `CustomInventoryType.AnimationSet`, and
+                // `CustomTypes.cs` 30-40 declares the asset and the inventory
+                // number as the one value 0x60 under two names.
+                ["asset_type_gesture"] = (int)AssetType.Gesture,
+                ["asset_type_settings"] = (int)AssetType.Settings,
+                ["asset_type_material"] = (int)AssetType.Material,
+                ["asset_type_animation_set"] = (int)OpenSim.Framework.CustomAssetType.AnimationSet,
                 ["inventory_type_notecard"] = (int)InventoryType.Notecard,
                 ["inventory_type_lsl"] = (int)InventoryType.LSL,
                 ["inventory_type_object"] = (int)InventoryType.Object,
                 ["inventory_type_texture"] = (int)InventoryType.Texture,
+                ["inventory_type_gesture"] = (int)InventoryType.Gesture,
+                ["inventory_type_settings"] = (int)InventoryType.Settings,
+                ["inventory_type_material"] = (int)InventoryType.Material,
+                ["inventory_type_animation_set"] =
+                    (int)OpenSim.Framework.CustomInventoryType.AnimationSet,
                 ["permission_mask_modify"] = (int)OpenSim.Framework.PermissionMask.Modify,
                 ["permission_mask_copy"] = (int)OpenSim.Framework.PermissionMask.Copy,
                 ["permission_mask_transfer"] = (int)OpenSim.Framework.PermissionMask.Transfer
             },
             ["registration"] = SavedCapRegistration(seated),
             ["cases"] = cases
+        };
+    }
+
+    /// <summary>
+    /// The pinned gesture toggles of Q929 FIX 2: two initially inactive gesture
+    /// rows, the activate packet the viewer sends for both, and the deactivate
+    /// packet for the first, each run through the pin's real dispatch, with the
+    /// rows the packets actually updated recorded after each step. Ferroan
+    /// replays the recorded rows through its selection and its login list
+    /// (`crates/ferroan-services/src/inventory/tests.rs`) and the recorded
+    /// blocks through its gesture walk (`crates/ferroan-region/src/gesture_save.rs`).
+    ///
+    /// The rows are seeded through `Scene.AddInventoryItem` (Scene.Inventory.cs
+    /// 614-624) with a fixed folder UUID that has no folder row of its own: the
+    /// test plugin's `StoreItem` does no folder validation, and
+    /// `AddInventoryItem`'s first branch stores the item as given when its
+    /// folder is nonzero. Each row's asset id differs from its item id — the
+    /// activate block carries both, and the pinned handler passes
+    /// `data[i].AssetID` before `data[i].ItemID` (LLClientView.cs 11514-11517),
+    /// so a walk that swapped the two would write the wrong row's bit.
+    ///
+    /// The pin's own login list cannot be recorded here: the test storage
+    /// plugin's `GetActiveGestures` (TestXInventoryDataPlugin.cs 189) throws
+    /// `NotImplementedException`. The selection SQL is witnessed separately by
+    /// `tools/inventory-oracle`'s get-active-gestures recording; what this
+    /// section witnesses is the packet path — the bit each packet writes to the
+    /// rows it updates, over the ids the packets carry.
+    /// </summary>
+    static JsonObject GestureToggles()
+    {
+        using Wire wire = Wire.Open();
+        Scene scene = wire.Scene;
+        // The module subscribes its two delegates on the client's OnNewClient
+        // event (GesturesModule.cs 54-58, 79-83), the way a region hears of a
+        // client connecting; TriggerOnNewClient (EventManager.cs 1317) fires it.
+        new GesturesModule().AddRegion(scene);
+        scene.EventManager.TriggerOnNewClient(wire.Client);
+
+        UUID folder = GestureIdAt(0xf1);
+        var rows = new (UUID Item, UUID Asset, string Name)[]
+        {
+            (GestureIdAt(1), GestureIdAt(0xa1), "gesture one"),
+            (GestureIdAt(2), GestureIdAt(0xa2), "gesture two")
+        };
+        foreach ((UUID item, UUID asset, string name) in rows)
+        {
+            var seeded = new InventoryItemBase
+            {
+                ID = item,
+                Name = name,
+                Description = "a seeded gesture",
+                AssetID = asset,
+                Owner = Agent,
+                Folder = folder,
+                AssetType = (int)AssetType.Gesture,
+                InvType = (int)InventoryType.Gesture
+            };
+            if (!scene.AddInventoryItem(seeded, false))
+                throw new InvalidOperationException("the pin did not take the seeded row " + item);
+        }
+
+        var seed = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            seed.Add(DescribeGestureRow(scene, item));
+
+        var activateBlocks = new JsonArray();
+        var activate = new ActivateGesturesPacket
+        {
+            AgentData = new ActivateGesturesPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+                Flags = 0
+            },
+            Data = new ActivateGesturesPacket.DataBlock[rows.Length]
+        };
+        for (int i = 0; i < rows.Length; i++)
+        {
+            activate.Data[i] = new ActivateGesturesPacket.DataBlock
+            {
+                ItemID = rows[i].Item,
+                AssetID = rows[i].Asset,
+                GestureFlags = 0
+            };
+            activateBlocks.Add(new JsonObject
+            {
+                ["item_id"] = rows[i].Item.ToString(),
+                ["asset_id"] = rows[i].Asset.ToString(),
+                ["gesture_flags"] = 0
+            });
+        }
+        wire.SendThroughDispatch(activate);
+
+        var afterActivate = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            afterActivate.Add(DescribeGestureRow(scene, item));
+
+        var deactivate = new DeactivateGesturesPacket
+        {
+            AgentData = new DeactivateGesturesPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+                Flags = 0
+            },
+            Data = new[]
+            {
+                new DeactivateGesturesPacket.DataBlock { ItemID = rows[0].Item, GestureFlags = 0 }
+            }
+        };
+        var deactivateBlocks = new JsonArray
+        {
+            new JsonObject { ["item_id"] = rows[0].Item.ToString(), ["gesture_flags"] = 0 }
+        };
+        wire.SendThroughDispatch(deactivate);
+
+        var afterDeactivate = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            afterDeactivate.Add(DescribeGestureRow(scene, item));
+
+        return new JsonObject
+        {
+            ["agent"] = Agent.ToString(),
+            ["folder"] = folder.ToString(),
+            ["seed"] = seed,
+            ["activate"] = new JsonObject
+            {
+                ["blocks"] = activateBlocks,
+                ["rows_after"] = afterActivate
+            },
+            ["deactivate"] = new JsonObject
+            {
+                ["blocks"] = deactivateBlocks,
+                ["rows_after"] = afterDeactivate
+            }
+        };
+    }
+
+    /// <summary>
+    /// A fixed id for the gesture rig, on the pattern the save rigs'
+    /// <c>ItemIdAt</c> uses. The base is this section's because the wearables and
+    /// saved-item rigs carry their own and the same id in two inventories would
+    /// read as one item; the asset ids sit at <c>0xa1</c> and <c>0xa2</c> against
+    /// the item ids' <c>1</c> and <c>2</c>, so no row's asset id is its item id.
+    /// </summary>
+    static UUID GestureIdAt(long serial)
+    {
+        string text = string.Format("00000000-0000-0000-0000-{0:X12}", 0x929_0000 + serial);
+        return UUID.TryParse(text, out UUID id)
+            ? id
+            : throw new InvalidOperationException(text);
+    }
+
+    /// <summary>
+    /// One row as the pin's inventory service sees it, read back through the
+    /// <c>GetItem</c> (XInventoryService.cs 755-763) the module's two methods
+    /// call themselves. Throws rather than records a null: a row the packets
+    /// should have updated and the service does not hold is a broken rig, not an
+    /// observation.
+    /// </summary>
+    static JsonObject DescribeGestureRow(Scene scene, UUID id)
+    {
+        InventoryItemBase item = scene.InventoryService.GetItem(Agent, id);
+        if (item is null)
+            throw new InvalidOperationException("the pin's inventory does not hold " + id);
+        return new JsonObject
+        {
+            ["item_id"] = item.ID.ToString(),
+            ["asset_id"] = item.AssetID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.AssetType,
+            ["owner"] = item.Owner.ToString(),
+            ["folder"] = item.Folder.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["flags"] = item.Flags
         };
     }
 
@@ -2273,7 +2642,13 @@ static class Program
             ?? throw new InvalidOperationException(s.Name + ": the cap path is not on the listener");
         byte[] request = s.Raw == null ? LlsdOffer(s) : Encoding.UTF8.GetBytes(s.Raw);
         int before = rig.Server.Count;
-        var offerReply = new TestOSHttpResponse();
+        // `HttpResponse`'s constructor sets `Status = HttpStatusCode.OK`
+        // (`HttpResponse.cs` 34-47), and every status recorded below comes from
+        // a handler that sets one of its own — except the anim-set's, whose
+        // delegate is commented out (`UpdateItemAsset.cs` 26-29) and leaves the
+        // response untouched. The mock's own default is 0, which is the mock's
+        // and not the server's, so each reply starts where the server's does.
+        var offerReply = new TestOSHttpResponse { StatusCode = 200 };
         offerHandler.Handle(
             new PostedBody(s.OfferMethod, capPath, IPAddress.Parse(s.OfferFrom),
                 new MemoryStream(request)),
@@ -2327,6 +2702,12 @@ static class Program
         if (offerReply.RawBuffer == null)
         {
             result["offer_body"] = null;
+            // The read-back is recorded here as well as after an upload, so a
+            // cap whose delegate answers nothing at all — the anim-set, whose
+            // body is one commented-out call (`UpdateItemAsset.cs` 26-29) — is
+            // witnessed as leaving the item, the store and the viewer exactly as
+            // it found them, and not merely as offering nothing.
+            RecordOutcome(result, rig, s, null);
             return result;
         }
         string offer = Encoding.UTF8.GetString(offerReply.RawBuffer);
@@ -2335,6 +2716,13 @@ static class Program
         if (at < 0)
         {
             result["offer_body"] = offer;
+            // The same read-back, for the shape a refusal at the offer takes: the
+            // module answered and wrote a body, and there is no uploader in it,
+            // so no upload runs. The item, the store and the viewer are recorded
+            // as they stand, which is what tells a reader that the refusal
+            // happened before the module's write at 412-416 rather than instead
+            // of a write that never differed from the seed.
+            RecordOutcome(result, rig, s, null);
             return result;
         }
         at += open.Length;
@@ -2349,7 +2737,15 @@ static class Program
         ISimpleStreamHandler binary = rig.Server.Find(uploaderPath);
         result["max_data_size"] = binary is SimpleBinaryHandler simple ? simple.MaxDataSize : (int?)null;
         if (binary == null)
+        {
+            // The offer named an uploader and the listener holds no handler for
+            // it. No case in the set reaches this — every offer the pin writes
+            // names an uploader `SimpleBinaryHandler` added — so the branch is
+            // recorded rather than assumed: the same read-back, an absent
+            // `max_data_size`, and nothing uploaded.
+            RecordOutcome(result, rig, s, null);
             return result;
+        }
         // `s.AssetStore` installs the service 414 reaches. `Scene.AssetService`
         // (613-623) caches the module's service into `m_AssetService` on its first
         // read, so the real one is read here first and put back below: the seed
@@ -2404,6 +2800,22 @@ static class Program
         // upload was admitted or refused; the transport's own 400 and 413 are
         // answered before it and leave the path where it was.
         result["uploader_kept"] = rig.Server.Find(uploaderPath) != null;
+        RecordOutcome(result, rig, s, uploadReply);
+        return result;
+    }
+
+    /// <summary>
+    /// What the case left behind: the upload's body when there was one, the
+    /// item read back after it, the document the asset store holds for it and
+    /// the two alerts the viewer heard.
+    /// </summary>
+    /// <param name="uploadReply">
+    /// Null when the offer wrote no answer and so there was no upload to run —
+    /// a refusal at the offer, or a cap whose delegate answers nothing at all.
+    /// </param>
+    static void RecordOutcome(
+        JsonObject result, SaveRig rig, SaveSettings s, TestOSHttpResponse uploadReply)
+    {
         // Read back under the item's own owner, not the cap's agent: for
         // `another-agents-item` the agent lookup finds nothing, which is the
         // pin's own reason for answering `item not found`, and this is the only
@@ -2417,24 +2829,27 @@ static class Program
         bool saved = s.InPrim
             ? row != null && row.AssetID != UUID.Zero && row.AssetID != rig.OldAssetId
             : after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
-        UUID repointed = s.InPrim ? row?.AssetID ?? UUID.Zero : after?.AssetID ?? UUID.Zero;
-        string complete = uploadReply.RawBuffer == null
-            ? null
-            : Encoding.UTF8.GetString(uploadReply.RawBuffer)
-                .Replace((saved ? repointed : rig.OldAssetId).ToString(),
-                    saved ? NewAsset : OldAsset);
-        if (complete != null
-            && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
-            && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
-            throw new InvalidOperationException(s.Name + ": the completion does not name the stored asset");
-        result["upload_body"] = complete;
+        if (uploadReply is not null)
+        {
+            UUID repointed = s.InPrim ? row?.AssetID ?? UUID.Zero : after?.AssetID ?? UUID.Zero;
+            string complete = uploadReply.RawBuffer == null
+                ? null
+                : Encoding.UTF8.GetString(uploadReply.RawBuffer)
+                    .Replace((saved ? repointed : rig.OldAssetId).ToString(),
+                        saved ? NewAsset : OldAsset);
+            if (complete != null
+                && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
+                && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    s.Name + ": the completion does not name the stored asset");
+            result["upload_body"] = complete;
+        }
         result["item_after"] = after is null ? null : rig.Describe(after);
         result["object_after"] = s.InPrim ? rig.DescribePrim(s, row) : null;
         result["stored"] = !s.InPrim && saved
             ? SaveRig.Stored(rig.Scene, after.AssetID)
             : null;
         result["alerts"] = rig.AlertFacts();
-        return result;
     }
 
     static byte[] LlsdOffer(SaveSettings s)

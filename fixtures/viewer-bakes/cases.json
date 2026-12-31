@@ -3107,10 +3107,18 @@
       "asset_type_notecard": 7,
       "asset_type_lsl_text": 10,
       "asset_type_texture": 0,
+      "asset_type_gesture": 21,
+      "asset_type_settings": 56,
+      "asset_type_material": 57,
+      "asset_type_animation_set": 96,
       "inventory_type_notecard": 7,
       "inventory_type_lsl": 10,
       "inventory_type_object": 6,
       "inventory_type_texture": 0,
+      "inventory_type_gesture": 20,
+      "inventory_type_settings": 25,
+      "inventory_type_material": 26,
+      "inventory_type_animation_set": 96,
       "permission_mask_modify": 16384,
       "permission_mask_copy": 32768,
       "permission_mask_transfer": 8192
@@ -3500,7 +3508,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571004",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "a-script-at-the-notecard-cap",
@@ -3540,7 +3564,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571005",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "a-texture-at-the-notecard-cap",
@@ -3580,7 +3620,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571006",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 0,
+          "asset_type": 0,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "an-inconsistent-item",
@@ -3693,7 +3749,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem not found\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem not found\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571008",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000003",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "no-such-item",
@@ -3723,7 +3795,13 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem not found\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem not found\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": null,
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "no-item-id",
@@ -3753,7 +3831,13 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Efailed to recode request\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Efailed to recode request\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": null,
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "a-task-item",
@@ -3793,7 +3877,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eobject not found\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E"
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eobject not found\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571009",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "an-object-notecard",
@@ -5485,7 +5585,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": null
+        "offer_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571013",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "get-on-the-uploader",
@@ -5587,7 +5703,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": null
+        "offer_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571015",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "a-body-that-is-no-map",
@@ -5627,7 +5759,23 @@
           "alerts": [],
           "agent_alerts": []
         },
-        "offer_body": null
+        "offer_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571016",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       },
       {
         "name": "an-empty-body",
@@ -5827,8 +5975,1206 @@
           ],
           "agent_alerts": []
         }
+      },
+      {
+        "name": "gesture",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101a\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857101a",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101a\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857101a",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 21,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "gesture updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-gesture-with-modify-but-no-copy",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101b\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857101b",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 16384,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101b\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857101b",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 16384,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 21,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "gesture updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-gesture-the-bits-refuse",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101c\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857101c",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101c\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857101c",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit gesture",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "a-gesture-the-bypassed-region-still-refuses",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": true,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573002\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008573002",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573002\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008573002",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit gesture",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "a-gesture-an-administrator-cannot-save-what-the-bits-refuse",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": "Administrators",
+        "account_level": 200,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008575003\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008575003",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008575003\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008575003",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit gesture",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "settings",
+        "cap": "UpdateSettingsAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101d\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857101d",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101d\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857101d",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 56,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "Setting updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-setting-the-bits-refuse",
+        "cap": "UpdateSettingsAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101e\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857101e",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101e\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857101e",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit setting",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "a-setting-the-bypassed-region-still-refuses",
+        "cap": "UpdateSettingsAgentInventory",
+        "seated": true,
+        "bypass": true,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573003\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008573003",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573003\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008573003",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit setting",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "material",
+        "cap": "UpdateMaterialAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101f\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857101f",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 26,
+          "asset_type": 57,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857101f\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857101f",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 26,
+          "asset_type": 57,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 57,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-material-the-bits-refuse",
+        "cap": "UpdateMaterialAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571020\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571020",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 26,
+          "asset_type": 57,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571020\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571020",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 26,
+          "asset_type": 57,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit setting",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "a-material-the-bypassed-region-still-refuses",
+        "cap": "UpdateMaterialAgentInventory",
+        "seated": true,
+        "bypass": true,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573004\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008573004",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 26,
+          "asset_type": 57,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573004\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008573004",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 26,
+          "asset_type": 57,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 8192,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit setting",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "a-gesture-at-the-notecard-cap",
+        "cap": "UpdateNotecardAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571021\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571021",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571021",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-notecard-at-the-gesture-cap",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571022\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571022",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571022",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-setting-at-the-material-cap",
+        "cap": "UpdateMaterialAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571023\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571023",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571023",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 25,
+          "asset_type": 56,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "anim-set",
+        "cap": "UpdateAnimSetAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571024\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571024",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 96,
+          "asset_type": 96,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571024",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 96,
+          "asset_type": 96,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "get-on-the-anim-set-cap",
+        "cap": "UpdateAnimSetAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571025\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571025",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "GET",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 404,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571025",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-body-that-will-not-parse-on-the-anim-set-cap",
+        "cap": "UpdateAnimSetAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "not llsd at all",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571026",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 400,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571026",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "an-anim-set-at-the-gesture-cap",
+        "cap": "UpdateGestureAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571027\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571027",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 96,
+          "asset_type": 96,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 0,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003Eitem is not of this type\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571027",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 96,
+          "asset_type": 96,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        }
       }
     ]
+  },
+  "gesture_toggles": {
+    "agent": "00000000-0000-0000-0000-000000000001",
+    "folder": "00000000-0000-0000-0000-0000092900f1",
+    "seed": [
+      {
+        "item_id": "00000000-0000-0000-0000-000009290001",
+        "asset_id": "00000000-0000-0000-0000-0000092900a1",
+        "name": "gesture one",
+        "description": "a seeded gesture",
+        "inv_type": 20,
+        "asset_type": 21,
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "folder": "00000000-0000-0000-0000-0000092900f1",
+        "permissions": 0,
+        "flags": 0
+      },
+      {
+        "item_id": "00000000-0000-0000-0000-000009290002",
+        "asset_id": "00000000-0000-0000-0000-0000092900a2",
+        "name": "gesture two",
+        "description": "a seeded gesture",
+        "inv_type": 20,
+        "asset_type": 21,
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "folder": "00000000-0000-0000-0000-0000092900f1",
+        "permissions": 0,
+        "flags": 0
+      }
+    ],
+    "activate": {
+      "blocks": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "asset_id": "00000000-0000-0000-0000-0000092900a1",
+          "gesture_flags": 0
+        },
+        {
+          "item_id": "00000000-0000-0000-0000-000009290002",
+          "asset_id": "00000000-0000-0000-0000-0000092900a2",
+          "gesture_flags": 0
+        }
+      ],
+      "rows_after": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "asset_id": "00000000-0000-0000-0000-0000092900a1",
+          "name": "gesture one",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 1
+        },
+        {
+          "item_id": "00000000-0000-0000-0000-000009290002",
+          "asset_id": "00000000-0000-0000-0000-0000092900a2",
+          "name": "gesture two",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 1
+        }
+      ]
+    },
+    "deactivate": {
+      "blocks": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "gesture_flags": 0
+        }
+      ],
+      "rows_after": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "asset_id": "00000000-0000-0000-0000-0000092900a1",
+          "name": "gesture one",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 0
+        },
+        {
+          "item_id": "00000000-0000-0000-0000-000009290002",
+          "asset_id": "00000000-0000-0000-0000-0000092900a2",
+          "name": "gesture two",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 1
+        }
+      ]
+    }
   },
   "user_set_parse": {
     "setting": "allowed_script_editors",
