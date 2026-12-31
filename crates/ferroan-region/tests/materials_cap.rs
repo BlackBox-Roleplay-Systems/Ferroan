@@ -28,7 +28,7 @@
 //! Nothing here is retyped from the reading. The store is filled from the
 //! `osmaterial` asset bytes the pin's own `toLLSDxml` wrote, every request is the
 //! recorded request bytes, and every reply is compared with the recorded reply.
-//! Of the fourteen recorded rows, four answer byte for byte alike, four answer
+//! Of the fifteen recorded rows, four answer byte for byte alike, five answer
 //! the same rows through a different deflate stream, one holds the same rows in a
 //! different order because Ferroan sorts the whole store where the pin enumerates
 //! a dictionary, and five answer a different status. Each of those five is named
@@ -44,13 +44,14 @@
 //! miniz_oxide is not .NET's `DeflateStream`, and the empty array's twelve bytes
 //! are the one place the two coincide — which is the whole of
 //! `GetPutEmptyResponseBytes`'s (68) claim, and why the `empty-get` row answers
-//! byte for byte. On the other four the envelope is the same 41 bytes, the
+//! byte for byte. On the other five the envelope is the same 41 bytes, the
 //! inflated document is the same bytes and Ferroan's stream is the longer one — by
-//! three bytes of stream on each of the two one-row replies and fifteen on each of
-//! the two larger ones, which is four and twenty bytes of XML once the stream is
-//! base64 (382 against 378 on both `held-get-one` and `post-uuid-id`, 494 against
-//! 474, 522 against 502), so [`SAME_ROWS`] compares the document and [`ALIKE`] the
-//! whole body. The split is measured and not assumed: a row that moved group fails
+//! three bytes of stream on each of the three one-row replies and fifteen on each
+//! of the two larger ones, which is four and twenty bytes of XML once the stream is
+//! base64 (382 against 378 on `held-get-one`, `post-uuid-id` and
+//! `post-element-is-a-map` alike, 494 against 474, 522 against 502), so
+//! [`SAME_ROWS`] compares the document and [`ALIKE`] the whole body. The split is
+//! measured and not assumed: a row that moved group fails
 //! the assertion that says where it belongs, and so does a row whose margin moved
 //! ([`STREAM_DELTA`]).
 //!
@@ -66,6 +67,11 @@
 //! zero-fills to sixteen — so the integer names `00000007-0000-0000-0000-000000000000`
 //! and the empty array names the nil id. Ferroan read the element type instead of the
 //! bytes and dropped the uuid, answering 200 with an empty array.
+//!
+//! `post-element-is-a-map` is the group's third member and the one the first-pass
+//! review asked for: the element the probe records throwing on, posted *inside* the
+//! request's array rather than as the `Zipped` element, where 502's read sits under
+//! the loop's own `try` at 500 and not under the one at 493.
 //!
 //! The recording's `encodings` group is witnessed rather than replayed: it
 //! measures the pin's two encodings of one record disagreeing on three keys, and
@@ -120,6 +126,7 @@ const ALIKE: &[&str] = &[
 /// `held-get-two` is not among them for the same reason as above.
 const SAME_ROWS: &[&str] = &[
     "held-get-one",
+    "post-element-is-a-map",
     "post-ordered",
     "post-repeat",
     "post-uuid-id",
@@ -127,14 +134,15 @@ const SAME_ROWS: &[&str] = &[
 
 /// How many bytes longer Ferroan's whole body is than the pin's on each
 /// [`SAME_ROWS`] row, measured over the door and not read off a comment. The
-/// envelope is the same [`ENVELOPE_BYTES`] bytes on all four and the inflated
+/// envelope is the same [`ENVELOPE_BYTES`] bytes on all five and the inflated
 /// document is the same bytes, so the whole of the difference is the deflate
-/// stream: three bytes of it on each of the two one-row replies and fifteen on
+/// stream: three bytes of it on each of the three one-row replies and fifteen on
 /// each of the two larger ones, which base64 writes as four and twenty
 /// characters. A row whose margin moved fails here rather than in the prose that
 /// names it.
 const STREAM_DELTA: &[(&str, u64)] = &[
     ("held-get-one", 4),
+    ("post-element-is-a-map", 4),
     ("post-ordered", 20),
     ("post-repeat", 20),
     ("post-uuid-id", 4),
@@ -1101,8 +1109,17 @@ fn the_zip_helpers_agree_with_the_pin_s_over_the_same_documents() {
 /// does not model.
 #[test]
 fn the_element_conversion_agrees_where_it_claims_and_differs_where_it_does_not() {
-    // A map is the one element the pin's `AsBinary` throws on — at 491 rather than
-    // at 502 — and the one both sides answer nothing for.
+    // A map is the one element the pin's `AsBinary` throws on. The two assertions
+    // below measure the probe's half of that — the call answers no bytes and no id
+    // — and not what either side does with the throw at a call site, which the two
+    // sites answer differently: at 491 the read sits outside the `try` at 493 and
+    // the throw reaches a 500 (`post-zipped-is-a-map`, TB468), while at 502 it sits
+    // inside the loop's own `try` at 500, whose `catch` at 526-530 logs and
+    // continues and the ids behind the element are answered. `post-element-is-a-map`
+    // records that second row over the pin's handler, the map first so that a walk
+    // which stopped at the throw could not answer it, and
+    // `a_map_element_inside_the_array_is_skipped_and_the_id_behind_it_is_answered`
+    // replays it over the door.
     let map = zipped_element("map");
     assert_eq!(map["threw"].as_str(), Some("InvalidCastException"));
     assert!(
@@ -1256,6 +1273,74 @@ async fn a_uuid_element_is_read_as_bytes_and_answers_the_held_material() {
         rows[0].get("ID").as_binary(),
         ids[0].as_bytes(),
         "the answered row is not for the id the uuid element named"
+    );
+}
+
+/// The one element the pin's read throws on, *inside* the request's array. 502
+/// sits under the loop's own `try` at 500, whose `catch` at 526-530 logs and
+/// `continue`s, so the element is skipped and the id behind it still appends its
+/// row: 200 with one row. The same call at 491 sits outside any `try` and its
+/// throw reaches a 500 (`post-zipped-is-a-map`, TB468), so the two rows are the
+/// two halves of one contrast and this is the measurement the element
+/// conversion's comment rests on.
+///
+/// The map goes **first**, ahead of the held id, on purpose: a walk that stopped
+/// where the read threw would answer no rows here and the row would not tell it
+/// from one that carried on, which is the only thing this row is for.
+#[tokio::test]
+async fn a_map_element_inside_the_array_is_skipped_and_the_id_behind_it_is_answered() {
+    let row = verb("post-element-is-a-map");
+    assert_eq!(
+        row["status"].as_i64(),
+        Some(200),
+        "the pin did not carry on past the element its read threw on, so this row is \
+         not the measurement the skip rests on"
+    );
+    // The pin's own reply, inflated out of its `Zipped` element: one row, the one
+    // behind the map. Zero would mean the walk stopped and two would mean the map
+    // named an id of its own.
+    assert_eq!(
+        rows_of(&recorded_body("post-element-is-a-map")).len(),
+        1,
+        "the recorded reply does not carry exactly the one row the element behind \
+         the map named, so this row is not the measurement the skip rests on"
+    );
+
+    let (base, caps, _ticker, http) = door(0.0).await;
+    let url = seed_url(&base, &http, RENDER_MATERIALS_CAP).await;
+    let ids = seed_recorded(&caps, &names_of(&row));
+    assert_eq!(ids.len(), 1, "the row holds one material");
+
+    let answered = http
+        .post(&url)
+        .header(CONTENT_TYPE, "application/llsd+xml")
+        .body(recorded_request("post-element-is-a-map"))
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("post-element-is-a-map: {error}"));
+    assert_eq!(answered.status(), StatusCode::OK);
+    let body = answered.bytes().await.expect("body");
+    let rows = rows_of(&body);
+    assert_eq!(
+        rows.len(),
+        1,
+        "Ferroan dropped the walk where the element threw, or answered a row for the \
+         map itself, so the reply is not the one the pinned code answered"
+    );
+    assert_eq!(
+        rows[0].get("ID").as_binary(),
+        ids[0].as_bytes(),
+        "the answered row is not for the id the element behind the map named"
+    );
+    assert_eq!(
+        inflated_sha(&body),
+        row["inflated_sha256"].as_str().expect("digest"),
+        "the document Ferroan compressed is not the document the pin compressed"
+    );
+    assert_eq!(
+        inflated(&body),
+        inflated(&recorded_body("post-element-is-a-map")),
+        "the inflated document is not the one the pinned code wrote"
     );
 }
 

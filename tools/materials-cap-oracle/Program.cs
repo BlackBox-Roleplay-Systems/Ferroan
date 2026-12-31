@@ -364,6 +364,16 @@ public static class Program
             + "Ferroan dropped this element before the uuid arm was ported, which answered 200 "
             + "with an empty array."));
 
+        rows.Add(Dispatch("post-element-is-a-map", "POST", ["plain"], ZippedBodyMapFirst(plain),
+            "A <map> element inside the request's array, first, with one held id behind it. 502 "
+            + "reads every element through elem.AsBinary(), and a map is the one element type that "
+            + "call throws on (zipped_element's map row, InvalidCastException); what differs from "
+            + "post-zipped-is-a-map is where the call sits. 502 is inside the loop's own try at "
+            + "500, whose catch at 526-530 logs and continues, so the element is skipped and the "
+            + "walk reaches the id behind it: 200 with that one row, and not the 500 the same read "
+            + "reaches at 491. The map is first on purpose, so a walk that stopped where the read "
+            + "threw answers no rows and this row tells it from one that carried on."));
+
         rows.Add(Dispatch("post-unknown", "POST", ["plain"], ZippedBody([Stranger]),
             "An id the store does not hold is logged and skipped (515-523), so the reply goes out "
             + "empty and the status is still 200."));
@@ -510,13 +520,17 @@ public static class Program
     /// find, which never reaches 491 at all. The map is the one type that throws, so
     /// the <c>post-zipped-is-a-map</c> verb row carries the 500 it reaches.
     /// <para>
-    /// The same call reads the elements of the array 502 walks, and the two rows
+    /// The same call reads the elements of the array 502 walks, and the three rows
     /// that name an element type rather than the <c>Zipped</c> element itself are
     /// for that loop: <c>uuid</c> is the spelling the <c>post-uuid-id</c> verb row
-    /// posts, and <c>long-string</c> is a string past the sixteen bytes
-    /// <c>new(UUID, byte[], 0)</c> needs, which is the only other element type that
-    /// can reach 502's read at all. Both answer bytes and neither throws, so both
-    /// reach the read.
+    /// posts, <c>long-string</c> is a string past the sixteen bytes
+    /// <c>new(UUID, byte[], 0)</c> needs, and <c>map</c> is the element
+    /// <c>post-element-is-a-map</c> posts inside the request's array ahead of a
+    /// held id. The first two answer bytes and neither throws, so both reach the
+    /// read and name an id. The map's is the one that throws, and the verb row is
+    /// what measures where the throw lands: inside the loop's own <c>try</c> at 500,
+    /// whose <c>catch</c> at 526-530 logs and continues and the ids behind the
+    /// element are answered, and not at 491 outside any <c>try</c>.
     /// </para>
     /// <para>
     /// <c>id_from_bytes</c> is what 502's own <c>new(elem.AsBinary(), 0)</c> answers
@@ -931,6 +945,24 @@ public static class Program
         var array = new OSDArray();
         foreach (UUID id in ids)
             array.Add(OSD.FromUUID(id));
+        return Encapsulate(MaterialsModule.ZCompressOSD(array, false));
+    }
+
+    /// <summary>
+    /// The viewer's request document with a <c>&lt;map&gt;</c> element first and one
+    /// held id's binary second. 502 reads every element through
+    /// <c>elem.AsBinary()</c>, and a map is the one element type that call throws
+    /// on — <c>zipped_element</c>'s <c>map</c> row measures the
+    /// <c>InvalidCastException</c> — but unlike the read at 491 this one sits inside
+    /// the loop's own <c>try</c> at 500, whose <c>catch</c> at 526-530 logs and
+    /// <c>continue</c>s. The map goes first, so the row measures the walk carrying
+    /// on past the element it skipped and not merely the element's absence.
+    /// </summary>
+    static byte[] ZippedBodyMapFirst(UUID id)
+    {
+        var array = new OSDArray();
+        array.Add(new OSDMap { ["a"] = OSD.FromInteger(1) });
+        array.Add(OSD.FromBinary(id.GetBytes()));
         return Encapsulate(MaterialsModule.ZCompressOSD(array, false));
     }
 
