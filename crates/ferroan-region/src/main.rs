@@ -22477,11 +22477,16 @@ mod tests {
         /// form it was sent and then parks on `gate`, so a test can hold the
         /// membership answer the region's arrival seat reads and decide when it
         /// lands. `None` for the gate answers at once, which is
-        /// [`Harness::with_groups`]'s shape with a live stub behind it. Only that
-        /// read parks: the region posts a second `GETMEMBERSHIP` form, the zero
-        /// requester's, before it serves a circuit, and parking it would hold the
-        /// handshake rather than the answer — [`is_arrival_membership_read`] names
-        /// the difference and the recording witnesses it.
+        /// [`Harness::with_groups`]'s shape with a live stub behind it. Not every
+        /// read parks. The region posts the zero requester's `ALL=true` form
+        /// before it serves a circuit, and parking it would hold the handshake
+        /// rather than the answer — [`is_arrival_membership_read`] names that
+        /// difference and the recording witnesses it. Q762 then put a second
+        /// reader of the arrival's own form in `serve_agent`, inside the same
+        /// `tokio::join!` as that startup read and ahead of the circuit, so the
+        /// two are told apart by their order and not by their bytes: the stub
+        /// answers the first form it sees and holds the next, and
+        /// [`the_arrival_seat_has_posted`] is the count a test waits on.
         ///
         /// The reply is the pinned connector's own recorded bytes for the East
         /// member (`fixtures/group-memberships/active-membership.json`, Pin10
@@ -22506,16 +22511,22 @@ mod tests {
                     let gate = gate.clone();
                     let response = response.clone();
                     async move {
-                        // Only the arrival's read parks. The region posts the zero
-                        // requester's `ALL=true` form before it serves a circuit,
-                        // and parking that one holds the handshake instead of the
-                        // membership answer, so the gate waits on
-                        // [`is_arrival_membership_read`] and not on the method.
-                        let gate = if is_arrival_membership_read(&body) {
-                            gate
-                        } else {
-                            None
-                        };
+                        // Two readers post this form and only the second parks.
+                        // The region's first is `serve_agent`'s, which Q762 runs
+                        // before a circuit is served, and parking that one holds
+                        // the handshake instead of the membership answer; the
+                        // seat's is the next. Their order is the only difference
+                        // between them — both name the same agent twice and no
+                        // other key differs — so the count decides, and
+                        // [`the_arrival_seat_has_posted`] is the other half of
+                        // the same rule.
+                        let seat = is_arrival_membership_read(&body)
+                            && recorded
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|post| is_arrival_membership_read(post));
+                        let gate = if seat { gate } else { None };
                         recorded.lock().unwrap().push(body);
                         // The record is pushed before the gate, so a test that has
                         // seen the form has also seen the caller reach the
@@ -32867,6 +32878,25 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         body.contains("METHOD=GETMEMBERSHIP") && !body.contains("ALL=true")
     }
 
+    /// Whether the arrival seat has posted the read
+    /// [`Harness::with_groups_gated`] holds: the **second** of the two forms
+    /// [`is_arrival_membership_read`] picks out.
+    /// The first is `serve_agent`'s, which Q762 put in the same `tokio::join!` as
+    /// the zero requester's `ALL=true` read and runs before a circuit is served;
+    /// the seat's is the next, raised from `CompleteAgentMovement` behind the
+    /// handshake. The two post one form — the same agent twice and no other key
+    /// differing — so order is the only thing that tells them apart. A poll that
+    /// stopped at the first would leave the loop before the seat ran and assert
+    /// nothing about the read the fix added, which is the same vacuity
+    /// [`is_arrival_membership_read`] rules out one level down.
+    fn the_arrival_seat_has_posted(posts: &[String]) -> bool {
+        posts
+            .iter()
+            .filter(|body| is_arrival_membership_read(body))
+            .count()
+            >= 2
+    }
+
     /// A frame for the (386) handler's group-powers post (Q876).
     /// `RemoteConnectorCacheWrapper.cs` 385-397 keys the fetch it answers by
     /// agent and writes the answer into `m_Cache`, so a Ferroan (386) read that
@@ -33793,14 +33823,18 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// `GETMEMBERSHIP` holds the handshake instead and the witness never reaches
     /// the arrival — which is how this test first ran, three seconds into a
     /// `RegionHandshake` wait. [`is_arrival_membership_read`] names the difference
-    /// and the recording's own request witnesses it.
+    /// and the recording's own request witnesses it. The trap has a second dress
+    /// on the joined tree, where Q762's `serve_agent` read sits beside this fix's
+    /// and posts the same form ahead of the circuit: the stub answers that one and
+    /// holds the next, and [`the_arrival_seat_has_posted`] is the count this test
+    /// waits on.
     #[tokio::test]
     async fn the_arrival_seat_does_not_run_until_the_membership_answers() {
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         // No permits: the stub parks the arrival's membership read here until the
         // test grants one, which is the hold `with_inventory_service_gated` gives
-        // the arrival walk. The region's own startup read answers at once, so the
+        // the arrival walk. The region's own startup reads answer at once, so the
         // circuit is served and the handshake goes out.
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let mut harness = Harness::with_groups_gated(
@@ -33820,16 +33854,14 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         // loopback post that answers in microseconds when it answers at all, and
         // a test host under load is not a loopback. The matcher is the stub's own
         // predicate and not the method alone: the region posted the zero
-        // requester's `ALL=true` form before the handshake went out, so a poll
-        // matching on `METHOD=GETMEMBERSHIP` would leave this loop at once on a
-        // post the fix never made and then assert nothing about this one.
+        // requester's `ALL=true` form before the handshake went out, and Q762's
+        // `serve_agent` posted a twin of this one ahead of it too, so a poll
+        // matching on `METHOD=GETMEMBERSHIP`, or one that stopped at the first
+        // form of either, would leave this loop at once on a post the fix never
+        // made and then assert nothing about this one.
         let mut posted = false;
         for _ in 0..500 {
-            posted = posts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|post| is_arrival_membership_read(post));
+            posted = the_arrival_seat_has_posted(&posts.lock().unwrap()[..]);
             if posted {
                 break;
             }
