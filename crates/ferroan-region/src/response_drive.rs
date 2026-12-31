@@ -297,6 +297,8 @@ async fn item_branch(
         );
     }
     ResponseOutcome::Moved {
+        // 371/325 send the reply with a literal zero callback id, as 635 and
+        // 640 do on the copy road.
         create_update: Some(create_update_item(&item, destination)),
         bulk: Vec::new(),
     }

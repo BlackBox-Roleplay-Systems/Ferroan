@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.SimulatorFeaturesOracle</RootNamespace>
+    <AssemblyName>SimulatorFeaturesOracle</AssemblyName>
+    <Description>SimulatorFeatures capability observations from the pinned cap module: the default feature set, the configuration, the extras modules publish, and the cap's answer.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <!-- The fixture lands beside the other oracle fixtures, under the
+         repository's .scratch build tree like every other oracle. -->
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../.scratch/simulator-features-oracle/</BaseOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The pin checkout: the environment variable first, then the clean
+         reference checkouts, as the other pin-building oracles take it. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <!-- A relative root resolves against the invocation directory and can
+         name a different checkout than the caller means, so the root must
+         be absolute. The built tree's revision is checked on the Rust side:
+         access_oracle binds the build to the absolute scratch clone
+         oracle_reference::prepare produces, and http_oracle::pinned_and_checked
+         refuses a checkout that is not at the REFERENCES.md pin and clean
+         before the build runs. -->
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="The simulator-features reference root must be an absolute path. Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenCaps/OpenSim.Region.ClientStack.LindenCaps.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.ClientStack.LindenCaps." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Capabilities/OpenSim.Capabilities.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Capabilities." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Framework.Servers.HttpServer." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/ScriptSyntax.xml')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing ScriptSyntax.xml, the file ReadScriptSyntax looks for in the working directory." />
+  </Target>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). The observations run the
+         pin's own SimulatorFeaturesModule, Caps and HttpServer, so the oracle
+         builds against those projects and no test double stands in for any of
+         them. OpenSim.Region.ClientStack.LindenCaps is the project that holds
+         the module itself, so the recorded bytes are the shipped assembly's. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Capabilities/OpenSim.Capabilities.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenCaps/OpenSim.Region.ClientStack.LindenCaps.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.StructuredData" Version="1.2.9" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
+  </ItemGroup>
+</Project>

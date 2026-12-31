@@ -459,7 +459,7 @@ pub fn publish_currency_base_uri(config: &RegionConfig, simulation: &SimulationS
     features
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .add_open_sim_extra_feature(money::CURRENCY_BASE_URI, &uri);
+        .add_open_sim_extra_feature(money::CURRENCY_BASE_URI, uri.as_str());
     tracing::info!(
         "ferroan-region: published simulator feature {} {uri}",
         money::CURRENCY_BASE_URI
@@ -498,14 +498,18 @@ mod tests {
         SimulationState::new(config, caps, sender)
     }
 
-    /// The published value, or `None` when the map holds no key.
+    /// The published value read back the way the pin reads it, or `None` when
+    /// the map holds no key. The store holds an `Llsd` (Q918 widened it to the
+    /// pin's `OSD` typing), and the pin's caller does `AsString()` on the value
+    /// `TryGetOpenSimExtraFeature` hands back, so `to_string_value` is the
+    /// conversion and a writer's string survives it unchanged.
     fn published(simulation: &SimulationState) -> Option<String> {
         simulation
             .features()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .try_get_open_sim_extra_feature(money::CURRENCY_BASE_URI)
-            .map(str::to_owned)
+            .map(ferroan_llsd::Llsd::to_string_value)
     }
 
     /// The startup call writes the key the shipped module publishes, and reads
