@@ -2501,38 +2501,42 @@ mod tests {
         );
     }
 
-    /// A waker nothing wakes, for a test that has to hold a future in its hand
-    /// rather than let the runtime decide when the future yields.
-    fn parked_waker() -> std::task::Waker {
-        struct Never;
-        impl std::task::Wake for Never {
-            fn wake(self: Arc<Self>) {}
-        }
-        Arc::new(Never).into()
-    }
-
     /// A pass dropped inside the fetch puts its id back (Q923's fourth finding).
     ///
     /// The review's second case: the in-flight GET was dropped before the fetch
     /// completed, the next POST returned zero, and the id had no path back into
     /// the queue. The take at the head of the pass is destructive and the
     /// write-back sits after the await that never ran, so without the guard the
-    /// id is gone for the life of the region. [`Carry`] is what closes it, and
-    /// the manual poll below is the cancellation.
+    /// id is gone for the life of the region. [`Carry`] is what closes it.
+    ///
+    /// The cancellation is a gated asset service and `JoinHandle::abort` rather
+    /// than a hand-polled future: the gate is what makes it know the pass is
+    /// parked *inside the fetch* and not merely slow, and `abort` drops the
+    /// handler's future at that await, which is what a caps chain drops when the
+    /// viewer's connection goes. A waker that never wakes would have served the
+    /// same purpose and `clippy::manual_noop_waker` refuses it.
     #[tokio::test]
     async fn a_pass_dropped_mid_flight_puts_its_id_back() {
         let (id, bytes) = material_asset(10);
-        let assets = live_asset_client(vec![(id, bytes)]).await;
+        let (assets, _release, mut arrived) = gated_asset_client(vec![(id, bytes)], true).await;
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let caps = wired_to(Arc::clone(&store), Some(assets), vec![id], still_clock());
-        let mut pass = Box::pin(caps.resolve_pending());
-        let waker = parked_waker();
-        let mut cx = std::task::Context::from_waker(&waker);
+        let pass = {
+            let caps = Arc::clone(&caps);
+            tokio::spawn(async move { caps.resolve_pending().await })
+        };
+        arrived
+            .recv()
+            .await
+            .expect("the fetch reached the service and the test is holding it");
+        pass.abort();
+        let error = pass
+            .await
+            .expect_err("the aborted pass completed instead of being cancelled");
         assert!(
-            pass.as_mut().poll(&mut cx).is_pending(),
-            "the pass did not park inside the fetch, so there is nothing to drop"
+            error.is_cancelled(),
+            "the pass ended with {error} and not with a cancellation"
         );
-        drop(pass);
         assert_eq!(
             caps.outstanding.lock().unwrap().as_slice(),
             [(id, 0u8)].as_slice(),
