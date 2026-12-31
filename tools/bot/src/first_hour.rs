@@ -127,9 +127,18 @@ impl Step {
 /// servers, is named in `fixtures/first-hour/untried.txt`. The test at the bottom
 /// of this file holds the two lists to each other in both directions: a knocked
 /// step in the untried list and an unknocked one out of it are both errors.
+///
+/// In [`STEPS`] order, which is the order the walk's own test compares against:
+/// `teleport-map`, `make-friendship` and `end-friendship` are Q936's, and their
+/// answers are bounded by `tools/bot/src/scenario/first_hour_people_travel.rs`
+/// and not by that file's `answers`, which lists message numbers and cannot say
+/// which of them answers on which circuit.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
+    "teleport-map",
+    "make-friendship",
+    "end-friendship",
     "instant-message",
     "look-at-profile",
     "build-object",

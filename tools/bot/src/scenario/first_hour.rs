@@ -37,6 +37,13 @@ use super::{Harness, Session, edit_transform::near, world};
 use crate::first_hour::{self, Observed, Step, Verdict};
 use crate::session::Agent;
 
+/// Q936: the people-and-travel steps of this walk whose doors the pin's own
+/// dispatch answers. A child of this module so that it reaches the machinery
+/// below without any of it becoming public, and [`knock`] delegates to it before
+/// the [`answers`] gate below and carries nothing else.
+#[path = "first_hour_people_travel.rs"]
+mod people_travel;
+
 /// One drive slice inside a step's wait. Short enough that a step whose answer
 /// arrives at once is recorded at once, long enough that the walk does not spin.
 const SLICE: Duration = Duration::from_millis(50);
@@ -1035,6 +1042,13 @@ async fn knock(
     built: &mut Built,
     draws: &mut Draws,
 ) -> Knock {
+    // Q936's three doors are bounded by their own module and not by [`answers`]
+    // below, which lists message numbers and cannot say which of them answers on
+    // which circuit. They go first, so a step this module names never reaches the
+    // gate and the gate's note never reaches the recording for them.
+    if people_travel::handled(step.id) {
+        return people_travel::knock(harness, owner, chat, step, built).await;
+    }
     // One authority for "is this step knocked on": a step whose answer is not
     // bounded is not tried, whatever the match below says. A step added to
     // [`answers`] without an arm here therefore records UNTRIED with the note
@@ -1235,11 +1249,34 @@ fn no_builder(step: &Step) -> &'static str {
         | "move-item" | "delete-item" => {
             "an inventory write answers by a later inventory fetch, which this crate does not do"
         }
-        "teleport-map" | "teleport-landmark" | "teleport-home" | "teleport-offer" => {
-            "a teleport leaves the region the rest of the walk needs"
+        // Q936's teleport steps that are left. `teleport-map` is not here, it is
+        // knocked on by [`people_travel`]. Each of the three below is refused by
+        // the pin's own handler or never reaches one, so none of them has an
+        // answer this row could record, and the reason is the pin's and not the
+        // walk's.
+        "teleport-landmark" => {
+            "the pin refuses a landmark id the grid holds no asset for, and planting one is \
+             the upload row's"
         }
-        "make-friendship" | "end-friendship" | "find-person" | "create-group" | "join-group"
-        | "leave-group" => "the door's answer is not bounded from the pin yet",
+        "teleport-home" => {
+            "the pin sets home only inside an allow chain the harness's account is not in, so \
+             the reference region refuses a teleport home"
+        }
+        "teleport-offer" => {
+            "the pin's instant-message dispatch drops every dialog it does not name, so the \
+             reference region answers a teleport offer with nothing"
+        }
+        // Q936's other four. `make-friendship` and `end-friendship` are not here,
+        // they are knocked on by [`people_travel`].
+        "find-person" => {
+            "the pin answers a search only for a prey that is still a friend, and the step \
+             before it in this walk ends that friendship"
+        }
+        "create-group" | "join-group" | "leave-group" => {
+            "the group module is switched off in the pin's region defaults and this row seeds \
+             no parcels, so the reference region's three group handlers return before they \
+             send anything"
+        }
         "take-object"
         | "rez-object"
         | "script-into-object"
@@ -1927,7 +1964,8 @@ mod tests {
         Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_PLACE_DRAWN, NO_REASON,
         PLACE_TOLERANCE, Read, Rezzed, SEED_OPTION, SLICE, Seek, Session, Verdict, Where, advanced,
         answers, built_in, circuit_of, drive_both, duplicate_of, knock, link_of, no_builder,
-        note_known, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
+        note_known, people_travel, read_gaps, read_of, read_on, read_untried, resolve, row_of,
+        slice,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -3316,20 +3354,20 @@ mod tests {
         );
     }
 
-    /// The set of steps [`answers`] knocks on is the set [`crate::first_hour`]
-    /// declares, and every step outside it has a reason that is not the
-    /// catch-all. A step in one list and not the other is a step the walk would
-    /// record without saying why.
+    /// The set of steps [`answers`] knocks on, beside the set [`people_travel`]
+    /// knocks on, is the set [`crate::first_hour`] declares, and every step
+    /// outside both has a reason that is not the catch-all. A step in one list and
+    /// not the other is a step the walk would record without saying why.
     #[test]
     fn the_knocked_steps_and_the_reasons_agree() {
         let knocked: Vec<&str> = crate::first_hour::STEPS
             .iter()
             .map(|step| step.id)
-            .filter(|id| !answers(id).is_empty())
+            .filter(|id| !answers(id).is_empty() || people_travel::handled(id))
             .collect();
         assert_eq!(knocked, crate::first_hour::KNOCKED);
         for step in crate::first_hour::STEPS {
-            if answers(step.id).is_empty() {
+            if answers(step.id).is_empty() && !people_travel::handled(step.id) {
                 assert_ne!(
                     no_builder(step),
                     NO_REASON,

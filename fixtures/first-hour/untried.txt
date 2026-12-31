@@ -28,16 +28,13 @@ rename-item	Q935	an inventory write answers by a later inventory fetch, which pa
 copy-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
 move-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
 delete-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-teleport-map	Q936	a teleport leaves the region the rest of the walk needs
-teleport-landmark	Q936	a teleport leaves the region the rest of the walk needs
-teleport-home	Q936	a teleport leaves the region the rest of the walk needs
-teleport-offer	Q936	a teleport leaves the region the rest of the walk needs
-make-friendship	Q936	the door's answer is not bounded from the pin yet
-end-friendship	Q936	the door's answer is not bounded from the pin yet
-find-person	Q936	the door's answer is not bounded from the pin yet
-create-group	Q936	the door's answer is not bounded from the pin yet
-join-group	Q936	the door's answer is not bounded from the pin yet
-leave-group	Q936	the door's answer is not bounded from the pin yet
+teleport-landmark	Q936	the pin refuses a landmark id the grid holds no asset for, and planting one is the upload row's
+teleport-home	Q936	the pin sets home only inside an allow chain the harness's account is not in, so the reference region refuses a teleport home
+teleport-offer	Q936	the pin's instant-message dispatch drops every dialog it does not name, so the reference region answers a teleport offer with nothing
+find-person	Q936	the pin answers a search only for a prey that is still a friend, and the step before it in this walk ends that friendship
+create-group	Q936	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
+join-group	Q936	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
+leave-group	Q936	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 take-object	Q935	taking an object answers by an inventory fetch
 rez-object	Q935	the door's answer is not bounded from the pin yet
 script-into-object	Q935	the door's answer is not bounded from the pin yet
