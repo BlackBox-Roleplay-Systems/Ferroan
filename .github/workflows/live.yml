@@ -258,6 +258,7 @@ jobs:
           cargo xtask jolt record-verify
           cargo xtask access verify
           cargo xtask permissions verify
+          cargo xtask simulator-features verify
           cargo xtask creator-name verify
           cargo xtask skywater verify
           cargo xtask linkset-data verify

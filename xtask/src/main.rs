@@ -721,6 +721,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask groups cross postgres
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
+       cargo xtask group-members members-generate|members-verify
        cargo xtask money cross              (the Q38a money store cross-read; --write regenerates the fixtures)
        cargo xtask money cross --write
        cargo xtask regionstore generate
@@ -1008,6 +1009,22 @@ fn main() -> ExitCode {
         ["group-chat", "verify"] => {
             access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", false)
         }
+        // Q943: the packet a viewer's recipient receives for a private instant
+        // message, and the bytes of that packet, off the pin's own
+        // HandlerImprovedInstantMessage, InstantMessageModule,
+        // MessageTransferModule and LLClientView.SendInstantMessage.
+        ["private-message", "generate"] => access_oracle::run_into(
+            "private-message",
+            "PrivateMessageOracle",
+            "private-message",
+            true,
+        ),
+        ["private-message", "verify"] => access_oracle::run_into(
+            "private-message",
+            "PrivateMessageOracle",
+            "private-message",
+            false,
+        ),
         // Q767 (P5.28): notices. The create branch's four refusals and its
         // subject|message split, the fan-out filter, the delivered instant
         // message and its binary bucket, the list reply's rows, the grid
@@ -1205,6 +1222,12 @@ fn main() -> ExitCode {
         }
         ["estate-access", "verify"] => {
             access_oracle::run("estate-access", "EstateAccessOracle", false)
+        }
+        ["simulator-features", "generate"] => {
+            access_oracle::run("simulator-features", "SimulatorFeaturesOracle", true)
+        }
+        ["simulator-features", "verify"] => {
+            access_oracle::run("simulator-features", "SimulatorFeaturesOracle", false)
         }
         ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
@@ -1645,6 +1668,19 @@ fn main() -> ExitCode {
         ["groups", "service-verify"] => asset_oracle::groups_service(false),
         ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
         ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
+        // Q762 (P5.24b): the (366)/(367) exchange and the GroupMemberData cap,
+        // recorded from the pin's own LLClientView handler and its own
+        // BunchOfCaps method. One tool and one document, because both halves read
+        // the same two row types (GroupData.cs 99-119) and one build serves both.
+        ["group-members", "members-generate"] => {
+            access_oracle::run_into("group-members", "GroupMembersOracle", "group-members", true)
+        }
+        ["group-members", "members-verify"] => access_oracle::run_into(
+            "group-members",
+            "GroupMembersOracle",
+            "group-members",
+            false,
+        ),
         ["money", "cross"] => money::cross(false),
         ["money", "cross", "--write"] => money::cross(true),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),

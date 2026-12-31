@@ -648,7 +648,26 @@ async fn perform(work: HopWork<'_>) {
             return;
         }
     };
-    if !out.teleport_start(request.flags).await {
+    // The pinned transition, and the only place the two crossing words are
+    // raised. `EntityTransferModule.cs` 1006-1007 write
+    // `sp.IsInLocalTransit = reg.RegionLocY != 0; // HG` and
+    // `sp.IsInTransit = true;` after every precondition and immediately before
+    // `SendTeleportStart` at 1015, and `reg` there is the **destination base
+    // region** `GetTeleportDestinationRegion` (793, 847-875) resolved the
+    // requested handle into -- not the region the agent is leaving, and not a
+    // decode of the handle the viewer asked for. The circuit raises both words
+    // from the command this sends, so a transfer that failed its lookup
+    // (795-815), its `GetFinalDestination` (823-829), its access query or its
+    // demotion never reaches the raise and suppresses nothing (Q762).
+    //
+    // `destination.end.loc_y` is that region's own Y in metres, the full value
+    // and not the handle's: decoding the requested handle would both read the
+    // wrong region and narrow the tile to 16 bits, so a resolved local
+    // destination at tile Y=65536 would read as zero there.
+    if !out
+        .teleport_start(request.flags, destination.end.loc_y != 0)
+        .await
+    {
         return;
     }
     let context = TransferContext {
@@ -1392,6 +1411,7 @@ mod tests {
             overlay: Vec::new(),
             teleport_flags: 1 << 7,
             crossing_flags: 0,
+            active_group: Uuid::nil(),
             avatar: None,
             teleport: Some(region),
             source_hop: Some(hop),
