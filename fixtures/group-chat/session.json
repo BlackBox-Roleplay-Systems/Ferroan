@@ -325,7 +325,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000002",
@@ -333,7 +334,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000003",
@@ -341,7 +343,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         }
       ],
       "presence_asks": [
@@ -444,7 +447,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000002",
@@ -452,7 +456,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000003",
@@ -460,7 +465,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         }
       ],
       "presence_asks": [
@@ -544,7 +550,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000002",
@@ -552,7 +559,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": true
+          "dropped": true,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000003",
@@ -560,7 +568,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         }
       ],
       "presence_asks": [
@@ -646,7 +655,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000002",
@@ -654,7 +664,8 @@
           "online": false,
           "seated": false,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000003",
@@ -662,7 +673,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         }
       ],
       "presence_asks": [
@@ -746,7 +758,8 @@
           "online": true,
           "seated": true,
           "invited": false,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         },
         {
           "agent": "75300001-0000-4000-8000-000000000002",
@@ -754,7 +767,8 @@
           "online": true,
           "seated": true,
           "invited": true,
-          "dropped": false
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
         }
       ],
       "presence_asks": [],
@@ -768,6 +782,236 @@
         "invited": {
           "75300002-0000-4000-8000-000000000001": [
             "75300001-0000-4000-8000-000000000002"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      }
+    },
+    {
+      "label": "two members on one other region are forwarded once",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": true,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 65536,
+          "online": true,
+          "seated": false,
+          "invited": true,
+          "dropped": false,
+          "region": "75300004-0000-4000-8000-000000000001"
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000003",
+          "powers": 65536,
+          "online": true,
+          "seated": false,
+          "invited": true,
+          "dropped": false,
+          "region": "75300004-0000-4000-8000-000000000001"
+        }
+      ],
+      "presence_asks": [
+        [
+          "75300001-0000-4000-8000-000000000001",
+          "75300001-0000-4000-8000-000000000002",
+          "75300001-0000-4000-8000-000000000003"
+        ]
+      ],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership",
+        "GetGroupMembers",
+        "GetGroupRecord"
+      ],
+      "grid_forwards": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000002",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp_restamped": true,
+          "to_root_only": false
+        }
+      ],
+      "delivered": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      }
+    },
+    {
+      "label": "two members on two other regions are forwarded twice",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": true,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false,
+          "region": "75300003-0000-4000-8000-000000000001"
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 65536,
+          "online": true,
+          "seated": false,
+          "invited": true,
+          "dropped": false,
+          "region": "75300004-0000-4000-8000-000000000001"
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000003",
+          "powers": 65536,
+          "online": true,
+          "seated": false,
+          "invited": true,
+          "dropped": false,
+          "region": "75300004-0000-4000-8000-000000000002"
+        }
+      ],
+      "presence_asks": [
+        [
+          "75300001-0000-4000-8000-000000000001",
+          "75300001-0000-4000-8000-000000000002",
+          "75300001-0000-4000-8000-000000000003"
+        ]
+      ],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership",
+        "GetGroupMembers",
+        "GetGroupRecord"
+      ],
+      "grid_forwards": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000002",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp_restamped": true,
+          "to_root_only": false
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp_restamped": true,
+          "to_root_only": false
+        }
+      ],
+      "delivered": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
           ]
         },
         "dropped": {
