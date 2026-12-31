@@ -3553,11 +3553,9 @@ impl StoredScene {
     ///   restored volume detector's actor is phantom even with the Phantom flag
     ///   clear (2350–2360), so clearing both removes it too.
     /// - A part the edit takes out of a physical actor has its acceleration cache
-    ///   zeroed, which is `Stop()` (5948–5954) at two of its four live call sites,
-    ///   2517 and 4977 (Q934's review round). The `!keeps_actor` branch runs 4977
-    ///   too and zeroes there on 4974's phantom term alone, since that `Stop()`
-    ///   tests no actor and this predicate folds `CollidablePrims` in where 4974's
-    ///   does not. [docs/found/Q934.md](../../../docs/found/Q934.md) records the rest.
+    ///   zeroed, which is `Stop()` (5948–5954) at two of its four live call sites, 2517
+    ///   and 4977. The `!keeps_actor` branch runs 4977 too, on 4974's phantom term and
+    ///   on its flexible term. [docs/found/Q934.md](../../../docs/found/Q934.md) records the rest.
     fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) {
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
             return;
@@ -3588,8 +3586,10 @@ impl StoredScene {
                 collidable,
             );
             if !keeps_actor {
-                // 4974's phantom term: `Stop()` at 4977 runs whatever the actor was.
-                if changed && set_phantom && !use_physics && !prim_volume(part) {
+                // 4974's phantom term and its flexible term: `Stop()` at 4977 runs whatever the
+                // actor was, and this predicate folds `CollidablePrims` in where 4974's does not.
+                let flexible = part.shape.path_curve == FLEXIBLE;
+                if changed && ((set_phantom && !use_physics && !prim_volume(part)) || flexible) {
                     stopped.push(id);
                 }
                 overrides.forget(id);
@@ -3629,11 +3629,11 @@ impl StoredScene {
             // through the setter, and the pin calls it from four places. This loop carries the
             // two that leave a physical actor: `DoPhysicsPropertyUpdate` 2517, in the
             // `pa.IsPhysical` arm the `UsePhysics != pa.IsPhysical` test above admits, and
-            // `UpdatePrimFlags` 4977, which also removes the actor. That `Stop()` tests no
-            // actor, so the `!keeps_actor` branch carries it too. `end_crossing_kept` carries
-            // `SceneObjectGroup.cs` 1857 into the stored part and not here, safely: an overlay
-            // entry is nonzero only while a physical actor holds the part, the one state the
-            // read sends to the worker.
+            // `UpdatePrimFlags` 4977 on its phantom and flexible terms alike, which also removes
+            // the actor. That `Stop()` tests no actor, so the `!keeps_actor` branch carries it
+            // too. `end_crossing_kept` carries `SceneObjectGroup.cs` 1857 into the stored part
+            // and not here, safely: `Stop()` removes no actor, so the pin's kept crossing leaves
+            // its read on the actor route at 1129 and never reaches the field the zero went into.
             if matches!(actor, Actor::Physical { .. }) && !matches!(next, Actor::Physical { .. }) {
                 stopped.push(id);
             }

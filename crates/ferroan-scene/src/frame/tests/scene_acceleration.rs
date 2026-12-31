@@ -78,6 +78,12 @@
 //!   `forget` and `continue` reddens on both, and so does one that tested "the
 //!   previous actor was physical" instead of 4974's own term, which reddens on
 //!   the first.
+//! - `turning_a_falling_root_flexible_answers_the_zero_stop_leaves_behind`: the
+//!   same `Stop()` at 4977 reached from 4974's **fourth** term — a solid physical
+//!   root the script turns flexible, which keeps its physics bit and gains the
+//!   phantom one, so the first term's `!UsePhysics` is false and only the curve
+//!   term can carry the stop. The curve is stored before the flag edit, so this
+//!   is also the case a "the previous actor was physical" test cannot reach.
 //! - `a_read_with_no_worker_answers_the_stored_cache`: the `actor == null` arm
 //!   arriving through the call's absent worker rather than through the part's
 //!   flags, on a part that **is** physical. Both routes are asked and asserted
@@ -190,6 +196,18 @@ impl AccelReadRig {
             .script_part(local)
             .unwrap_or_else(|| panic!("no live part carries local {local}"))
             .acceleration
+    }
+
+    /// One part's path curve out of the store: the element `LSLSystemAPI.cs`
+    /// 8127's branch moves and `UpdatePrimFlags` 4974's fourth term tests, read
+    /// the way [`AccelReadRig::stored_accel`] reads the column it stands beside.
+    fn path_curve(&self, local: u32) -> u8 {
+        self.scene
+            .objects
+            .script_part(local)
+            .unwrap_or_else(|| panic!("no live part carries local {local}"))
+            .shape
+            .path_curve
     }
 
     /// One part's **runtime** cache: [`StoredScene::acceleration_cache`], the
@@ -979,6 +997,147 @@ fn losing_physics_and_gaining_phantom_in_one_edit_answers_the_zero_stop_leaves_b
         "the runtime cache carries {:?} where 4977's `Stop()` wrote zero: the \
          `!keeps_actor` branch exits on `forget` and `continue` without carrying \
          the stop",
+        rig.cached_accel(host)
+    );
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the admitted snapshot moved: the cache the two reads carry is an overlay \
+         of it, and a stop transition that wrote the snapshot would change what \
+         every other reader of the part sees"
+    );
+}
+
+/// A **solid physical root** the script turns flexible: `UpdatePrimFlags` 4974's
+/// fourth term, and the finding `docs/found/Q934.md`'s fourth round records.
+///
+/// `llSetPrimitiveParams([PRIM_FLEXIBLE, TRUE, ...])` moves the curve at
+/// `LSLSystemAPI.cs` 8127-8131 and then calls `ScriptSetPhantomStatus(true)`,
+/// which passes the group's **current** physics flag (`SceneObjectGroup.cs`
+/// 3616-3619), so the root keeps `Physics` and gains `Phantom`. The phantom bit
+/// changed, so `UpdatePrimFlags` passes its 4937-4941 early return and reaches
+/// 4974, whose fourth term — `(Shape.PathCurve == (byte)Extrusion.Flexible)` —
+/// stands beside the first and asks neither `!UsePhysics` nor `!SetVD`: `Stop()`
+/// runs at 4977, assigns the zero at 5952, the actor goes at 4981-4982 and the
+/// getter answers that zero at 1133.
+///
+/// Ferroan reached the same part by the other exit, and the review measured
+/// ⟨0, 0, −9.494384⟩ where the pin answers zero. The curve is stored by
+/// `AppearanceEdit::PathCurve` **before** the flag edit, so
+/// `actor_clamps_scale` already answers false for the part the edit reads and
+/// `had_actor` is false with it: the `!keeps_actor` branch ran, `forget` dropped
+/// the override, `continue` skipped the stop, and the figure the fall's own read
+/// had refreshed the cache to at 1131 stood. The branch now carries 4974's fourth
+/// term beside its first.
+///
+/// The eight elements are the pin's own, from `llSetLinkPrimitiveParams(1, ...)`
+/// at `fixtures/script-oracle/prim-params-flexi-curve.lsl` 64 — the recording's
+/// `flexi-curve` section, the one
+/// `the_flexi_curve_section_matches_the_phlox_recording` replays. The rig's box
+/// is the straight-curve prim that branch admits: `box_group` stores
+/// [`crate::prim_appearance::PATH_STRAIGHT`], and 8124 reads a curve that is
+/// neither Straight nor Flexible as one it does not move.
+#[test]
+fn turning_a_falling_root_flexible_answers_the_zero_stop_leaves_behind() {
+    let mut group = accel_read_group(true);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    for _ in 0..ACCEL_READ_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let host = rig.root;
+    let moving = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        moving,
+        rig.acceleration(host),
+        "the first read is not the body's, so there is nothing for the cache to \
+         be refreshed from and the second half witnesses nothing"
+    );
+    assert_ne!(
+        moving, ACCEL_READ_STORED,
+        "the two sources answered the same figure, so this test cannot tell a \
+         refreshed cache from the one the restore loaded"
+    );
+    assert_eq!(
+        rig.path_curve(host),
+        crate::prim_appearance::PATH_STRAIGHT,
+        "the rig is not a straight prim, so 8124's branch does not run and the \
+         edit below moves no curve"
+    );
+    // The pin's own eight elements: the rule code, flexible on, the softness and
+    // the four floats, and the force vector.
+    let rules = vec![
+        ListValue::Int(crate::prim_params::PRIM_FLEXIBLE),
+        ListValue::Int(1),
+        ListValue::Int(0),
+        ListValue::Float(0.0),
+        ListValue::Float(0.0),
+        ListValue::Float(0.0),
+        ListValue::Float(0.0),
+        ListValue::Vector([0.0, 0.0, 0.0]),
+    ];
+    let answer = rig.ask(&SceneCall {
+        func: SCENE_SET_PRIMITIVE_PARAMS,
+        owner: SceneOwner::Local(u64::from(host)),
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            lists: vec![rules],
+            ..SceneArgs::default()
+        },
+    });
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the setter did not answer the pin's nothing, so the rule never ran: \
+         {answer:?}"
+    );
+    // The placement and the heartbeat the review's probe ran after the call, so
+    // the zero below is the one that survives the region's next frame and not
+    // only the one the edit left behind.
+    sync_prim_bodies(&rig.physics, &mut rig.scene, true);
+    rig.beat();
+    assert_eq!(
+        rig.path_curve(host),
+        crate::prim_appearance::PATH_FLEXIBLE,
+        "the curve never moved, so 4974's fourth term is false and the branch \
+         under test never ran"
+    );
+    assert_eq!(
+        rig.scene.objects.root_is_phantom(host),
+        Some(true),
+        "8131's `ScriptSetPhantomStatus(true)` did not reach the root, so the \
+         phantom bit the 4937-4941 early return tests never changed"
+    );
+    assert_eq!(
+        rig.scene.objects.root_uses_physics(host),
+        Some(true),
+        "the edit cleared the physics bit as well, so this is the first term's \
+         case and not 4974's fourth"
+    );
+    assert!(
+        !rig.scene.objects.has_physical_actor(host),
+        "the scene still tracks a physical actor for the flexible root after the \
+         call, so the `!keeps_actor` branch never ran and the answer below proves \
+         nothing"
+    );
+    let stopped = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        stopped, [0.0; 3],
+        "a solid physical root turned flexible answered {stopped:?} where the pin \
+         answers zero: `UpdatePrimFlags` 4974 takes its fourth term — the curve is \
+         Flexible — and runs `Stop()` at 4977 whatever `PhysActor` was, `Stop()` \
+         assigns `Acceleration = Vector3.Zero` at 5952, and the getter answers the \
+         zeroed `m_acceleration` at 1133 rather than the {moving:?} the fall \
+         refreshed it to",
+    );
+    assert_eq!(
+        rig.cached_accel(host),
+        [0.0; 3],
+        "the runtime cache carries {:?} where 4977's `Stop()` wrote zero: the \
+         `!keeps_actor` branch exits on `forget` and `continue` without carrying \
+         the stop, and the curve is stored before the flag edit so no earlier \
+         transition can have zeroed it either",
         rig.cached_accel(host)
     );
     assert_eq!(
