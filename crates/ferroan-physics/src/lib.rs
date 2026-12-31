@@ -294,7 +294,7 @@ pub use native::{
     JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind,
     PrimDynamics, PrimToggle, ProfilePrim, SceneBodyState, SceneCharacterState, SceneContactPhase,
     SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
-    ShapeId, ShapeStore, VehicleBranch, VehicleDrive, VehicleStatus,
+    ShapeId, ShapeStore, StepRecord, VehicleBranch, VehicleDrive, VehicleStatus,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

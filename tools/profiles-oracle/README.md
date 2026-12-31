@@ -607,8 +607,9 @@ dotnet .../ProfilesOracle.dll botprofile > fixtures/profiles/botprofile.json
 ```
 
 `botprofile` takes no arguments and writes one object to stdout
-(`BotProfileCases.cs`). It is the only mode here that measures a *packet* rather
-than a reply body, a grammar or a row: it builds the pinned
+(`BotProfileCases.cs`). It is one of two modes here that measure a *packet* rather
+than a reply body, a grammar or a row — `picker`, further down, is the other, and
+reaches the wire by a different seam: it builds the pinned
 `UserProfileModule`, a scene holding the presences the eight cases need, and the
 pinned `LLClientView` whose `LLUDPServer.SendPacket` (687-709) the capture
 overrides and collects, then runs `RequestAvatarProperties` (1629) once per case
@@ -728,6 +729,99 @@ file a fresh run is a whole-file compare, and two runs of the committed build ar
 byte-identical to each other.
 
 
+
+```sh
+# What the pinned LLClientView writes for a viewer's (26) (Q920). Build first with
+# the command under "Commands" above; the run needs no database, server, stdin or
+# clock, so two consecutive runs are a whole-file compare.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll picker \
+  > fixtures/avatar-picker/picker.json
+```
+
+`picker` takes no arguments and writes one object to stdout (`PickerCases.cs`).
+It is the second mode here whose product is a *datagram* rather than a body, and
+the seam differs from `botprofile`'s in the way that decides everything else.
+`botprofile` overrides `LLUDPServer.SendPacket` (687-709), which is `virtual`.
+`LLClientView.SendAvatarPickerReply` (3096-3160) does not go through
+`SendPacket`: it hand-writes the datagram — the ten bytes of
+`AvatarPickerReplyHeader` (3089-3094) copied at 3102, `m_agentId.ToBytes(data,
+10)` at 3103, `QueryID.ToBytes(data, 26)` at 3104 — and hands each buffer to the
+three-argument `SendUDPPacket` (912-922) at 3110, 3141 and 3158. That overload is
+not `virtual`, `LLUDPClient` is sealed (60) and `AvatarPickerReplyPacket`, which
+exists in the NuGet package with ID 28, is never constructed, so there is nothing
+to override and no packet object to serialise. The capture instead fills
+`LLUDPClient.m_packetOutboxes` (156) the way that class's constructor does at
+226-236, which makes `EnqueueOutgoing` (513-528) answer true for
+`ThrottleOutPacketType.Task` (category 4 of 8) and so keeps `SendPacketFinal`
+(1077) unreached: no socket, no sequence number over bytes 1-4, no ACK block, no
+buffer freed. The queues are drained afterwards in the order they were filled,
+the same read `tools/compressed-split-oracle/Program.cs` 445-465 (`TaskDatagrams`)
+makes of them; that oracle records `ProcessEntityUpdates` at a different pin and
+never calls `SendAvatarPickerReply`, so only the drain is shared. Every object is
+built with `RuntimeHelpers.GetUninitializedObject` and reflection, as the other
+modes do.
+
+The recording exists because the pin's split rule is its own. The flush test at
+3137 is `pos >= LLUDPServer.MAXPAYLOAD - 120`, 1080 against `MAXPAYLOAD = 1200`
+(`LLUDPServer.cs` 239), and a flush that is not the last user's re-arms from a
+copy of the first 42 bytes with `pos = 43` and `count = 0` (3142-3151).
+`crates/ferroan-protocol/src/split.rs` packs with `TRIGGER_MARGIN = 20` and
+per-section counts, so a Ferroan round trip settles nothing about where this reply
+breaks. `AvatarPickerReply` is `Unencoded`
+(`crates/ferroan-protocol/message_template.msg` 563), which is also why the
+three-argument overload has no `zerocode` parameter and never reaches `ZeroEncode`
+— only the five-argument one at 896-910 does, at 900 — so the file carries the
+plain bytes only and `zerocoded` is false throughout.
+
+Sixteen cases cover the reply's shapes and its bounds: the zero-user early return
+at 3106-3112; the name write at 3121-3127 and 3128-3134 over an ordinary pair, an
+empty first name, an empty last name, both empty (the 18-byte minimum record that
+decides how many users fit before the split), a multi-byte pair, an astral pair,
+a name whose `StringToBytes` array is exactly 255 bytes and one whose array is
+256, where `(byte)256` at 3122 writes 0 while the guard at 3123 is true and the
+`BlockCopy` at 3125 still copies all 256 — recorded as the pin writes it, and
+nothing in the file repairs it; three NUL shapes; and a 4100-unit name whose
+`BlockCopy` raises `ArgumentException` past the 4096-byte buffer, the case
+recording the exception text and zero datagrams because the mode must not throw.
+Three are the split: 27 users give 1083 bytes at count 26 and then 83 at count 1,
+with `prefix42_hex` on every datagram and `prefix_matches_first` true on every
+continuation; 26 users put the flush on the last index, where 3142 is false, so
+one datagram and no second; and 300 users of the 18-byte minimum fire it five
+times at indices 57, 115, 173, 231 and 289, five datagrams of 1087 at count 58
+and a tail of 223 at count 10. That last case is also the answer to whether
+`(byte)count` can wrap: the largest count byte anywhere in the file is 58, because
+58 records already put `pos` past 1080 and the split fires first, so a 256-user
+reply is not reachable through this route. Beside the cases the run records
+`name_arrays`, fourteen rows of `Utils.StringToBytes` including a lone high
+surrogate that throws `IndexOutOfRangeException`, and `bytes_to_string`, thirteen
+rows of the inbound `Utils.BytesToString` at `LLClientView.cs` 9535 over the
+`Data.Name` field shapes a viewer can put in one. The two tables' OpenMetaverse
+line numbers are `OpenMetaverse.Types/UtilsConversions.cs` at the
+`libopenmetaverse` revision [REFERENCES.md](../../docs/REFERENCES.md) records for
+the build Tranquillity ships — that file is not in the pin, and as the note under
+"Commands" says the package's behaviour is read by running it; `overloads` names
+every public static signature the package declares under either name, sorted,
+because it also carries a bounded two-argument `StringToBytes` the picker does not
+call and a citation has to say which one it means.
+
+As with `botprofile`, `verify` is not a mode: the recording carries no wall-clock
+stamp, no database and no server, so a fresh run is compared against the committed
+file as a whole, and two consecutive runs of the command above produced the same
+160742 bytes (SHA-256
+`12e7de794d0eae5344a2dd4648fa961aded7add2d8486d239b58e86d7e6b2ddd`). The `pin`
+field is measured rather than written down: the project binds the reference root
+it compiled against into the assembly as `FerroanRef` metadata, and
+`PickerCases.MeasuredPin` reads it back, runs `git rev-parse HEAD` on that
+checkout, requires it to equal the revision [REFERENCES.md](../../docs/REFERENCES.md)
+lists for the `OpenSim-Tranquillity` row through `ReferencePins.Revision` and
+requires `git status --porcelain` to be empty, so a pin move, a dirty checkout or
+a build against the wrong revision fails the run rather than record a revision it
+did not run against. The root is deliberately not compared against `FERROAN_REF`:
+the build command above points `FerroanRef` at the task clone while the variable
+names the shared checkout the clone was made from. What the recording does not
+witness — the sequence number, the zero coding, the socket, the search that
+produces the user list — is in
+[docs/testing/oracles/avatar-picker-packets.md](../../docs/testing/oracles/avatar-picker-packets.md).
 
 ## What the capture decides
 

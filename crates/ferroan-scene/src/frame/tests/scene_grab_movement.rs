@@ -1433,10 +1433,11 @@ fn move_two_seats(
 /// holding the offer rather than empty.
 fn move_parcels(frame: &TerrainFrame, owner: Uuid, stranger: Uuid) -> (Option<Uuid>, Option<Uuid>) {
     let rows = frame
-        .presence_rows()
+        .presence_rows(None)
         .expect("the agent list door answers")
         .blocking_wait()
-        .expect("the frame answered the agent list");
+        .expect("the frame answered the agent list")
+        .rows;
     let parcel_of = |agent: Uuid| {
         rows.iter()
             .find(|row| row.uuid == agent)

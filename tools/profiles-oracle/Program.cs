@@ -128,6 +128,22 @@ if (args.Length == 1 && args[0] == "botprofile")
     }
 }
 
+// Q920: the datagrams the pinned `LLClientView.SendAvatarPickerReply` writes for
+// a viewer's (26), taken off the Task outbox the three-argument `SendUDPPacket`
+// queues them in.
+if (args.Length == 1 && args[0] == "picker")
+{
+    try
+    {
+        return PickerCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 // Q905: what the pinned region posts for the four profile writes a viewer's packet
 // asks for, and what the viewer gets, over two loopback stubs standing in for the
 // grid's two profile endpoints.
@@ -222,7 +238,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|writes, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|picker|writes, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 
