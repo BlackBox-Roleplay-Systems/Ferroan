@@ -2553,26 +2553,30 @@ pub(crate) fn require_jolt_physics(
 pub(crate) const POSE_OWNER_CHARACTERS: &str = "[POSE OWNER] characters";
 const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
 
-/// Which owner a Ferroan region with physics on has to have named.
+/// Which owner a Ferroan region has to have named (Q830, Q924).
 ///
 /// The harness writes `[Startup] physics = Jolt` for a Jolt run and no such key
 /// for a `basicphysics` run (`Physics::ferroan_startup_lines`), and
 /// `physics_selection::select` reads that key, so the two runs resolve to two
-/// different owners and each answer is checkable against the log. A run with no
-/// physics flag asks the ini no question, and the stand-in is what D38 says it
-/// is - except for the Q830 physics course, whose witness is mandatory whatever
-/// the flag selected and is spelled out at the gate rather than mapped here,
-/// because the course needs the character and not the selection.
+/// different owners and each answer is checkable against the log.
 ///
-/// Q924 widened the values that resolve to characters - the pin's three
-/// collision engines and not `Jolt` alone - and added `[Ferroan] AvatarPhysics`,
-/// a key that forces the stand-in whatever the engine key says. Neither moves
-/// this mapping: the harness writes `Jolt` or no engine key at all, and it never
-/// writes the Ferroan-own one, so a Jolt run still has to name characters and a
-/// shipped or basicphysics run still has to name the stand-in. A run that wrote
-/// the Ferroan-own key would need a fourth arm here, and this is a `match` and
-/// not a predicate precisely so that such a run reddens instead of resolving to
-/// the stand-in by falling into an arm written for three.
+/// The shipped run names characters too, and its key is not one the harness
+/// wrote. The harness spawns the region with `--inidirectory` and no
+/// `--inimaster`, so `inimaster` falls back to its default
+/// `RegionServerDefaults.ini` and the pin's copy of that file carries a live
+/// `physics = ubODE` at 313, which the harness's own ini is merged after and not
+/// over. Q924 put `ubODE` in `COLLISION_ENGINES`, so the value resolves to the
+/// characters and this mapping follows it. Before Q924 the same run resolved to
+/// the stand-in, and the start's gate asked no shipped non-course region for a
+/// witness at all, so nothing read either answer off the log.
+///
+/// Q924 also added `[Ferroan] AvatarPhysics`, a key that forces the stand-in
+/// whatever the engine key says. The harness never writes it, so no selection
+/// here resolves through it; a run that wrote it would need a fourth arm, and
+/// this is a `match` and not a predicate precisely so that such a run reddens
+/// instead of resolving by falling into an arm written for three. The Q830
+/// physics course is spelled out at its own gate and not mapped here, because the
+/// course needs the character and not the selection.
 pub(crate) fn expected_pose_owner(physics: Physics) -> &'static str {
     // A match and not `Physics::is_jolt`: that predicate is compiled only for
     // the Linux harness and the tests, and this mapping is read by the Windows
@@ -2580,8 +2584,8 @@ pub(crate) fn expected_pose_owner(physics: Physics) -> &'static str {
     // fourth selection reddens here rather than resolving to the stand-in by
     // falling into an arm written for three.
     match physics {
-        Physics::Jolt => POSE_OWNER_CHARACTERS,
-        Physics::Shipped | Physics::Basic => POSE_OWNER_STAND_IN,
+        Physics::Jolt | Physics::Shipped => POSE_OWNER_CHARACTERS,
+        Physics::Basic => POSE_OWNER_STAND_IN,
     }
 }
 
@@ -3955,9 +3959,11 @@ mod tests {
         );
         assert_eq!(
             expected_pose_owner(crate::live_args::Physics::Shipped),
-            POSE_OWNER_STAND_IN,
-            "an unchecked run still resolves to the stand-in, so the constant says what \
-             the region would log rather than what the harness asks for"
+            POSE_OWNER_CHARACTERS,
+            "a run with no `--physics` flag still reads the region's ini, whose `physics` key \
+             the pin's shipped master answers as ubODE and which Q924 put among the collision \
+             engines, so the constant says what the region would log rather than what the \
+             harness asked for"
         );
     }
 

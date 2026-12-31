@@ -50,7 +50,15 @@ enum AssetBackend {
 /// `startup_physics_warning`), so neither writer lowercases what it writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Physics {
-    /// No `--physics` flag. Every key stays out of the ini.
+    /// No `--physics` flag. Every key stays out of the ini the harness writes,
+    /// which leaves the region reading the one the pin's shipped master carries:
+    /// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 313
+    /// is `physics = ubODE`, live and uncommented, and both servers inherit it
+    /// because neither is given an `--inimaster` - `ConfigurationLoader.cs` 82
+    /// takes the default and 159-172 merges the directory over it, and
+    /// `ferroan-config`'s loader does the same with the harness's file merged
+    /// last. Q924 made that value select the Jolt characters, so this selection is
+    /// not a region with no physics module.
     #[default]
     Shipped,
     /// `--physics basicphysics`.
@@ -72,34 +80,54 @@ impl Physics {
     /// The words a report line or a refusal names this selection by.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Shipped => "no physics module",
+            Self::Shipped => "the shipped default",
             Self::Basic => "BasicPhysics",
             Self::Jolt => "Jolt",
         }
     }
 
     /// The selection whose root-arrival fixture blocks a Ferroan run of this
-    /// selection reads (Q833).
+    /// selection reads (Q833, and Q924 for the shipped one).
     ///
-    /// A Ferroan region's ini carries no `physics` key at all outside the Jolt
-    /// selection ([`Physics::ferroan_startup_lines`]), so a run that selected
-    /// nothing and one that selected BasicPhysics are one region reading one ini
-    /// and the extractor reads that absent key as the shipped selection. Measured
-    /// on the second login's stored row, the stand-in answers the BasicPhysics
-    /// capture bit for bit while the pin's own no-module run answers a different
-    /// Z, so every Ferroan run that selects no Jolt reads that capture and not
-    /// the no-module one. A C# run never reads the fixture this way: its arm
-    /// writes the observation and compares no position against it.
+    /// Three selections name two regimes, and the shipped selection names the
+    /// Jolt pair. The harness writes no `physics` key of its own for it
+    /// ([`Physics::ferroan_startup_lines`]) and spawns the region with
+    /// `--inidirectory` and no `--inimaster`, so `inimaster` falls back to its
+    /// default `RegionServerDefaults.ini`, the pin's copy of which carries a live
+    /// `physics = ubODE` at 313, and the harness's own file is merged after the
+    /// master. Q924 put `ubODE` in `physics_selection.rs`'s `COLLISION_ENGINES`,
+    /// so the shipped run resolves to the characters and its arrival lift is the
+    /// Jolt character's. Ferroan has no ubODE module to run - D110 runs Jolt for
+    /// the prims whatever the key says and Q924 carries that to the avatar - so
+    /// the characters it runs are Jolt's, and the C# Jolt observation is what this
+    /// run compares against. Before Q924 the same run resolved to the stand-in and
+    /// read the BasicPhysics pair, which is why the merge queue's first shipped
+    /// login answered the stand-in's 25.81 and not either capture.
+    ///
+    /// BasicPhysics stays on the BasicPhysics pair, and there the pair is held as
+    /// a named difference rather than compared: `physics = basicphysics` is in
+    /// neither collision set, the stand-in writes the pose, and measured on the
+    /// second login's stored row the stand-in answers the BasicPhysics capture bit
+    /// for bit while the pin's own no-module run answers a different Z. A C# run
+    /// never reads the fixture this way: its arm writes the observation and
+    /// compares no position against it.
     pub(crate) fn fixture_regime(self) -> Self {
         match self {
-            Self::Jolt => Self::Jolt,
-            _ => Self::Basic,
+            Self::Basic => Self::Basic,
+            _ => Self::Jolt,
         }
     }
 
     /// The suffix the root-arrival fixture gives this selection's observation
     /// blocks (Q833). Jolt keeps the fixture's original unsuffixed names, so the
     /// blocks the earlier rows recorded keep the keys they were read under.
+    ///
+    /// Since Q924 only the two regimes [`Physics::fixture_regime`] returns reach
+    /// this: the shipped selection reads the Jolt blocks, and the extractor
+    /// refuses a run directory whose ini names no module before it asks for a
+    /// suffix. The arm is kept so the function stays total over the enum and
+    /// answers the name such a directory would have been filed under, which is
+    /// the name the refusal says no gate reads.
     pub(crate) fn fixture_suffix(self) -> &'static str {
         match self {
             Self::Shipped => "_shipped",

@@ -4772,7 +4772,16 @@ fn start_region_with(
     }
     // Q830: the pose owner is Ferroan's own decision, made once when the scene
     // opens from the region's ini, and the only run that can witness it is a
-    // Ferroan one. A Ferroan run with physics on and without the line fails.
+    // Ferroan one. A Ferroan run without the line fails.
+    //
+    // Every Ferroan start asks for it now. Before Q924 the gate asked only the
+    // Jolt, BasicPhysics and course starts, on the premise that a run with no
+    // `--physics` flag asked the ini no question; the premise was wrong, because
+    // the region inherits `physics = ubODE` from the pin's shipped ini master and
+    // Q924 put that name among the collision engines. A shipped run therefore
+    // resolves to the characters, and an ungated shipped start is how the wrong
+    // owner went unread off the log while the arrival height it produces reddened
+    // somewhere else.
     //
     // The course is the one start that does not map its flag. `--physics` asks the
     // ini a question and `expected_pose_owner` answers what the region would then
@@ -4781,7 +4790,7 @@ fn start_region_with(
     // walk, so mapping its flag would let a run with no physics at all pass a row
     // about the physics character. It asks for the characters line whatever the flag
     // selected, and a stand-in course run fails here instead of passing.
-    if spec.ferroan && (spec.physics.is_jolt() || spec.physics.is_basic() || spec.physics_course) {
+    if spec.ferroan {
         let (owner, required_by) = if spec.physics_course {
             (
                 live::POSE_OWNER_CHARACTERS,

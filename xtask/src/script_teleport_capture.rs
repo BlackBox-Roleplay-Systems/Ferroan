@@ -81,21 +81,24 @@ const GROUND_SLACK: f32 = 0.1;
 /// bits and `{:.1}` prints the value as 26.0. The cross arrivals keep their
 /// requested positions, so only the spawn carries this value.
 const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
-/// The Ferroan run's own spawn arrival: `movement_z`
-/// (crates/ferroan-scene/src/height.rs) lifts with the no-appearance
-/// half height — 25 + 0.01 + 0.8 — while the pin's `MakeRootAgent`
-/// (`ScenePresence.cs` 1544-1546) uses `0.5 * Appearance.AvatarHeight`
-/// once the presence has one (1.9 for the default appearance, so
-/// 25 + 0.01 + 0.95). The gap is [docs/found/Q82.md](../../../docs/found/Q82.md)'s,
-/// recorded before this item, and the Ferroan run asserts its own value.
+/// The Ferroan run's own spawn arrival: the centre of the Jolt character's
+/// capsule, which is what a Ferroan region answers since Q924 and for a reason
+/// the run's own flag does not show. The leg runs without `--physics`, so the
+/// harness writes no `physics` key, but the region inherits `physics = ubODE`
+/// from the pin's shipped ini master (`RegionServerDefaults.ini` 313) and Q924
+/// put that name among the engines whose `AddAvatar` builds a character body.
+/// Ferroan has no ubODE and runs the Jolt characters in its place (D110), so the
+/// spawn is the centre [fixtures/arrival-centre/](../../fixtures/arrival-centre/README.md)
+/// commits and not the stand-in's seat.
 ///
-/// Q829 does not move this constant. The leg runs without `--physics`, so the
-/// region's ini carries no `physics` key and its pose owner is D38's stand-in,
-/// where the frame answers the arrival centre with the pose it was asked about
-/// and the spawn is the seat. A run with `--physics jolt` spawns the character
-/// at the centre [fixtures/arrival-centre/](../../fixtures/arrival-centre/README.md)
-/// commits, and the constant would have to be that one instead.
-const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 25.81];
+/// The Q82 gap this constant used to carry — `movement_z`
+/// (crates/ferroan-scene/src/height.rs) lifting with the no-appearance half
+/// height 25 + 0.01 + 0.8 where the pin's `MakeRootAgent` (`ScenePresence.cs`
+/// 1544-1546) uses `0.5 * Appearance.AvatarHeight`, so 25 + 0.01 + 0.95 — is the
+/// gap a *stand-in* Ferroan region answers, and `--physics basicphysics` still
+/// selects one. A shipped Ferroan region no longer does, and Q829's arrival
+/// centre follows the pose owner rather than the flag.
+const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 26.059999465942383];
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 
@@ -452,7 +455,7 @@ fn assert_legs(
     let spawn_note = if expect.csharp_home {
         "spawn arrival (128.0,128.0,25.960001)"
     } else {
-        "spawn arrival (128.0,128.0,25.81), Ferroan's login lift, the Q82 gap"
+        "spawn arrival (128.0,128.0,26.059999465942383), Ferroan's login lift, the Jolt character's centre"
     };
     Ok(format!(
         "{spawn_note}; home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
@@ -768,7 +771,7 @@ mod tests {
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
         let summary = assert_legs(&ferroan_home, &neighbour, &Expect::live(owner, false)).unwrap();
-        assert!(summary.contains("25.81"), "{summary}");
+        assert!(summary.contains("26.059999465942383"), "{summary}");
         // The C# spawn's lift on the Ferroan home fails that assertion.
         let csharp_lift = vec![
             handshake(),
