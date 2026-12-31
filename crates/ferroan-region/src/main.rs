@@ -3095,7 +3095,7 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 
 #[cfg(test)]
 mod tests {
-    use ferroan_client::{SceneGroupMember, SceneGroupTitle};
+    use ferroan_client::{SceneGroupMember, SceneGroupRole, SceneGroupTitle};
 
     // Q648's full-channel shutdown test drives the send helper the process
     // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
@@ -3104,7 +3104,8 @@ mod tests {
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
     use super::group_bridge::{
-        group_activate, group_members, group_names, group_profile, group_titles,
+        group_activate, group_members, group_names, group_profile, group_role_data,
+        group_role_members, group_titles,
     };
     use super::*;
 
@@ -25944,6 +25945,190 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 
         groups.close().await;
         scratch.assert_removed();
+    }
+
+    /// Q763's behavioural witness for the (371): the registered bridge asks the
+    /// connector for the roles of the group the packet named, and answers them as
+    /// the store holds them.
+    ///
+    /// Every expectation below is read off `fixtures/group-memberships/seed.sql`
+    /// and not off Ferroan's answer. East (`…000a`) holds three roles — Everyone
+    /// (`…0000`, title `Member`, powers 8), Land (`…0010`, `Officer`, 33554432)
+    /// and Owners (`…0020`, `Owner`, 0) — and one holder each: its two
+    /// `os_groups_membership` rows put `…0001` under Everyone and `…0002` under
+    /// Owners, and the `os_groups_rolemembership` insert that follows adds
+    /// `…0001` to Land a second time, so `RoleMemberCount` (the `members` field,
+    /// `Addons/OpenSim.Addons.Groups/Service/GroupsService.cs` 1087) reads 1 for
+    /// all three. The `os_groups_roles` insert names no `Description` column, so
+    /// `d.Data["Description"]` (1086) reads empty for all three. West (`…000b`) holds one role and one holder,
+    /// which is what tells a bridge asking for the packet's group from one asking
+    /// for any id it is given.
+    ///
+    /// The requester is not part of this door's answer and no test here can see
+    /// it. `GroupsService.GetGroupRoles` (466-470) is one delegation over
+    /// `_GetGroupRoles` (1074-1097) and its `RequestingAgentID` argument reaches
+    /// no rule, so the same three roles come back for a member, for the founder
+    /// and for a principal the seed does not seat at all. The (373) is the door
+    /// that narrows by the requester, and the test below reads it.
+    #[tokio::test]
+    async fn the_role_data_bridge_answers_the_roles_of_the_group_the_packet_named() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge-roles");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let first = Uuid::from_u128(1);
+
+        let mut rows = role_rows(&groups, first, east).await;
+        rows.sort_by_key(|role| role.role_id);
+        assert_eq!(
+            rows.iter().map(|role| role.role_id).collect::<Vec<_>>(),
+            vec![
+                Uuid::from_u128(0x00),
+                Uuid::from_u128(0x10),
+                Uuid::from_u128(0x20)
+            ],
+            "East holds exactly the three roles the seed inserts, so a bridge that \
+             asked for another group — or for the group named by the requester's own \
+             id — answers a different list or none"
+        );
+        for role in &rows {
+            assert_eq!(
+                role.members, 1,
+                "{} holds one holder in the seed's rolemembership rows",
+                role.name
+            );
+            assert!(
+                role.description.is_empty(),
+                "{} names no description",
+                role.name
+            );
+        }
+        let by_name: Vec<(&str, &str, u64)> = rows
+            .iter()
+            .map(|role| (role.name.as_str(), role.title.as_str(), role.powers))
+            .collect();
+        assert_eq!(
+            by_name,
+            [
+                ("Everyone", "Member", 8),
+                ("Land", "Officer", 33_554_432),
+                ("Owners", "Owner", 0)
+            ],
+            "the three roles' titles and powers, as the seed's `os_groups_roles` \
+             insert names them; powers reach the packet as the `ulong` the seed \
+             stored, not as a re-derived mask"
+        );
+
+        // The same bridge over the other group answers the other group's one
+        // role. Without this the list above could be one the connector answers
+        // for any id it is given.
+        let west_rows = role_rows(&groups, first, west).await;
+        assert_eq!(
+            west_rows.len(),
+            1,
+            "West holds the one role the seed inserts"
+        );
+        assert_eq!(west_rows[0].name, "Everyone");
+        assert_eq!(west_rows[0].role_id, Uuid::from_u128(0));
+        assert_eq!(west_rows[0].powers, 0);
+        assert_eq!(west_rows[0].members, 1);
+
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// Q763's behavioural witness for the (373), and the door where the
+    /// requester is observable: the bridge passes both the agent the circuit
+    /// holds and the group the packet named, and narrows each returned principal
+    /// to a uuid.
+    ///
+    /// A member reads the whole list — `GroupsService._GetGroupRoleMembers`
+    /// (1099-1136) sets `isInGroup` from `RetrieveMember` (477-479) and returns
+    /// every pair when it is set — so East answers its three holders: `…0001`
+    /// under Everyone and Land, `…0002` under Owners. An **outsider** is the case
+    /// that tells the requester apart from the zero id: `…0003` is seated in
+    /// neither group the seed names, so 481 leaves `isInGroup` false and 1111-1112
+    /// keeps only a role whose powers carry `GroupPowers.MemberVisible` (`1 << 47`),
+    /// which none of East's 8, 33554432 and 0 does. The list comes back empty, and
+    /// the circuit then sends no (374) at all because 12036's `while` never runs.
+    /// Substituting `Uuid::nil()` for the requester would fail the three-pair half
+    /// rather than pass it: 477-479 finds no row for a zero principal, `isInGroup`
+    /// stays false, and 1111-1112 then keeps no role of East, so a bridge that lost
+    /// the agent would answer empty for a member too. The two halves together are
+    /// what witness the requester, and the empty one is half of a (374) the circuit
+    /// never sends.
+    ///
+    /// West answers one pair, so the group id is witnessed too: a bridge that lost
+    /// it answers East's three. The pairs are sorted before they are compared —
+    /// 1099-1136 walks roles and then holders, and the order the (374) blocks keep
+    /// is witnessed by `every_recorded_role_case_leaves_as_the_pins_datagram`
+    /// against the pin's own bytes, not here.
+    #[tokio::test]
+    async fn the_role_members_bridge_asks_the_connector_for_the_requester_and_the_group() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge-pairs");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        // The seed's own absent principal: no `os_groups_membership` row names it,
+        // so 477-480 answers that it is outside the group.
+        let outsider = Uuid::from_u128(3);
+
+        let mut pairs = role_pair_rows(&groups, first, east).await;
+        pairs.sort_unstable();
+        assert_eq!(
+            pairs,
+            vec![
+                (Uuid::from_u128(0x00), first),
+                (Uuid::from_u128(0x10), first),
+                (Uuid::from_u128(0x20), second),
+            ],
+            "East's three holders under the three roles the seed's rolemembership \
+             rows name. Each uuid here is a narrowed principal: the store holds text \
+             and `ConvertGroupRoleMembersData` (ForeignImporter.cs 59-70) keeps only \
+             its uuid, so a bridge that passed the text through, or that narrowed it \
+             with `omv_uuid_ctor`'s rule instead, would answer a different id"
+        );
+
+        assert!(
+            role_pair_rows(&groups, outsider, east).await.is_empty(),
+            "no role of East carries 1 << 47, so 1111-1112 keeps none for a \
+             requester the seed does not seat"
+        );
+
+        let west_pairs = role_pair_rows(&groups, first, west).await;
+        assert_eq!(
+            west_pairs,
+            vec![(Uuid::from_u128(0x00), first)],
+            "West holds the one principal the seed inserts for it"
+        );
+
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The (371) through the registered bridge, answered.
+    async fn role_rows(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Vec<SceneGroupRole> {
+        let answer = group_role_data(groups.clone(), agent, group);
+        assert!(!answer.refused(), "the frame took the post");
+        match answer.reply().await {
+            Ok(SceneReply::GroupRoles(roles)) => roles,
+            other => panic!("the (371) was not answered with a role list: {other:?}"),
+        }
+    }
+
+    /// The (373) through the registered bridge, answered.
+    async fn role_pair_rows(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Vec<(Uuid, Uuid)> {
+        let answer = group_role_members(groups.clone(), agent, group);
+        assert!(!answer.refused(), "the frame took the post");
+        match answer.reply().await {
+            Ok(SceneReply::GroupRoleMembers(pairs)) => pairs
+                .into_iter()
+                .map(|pair| (pair.role_id, pair.member_id))
+                .collect(),
+            other => panic!("the (373) was not answered with a pair list: {other:?}"),
+        }
     }
 
     /// The (366) through the registered bridge, answered. A bridge that refuses

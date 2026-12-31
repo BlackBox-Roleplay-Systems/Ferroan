@@ -19,7 +19,8 @@
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
 use super::group_bridge::{
-    group_activate, group_members, group_names, group_profile, group_titles,
+    group_activate, group_members, group_names, group_profile, group_role_data, group_role_members,
+    group_titles,
 };
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
@@ -388,6 +389,27 @@ pub(super) async fn dispatch_circuits(
             }
             if let SceneCall::GroupProfile(group) = call {
                 return group_profile(groups.clone(), profile_staff.clone(), Arc::clone(&frame), agent, group);
+            }
+            // Q763: the (371) role data and the (373) role members join the same
+            // closure and the same connector, each answered from the store and
+            // not from the frame. `HandleGroupRoleDataRequest` (11987-12022) and
+            // `HandleGroupRoleMembersRequest` (12024-12068) each read the
+            // packet's one group id and nothing else, and the service call under
+            // the second narrows the list by the requester's own membership
+            // (`GroupsService.cs` 472-482) and does not refuse on it. Both are
+            // registered `doAsync` at Pin10 (8684, 8685), like the five above.
+            // The row's other two packets are not here:
+            // `HandleGroupRoleUpdate` (12178-12196) and `HandleGroupRoleChanges`
+            // (12198-12213) write, and a write the pin answers by pushing the
+            // group's data to every member in the region
+            // (`GroupsModule.RefreshMembersInRegion` 1683-1694) needs a
+            // per-agent push the frame does not carry yet — `docs/found/Q763.md`
+            // names it.
+            if let SceneCall::GroupRoleData(group) = call {
+                return group_role_data(groups.clone(), agent, group);
+            }
+            if let SceneCall::GroupRoleMembers(group) = call {
+                return group_role_members(groups.clone(), agent, group);
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);

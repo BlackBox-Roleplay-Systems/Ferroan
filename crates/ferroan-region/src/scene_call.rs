@@ -691,10 +691,18 @@ pub(super) fn scene_call_with_address(
         // reached directly, which is that same module-null shape. The row's third
         // packet, `HandleSetGroupAcceptNotices` (12105-12115), is not routed
         // here: P5.24c (Q759) names that handler and owns it.
+        // Q763's two role reads take the same routing again:
+        // `HandleGroupRoleDataRequest` and `HandleGroupRoleMembersRequest`
+        // (`LLClientView.cs` 11987-12022 and 12024-12068) each return at their
+        // `m_GroupsModule is null` test and send nothing, so the login-scene
+        // closure answers them from the groups connector and the frame holds no
+        // role record of its own.
         SceneCall::ActivateGroup(_)
         | SceneCall::GroupMembers(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
+        | SceneCall::GroupRoleData(_)
+        | SceneCall::GroupRoleMembers(_)
         | SceneCall::GroupTitles(_)
         | SceneCall::GroupNoticesList(_)
         | SceneCall::GroupNotice(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
