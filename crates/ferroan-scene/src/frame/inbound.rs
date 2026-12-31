@@ -656,6 +656,22 @@ pub(super) enum Inbound {
     /// hand-off, which no row has wired yet; the tests drive the real
     /// `ActorSets::dispatch` output through this post.
     CollisionSound(ferroan_physics::Delivery),
+    /// `SceneObjectPart.SendCollisionEvent` (2937-2961) for one struck part and
+    /// one collider list (Q928, P4.20d3d): the detect array `CreateColliderArgs`
+    /// builds for the struck part and for its root, posted to the scripts of
+    /// both through the route `ferroan-scripting`'s `SendCollisionEvent` rule
+    /// runs. One inbound slot, no answer, as the delivery above.
+    ///
+    /// Nothing posts it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them. The production producer is
+    /// [`super::TerrainFrame::collision_events`], and the tests drive it
+    /// directly.
+    CollisionEvents {
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    },
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
     /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
     /// `osLoopSound`).
@@ -1328,7 +1344,30 @@ pub(super) fn apply(post: Inbound, scene: &mut Scene) {
 /// One inbound post, with or without the frame's heightmap. The map rides
 /// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
 /// posts do not, and [`apply`] is their two-argument entry.
+///
+/// No worker rides this entry. The one post that reads one is
+/// [`Inbound::CollisionEvents`], whose detect records take the colliders'
+/// actor values from the region's worker (Q928's first finding), and a post a
+/// test applies on its own has no region's worker to ask. The frame's own
+/// drain goes through [`apply_inbound_with_physics`], the entry that carries
+/// it; a test that wants the actor leg places a worker and asks through the
+/// door instead.
+#[cfg(test)]
 pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
+    apply_inbound_with_physics(post, scene, map, None);
+}
+
+/// `apply_inbound` with the region's physics worker, which is what the
+/// frame's drain has and the tests' posts do not. The worker reaches exactly
+/// one arm, [`Inbound::CollisionEvents`], and one method with it. The plain
+/// code span and not a link is deliberate: `apply_inbound` is a test entry and
+/// a doc build without `cfg(test)` would resolve no target for it.
+pub(super) fn apply_inbound_with_physics(
+    post: Inbound,
+    scene: &mut Scene,
+    map: Option<&mut Heightmap>,
+    physics: Option<&ferroan_physics::Physics>,
+) {
     let presences = &mut scene.presences;
     match post {
         Inbound::Child { agent, child } => {
@@ -1713,6 +1752,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
+        Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        } => scene.send_collision_event(event, prim, &colliders, physics),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
