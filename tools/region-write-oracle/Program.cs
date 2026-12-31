@@ -2161,13 +2161,16 @@ public static partial class Program
         Sniff("binary-unframed", binaryUnframed);
         Sniff("binary-spaced-header", Splice("<? llsd/binary ?>\n", binaryUnframed));
         Sniff("json", "{\"a\": 1, \"b\": 2, \"c\": 3}"u8.ToArray());
-        // The fourth arm's other three shapes. LitJson reads all four and the
-        // sniff frames none of them, so all four reach it and the handler's
-        // cast to `OSDMap` (`SimpleOSDMapHandler.cs` 99) is what decides the
-        // three that are not maps. `{}` is the one a save offer answers: it
-        // casts, the item id reads as nothing, and the delegate's own refusal
-        // goes out as a 200 rather than the bare 400 an XML-only reader gives
-        // the same body.
+        // The fourth arm's other three shapes. The sniff frames none of them,
+        // so all three reach LitJson, and LitJson does not read all three:
+        // `{}` is a Map and `[1, 2, 3]` an Array, while `"a string"` raises a
+        // `JsonException` inside `Deserialize` and never reaches the handler's
+        // cast to `OSDMap` (`SimpleOSDMapHandler.cs` 99). The cast decides the
+        // Array and the parse decides the string; both land in the handler's
+        // `catch` at 101-105, which answers the same bare 400. `{}` is the one
+        // a save offer answers: it casts, the item id reads as nothing, and
+        // the delegate's own refusal goes out as a 200 rather than the bare
+        // 400 an XML-only reader gives the same body.
         Sniff("json-empty-object", "{}"u8.ToArray());
         Sniff("json-list", "[1, 2, 3]"u8.ToArray());
         Sniff("json-bare-string", "\"a string\""u8.ToArray());

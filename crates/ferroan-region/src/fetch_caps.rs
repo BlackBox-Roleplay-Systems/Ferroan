@@ -6470,9 +6470,12 @@ mod tests {
     /// 200. An XML-only reader answers the same body a bare 400, which is Q880's
     /// first ground; `sniff json-empty-object` is the pin's half of it.
     ///
-    /// A JSON value that is not a map is the cast throwing in the same place, so
-    /// it is the 400 both readers give, and `sniff json-list` and
-    /// `sniff json-bare-string` are the pin's half of each.
+    /// A JSON value that is not a map answers the same bare 400 from two
+    /// routes, and the table names both. `sniff json-list` parses to an
+    /// Array, so the cast at 99 throws on it; `sniff json-bare-string`
+    /// raises a `JsonException` inside `Deserialize`, so the cast never
+    /// runs. Both land in the handler's `catch` at 101-105, which sets no
+    /// body, and that is the 400 both readers give.
     #[tokio::test]
     async fn a_json_offer_that_is_a_map_is_read_and_one_that_is_not_is_refused() {
         let rig = save_rig(vec![SaveItem::Notecard]).await;
