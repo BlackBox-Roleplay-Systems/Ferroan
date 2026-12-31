@@ -75,6 +75,16 @@ public static class Program
     static readonly UUID GroupX = UUID.Parse("75300002-0000-4000-8000-000000000001");
     static readonly UUID RegionId = UUID.Parse("75300003-0000-4000-8000-000000000001");
 
+    // Two regions that are not the rig's, for the members 389-411 forwards to.
+    // 398 reads PresenceInfo.RegionID off the presence answer and 399-402 dedups
+    // the hand-offs on it, so a row about the forward has to say which region each
+    // member is on. Neither id resolves to an address anywhere in this recording:
+    // the address is the outbound transport MessageTransferModule's own
+    // SendGridInstantMessageViaXMLRPC (183) reaches for, and the rig has neither
+    // a GridService nor a client, so 410's hand-off is where the row stops.
+    static readonly UUID RegionNorth = UUID.Parse("75300004-0000-4000-8000-000000000001");
+    static readonly UUID RegionSouth = UUID.Parse("75300004-0000-4000-8000-000000000002");
+
     // The powers bit 372 reads off GetGroupMembers' answer, and the two names
     // of the same bit. The rig never writes a mask of its own choosing: the
     // fan-out rows give a member JoinChat or 0, and 372's test decides.
@@ -822,22 +832,39 @@ public static class Program
         return map;
     }
 
-    // ------------------------------------------------- the fan-out, Q754 (P5.23g)
+    // --------------------------------------------- the fan-out, Q754 (P5.23g)
+    // and the grid forward at 389-411, Q755 (P5.23h)
 
     /// <summary>
-    /// One member of the fan-out rows' group, and the four facts the pin decides
+    /// One member of the fan-out rows' group, and the five facts the pin decides
     /// about them separately. <c>Powers</c> is what 372 reads off
     /// <c>GetGroupMembers</c>' answer; <c>Online</c> is what 312's presence ask
     /// says and 316-319 filters on; <c>Seated</c> is whether 388's
     /// <c>GetActiveClient</c> finds them in this region at all; <c>Dropped</c>
-    /// is 377-384's. Online and Seated are different facts on a grid —
-    /// 389-411 exists for the members the presence service says are online and
-    /// this scene does not have — so the rows keep them apart, and no row marks
-    /// a member online and unseated: that member never reaches 388, because 319
-    /// has already dropped them, and seating one would record a rig fact the pin
-    /// cannot read on this row.
+    /// is 377-384's; and <c>Region</c> is the <c>PresenceInfo.RegionID</c> the
+    /// rig's row carries, which is what 398 reads and 399-402 dedups the
+    /// hand-offs on.
+    ///
+    /// Online and Seated are different facts on a grid, and Q754's five rows kept
+    /// them equal by seating every online member — which is why their
+    /// <c>grid_forwards</c> is empty on all five, and why the check that used to
+    /// throw on any forward was a check on the rig's seating and not on the pin.
+    /// The comment here said such a member "never reaches 388, because 319 has
+    /// already dropped them", and that is wrong. 316-319 filters on the presence
+    /// answer alone, so a member the presence service says is online survives it
+    /// whatever this scene holds; <c>GetActiveClient</c> (774-809) reads the
+    /// scene's presence map and nothing else, so it answers null for that member
+    /// and they reach 389-411. That is the forward's whole reason to exist, and
+    /// Q755's two rows mark a member online and unseated for it.
     /// </summary>
-    sealed record FanoutMember(UUID Agent, ulong Powers, bool Online, bool Seated, bool Invited, bool Dropped);
+    sealed record FanoutMember(
+        UUID Agent,
+        ulong Powers,
+        bool Online,
+        bool Seated,
+        bool Invited,
+        bool Dropped,
+        UUID Region);
 
     /// <summary>
     /// One fan-out row. <c>SenderMayChat</c> is 713-718's <c>MayChat</c> over
@@ -855,36 +882,36 @@ public static class Program
             true,
             new[]
             {
-                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
-                new FanoutMember(AgentB, JoinChatBit, true, true, true, false),
-                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentB, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false, RegionId),
             }),
         new(
             "a member whose roles lack JoinChat is skipped",
             true,
             new[]
             {
-                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
-                new FanoutMember(AgentB, 0UL, true, true, true, false),
-                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentB, 0UL, true, true, true, false, RegionId),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false, RegionId),
             }),
         new(
             "a member who dropped the session is skipped",
             true,
             new[]
             {
-                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
-                new FanoutMember(AgentB, JoinChatBit, true, true, true, true),
-                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentB, JoinChatBit, true, true, true, true, RegionId),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false, RegionId),
             }),
         new(
             "an offline member is not sent",
             true,
             new[]
             {
-                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
-                new FanoutMember(AgentB, JoinChatBit, false, false, true, false),
-                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentB, JoinChatBit, false, false, true, false, RegionId),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false, RegionId),
             }),
         // The sender holds no JoinChat in 298's list either, and is not invited:
         // 713-718 refuses before 721 runs, so the row records a sender the store
@@ -897,8 +924,37 @@ public static class Program
             false,
             new[]
             {
-                new FanoutMember(AgentA, 0UL, true, true, false, false),
-                new FanoutMember(AgentB, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentA, 0UL, true, true, false, false, RegionId),
+                new FanoutMember(AgentB, JoinChatBit, true, true, true, false, RegionId),
+            }),
+        // Q755's two rows, and the only ones that mark a member online and not
+        // seated. The sender is seated on both, because 328-332 stamps the line's
+        // RegionID off GetActiveClient(fromAgentID) and a sender this scene does
+        // not have would leave the viewer's own region id on every recipient's
+        // copy. Both members the loop reaches are on a region this one is not, so
+        // 388 answers null for each and 389-411 runs.
+        //
+        // The first is the dedup's row: two members, one region, and 399-402's
+        // list means the second is not handed a second copy. The second is the
+        // count's row: two regions, two hand-offs, and the order they go in is
+        // 350's loop order and not the order the regions were named.
+        new(
+            "two members on one other region are forwarded once",
+            true,
+            new[]
+            {
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentB, JoinChatBit, true, false, true, false, RegionNorth),
+                new FanoutMember(AgentC, JoinChatBit, true, false, true, false, RegionNorth),
+            }),
+        new(
+            "two members on two other regions are forwarded twice",
+            true,
+            new[]
+            {
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false, RegionId),
+                new FanoutMember(AgentB, JoinChatBit, true, false, true, false, RegionNorth),
+                new FanoutMember(AgentC, JoinChatBit, true, false, true, false, RegionSouth),
             }),
     };
 
@@ -964,12 +1020,13 @@ public static class Program
                 + $"713-718 answers {spec.SenderMayChat}, so the two reads of one store disagree");
         scene.RegisterModuleInterface<IGroupsServicesConnector>(groupData.Proxy());
 
-        // The transfer module 410 would grid-forward through. RegionLoaded
-        // (169-172) refuses the region without one, and no row seats a member
-        // the presence service says is online and this scene does not have, so
-        // it records nothing on every row — which is the row's answer, and is
-        // recorded as grid_forwards rather than left implied by a proxy that
-        // throws.
+        // The transfer module 410 grid-forwards through. RegionLoaded (169-172)
+        // refuses the region without one. Q754's five rows seat every online
+        // member, so 388 answers non-null for all of them and this records nothing
+        // on any of them — which is the row's answer, and is recorded as
+        // grid_forwards rather than left implied by a proxy that throws. Q755's
+        // two rows mark members online and unseated, so this records what the pin
+        // actually handed over.
         var transfer = new TransferRig();
         scene.RegisterModuleInterface<IMessageTransferModule>(transfer.Proxy());
 
@@ -980,7 +1037,7 @@ public static class Program
         // would throw at 312 rather than record a fan-out without one.
         var presence = new PresenceRig();
         foreach (FanoutMember member in spec.Members.Where(member => member.Online))
-            presence.Online.Add(member.Agent.ToString());
+            presence.Online.Add(member.Agent.ToString(), member.Region);
         scene.RegisterModuleInterface<IPresenceService>(presence.Proxy());
 
         scene.RegisterModuleInterface<IUserManagement>(InputProxy.For<IUserManagement>(
@@ -1084,10 +1141,40 @@ public static class Program
                 $"row {index} ({label}): 713-718 refused the sender, yet the pin delivered "
                 + $"{delivered.Count} line(s) and asked presence {presence.Asks.Count} time(s)");
         }
-        if (transfer.Forwards.Count != 0)
-            throw new InvalidOperationException(
-                $"row {index} ({label}): the pin grid-forwarded {transfer.Forwards.Count} line(s) at "
-                + "389-411, to a member this scene does not have seated");
+        // The rig's check on the forward, and not an assertion about the pin: every
+        // line 410 handed over must be addressed to a member this row marks online
+        // and unseated, because 388's GetActiveClient (774-809) reads the scene's
+        // presence map and answers null for exactly those. A forward to a seated
+        // member would mean the rig's seating failed; a forward to an offline one
+        // would mean 316-319 did not filter. What the check does *not* re-derive is
+        // 394-403's dedup: the count and the order are the pin's answer and the
+        // fixture carries them, with each member's region recorded beside them so a
+        // reader can see what the dedup read.
+        foreach (JsonObject forward in transfer.Forwards)
+        {
+            string to = forward["to_agent"]?.GetValue<string>() ?? "";
+            // Spelled as a scan and not as a `FirstOrDefault` into a nullable,
+            // because this project compiles outside a `#nullable` context and
+            // the annotation draws CS8632. `seated` starts true so a forward to
+            // an agent the row does not list fails here rather than passing as
+            // one 388 answered null for.
+            bool listed = false;
+            bool online = false;
+            bool seated = true;
+            foreach (FanoutMember member in spec.Members)
+            {
+                if (member.Agent.ToString() != to)
+                    continue;
+                listed = true;
+                online = member.Online;
+                seated = member.Seated;
+            }
+            if (!listed || !online || seated)
+                throw new InvalidOperationException(
+                    $"row {index} ({label}): the pin grid-forwarded a line at 389-411 to {to}, which "
+                    + $"this row marks listed={listed} online={online} and seated={seated}, so 388 "
+                    + "should not have answered null for them");
+        }
 
         var members = new JsonArray();
         foreach (FanoutMember member in spec.Members)
@@ -1100,6 +1187,12 @@ public static class Program
                 ["seated"] = member.Seated,
                 ["invited"] = member.Invited,
                 ["dropped"] = member.Dropped,
+                // What 398 reads off the presence row for this member, and 399-402
+                // dedups on. Recorded for every member and not only for the ones
+                // the loop reaches: an offline member's row never comes back from
+                // 312, and the rig's answer for them is the region they would have
+                // been on had it.
+                ["region"] = member.Region.ToString(),
             });
         }
 
@@ -1117,8 +1210,8 @@ public static class Program
             calls.Add(JsonValue.Create(call));
 
         var forwards = new JsonArray();
-        foreach (string forward in transfer.Forwards)
-            forwards.Add(JsonValue.Create(forward));
+        foreach (JsonObject forward in transfer.Forwards)
+            forwards.Add(forward);
 
         var lines = new JsonArray();
         foreach (JsonObject line in delivered)
@@ -1166,6 +1259,41 @@ public static class Program
         ["region_id"] = im.RegionID.ToString(),
         ["timestamp"] = (long)im.timestamp,
     };
+
+    /// <summary>
+    /// One grid forward, snapshotted at 410's call. Twelve of the fields below
+    /// are the ones 409's copy constructor takes from the line it was handed
+    /// (<c>GridInstantMessage.cs</c> 55-72), recorded the way
+    /// <see cref="Delivery"/> records a local delivery, so a reader can put the
+    /// two side by side and see that the forward is the same line.
+    ///
+    /// The timestamp is the one field that cannot be recorded. 409 passes
+    /// <c>true</c> for <c>addTimestamp</c>, so 70-71 throws the line's own stamp
+    /// away and puts <c>(uint)Util.UnixTimeSinceEpoch()</c> in its place: a value
+    /// this run minted, which the next run of the same pin will differ from. A
+    /// fixture carrying it would not verify against a second run. What the rig
+    /// records instead is the fact 405-411 rests on — that the forward carries a
+    /// stamp which is <em>not</em> the viewer's — checked against
+    /// <see cref="LineTimestamp"/> here, so a pin that stopped re-stamping fails
+    /// the run rather than recording a fixture that only looks right.
+    ///
+    /// <c>to_root_only</c> is the one key that is not a field of the message: it
+    /// is 410's third argument, recorded beside the message because "hand this to
+    /// the sender" and "hand this to the sender, root region alone" are different
+    /// asks of it.
+    /// </summary>
+    static JsonObject GridForward(GridInstantMessage im, uint lineTimestamp, bool rootOnly)
+    {
+        JsonObject forward = Delivery(im);
+        forward.Remove("timestamp");
+        if (im.timestamp == lineTimestamp)
+            throw new InvalidOperationException(
+                "the pin grid-forwarded a line still carrying the viewer's own timestamp, so 409's copy "
+                + "constructor did not re-stamp it (GridInstantMessage.cs 70-71)");
+        forward["timestamp_restamped"] = true;
+        forward["to_root_only"] = rootOnly;
+        return forward;
+    }
 
     static void Invoke(MethodInfo method, object instance, params object[] args)
     {
@@ -1273,13 +1401,18 @@ public static class Program
     /// other path on either narrative reaches it. It records the ids 311's
     /// ConvertAll produced — the whole of the ask, in order — and answers one
     /// PresenceInfo per id the case marked online, keyed the way 315-316 reads
-    /// it (UserID) and carrying the rig's region id, which is what 393-401's
-    /// per-region dedup would read. Every other member throws by name.
+    /// it (UserID) and carrying the region that case seated it on. That region
+    /// id is what 393-401's per-region dedup reads, so it is per member and not
+    /// the rig's own: a row with two members on one other region records one
+    /// forward, and a row with them on two records two. Every other member
+    /// throws by name.
     /// </summary>
     sealed class PresenceRig
     {
         public readonly List<string[]> Asks = new();
-        public readonly HashSet<string> Online = new();
+
+        /// <summary>Agent id to the region the case seated them on.</summary>
+        public readonly Dictionary<string, UUID> Online = new();
 
         public IPresenceService Proxy() => InputProxy.For<IPresenceService>((method, args) =>
         {
@@ -1290,8 +1423,8 @@ public static class Program
             var online = new List<OpenSim.Services.Interfaces.PresenceInfo>();
             foreach (string id in ids)
             {
-                if (Online.Contains(id))
-                    online.Add(new OpenSim.Services.Interfaces.PresenceInfo { UserID = id, RegionID = RegionId });
+                if (Online.TryGetValue(id, out UUID region))
+                    online.Add(new OpenSim.Services.Interfaces.PresenceInfo { UserID = id, RegionID = region });
             }
             return online.ToArray();
         });
@@ -1299,20 +1432,32 @@ public static class Program
 
     /// <summary>
     /// The rig's IMessageTransferModule: 410's grid forward and nothing else.
-    /// RegionLoaded (169-172) refuses the region without one, and the fan-out
-    /// rows seat every member the presence service says is online, so it records
-    /// nothing — which is the row's answer, and is written into
-    /// <c>grid_forwards</c> rather than left implied.
+    /// RegionLoaded (169-172) refuses the region without one. It records every
+    /// message 410 hands over, field for field, in the order the loop produced
+    /// them; the row's answer is <c>grid_forwards</c>, which used to be a list
+    /// of agent ids and is now the messages themselves.
     /// </summary>
     sealed class TransferRig
     {
-        public readonly List<string> Forwards = new();
+        public readonly List<JsonObject> Forwards = new();
 
         public IMessageTransferModule Proxy() => InputProxy.For<IMessageTransferModule>((method, args) =>
         {
             if (method != "SendInstantMessage")
                 throw new InvalidOperationException($"unexpected IMessageTransferModule.{method}");
-            Forwards.Add(((GridInstantMessage)args[0]).toAgentID.ToString());
+            // Three arguments and not two: the interface declares
+            // `SendInstantMessage(GridInstantMessage, MessageResultNotification,
+            // bool ToRootOnly = false)` (IMessageTransferModule.cs 49) and the
+            // compiler fills an optional parameter in at the call site, so 410's
+            // two-argument call arrives here with the default beside them. The
+            // flag is recorded and not asserted, because what the pin passes is
+            // the pin's answer: 410 asks for the whole grid and not for the root
+            // region alone, and a port that asked for the root alone would be
+            // recorded as a different forward rather than refused here.
+            if (args.Length != 3 || args[0] is not GridInstantMessage line || args[2] is not bool rootOnly)
+                throw new InvalidOperationException(
+                    $"unexpected IMessageTransferModule.SendInstantMessage shape: {args.Length} argument(s)");
+            Forwards.Add(GridForward(line, LineTimestamp, rootOnly));
             return null;
         });
     }

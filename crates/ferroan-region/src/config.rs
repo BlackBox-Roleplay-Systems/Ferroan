@@ -128,6 +128,90 @@ impl RegionViewDistances {
     }
 }
 
+/// The two `[Messaging]` sections' gates at Pin10 `7dbaf74dd6`, read on their
+/// own keys and folded into the one state the handler runs on.
+///
+/// `MessageTransferModule.Initialise` (70-88) decides whether the region holds
+/// a transfer module at all: the section absent leaves it enabled and the key
+/// at its field initial, and the section present must name
+/// `MessageTransferModule` — or be absent, whose `GetString` default is that
+/// same name — and only then is `MessageKey` read. `InstantMessageModule`'s
+/// own `Initialise` (54-64) reads a **different key of the same section** and
+/// decides whether the text subscriber is subscribed: its `m_enabled` starts
+/// false (46), so the section absent is the case that reaches 63 without a key
+/// and a section naming another handler returns at 60 before it.
+///
+/// The two are independent in both directions. `RegionLoaded` (81-96) is what
+/// folds them: it asks the scene for an `IMessageTransferModule`, which only an
+/// enabled transfer module registered (`AddRegion` 90-101), logs "No message
+/// transfer module, IM will not work!" when there is none, and then unsubscribes
+/// itself and clears its scenes. So a text subscriber runs only while both
+/// gates pass, and [`Messaging::text_subscriber`] carries that folded state.
+/// `lure_module_enabled` reads the same section under the transfer module's two
+/// keys and answers a different question from them, so the three are not shared.
+fn messaging_settings(config: &Config) -> Messaging {
+    let section = config.section_names().any(|name| name == "Messaging");
+    if !section {
+        return Messaging {
+            enabled: true,
+            message_key: String::new(),
+            text_subscriber: true,
+        };
+    }
+    let enabled = matches!(
+        config.get("Messaging", "MessageTransferModule"),
+        None | Some("MessageTransferModule")
+    );
+    let message_key = if enabled {
+        config
+            .get("Messaging", "MessageKey")
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    // `InstantMessageModule.Initialise` 55-61: the section is present here, so
+    // the key is read and must name `InstantMessageModule` or be absent, whose
+    // `GetString` default is that same name.
+    let subscribed = matches!(
+        config.get("Messaging", "InstantMessageModule"),
+        None | Some("InstantMessageModule")
+    );
+    Messaging {
+        // `RegionLoaded` 81-96 unsubscribes the text subscriber when no transfer
+        // module is registered, so the folded state is the conjunction.
+        text_subscriber: enabled && subscribed,
+        enabled,
+        message_key,
+    }
+}
+
+/// The `[Messaging]` keys Q868 reads, from two modules that read them
+/// independently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Messaging {
+    /// `MessageTransferModule.Initialise` 74-80: the section absent, or
+    /// `MessageTransferModule` absent or naming `MessageTransferModule`. The
+    /// section present and naming anything else returns without setting
+    /// `m_enabled`, and then `AddRegion` (90-101) registers no module interface
+    /// and `PostInitialise` (103-109) registers no `grid_instant_message`
+    /// handler.
+    pub enabled: bool,
+    /// `Initialise` 82: `cnf.GetString("MessageKey", string.Empty)`, read only
+    /// inside the branch that leaves the module enabled, and empty whenever the
+    /// section is absent. The inbound handler compares a request's
+    /// `message_key` member against it (`MessageTransferModule.cs` 253-264).
+    pub message_key: String,
+    /// `InstantMessageModule.Initialise` 54-64's own gate, folded with
+    /// [`Self::enabled`] by that module's `RegionLoaded` 81-96, which drops the
+    /// subscription when no `IMessageTransferModule` is registered. True means
+    /// the text subscriber is subscribed and an incoming message reaches a
+    /// viewer; false means the transfer handler stays registered and answers the
+    /// caller while no packet goes out, because the subscriber that would send
+    /// one is not subscribed.
+    pub text_subscriber: bool,
+}
+
 /// Resolved public settings. Deliberately no Debug: region_secret is private.
 #[derive(Clone)]
 pub struct RegionConfig {
@@ -286,6 +370,12 @@ pub struct RegionConfig {
     /// section and neither key, so a stock region answers. The hypergrid
     /// handler is Q37e's.
     pub lure_module: bool,
+    /// `[Messaging]` as `MessageTransferModule.Initialise`
+    /// (`MessageTransferModule.cs` 70-88 at Pin10 `7dbaf74dd6`) reads it, and
+    /// the gate Q868 installs the region's `grid_instant_message` handler
+    /// under: `PostInitialise` (103-109) registers the method only while the
+    /// module is enabled.
+    pub messaging: Messaging,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -370,6 +460,11 @@ pub struct RegionConfig {
     pub script_engine_choice: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
+    /// `[Modules] UserManagementModule` (Q920, row P6.46), which decides whether
+    /// the region has a picker at all and whether the hypergrid module's
+    /// `AddAdditionalUsers` is the third pass. [`UserManagementModule::read`]
+    /// carries the four shapes and the two C# details behind them.
+    pub user_management: UserManagementModule,
     /// `[AuthenticationService] AuthenticationServerURI`, the section and key
     /// `AuthenticationServicesConnector.Initialise` reads (61-81) and the one
     /// `GridCommon.ini.example` 176-180 ships pointed at
@@ -1178,6 +1273,7 @@ impl RegionConfig {
         let script_engine_choice = boolean_or(server, "Startup", "ScriptEngineChoice", true)?;
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
+        let user_management = UserManagementModule::read(server);
         // The pin's base connector throws on a missing section or on an absent
         // or empty URI (AuthenticationServicesConnector.cs 63-68 and 73-77),
         // and the module that loads it answers only the first itself: it logs
@@ -1224,6 +1320,7 @@ impl RegionConfig {
             allow_region_restart_from_client,
             dwell_module,
             lure_module,
+            messaging: messaging_settings(server),
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
@@ -1237,6 +1334,7 @@ impl RegionConfig {
             script_editors,
             script_engine_choice,
             user_account_server_uri,
+            user_management,
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
@@ -3381,6 +3479,95 @@ impl StaffPermissions {
     }
 }
 
+/// Which user-management module `[Modules] UserManagementModule` selects, and
+/// whether it selects one at all (Q920, row P6.46).
+///
+/// The pin has two modules and one key. Each reads it in its own `Initialise`
+/// and turns itself on only when the value equals **its own** `Name`:
+/// `UserManagementModule.cs` 97-104 against `Name` at 111-114
+/// (`"BasicUserManagementModule"`), and `HGUserManagementModule.cs` 46-55
+/// against 57-60 (`"HGUserManagementModule"`). Both are at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Two details decide the four
+/// answers below and both were measured over the pinned stack rather than
+/// reasoned about:
+///
+/// * the two defaults differ. The base module passes its own `Name` as the
+///   default at 97, so an **absent key enables it**; the hypergrid module passes
+///   `null` at 48, so the same absent key leaves it off. `Standalone.ini`'s
+///   `[Modules]` block (7-33) carries no `UserManagementModule` key at all, and
+///   that is the shipped standalone region's answer: the base module, on.
+/// * an absent **section** is a throw, not a default. `Configs["Modules"]`
+///   answers null for a section the file does not hold — Nini 0.9.2.16's
+///   `IniConfigSource`, the source the pin loads with (`ServerBase.cs` 536,
+///   `Util.cs` 2302) — and 97 dereferences it with no null test, so `Initialise`
+///   throws a `NullReferenceException`. `DotNetCorePluginLoader.cs` 169-194
+///   catches every exception per plugin, logs "Failed to load registered plugin"
+///   and moves on, so the module never reaches `m_Enabled = true` at 100 and the
+///   region starts without it.
+///
+/// The value itself arrives unquoted: Nini strips a value's surrounding double
+/// quotes, measured over the pinned `nini-core` 0.9.2.16 package, and
+/// `ferroan-config`'s reader does the same (`crates/ferroan-config/src/parse.rs`
+/// 400-434, the quote consumed at 409-415 and not stored), so the two shipped
+/// hypergrid configurations that spell the key `"HGUserManagementModule"`
+/// (`StandaloneHypergrid.ini` 28, `GridHypergrid.ini` 32) name the module on
+/// both sides. The comparison is ordinal, as C#'s `==` on strings is, so a value
+/// in another case selects nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserManagementModule {
+    /// No `[Modules]` section, so both modules throw in `Initialise` and neither
+    /// is ever enabled.
+    NoSection,
+    /// The base module: the key absent, which its own default at 97 reads as its
+    /// `Name`, or the key naming it. [`Self::hypergrid`] is false, so
+    /// `AddAdditionalUsers` (321) is the empty base method (262-264).
+    Basic,
+    /// The hypergrid module, which enables itself and leaves the base one off, so
+    /// `AddAdditionalUsers` is `HGUserManagementModule.cs` 64-156.
+    Hypergrid,
+    /// The key names neither module — `Disabled`, or any other value — so both
+    /// stay off and nothing subscribes `OnAvatarPickerRequest` (194).
+    Disabled,
+}
+
+impl UserManagementModule {
+    /// Whether any module is enabled, and so whether `AddRegion` (121-136) adds
+    /// the scene and subscribes `OnNewClient` (133) and `EventManager_OnNewClient`
+    /// (190-195) subscribes `OnAvatarPickerRequest` (194). False here means the
+    /// region has **no subscriber** for a (26): no service call, no name-cache
+    /// scan and no (28), which is what the review of 30 December observed on a
+    /// local UDP probe against `[Modules] UserManagementModule=Disabled`.
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::NoSection | Self::Disabled)
+    }
+
+    /// Whether the enabled module is the hypergrid one, and so whether
+    /// `AddAdditionalUsers` (321) is the override at
+    /// `HGUserManagementModule.cs` 64-156 and not the empty base at
+    /// `UserManagementModule.cs` 262-264.
+    pub fn hypergrid(self) -> bool {
+        matches!(self, Self::Hypergrid)
+    }
+
+    /// `[Modules] UserManagementModule`, read the way the two modules read it.
+    pub(crate) fn read(config: &Config) -> Self {
+        // 97 dereferences `Configs["Modules"]` with no null test, and Nini
+        // answers null for a section the file does not hold, so the section's
+        // absence is its own answer and not the base module's default.
+        if !config.section_names().any(|name| name == "Modules") {
+            return Self::NoSection;
+        }
+        match config.get("Modules", "UserManagementModule") {
+            // 97 with 113: the base module's default is its own name, so an
+            // absent key enables it, and 48 with 59: the hypergrid module's
+            // default is null, so the same key leaves it off.
+            None | Some("BasicUserManagementModule") => Self::Basic,
+            Some("HGUserManagementModule") => Self::Hypergrid,
+            Some(_) => Self::Disabled,
+        }
+    }
+}
+
 /// Who may save a script: `PermissionsModule.UserSet` (70-74), the two values
 /// `allowed_script_editors` names, and all the region needs of it, because
 /// `CanEditScript` (1426) tests nothing but `== UserSet.Administrators`. The
@@ -3584,10 +3771,24 @@ fn dwell_module_enabled(config: &Config) -> bool {
 /// each module that implements `IMessageTransferModule`, read by their own
 /// `Initialise` and each disabling itself when the key names the other or a
 /// third module (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
-/// 65-77). The value also lives in `hg_arrival.rs` for the arrival's transfer
-/// gate, which is narrower — it needs the grid send, not merely a registered
-/// interface — so the two are not shared.
-const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// 65-77). [`crate::offline_message`] reads this list, because the addon's
+/// `RegionLoaded` (98-110) asks the scene for the interface and stays off only
+/// when nothing registered one — the same question the lure gate above answers,
+/// and not the one `Messaging::enabled` answers, because that key asks whether
+/// *one* module is on. `hg_arrival.rs` holds its own narrower pair for the
+/// arrival's transfer gate, which needs the grid send and not merely a
+/// registered interface.
+pub(crate) const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// `[Messaging] MessageTransferModule`'s selecting value for the hypergrid
+/// module: `HGMessageTransferModule.Name` (`HGMessageTransferModule.cs`
+/// 115-118), the second of `TRANSFER_MODULES`. [`crate::instant_message_door`]'s
+/// offline arm compares the key against this once at construction, because the
+/// hypergrid module's `SendInstantMessage` (125-204) decides the recipient's
+/// grid at 173 and raises the undeliverable event at 199-200 only after a
+/// failed send to a local-grid user — so under that selection the arm leaves
+/// the store untouched while the routing outcome is unknown (Q869's
+/// review-fix round).
+pub(crate) const HG_TRANSFER_MODULE: &str = "HGMessageTransferModule";
 /// `[Messaging] LureModule`'s selecting value for the local module:
 /// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
 /// same key with an empty default, so the two never select together.
@@ -8279,6 +8480,115 @@ mod tests {
         }
     }
 
+    /// Q920 finding 1, row P6.46: which user-management module
+    /// `[Modules] UserManagementModule` selects, and whether it selects one at all.
+    ///
+    /// Four answers, each read off the pinned C# rather than guessed. An absent
+    /// **section** is its own answer and not the base module's default, because Nini
+    /// answers null for a section the file does not hold and
+    /// `UserManagementModule.cs` 97 dereferences it with no null test — the
+    /// `NullReferenceException` TB427 records — which
+    /// `DotNetCorePluginLoader.cs` 169-194 catches per plugin, so neither module
+    /// reaches `m_Enabled = true` at 100 and the region starts without a picker. An
+    /// absent **key** inside a present section enables the base module and only it,
+    /// because 97 passes the module's own `Name` (111-114) as the default while
+    /// `HGUserManagementModule.cs` 48 passes `null` against its own `Name` (57-60).
+    /// A value naming neither leaves both off, and the comparison is ordinal as
+    /// C#'s `==` on strings is, so a value in another case selects nothing.
+    ///
+    /// The quoted row is the two shipped hypergrid configurations:
+    /// `StandaloneHypergrid.ini` 28 and `GridHypergrid.ini` 32 both spell the key
+    /// `"HGUserManagementModule"`, and Nini 0.9.2.16 strips a value's surrounding
+    /// double quotes — measured over the pinned `nini-core` package — so the value
+    /// arrives unquoted on both sides. `ferroan-config` does the same
+    /// (`crates/ferroan-config/src/parse.rs` 400-434, the quote consumed at
+    /// 409-415), and a reading that kept it would answer `Disabled` for the
+    /// configuration the pin ships.
+    #[test]
+    fn the_user_management_module_key_selects_the_module_or_none() {
+        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                    [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                    [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                    [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                    [Map]\nGenerateMaptiles=false\n";
+        let selected = |modules: &str| {
+            let text = if modules.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}[Modules]\n{modules}\n")
+            };
+            let config = RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+                .expect("a configuration the pin reads");
+            (config.user_management, config.user_management.enabled())
+        };
+
+        // No `[Modules]` section: both modules throw in `Initialise`.
+        assert_eq!(
+            selected(""),
+            (UserManagementModule::NoSection, false),
+            "97 dereferences Configs[\"Modules\"] with no null test"
+        );
+        // A section carrying other keys and not this one, which is the shipped
+        // standalone region's `[Modules]` block (`Standalone.ini` 7-33).
+        assert_eq!(
+            selected(
+                "Setup_SceneCommandsModule = SceneCommandsModule\n\
+                      Setup_TreePopulatorModule = TreePopulatorModule"
+            ),
+            (UserManagementModule::Basic, true),
+            "97's own-Name default enables the base module when the key is absent"
+        );
+        // The key naming a module, and the same value as both shipped
+        // hypergrid configurations spell it.
+        for (value, want) in [
+            (
+                "BasicUserManagementModule",
+                (UserManagementModule::Basic, true),
+            ),
+            (
+                "HGUserManagementModule",
+                (UserManagementModule::Hypergrid, true),
+            ),
+            (
+                "\"HGUserManagementModule\"",
+                (UserManagementModule::Hypergrid, true),
+            ),
+        ] {
+            assert_eq!(
+                selected(&format!("UserManagementModule = {value}")),
+                want,
+                "{value}"
+            );
+        }
+        // A value naming neither module. The compare is `==` on strings and not a
+        // `Contains` or a case-folded one, so the fully qualified name — the
+        // mistake an operator's old ini makes, and the shape
+        // `RegionModulesControllerPlugin.cs` 271-279 has to strip a port and a
+        // namespace from — selects nothing here, as it does there.
+        for value in [
+            "Disabled",
+            "disabled",
+            "HGUSERMANAGEMENTMODULE",
+            "BasicUserManagement",
+            "OpenSim.Region.CoreModules.Framework.UserManagement.UserManagementModule",
+        ] {
+            assert_eq!(
+                selected(&format!("UserManagementModule = {value}")),
+                (UserManagementModule::Disabled, false),
+                "{value} names neither module's Name"
+            );
+        }
+        // The key present and empty. Nini answers `""` and not the default, so
+        // `"" == Name` is false at 98 and at 49 and both modules stay off; a
+        // reading that treated an empty value as an absent key would enable the
+        // base module here and put a (28) on the wire the pin leaves silent.
+        assert_eq!(
+            selected("UserManagementModule ="),
+            (UserManagementModule::Disabled, false),
+            "an empty value is present, and 97's default answers only for an absent key"
+        );
+    }
+
     /// `CheckModuleEnabled`'s split at 271-277 walked directly, where a config
     /// pass cannot reach it: C#'s `Split('/', 2)` leaves its second part holding
     /// every later slash, so a value with two slashes compares the whole tail and
@@ -10736,5 +11046,145 @@ mod tests {
             "smtpAddrPerHour" => f64::from(config.smtp_addr_per_hour),
             other => panic!("the fixture records no {other} cap"),
         }
+    }
+
+    /// One `[Messaging]` section's worth of configuration, read the way the
+    /// region reads it. An empty `messaging` leaves the section out entirely.
+    fn messaging_from(messaging: &str) -> Messaging {
+        let mut text = String::from(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        );
+        if !messaging.is_empty() {
+            text.push_str("[Messaging]\n");
+            text.push_str(messaging);
+            text.push('\n');
+        }
+        RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+            .expect("a configuration the pin reads")
+            .messaging
+    }
+
+    /// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
+    /// module's `m_Enabled` starts **false** (50), so the section absent is the
+    /// one case that reaches 85 without a key: `if (cnf != null)` at 75 is
+    /// skipped and the log line and the flag both run. A section present takes
+    /// `GetString`'s default for `MessageTransferModule` (77), which is the same
+    /// name, and so reads `MessageKey` at 82; a section naming another handler
+    /// returns at 79 before either, and the key stays at its field initial of
+    /// `string.Empty` (51) even when the file carries one.
+    #[test]
+    fn the_messaging_section_gates_the_module_and_only_then_reads_the_key() {
+        let read = messaging_from;
+        // The shipped region: no `[Messaging]` section at all, so the module is
+        // on and holds no key, which is what makes 253-264's guard not run.
+        assert_eq!(
+            read(""),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+            }
+        );
+        // The section present and empty: 77's default passes and 82 reads an
+        // absent key as `string.Empty`, so this is the same shape as no section
+        // at all and not the shape a disabled module has.
+        let empty_section = read("\n");
+        assert_eq!(
+            empty_section,
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+            }
+        );
+        assert_eq!(empty_section, read(""));
+        // The key absent and the name at its default: enabled, and no key.
+        assert_eq!(
+            read("MessageTransferModule=MessageTransferModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+            }
+        );
+        // Both keys: the shape a grid that checks its regions sends.
+        assert_eq!(
+            read("MessageTransferModule=MessageTransferModule\nMessageKey=secret\n"),
+            Messaging {
+                enabled: true,
+                message_key: "secret".to_owned(),
+                text_subscriber: true,
+            }
+        );
+        // A section naming another handler: 79 returns before 82, so the module
+        // is off and a key the file carries is not read.
+        assert_eq!(
+            read("MessageTransferModule=OtherTransferModule\nMessageKey=secret\n"),
+            Messaging {
+                enabled: false,
+                message_key: String::new(),
+                text_subscriber: false,
+            }
+        );
+    }
+
+    /// `InstantMessageModule.Initialise` (54-64 at Pin10 `7dbaf74dd6`) reads its
+    /// **own** key of the same section, and the two choices are independent in
+    /// both directions. Its `m_enabled` starts false (46), so the section absent
+    /// is the case that reaches 63 without a key; a section present takes
+    /// `GetString`'s default (58-59), which is the same name.
+    ///
+    /// The folded `text_subscriber` is what the handler runs on, because
+    /// `RegionLoaded` 81-96 drops the subscription when the scene holds no
+    /// `IMessageTransferModule` — which only an enabled transfer module
+    /// registered — so the fourth case below is off through the fold and not
+    /// through its own key.
+    #[test]
+    fn the_text_subscriber_gate_is_read_on_its_own_key_and_folded_with_the_transfer_one() {
+        // Neither key: both modules on, the subscriber subscribed.
+        assert!(messaging_from("\n").text_subscriber);
+        // The text module's own key naming another handler: 60 returns, so the
+        // transfer module still registers its name and answers the caller while
+        // the subscriber that would send a packet is not subscribed.
+        assert_eq!(
+            messaging_from("InstantMessageModule=OtherInstantMessageModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: false,
+            }
+        );
+        // The key at its default beside a transfer key: the same shape as above
+        // and not the one a disabled transfer module has.
+        assert!(
+            messaging_from("MessageTransferModule=MessageTransferModule\nInstantMessageModule=InstantMessageModule\n")
+                .text_subscriber
+        );
+        // The transfer module off: its `AddRegion` 90-101 registers no module
+        // interface, so `InstantMessageModule.RegionLoaded` 82-95 finds none,
+        // logs "No message transfer module, IM will not work!" and unsubscribes
+        // even though its own key passed.
+        assert!(!messaging_from("MessageTransferModule=OtherTransferModule\nInstantMessageModule=InstantMessageModule\n").text_subscriber);
+        // Both off.
+        assert!(
+            !messaging_from("MessageTransferModule=Other\nInstantMessageModule=Other\n")
+                .text_subscriber
+        );
+        // A key the text module reads does not reach the transfer module's key:
+        // `MessageKey` is read only inside the branch that leaves the transfer
+        // module enabled (82), and the text module reads neither.
+        assert_eq!(
+            messaging_from("InstantMessageModule=InstantMessageModule\nMessageKey=secret\n")
+                .message_key,
+            "secret"
+        );
+        assert_eq!(
+            messaging_from("MessageTransferModule=Other\nMessageKey=secret\n").message_key,
+            String::new()
+        );
     }
 }

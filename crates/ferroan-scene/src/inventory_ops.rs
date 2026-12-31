@@ -700,6 +700,14 @@ pub enum OpJob {
     /// `RemoveInventoryObjects` (284) (Q855): the service half deletes and
     /// answers nothing.
     Remove(RemoveJob),
+    /// A `MoveTaskInventory` (288, Q915): the copy
+    /// `Scene.CreateAgentInventoryItemFromTask` (`Scene.Inventory.cs`
+    /// 1950-2023) built for the mover goes to the inventory service and the
+    /// `UpdateCreateInventoryItem` reply rides whatever it answered. The prim
+    /// half of the pin's `MoveTaskInventoryItem` (2056-2073) — the row leaving
+    /// the part when it cannot be copied — runs on the frame after this job's
+    /// completion, as 2069 runs it after 2067's add and not before.
+    MoveTaskItem(MoveTaskItemJob),
     /// An `UpdateInventoryItem` (266, Q912): the service half writes the item
     /// back and answers with one bulk element per block that asked for one.
     Update(UpdateJob),
@@ -713,6 +721,57 @@ pub enum OpJob {
     /// service half sets or clears bit 1 of every listed item and answers
     /// nothing.
     Gesture(GestureJob),
+}
+
+/// One item a viewer dragged out of an object's contents into their own
+/// inventory (Q915, P5.117). The pin raises this from
+/// `LLClientView.HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650),
+/// which reads `AgentData.FolderID`, `InventoryData.LocalID` and
+/// `InventoryData.ItemID` and invokes `OnMoveTaskItem`;
+/// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114) gates it
+/// and calls `MoveTaskInventoryItem` (2056-2073).
+///
+/// The frame has already run every step that reads the scene: the zero-item
+/// refusal, the two lookups, `CanCopyObjectInventory` (2273-2309) and
+/// `CreateAgentInventoryItemFromTask`, whose answer is the [`AgentTaskItem`]
+/// here. What is left is the one service call and the reply, and the frame
+/// thread does no I/O (D39), so the add rides the region's inventory worker
+/// beside Q854's moves and Q855's removals and under the same bound.
+#[derive(Debug)]
+pub struct MoveTaskItemJob {
+    /// The mover: the circuit's authenticated agent, which is the
+    /// `remoteClient.AgentId` the pin gives to `CreateAgentInventoryItemFromTask`
+    /// at 2062 as `destAgent` and to `AddInventoryItem` at 2067 as the
+    /// recipient of the reply. Never an id the packet carries.
+    pub actor: Uuid,
+    /// The part the item is leaving, by local id. The frame needs it after the
+    /// add to run `RemoveNonCopyTaskItemFromPrim` (2028-2047) on the part the
+    /// packet named, which is a linkset member in its own right and not
+    /// necessarily the group's root.
+    pub local_id: u32,
+    /// The task item leaving the part, `InventoryData.ItemID`.
+    pub item_id: Uuid,
+    /// The copy the frame built, as `MoveTaskInventoryItem` (2062) holds it
+    /// after `CreateAgentInventoryItemFromTask` and before `agentItem.Folder`
+    /// is set at 2066: the folder is the packet's and travels beside it.
+    pub item: crate::buy::AgentTaskItem,
+    /// `AgentData.FolderID` (10647), the folder the item is copied into. A nil
+    /// folder is the service's to refuse and `Scene.AddInventoryItem`'s fallback
+    /// (628-650) to answer, as it is for Q212's take and Q683's buy.
+    pub folder: Uuid,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission and freed when the frame applies the completion
+    /// ([`MoveSlot`]). Not `Clone`.
+    pub slot: MoveSlot,
+    /// The admission generation of the circuit that admitted this move: the `Uuid`
+    /// the region made for that circuit at admission (`simulation.rs` 1279-1345),
+    /// stamped into the 288 by the receiving circuit and carried here by the frame
+    /// (Q915's design, point 1). The completion the worker posts carries it back and
+    /// the frame re-runs the deferred drags of that circuit's queue only, so a
+    /// completion from a circuit that has closed — or that a re-arrival has replaced
+    /// — leaves the seated circuit's queue alone, as the pin disposes the closed
+    /// circuit's queue with the circuit (`JobEngine.cs` 107, 123, 221).
+    pub generation: Uuid,
 }
 
 /// One admitted operation's place in the bound `region.inventory-op-jobs`

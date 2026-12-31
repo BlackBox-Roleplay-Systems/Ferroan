@@ -685,6 +685,22 @@ pub(super) enum Inbound {
     /// hand-off, which no row has wired yet; the tests drive the real
     /// `ActorSets::dispatch` output through this post.
     CollisionSound(ferroan_physics::Delivery),
+    /// `SceneObjectPart.SendCollisionEvent` (2937-2961) for one struck part and
+    /// one collider list (Q928, P4.20d3d): the detect array `CreateColliderArgs`
+    /// builds for the struck part and for its root, posted to the scripts of
+    /// both through the route `ferroan-scripting`'s `SendCollisionEvent` rule
+    /// runs. One inbound slot, no answer, as the delivery above.
+    ///
+    /// Nothing posts it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them. The production producer is
+    /// [`super::TerrainFrame::collision_events`], and the tests drive it
+    /// directly.
+    CollisionEvents {
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    },
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
     /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
     /// `osLoopSound`).
@@ -874,6 +890,36 @@ pub(super) enum Inbound {
     RequestTaskInventory {
         agent: Uuid,
         local_id: u32,
+    },
+    /// The viewer's `MoveTaskInventory` (288, Q915): one item out of one prim's
+    /// contents into the folder the packet named.
+    /// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) reads
+    /// `AgentData.FolderID` — 288 carries it inside `AgentData` and not in
+    /// `InventoryData`, where of the siblings only 286 carries a folder and
+    /// carries one in its own `InventoryData`, while 287 and 289 carry none —
+    /// `InventoryData.LocalID` and `InventoryData.ItemID`, and invokes
+    /// `OnMoveTaskItem`; `Scene.cs` 3689 wires that to
+    /// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114).
+    /// One post, and the answer is the inventory worker's
+    /// `UpdateCreateInventoryItem` rather than anything posted here; the only
+    /// direct reply a viewer can get is the alert 2113 sends on a refused
+    /// build. `agent` is the client the packet arrived on and the one the gate
+    /// reads its rights from and the one every service call carries, as the
+    /// pin's `remoteClient.AgentId` is.
+    ///
+    /// `generation` is the circuit's own admission generation, stamped by the
+    /// circuit before the post left it and not derived here (Q915's design,
+    /// point 1): the pin queues this handler on the *receiving* client's own
+    /// `JobEngine` (`LLClientView.cs` 786, one engine per view at 555), and a
+    /// receive loop told to stop can still handle one buffered datagram before
+    /// it polls the stop again, so the frame has to be told which circuit the
+    /// drag came from rather than infer it from the seat.
+    MoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        folder_id: Uuid,
+        generation: Uuid,
     },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
@@ -1335,6 +1381,15 @@ pub(super) struct Avatar {
     /// presence never saw. A successful post clears it, so a re-arrival that
     /// reads the rows wears them and saves them.
     pub(super) attachments_unread: bool,
+    /// The explicit attachment changes this presence made while
+    /// `attachments_unread` held (Q887): one record per wear and per take-off,
+    /// in the order the wearer made them, which the save job carries so the
+    /// region's worker can merge them into the rows it read back before it
+    /// writes. A presence whose rows were read records nothing, because its own
+    /// appearance model already carries the change and its save writes the
+    /// model. The record, its bound and the refusal the bound reports are
+    /// `super::attachment_changes`.
+    pub(super) attachment_changes: super::attachment_changes::AttachmentChanges,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -1371,7 +1426,30 @@ pub(super) fn apply(post: Inbound, scene: &mut Scene) {
 /// One inbound post, with or without the frame's heightmap. The map rides
 /// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
 /// posts do not, and [`apply`] is their two-argument entry.
+///
+/// No worker rides this entry. The one post that reads one is
+/// [`Inbound::CollisionEvents`], whose detect records take the colliders'
+/// actor values from the region's worker (Q928's first finding), and a post a
+/// test applies on its own has no region's worker to ask. The frame's own
+/// drain goes through [`apply_inbound_with_physics`], the entry that carries
+/// it; a test that wants the actor leg places a worker and asks through the
+/// door instead.
+#[cfg(test)]
 pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
+    apply_inbound_with_physics(post, scene, map, None);
+}
+
+/// `apply_inbound` with the region's physics worker, which is what the
+/// frame's drain has and the tests' posts do not. The worker reaches exactly
+/// one arm, [`Inbound::CollisionEvents`], and one method with it. The plain
+/// code span and not a link is deliberate: `apply_inbound` is a test entry and
+/// a doc build without `cfg(test)` would resolve no target for it.
+pub(super) fn apply_inbound_with_physics(
+    post: Inbound,
+    scene: &mut Scene,
+    map: Option<&mut Heightmap>,
+    physics: Option<&ferroan_physics::Physics>,
+) {
     let presences = &mut scene.presences;
     match post {
         Inbound::Child { agent, child } => {
@@ -1768,6 +1846,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
+        Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        } => scene.send_collision_event(event, prim, &colliders, physics),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
@@ -1951,6 +2034,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::RequestTaskInventory { agent, local_id } => {
             scene.apply_request_task_inventory(agent, local_id)
         }
+        // Q915's task-inventory move: the viewer dragged one item out of one
+        // prim's contents.
+        Inbound::MoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            folder_id,
+            generation,
+        } => scene.apply_move_task_inventory(agent, local_id, item_id, folder_id, generation),
         Inbound::TerrainDecoded {
             agent,
             name,
@@ -2042,6 +2134,7 @@ impl Avatar {
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             attachments_unread: false,
+            attachment_changes: super::attachment_changes::AttachmentChanges::default(),
             got_attachments_data: false,
             viewer_address: None,
         }
