@@ -5591,7 +5591,7 @@ mod tests {
                 }
             })
             .collect();
-        let recorded_calls = fixture_array(&case["expected"], "calls", &what);
+        let recorded_calls = fixture_array(&case["expected"], "calls", what);
         let recorded_names: Vec<&str> = recorded_calls
             .iter()
             .filter_map(|call| call.as_str())
@@ -6431,7 +6431,7 @@ mod tests {
             Some(EDIT_PARENT_FOLDER_NAME),
         );
         assert!(
-            alerts.iter().any(|alert| *alert == placed),
+            alerts.contains(&placed),
             "686's alert has left the fixture, so `copy-the-first-add-is-refused` is \
              no longer walked"
         );
