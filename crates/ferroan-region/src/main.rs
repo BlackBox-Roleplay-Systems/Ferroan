@@ -8013,26 +8013,29 @@ mod tests {
     }
 
     /// Case 13d over the wire: one (349) carrying two blocks, where the service
-    /// refuses the second. `group_invite`'s loop runs 1415, 1425 and 1428-1451
+    /// refuses one of them. `group_invite`'s loop runs 1415, 1425 and 1428-1451
     /// once per block in the packet's own order, and the pin's `false` from 1426 is
     /// not an exception, so the loop reaches the end of the list; the fixture
-    /// records `invite_row_stored=1`, `stored_row_is_for_the_first_invitee=1`,
-    /// `messages_to_first=1`, `messages_to_second=0`,
-    /// `reply_datagrams_to_the_inviter=0` and `alerts_to_the_inviter=0`.
+    /// records two store calls, one stored row, a message to one invitee and none
+    /// to the other, and no reply to the asker.
     ///
-    /// The pin's rig refuses the second store by injection; here the second block
-    /// names the agent the seed already stores in East and the service's own
-    /// existing-member refusal answers it, which is the same `false` by the
-    /// service's own rule and not by the test's. The first block is the seated
-    /// invitee, so the message 1428 builds is audible.
+    /// The refused block is the **first** here, where the fixture records it
+    /// second, and the reason is the one 411's withdrawal gave the accept test.
+    /// 1425 stores and 1428 sends inside one iteration, so a store read taken the
+    /// moment the accepted block's message arrives can precede the block after it,
+    /// and the row a refusal would have stored is exactly what such a read misses.
+    /// With the refusal first the message is the signal that the loop reached the
+    /// end, and the read behind it is settled. The pin's rig refuses by injection;
+    /// here the service's own existing-member refusal answers the block, over the
+    /// agent the seed already stores in East.
     ///
-    /// What this shape cannot witness is that the second block was attempted at
-    /// all: the local connector keeps no call log, and the refused invitee has no
-    /// presence for a message to be heard on. The row it would have stored is the
-    /// whole of the evidence, and the loop's own order is the module's, not the
-    /// test's.
+    /// What the shape cannot witness is the refused block's attempt at all: the
+    /// local connector keeps no call log, and the invitee it names has no presence
+    /// on this region, so 1451's `OutgoingInstantMessage` finds no root client and
+    /// no packet is audible either way. One stored row is the whole of the
+    /// evidence.
     #[tokio::test]
-    async fn a_349_with_two_blocks_stores_the_first_and_refuses_the_second() {
+    async fn a_349_with_two_blocks_carries_on_past_a_refusal() {
         let rig = invite_rig().await;
 
         send_invite(
@@ -8040,8 +8043,8 @@ mod tests {
             rig.inviter,
             q760_east(),
             &[
-                (rig.invitee.agent_id, q760_invite_role()),
                 (q760_east_member(), q760_invite_role()),
+                (rig.invitee.agent_id, q760_invite_role()),
             ],
             3,
         )
@@ -8054,12 +8057,13 @@ mod tests {
         assert_eq!(
             invites.len(),
             1,
-            "the refused second block stored a row beside the first: {invites:?}"
+            "the refused block stored a row beside the one the loop carried on to: \
+             {invites:?}"
         );
         assert_eq!(
             invites[0].3,
             rig.invitee.agent_id.to_string(),
-            "the row the store holds is not for the first invitee"
+            "the row the store holds is not for the block the loop carried on to"
         );
         assert_eq!(
             invites[0].1, Q760_EAST,
@@ -8081,7 +8085,7 @@ mod tests {
             messages_heard(&rig.inviter_socket, Duration::from_secs(2))
                 .await
                 .is_empty(),
-            "the row closes on no reply packet, and a refusal raises no alert: "
+            "the row closes on no reply packet, and the refusal raises no alert"
         );
 
         rig.finish().await;
