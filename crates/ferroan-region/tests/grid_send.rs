@@ -72,8 +72,8 @@ use axum::routing::post;
 use ferroan_http::xmlrpc::{Call, ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_http::{Field, FieldMap, build_xml_response, read_body};
 use ferroan_region::grid_send::{
-    GRID_SEND_QUEUE, GRID_SEND_WORKERS, GridSendError, GridSendRoute, GridSendSettings,
-    Undeliverable,
+    GRID_SEND_ATTEMPTS, GRID_SEND_QUEUE, GRID_SEND_REMEMBERS, GRID_SEND_WORKERS, GridSendError,
+    GridSendRoute, GridSendSettings, Undeliverable,
 };
 use ferroan_region::instant_message::GridInstantMessage;
 use ferroan_scene::instant_message::OutboundMessage;
@@ -105,6 +105,25 @@ const QUIET: Duration = Duration::from_secs(1);
 
 const XML_TYPE: HeaderName = HeaderName::from_static("content-type");
 const XML_VALUE: HeaderValue = HeaderValue::from_static("application/xml");
+
+/// The regions a recipient who never stops moving is found in, one per try.
+///
+/// A fresh uuid per call and not a queue of two: the route ends its loop when
+/// the lookup answers the region it has just tried, so a case that wants the cap
+/// to be the only thing that stops it has to keep naming a region the message has
+/// not been sent to. The range stays clear of the consts above.
+fn moving_region(index: u128) -> Uuid {
+    Uuid::from_u128(0x944_2000 + index)
+}
+
+/// The thousand-odd recipients the remember bound is filled with, one per entry.
+///
+/// Distinct because the map is keyed by the recipient: a bound counted in agents
+/// cannot be reached by sending to one agent a thousand times, and a case that
+/// did would prove the cache and not the bound.
+fn crowded_agent(index: usize) -> Uuid {
+    Uuid::from_u128(0x944_1000 + index as u128)
+}
 
 /// One pop from a queue of answers, keeping the last one for every later call.
 ///
@@ -957,5 +976,162 @@ async fn a_closed_route_takes_nothing_more_and_still_finishes_what_it_held() {
     })
     .await;
     assert_eq!(route.undelivered(), 0);
+    route.close();
+}
+
+/// 589's recursion turned into a loop that [`GRID_SEND_ATTEMPTS`] bounds, and the
+/// readout that goes with its exhaustion.
+///
+/// The presence service names a *different* region on every call and the receiving
+/// region refuses every send, which is the cycle the pin's recursion leaves open:
+/// 589 re-enters with the region just tried as the previous one, so nothing but
+/// the remembered map bounds it and a recipient who keeps moving is followed
+/// forever. The counts are the witness and they are exact rather than a floor —
+/// sixteen looks up, sixteen reads a region and sixteen posts, then one
+/// undeliverable and one store. The reading is taken a [`QUIET`] later and not at
+/// the sixteenth call, so a route that ran the loop shorter reads fewer of each
+/// and a route that ran it further has moved past all three by then.
+#[tokio::test]
+async fn a_recipient_who_keeps_moving_is_stopped_by_the_attempt_cap() {
+    assert_eq!(
+        GRID_SEND_ATTEMPTS, 16,
+        "docs/limits/im.grid-attempts.md documents sixteen region tries, and the \
+         route reads the decision core's figure and not one of its own"
+    );
+    let fake = Fake::start(Semaphore::new(1000)).await;
+    let moving: Vec<Uuid> = (0..u128::try_from(GRID_SEND_ATTEMPTS).expect("a small count"))
+        .map(moving_region)
+        .collect();
+    fake.where_is(&moving);
+    fake.servers(&[Some(fake.receive.clone())]);
+    fake.answers(&[false]);
+    let store = Store::new();
+    let mut settings = fake.settings(false, KEY);
+    settings.undeliverable = Some(store.hook());
+    let route = GridSendRoute::build(settings);
+
+    route.send(&message(AGENT)).expect("the route took it");
+
+    arrives("the last try", || {
+        (fake.call_count() >= GRID_SEND_ATTEMPTS).then_some(())
+    })
+    .await;
+    let (presence, grid, calls) =
+        after(|| (fake.presence_count(), fake.grid_count(), fake.call_count())).await;
+    assert_eq!(
+        (presence, grid, calls),
+        (GRID_SEND_ATTEMPTS, GRID_SEND_ATTEMPTS, GRID_SEND_ATTEMPTS),
+        "one lookup, one region read and one post per try, and no try more"
+    );
+    assert_eq!(
+        route.undelivered(),
+        1,
+        "the cap ends the loop the way 540 and 547 end it"
+    );
+    let kept = store.kept();
+    assert_eq!(kept.len(), 1, "the hook ran once");
+    assert_eq!(kept[0].to_agent_id, AGENT);
+    assert!(
+        ferroan_diag::metrics().contains("im.grid-attempts"),
+        "the exhaustion left its readout under the id the decision core raises for \
+         the same exhaustion"
+    );
+    assert_eq!(route.remembered(AGENT), None, "no try succeeded");
+    route.close();
+}
+
+/// The remember bound, and that hitting it costs a lookup and not a delivery.
+///
+/// 567-575's map has no cap, no eviction and no expiry at the pin, so a region
+/// that carries grid messages holds one entry per recipient it ever reached for
+/// for as long as it runs. Ferroan holds [`GRID_SEND_REMEMBERS`] and stops
+/// remembering past it. Two phases, because the bound is reached by *filling* the
+/// map and which entry it refuses depends on the order the three workers happen to
+/// finish in: the first thousand and twenty-four distinct recipients are all sent
+/// and all of them are remembered, which no order can take away while there are
+/// only that many keys, since the map is empty to begin with and grows by one per
+/// recipient; then the thousand and twenty-fifth is sent, and it is delivered
+/// exactly like the others and remembered by none.
+///
+/// The counts are exact for the same reason the case above's are: each of these
+/// messages is one lookup, one region read and one post, with no retry and nothing
+/// dropped or duplicated on the way through a queue sixty-four deep.
+#[tokio::test]
+async fn the_remembered_map_stops_at_its_bound_and_loses_no_message() {
+    /// One more recipient than the map holds.
+    const CROWD: usize = GRID_SEND_REMEMBERS + 1;
+    assert_eq!(
+        GRID_SEND_REMEMBERS, 1024,
+        "docs/limits/im.grid-send-remembers.md documents a thousand and twenty-four"
+    );
+    let fake = Fake::start(Semaphore::new(1000)).await;
+    fake.where_is(&[THERE]);
+    fake.servers(&[Some(fake.receive.clone())]);
+    let route = GridSendRoute::build(fake.settings(false, KEY));
+
+    // Half the queue at a time. All of them at once would be refused by the queue
+    // bound, which is not what this case is about, and the wait between batches is
+    // what lets the three workers drain what was put in front of them.
+    let mut sent = 0;
+    while sent < GRID_SEND_REMEMBERS {
+        let batch = (GRID_SEND_REMEMBERS - sent).min(GRID_SEND_QUEUE / 2);
+        for offset in 0..batch {
+            route
+                .send(&message(crowded_agent(sent + offset)))
+                .expect("the route took it");
+        }
+        let through = sent + batch;
+        arrives("the batch reached the receiving region", || {
+            (fake.call_count() >= through).then_some(())
+        })
+        .await;
+        sent = through;
+    }
+    // Wait on the map and not on the call, as the second-lookup case above does:
+    // the call reaches the receiving region before the success is written, and a
+    // batch counted by calls could be done while the map is not.
+    arrives("every recipient remembered", || {
+        (0..GRID_SEND_REMEMBERS)
+            .all(|index| route.remembered(crowded_agent(index)).is_some())
+            .then_some(())
+    })
+    .await;
+    let (presence, grid, calls) =
+        after(|| (fake.presence_count(), fake.grid_count(), fake.call_count())).await;
+    assert_eq!(
+        (presence, grid, calls),
+        (
+            GRID_SEND_REMEMBERS,
+            GRID_SEND_REMEMBERS,
+            GRID_SEND_REMEMBERS
+        ),
+        "one lookup, one region read and one delivery for each of them"
+    );
+    assert_eq!(route.undelivered(), 0, "every one of them was delivered");
+
+    route
+        .send(&message(crowded_agent(GRID_SEND_REMEMBERS)))
+        .expect("the route took it");
+    arrives("the message past the bound", || {
+        (fake.call_count() >= CROWD).then_some(())
+    })
+    .await;
+    let (presence, grid, calls) =
+        after(|| (fake.presence_count(), fake.grid_count(), fake.call_count())).await;
+    assert_eq!(
+        (presence, grid, calls),
+        (CROWD, CROWD, CROWD),
+        "the bound changed what the region remembers and not what a recipient gets"
+    );
+    assert_eq!(
+        route.remembered(crowded_agent(GRID_SEND_REMEMBERS)),
+        None,
+        "the entry is dropped and the send kept, which is the whole of the bound"
+    );
+    assert!(
+        ferroan_diag::metrics().contains("im.grid-send-remembers"),
+        "the soft bound left its readout"
+    );
+    assert_eq!(route.undelivered(), 0, "and nothing became undeliverable");
     route.close();
 }
