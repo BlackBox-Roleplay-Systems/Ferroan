@@ -15,8 +15,14 @@
 // its `m_acceleration` cache from `actor.Acceleration` **only while
 // `actor != null && actor.IsPhysical`** (1128-1132) and answers the cache
 // otherwise (1133). The cache is `protected Vector3 m_acceleration` at 382 with
-// no initialiser, so it starts at zero and the pin never loads the persisted
-// `AccelerationX/Y/Z` column back into it.
+// no initialiser, so a part built in memory starts at zero — but a restored one
+// does not: all three backends assign the persisted `AccelerationX/Y/Z` column
+// through the property's own setter (`MySQLSimulationData.cs` 1120-1124,
+// `PGSQLSimulationData.cs` 1339-1342, `SQLiteSimulationData.cs` 1789-1793), and
+// the setter writes the cache on every one of them (1136-1148). Every section
+// this set records is built in memory and carries no column, which is why the
+// `nonphysical` section answers zero on both sides for that reason and not
+// because the pin drops the column.
 //
 // The five sections are the getter's two arms and the guard's two gates, one
 // section each, and the pin states four of the five of its own in
