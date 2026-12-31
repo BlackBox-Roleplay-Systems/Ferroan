@@ -3,6 +3,7 @@
 
 using System.Collections;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -17,10 +18,19 @@ using OpenSim.Framework.Capabilities;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.AvatarFactory;
+using OpenSim.Region.CoreModules.Avatar.Gestures;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
+
+// The two names Q919 takes from the encoder's assembly, aliased rather than
+// imported. `LLSDxmlEncode2` is a sealed static class, so a plain `using` of
+// its namespace would put `OSD`, `OSDMap` and `OSDParser` in scope across the
+// whole file for the sake of two calls; the aliases keep that reach at zero and
+// still read as the encoder's own names.
+using Lsdx = OpenMetaverse.StructuredData.LLSDxmlEncode2;
+using OsUtf8 = OpenMetaverse.osUTF8;
 
 namespace Ferroan.ViewerBakesOracle;
 
@@ -113,8 +123,11 @@ static class Program
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["saved_item_asset"] = SavedItemAsset(),
+            ["gesture_toggles"] = GestureToggles(),
             ["user_set_parse"] = UserSetParse(),
-            ["json_rpc_root"] = JsonRpcRootCases()
+            ["json_rpc_root"] = JsonRpcRootCases(),
+            ["llsdxml_encode2"] = LlsdXmlEncode2(),
+            ["build_costs"] = BuildCosts()
         };
     }
 
@@ -1412,6 +1425,10 @@ static class Program
             return new Wire(scene, udp, client);
         }
 
+        public Scene Scene => scene;
+
+        public LLClientView Client => client;
+
         public void Seat()
         {
             presence = SceneHelpers.AddScenePresence(scene, Agent);
@@ -1464,6 +1481,35 @@ static class Program
             if (sent.Length != 1)
                 throw new InvalidOperationException(name + " produced " + sent.Length + " cached-texture replies");
             return sent[0];
+        }
+
+        /// <summary>
+        /// Sends a packet through the pin's real dispatch and returns once the
+        /// pin's async queue has drained past it. The two gesture handlers are
+        /// registered async (`LLClientView.cs` 8657-8658:
+        /// `new(HandleActivateGestures, true)`), and `ProcessPacketMethod`
+        /// (777-812) hands an async packet to `m_asyncPacketProcess.QueueJob`,
+        /// discarding the result — so a packet sent to an engine nobody started
+        /// is dropped in silence (`JobEngine.cs`: `if (!IsRunning) return
+        /// false;`). The engine is a public field (326) and `Start()` (818) is
+        /// what `Client.Start` runs; starting it here and queueing a probe job
+        /// behind the packet's job gives a deterministic wait: the engine runs
+        /// one worker over a FIFO queue (concurrency defaults to 1, and
+        /// `QueueJob` spawns a second worker only while `m_numberThreads` is
+        /// under it), and `ProcessRequests` catches a job's exception and goes
+        /// on, so a throwing handler leaves the rows unmarked instead of hanging
+        /// the wait. `Close` stops the engine (`LLClientView.cs` 637), which
+        /// `Dispose` already runs.
+        /// </summary>
+        public void SendThroughDispatch(Packet packet)
+        {
+            var drained = new ManualResetEventSlim();
+            client.m_asyncPacketProcess.Start();
+            client.ProcessInPacket(packet);
+            if (!client.m_asyncPacketProcess.QueueJob("oracle-drain-probe", () => drained.Set()))
+                throw new InvalidOperationException("the async packet engine refused the drain probe");
+            if (!drained.Wait(30_000))
+                throw new InvalidOperationException("the async packet engine did not drain within 30 seconds");
         }
 
         public void Dispose()
@@ -1792,7 +1838,150 @@ static class Program
             }),
             SaveCase(seated, new() { Name = "an-empty-body", Body = Array.Empty<byte>() }),
             SaveCase(seated, new() { Name = "one-byte-over-the-bound", Body = new byte[10000001] }),
-            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] })
+            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] }),
+            // ---- Q929: the four savers Q857 left ----
+            // The gesture, the environment settings and the material each save
+            // end to end on the region the notecard and the script run on, and
+            // each sends the alert its own arm names: 387 "gesture updated" in
+            // lower case, 398 "Setting updated", and nothing at all for the
+            // material, whose arm (401-409) breaks without sending.
+            SaveCase(seated, new()
+            {
+                Name = "gesture", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture
+            }),
+            // The one bit the gesture's arm asks. `an-item-without-copy` above
+            // is refused with Modify and Transfer and no Copy, because
+            // `CanEditNotecard` (1448-1471) wants both, while 381 wants Modify
+            // alone — so this case is admitted where that one is refused, and
+            // the pair fixes the gesture's question to the bit and no other.
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-with-modify-but-no-copy", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Modify
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-the-bits-refuse", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The three configurations the notecard's and the script's arms move
+            // on and the gesture's does not. 381 reads `item.CurrentPermissions`
+            // and nothing else, so no bypass flag, no account level and no
+            // configured editor set reaches it, and each of these three refuses
+            // where `bypassed-region`,
+            // `a-script-an-administrator-saves-what-the-bits-refuse` and
+            // `a-script-the-configured-editor-set-refuses` admit.
+            SaveCase(bypassed, new()
+            {
+                Name = "a-gesture-the-bypassed-region-still-refuses",
+                Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-gesture-an-administrator-cannot-save-what-the-bits-refuse",
+                Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "settings", Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-setting-the-bits-refuse", Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "a-setting-the-bypassed-region-still-refuses",
+                Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "material", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material
+            }),
+            // 405: the material arm's refusal is the settings' text copied, so
+            // these two carry one message between them and only the case's own
+            // `inv_type` tells them apart.
+            SaveCase(seated, new()
+            {
+                Name = "a-material-the-bits-refuse", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "a-material-the-bypassed-region-still-refuses",
+                Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The cap's own asset type against the item's, for the three new
+            // types. Each is the shape `a-notecard-at-the-script-cap` already
+            // carries, and together they fix `ItemAssetType` (145-155) to the
+            // number the cap was registered with and not to the item's.
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-at-the-notecard-cap",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-notecard-at-the-gesture-cap", Cap = "UpdateGestureAgentInventory"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-setting-at-the-material-cap", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings
+            }),
+            // ---- Q929: the anim-set, whose delegate is commented out ----
+            // `UpdateAnimSetItemAsset` (26-29) is one commented-out call, so the
+            // cap is registered and answered (257, with no partner: 258 is
+            // commented out too) and nothing else happens. The item is seeded as
+            // an anim-set on both numbers — 96 for `InvType` and 96 for
+            // `AssetType`, `CustomInventoryType.AnimationSet` and
+            // `CustomAssetType.AnimationSet` (`CustomTypes.cs` 30-40) — so a
+            // region that ran the save instead would have to match asset type 96
+            // at the offer and would answer an `LLSDAssetUploadResponse` here,
+            // which the recording reads as no body at all, one uploader and a
+            // repointed item.
+            SaveCase(seated, new()
+            {
+                Name = "anim-set", Cap = "UpdateAnimSetAgentInventory",
+                InvType = (InventoryType)OpenSim.Framework.CustomInventoryType.AnimationSet,
+                Asset = (AssetType)OpenSim.Framework.CustomAssetType.AnimationSet
+            }),
+            // The handler's own three gates still run ahead of the delegate, so
+            // the two refusals above it are the anim-set cap's as well.
+            SaveCase(seated, new()
+            {
+                Name = "get-on-the-anim-set-cap", Cap = "UpdateAnimSetAgentInventory",
+                OfferMethod = "GET"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-body-that-will-not-parse-on-the-anim-set-cap",
+                Cap = "UpdateAnimSetAgentInventory", Raw = "not llsd at all"
+            }),
+            // An anim-set item at a cap whose asset type is the gesture's, which
+            // is the one place the anim-set's number is compared with anything.
+            SaveCase(seated, new()
+            {
+                Name = "an-anim-set-at-the-gesture-cap", Cap = "UpdateGestureAgentInventory",
+                InvType = (InventoryType)OpenSim.Framework.CustomInventoryType.AnimationSet,
+                Asset = (AssetType)OpenSim.Framework.CustomAssetType.AnimationSet
+            }),
         };
         return new JsonObject
         {
@@ -1802,16 +1991,207 @@ static class Program
                 ["asset_type_notecard"] = (int)AssetType.Notecard,
                 ["asset_type_lsl_text"] = (int)AssetType.LSLText,
                 ["asset_type_texture"] = (int)AssetType.Texture,
+                // The three Q929 adds, and the anim-set's, which is not an
+                // `OpenMetaverse.AssetType` member at all: 28's commented-out
+                // call passes `CustomInventoryType.AnimationSet`, and
+                // `CustomTypes.cs` 30-40 declares the asset and the inventory
+                // number as the one value 0x60 under two names.
+                ["asset_type_gesture"] = (int)AssetType.Gesture,
+                ["asset_type_settings"] = (int)AssetType.Settings,
+                ["asset_type_material"] = (int)AssetType.Material,
+                ["asset_type_animation_set"] = (int)OpenSim.Framework.CustomAssetType.AnimationSet,
                 ["inventory_type_notecard"] = (int)InventoryType.Notecard,
                 ["inventory_type_lsl"] = (int)InventoryType.LSL,
                 ["inventory_type_object"] = (int)InventoryType.Object,
                 ["inventory_type_texture"] = (int)InventoryType.Texture,
+                ["inventory_type_gesture"] = (int)InventoryType.Gesture,
+                ["inventory_type_settings"] = (int)InventoryType.Settings,
+                ["inventory_type_material"] = (int)InventoryType.Material,
+                ["inventory_type_animation_set"] =
+                    (int)OpenSim.Framework.CustomInventoryType.AnimationSet,
                 ["permission_mask_modify"] = (int)OpenSim.Framework.PermissionMask.Modify,
                 ["permission_mask_copy"] = (int)OpenSim.Framework.PermissionMask.Copy,
                 ["permission_mask_transfer"] = (int)OpenSim.Framework.PermissionMask.Transfer
             },
             ["registration"] = SavedCapRegistration(seated),
             ["cases"] = cases
+        };
+    }
+
+    /// <summary>
+    /// The pinned gesture toggles of Q929 FIX 2: two initially inactive gesture
+    /// rows, the activate packet the viewer sends for both, and the deactivate
+    /// packet for the first, each run through the pin's real dispatch, with the
+    /// rows the packets actually updated recorded after each step. Ferroan
+    /// replays the recorded rows through its selection and its login list
+    /// (`crates/ferroan-services/src/inventory/tests.rs`) and the recorded
+    /// blocks through its gesture walk (`crates/ferroan-region/src/gesture_save.rs`).
+    ///
+    /// The rows are seeded through `Scene.AddInventoryItem` (Scene.Inventory.cs
+    /// 614-624) with a fixed folder UUID that has no folder row of its own: the
+    /// test plugin's `StoreItem` does no folder validation, and
+    /// `AddInventoryItem`'s first branch stores the item as given when its
+    /// folder is nonzero. Each row's asset id differs from its item id — the
+    /// activate block carries both, and the pinned handler passes
+    /// `data[i].AssetID` before `data[i].ItemID` (LLClientView.cs 11514-11517),
+    /// so a walk that swapped the two would write the wrong row's bit.
+    ///
+    /// The pin's own login list cannot be recorded here: the test storage
+    /// plugin's `GetActiveGestures` (TestXInventoryDataPlugin.cs 189) throws
+    /// `NotImplementedException`. The selection SQL is witnessed separately by
+    /// `tools/inventory-oracle`'s get-active-gestures recording; what this
+    /// section witnesses is the packet path — the bit each packet writes to the
+    /// rows it updates, over the ids the packets carry.
+    /// </summary>
+    static JsonObject GestureToggles()
+    {
+        using Wire wire = Wire.Open();
+        Scene scene = wire.Scene;
+        // The module subscribes its two delegates on the client's OnNewClient
+        // event (GesturesModule.cs 54-58, 79-83), the way a region hears of a
+        // client connecting; TriggerOnNewClient (EventManager.cs 1317) fires it.
+        new GesturesModule().AddRegion(scene);
+        scene.EventManager.TriggerOnNewClient(wire.Client);
+
+        UUID folder = GestureIdAt(0xf1);
+        var rows = new (UUID Item, UUID Asset, string Name)[]
+        {
+            (GestureIdAt(1), GestureIdAt(0xa1), "gesture one"),
+            (GestureIdAt(2), GestureIdAt(0xa2), "gesture two")
+        };
+        foreach ((UUID item, UUID asset, string name) in rows)
+        {
+            var seeded = new InventoryItemBase
+            {
+                ID = item,
+                Name = name,
+                Description = "a seeded gesture",
+                AssetID = asset,
+                Owner = Agent,
+                Folder = folder,
+                AssetType = (int)AssetType.Gesture,
+                InvType = (int)InventoryType.Gesture
+            };
+            if (!scene.AddInventoryItem(seeded, false))
+                throw new InvalidOperationException("the pin did not take the seeded row " + item);
+        }
+
+        var seed = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            seed.Add(DescribeGestureRow(scene, item));
+
+        var activateBlocks = new JsonArray();
+        var activate = new ActivateGesturesPacket
+        {
+            AgentData = new ActivateGesturesPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+                Flags = 0
+            },
+            Data = new ActivateGesturesPacket.DataBlock[rows.Length]
+        };
+        for (int i = 0; i < rows.Length; i++)
+        {
+            activate.Data[i] = new ActivateGesturesPacket.DataBlock
+            {
+                ItemID = rows[i].Item,
+                AssetID = rows[i].Asset,
+                GestureFlags = 0
+            };
+            activateBlocks.Add(new JsonObject
+            {
+                ["item_id"] = rows[i].Item.ToString(),
+                ["asset_id"] = rows[i].Asset.ToString(),
+                ["gesture_flags"] = 0
+            });
+        }
+        wire.SendThroughDispatch(activate);
+
+        var afterActivate = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            afterActivate.Add(DescribeGestureRow(scene, item));
+
+        var deactivate = new DeactivateGesturesPacket
+        {
+            AgentData = new DeactivateGesturesPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+                Flags = 0
+            },
+            Data = new[]
+            {
+                new DeactivateGesturesPacket.DataBlock { ItemID = rows[0].Item, GestureFlags = 0 }
+            }
+        };
+        var deactivateBlocks = new JsonArray
+        {
+            new JsonObject { ["item_id"] = rows[0].Item.ToString(), ["gesture_flags"] = 0 }
+        };
+        wire.SendThroughDispatch(deactivate);
+
+        var afterDeactivate = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            afterDeactivate.Add(DescribeGestureRow(scene, item));
+
+        return new JsonObject
+        {
+            ["agent"] = Agent.ToString(),
+            ["folder"] = folder.ToString(),
+            ["seed"] = seed,
+            ["activate"] = new JsonObject
+            {
+                ["blocks"] = activateBlocks,
+                ["rows_after"] = afterActivate
+            },
+            ["deactivate"] = new JsonObject
+            {
+                ["blocks"] = deactivateBlocks,
+                ["rows_after"] = afterDeactivate
+            }
+        };
+    }
+
+    /// <summary>
+    /// A fixed id for the gesture rig, on the pattern the save rigs'
+    /// <c>ItemIdAt</c> uses. The base is this section's because the wearables and
+    /// saved-item rigs carry their own and the same id in two inventories would
+    /// read as one item; the asset ids sit at <c>0xa1</c> and <c>0xa2</c> against
+    /// the item ids' <c>1</c> and <c>2</c>, so no row's asset id is its item id.
+    /// </summary>
+    static UUID GestureIdAt(long serial)
+    {
+        string text = string.Format("00000000-0000-0000-0000-{0:X12}", 0x929_0000 + serial);
+        return UUID.TryParse(text, out UUID id)
+            ? id
+            : throw new InvalidOperationException(text);
+    }
+
+    /// <summary>
+    /// One row as the pin's inventory service sees it, read back through the
+    /// <c>GetItem</c> (XInventoryService.cs 755-763) the module's two methods
+    /// call themselves. Throws rather than records a null: a row the packets
+    /// should have updated and the service does not hold is a broken rig, not an
+    /// observation.
+    /// </summary>
+    static JsonObject DescribeGestureRow(Scene scene, UUID id)
+    {
+        InventoryItemBase item = scene.InventoryService.GetItem(Agent, id);
+        if (item is null)
+            throw new InvalidOperationException("the pin's inventory does not hold " + id);
+        return new JsonObject
+        {
+            ["item_id"] = item.ID.ToString(),
+            ["asset_id"] = item.AssetID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.AssetType,
+            ["owner"] = item.Owner.ToString(),
+            ["folder"] = item.Folder.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["flags"] = item.Flags
         };
     }
 
@@ -2208,7 +2588,13 @@ static class Program
             ?? throw new InvalidOperationException(s.Name + ": the cap path is not on the listener");
         byte[] request = s.Raw == null ? LlsdOffer(s) : Encoding.UTF8.GetBytes(s.Raw);
         int before = rig.Server.Count;
-        var offerReply = new TestOSHttpResponse();
+        // `HttpResponse`'s constructor sets `Status = HttpStatusCode.OK`
+        // (`HttpResponse.cs` 34-47), and every status recorded below comes from
+        // a handler that sets one of its own — except the anim-set's, whose
+        // delegate is commented out (`UpdateItemAsset.cs` 26-29) and leaves the
+        // response untouched. The mock's own default is 0, which is the mock's
+        // and not the server's, so each reply starts where the server's does.
+        var offerReply = new TestOSHttpResponse { StatusCode = 200 };
         offerHandler.Handle(
             new PostedBody(s.OfferMethod, capPath, IPAddress.Parse(s.OfferFrom),
                 new MemoryStream(request)),
@@ -2244,6 +2630,12 @@ static class Program
         if (offerReply.RawBuffer == null)
         {
             result["offer_body"] = null;
+            // The read-back is recorded here as well as after an upload, so a
+            // cap whose delegate answers nothing at all — the anim-set, whose
+            // body is one commented-out call (`UpdateItemAsset.cs` 26-29) — is
+            // witnessed as leaving the item, the store and the viewer exactly as
+            // it found them, and not merely as offering nothing.
+            RecordOutcome(result, rig, s, null);
             return result;
         }
         string offer = Encoding.UTF8.GetString(offerReply.RawBuffer);
@@ -2252,6 +2644,13 @@ static class Program
         if (at < 0)
         {
             result["offer_body"] = offer;
+            // The same read-back, for the shape a refusal at the offer takes: the
+            // module answered and wrote a body, and there is no uploader in it,
+            // so no upload runs. The item, the store and the viewer are recorded
+            // as they stand, which is what tells a reader that the refusal
+            // happened before the module's write at 412-416 rather than instead
+            // of a write that never differed from the seed.
+            RecordOutcome(result, rig, s, null);
             return result;
         }
         at += open.Length;
@@ -2266,7 +2665,15 @@ static class Program
         ISimpleStreamHandler binary = rig.Server.Find(uploaderPath);
         result["max_data_size"] = binary is SimpleBinaryHandler simple ? simple.MaxDataSize : (int?)null;
         if (binary == null)
+        {
+            // The offer named an uploader and the listener holds no handler for
+            // it. No case in the set reaches this — every offer the pin writes
+            // names an uploader `SimpleBinaryHandler` added — so the branch is
+            // recorded rather than assumed: the same read-back, an absent
+            // `max_data_size`, and nothing uploaded.
+            RecordOutcome(result, rig, s, null);
             return result;
+        }
         // `s.AssetStore` installs the service 414 reaches. `Scene.AssetService`
         // (613-623) caches the module's service into `m_AssetService` on its first
         // read, so the real one is read here first and put back below: the seed
@@ -2321,26 +2728,45 @@ static class Program
         // upload was admitted or refused; the transport's own 400 and 413 are
         // answered before it and leave the path where it was.
         result["uploader_kept"] = rig.Server.Find(uploaderPath) != null;
+        RecordOutcome(result, rig, s, uploadReply);
+        return result;
+    }
+
+    /// <summary>
+    /// What the case left behind: the upload's body when there was one, the
+    /// item read back after it, the document the asset store holds for it and
+    /// the two alerts the viewer heard.
+    /// </summary>
+    /// <param name="uploadReply">
+    /// Null when the offer wrote no answer and so there was no upload to run —
+    /// a refusal at the offer, or a cap whose delegate answers nothing at all.
+    /// </param>
+    static void RecordOutcome(
+        JsonObject result, SaveRig rig, SaveSettings s, TestOSHttpResponse uploadReply)
+    {
         // Read back under the item's own owner, not the cap's agent: for
         // `another-agents-item` the agent lookup finds nothing, which is the
         // pin's own reason for answering `item not found`, and this is the only
         // way to record that the stranger's item was left alone.
         InventoryItemBase after = rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
         bool saved = after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
-        string complete = uploadReply.RawBuffer == null
-            ? null
-            : Encoding.UTF8.GetString(uploadReply.RawBuffer)
-                .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
-                    saved ? NewAsset : OldAsset);
-        if (complete != null
-            && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
-            && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
-            throw new InvalidOperationException(s.Name + ": the completion does not name the stored asset");
-        result["upload_body"] = complete;
+        if (uploadReply is not null)
+        {
+            string complete = uploadReply.RawBuffer == null
+                ? null
+                : Encoding.UTF8.GetString(uploadReply.RawBuffer)
+                    .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
+                        saved ? NewAsset : OldAsset);
+            if (complete != null
+                && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
+                && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    s.Name + ": the completion does not name the stored asset");
+            result["upload_body"] = complete;
+        }
         result["item_after"] = after is null ? null : rig.Describe(after);
         result["stored"] = saved ? SaveRig.Stored(rig.Scene, after.AssetID) : null;
         result["alerts"] = rig.AlertFacts();
-        return result;
     }
 
     static byte[] LlsdOffer(SaveSettings s)
@@ -2611,4 +3037,1598 @@ static class Program
             };
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Q919: the LLSD XML encoder's byte spelling, and the object cost caps
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The culture every recorded number is spelled with. The fixture has to be
+    /// the same bytes on every host and a float's default <c>ToString</c> follows
+    /// the current culture, so a comma-decimal locale would otherwise put
+    /// <c>0,1</c> into a body and into the document that records it.
+    /// </summary>
+    static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+    /// <summary>UTF-8 text of <paramref name="data"/>.</summary>
+    static string Text(byte[] data) => Encoding.UTF8.GetString(data);
+
+    /// <summary>UTF-8 text of <paramref name="data"/> from <paramref name="start"/> to its end.</summary>
+    static string TailText(byte[] data, int start) => Encoding.UTF8.GetString(data, start, data.Length - start);
+
+    /// <summary>Hex of <paramref name="data"/> from <paramref name="start"/> to its end.</summary>
+    static string TailHex(byte[] data, int start)
+        => Convert.ToHexString(data, start, data.Length - start).ToLowerInvariant();
+
+    /// <summary>SHA-256 of <paramref name="data"/>, lower hex.</summary>
+    static string Digest(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    /// <summary>
+    /// A single as a JSON number when JSON can hold one and as its invariant text
+    /// when it cannot: <c>JsonObject</c> refuses NaN and both infinities, and the
+    /// encoder writes all three into a body.
+    /// </summary>
+    static JsonNode Num(float value)
+    {
+        if (float.IsFinite(value))
+            return JsonValue.Create(value);
+        return JsonValue.Create(value.ToString(Invariant));
+    }
+
+    /// <summary>
+    /// One single through the two calls a handler can make: the named
+    /// <c>AddElem(string, float, osUTF8)</c> and the unnamed
+    /// <c>AddElem(float, osUTF8)</c>.
+    ///
+    /// <para><c>named_hex</c> is the whole buffer after <c>Start</c>,
+    /// <c>AddMap</c> and the element. <c>element_hex</c> is only what the element
+    /// added, taken from the buffer length the <c>AddMap</c> left, so one element
+    /// can be compared with another without the key in the way.
+    /// <c>to_bits</c> is the IEEE 754 single's bit pattern read as a number,
+    /// which is what Rust's <c>f32::to_bits</c> gives.
+    /// <c>net_single_to_string</c> and <c>net_widened_to_string</c> are .NET's own
+    /// two spellings of the value under the invariant culture: the first is the
+    /// shortest string that round-trips to the single, the second is what a port
+    /// that widens the single to a double before formatting would write. They are
+    /// recorded beside the bytes so the question of which formatter these are is
+    /// answered by the row and not by an argument.</para>
+    /// </summary>
+    static JsonObject FloatElement(string label, float value)
+    {
+        OsUtf8 named = Lsdx.Start();
+        Lsdx.AddMap(named);
+        int prefix = named.Length;
+        Lsdx.AddElem("v", value, named);
+        byte[] namedBytes = named.ToArray();
+        if (named.Length != namedBytes.Length)
+            throw new InvalidOperationException(label + ": osUTF8.ToArray is not osUTF8.Length bytes");
+        OsUtf8 bare = Lsdx.Start();
+        Lsdx.AddElem(value, bare);
+        byte[] bareBytes = bare.ToArray();
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["to_bits"] = BitConverter.SingleToUInt32Bits(value).ToString("X8"),
+            ["named_hex"] = Hex(namedBytes),
+            ["named_text"] = Text(namedBytes),
+            ["element_hex"] = TailHex(namedBytes, prefix),
+            ["element_text"] = TailText(namedBytes, prefix),
+            ["unnamed_hex"] = Hex(bareBytes),
+            ["unnamed_text"] = Text(bareBytes),
+            ["net_single_to_string"] = value.ToString(Invariant),
+            ["net_widened_to_string"] = ((double)value).ToString(Invariant)
+        };
+    }
+
+    /// <summary>
+    /// One single through <c>AddElem(string, double, osUTF8)</c>, the overload a
+    /// widened value would go through. Recorded beside
+    /// <see cref="FloatElement"/> because the two disagree on every value a
+    /// single cannot spell exactly.
+    /// </summary>
+    static JsonObject DoubleElement(string label, double value)
+    {
+        OsUtf8 named = Lsdx.Start();
+        Lsdx.AddMap(named);
+        int prefix = named.Length;
+        Lsdx.AddElem("v", value, named);
+        byte[] namedBytes = named.ToArray();
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["named_hex"] = Hex(namedBytes),
+            ["named_text"] = Text(namedBytes),
+            ["element_hex"] = TailHex(namedBytes, prefix),
+            ["element_text"] = TailText(namedBytes, prefix),
+            ["net_double_to_string"] = value.ToString(Invariant)
+        };
+    }
+
+    /// <summary>
+    /// One int through <c>AddElem(string, int, osUTF8)</c> — the overload
+    /// <c>GetObjectCost</c> uses for the four zero literals at 1561-1564 — and
+    /// through the unnamed <c>AddElem(int, osUTF8)</c>.
+    /// </summary>
+    static JsonObject IntElement(string label, int value)
+    {
+        OsUtf8 named = Lsdx.Start();
+        Lsdx.AddMap(named);
+        int prefix = named.Length;
+        Lsdx.AddElem("v", value, named);
+        byte[] namedBytes = named.ToArray();
+        OsUtf8 bare = Lsdx.Start();
+        Lsdx.AddElem(value, bare);
+        byte[] bareBytes = bare.ToArray();
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["named_hex"] = Hex(namedBytes),
+            ["named_text"] = Text(namedBytes),
+            ["element_hex"] = TailHex(namedBytes, prefix),
+            ["element_text"] = TailText(namedBytes, prefix),
+            ["unnamed_hex"] = Hex(bareBytes),
+            ["unnamed_text"] = Text(bareBytes)
+        };
+    }
+
+    /// <summary>One value through the byte overload, which is the one
+    /// <c>PhysicsShapeType</c> (a <c>byte</c>, 1496) goes through.</summary>
+    static JsonObject ByteElement(string label, byte value)
+    {
+        OsUtf8 named = Lsdx.Start();
+        Lsdx.AddMap(named);
+        int prefix = named.Length;
+        Lsdx.AddElem("v", value, named);
+        byte[] namedBytes = named.ToArray();
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["named_hex"] = Hex(namedBytes),
+            ["named_text"] = Text(namedBytes),
+            ["element_hex"] = TailHex(namedBytes, prefix),
+            ["element_text"] = TailText(namedBytes, prefix)
+        };
+    }
+
+    /// <summary>One string through the named and the unnamed overload.</summary>
+    static JsonObject StringElement(string label, string value)
+    {
+        OsUtf8 named = Lsdx.Start();
+        Lsdx.AddMap(named);
+        Lsdx.AddElem("v", value, named);
+        OsUtf8 bare = Lsdx.Start();
+        Lsdx.AddElem(value, bare);
+        byte[] namedBytes = named.ToArray();
+        byte[] bareBytes = bare.ToArray();
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["named_hex"] = Hex(namedBytes),
+            ["named_text"] = Text(namedBytes),
+            ["unnamed_hex"] = Hex(bareBytes),
+            ["unnamed_text"] = Text(bareBytes)
+        };
+    }
+
+    /// <summary>
+    /// The byte spelling of <c>LLSDxmlEncode2</c>, the encoder all three Q919 caps
+    /// write their bodies with: `GetObjectPhysicsData` opens one at
+    /// `BunchOfCaps.cs` 1480 and writes at 1494-1504, `GetObjectCost` at 1525 and
+    /// 1547-1568, `ResourceCostSelected` at 1915-1928. It ships only as the
+    /// compiled NuGet assembly `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9
+    /// (`OpenMetaverse.StructuredData.LLSDxmlEncode2`, public sealed static, every
+    /// member static) and its source is not in the pin, so neither its number
+    /// formatting nor its empty-value handling can be read. Every row here is a
+    /// call into that assembly.
+    ///
+    /// <para>Two questions the port asks are answered by <c>widening</c> and
+    /// <c>ints</c>, and both answers are the surprising one.
+    /// <c>AddElem(string, float, osUTF8)</c> writes the single's own shortest
+    /// round-trippable form and not the value widened to a double, so `0.1f` is
+    /// `<real>0.1</real>` and `<real>0.10000000149011612</real>` — what a port
+    /// that casts to `f64` before formatting writes — is recorded beside it as the
+    /// thing not to produce. And <c>AddElem(string, int, osUTF8)</c> writes
+    /// `<integer />`, a self-closing empty element, for `0`, so the four zero
+    /// literals `GetObjectCost` passes at 1561-1564 are not
+    /// `<integer>0</integer>`. The byte overload does the same for `0`, and
+    /// `PhysicsShapeType` is a byte, so a part still at the field default of
+    /// `prim` (0, `SceneObjectPart.cs` 407) writes `<integer />` too.</para>
+    ///
+    /// <para>Neither spelling is what Rust's `{}` gives. Rust writes `1e30` and
+    /// `1e-5` where .NET writes `1E+30` and `1E-05`, and Rust's `Display` for
+    /// floats never uses exponent notation at all, so <c>floats</c> carries the
+    /// threshold rows and <c>net_single_to_string</c> beside every row is the
+    /// formatter the bytes match.</para>
+    /// </summary>
+    static JsonObject LlsdXmlEncode2()
+    {
+        // `Start` in the forms the pin calls it with. `GetObjectPhysicsData`
+        // (1480) and `ResourceCostSelected` (1915) call `Start()`; `GetObjectCost`
+        // (1525) calls `Start(512)`. Both open the same document, and so does every
+        // other size: `osUTF8.Capacity` reads 131072 for all five rows, so the size
+        // argument is not the buffer's initial capacity and no handler can tell one
+        // `Start` from another by what it produces. The rows at 1 and 16 are there
+        // to make that a measurement rather than an inference from the pin's two
+        // calls. The last row is the one no handler uses, recorded to show what
+        // `addxmlversion` would add.
+        var starts = new JsonArray();
+        foreach ((string call, OsUtf8 buffer) in new (string, OsUtf8)[]
+        {
+            ("Start()", Lsdx.Start()),
+            ("Start(512)", Lsdx.Start(512)),
+            ("Start(131072)", Lsdx.Start(131072)),
+            ("Start(1)", Lsdx.Start(1)),
+            ("Start(16)", Lsdx.Start(16)),
+            ("Start(131072, true)", Lsdx.Start(131072, true))
+        })
+        {
+            byte[] bytes = buffer.ToArray();
+            starts.Add(new JsonObject
+            {
+                ["call"] = call,
+                ["capacity"] = buffer.Capacity,
+                ["hex"] = Hex(bytes),
+                ["text"] = Text(bytes)
+            });
+        }
+
+        // No UTF-8 BOM. `document_prefix_hex` is the first six bytes of
+        // `Start()`, which is `<llsd>`; a port that prepended `ef bb bf` would
+        // differ from every body recorded here and from every body the three caps
+        // answer with.
+        OsUtf8 probe = Lsdx.Start();
+        byte[] probeBytes = probe.ToArray();
+        var bom = new JsonObject
+        {
+            ["utf8_bom_hex"] = "efbbbf",
+            ["start_hex"] = Hex(probeBytes),
+            ["document_prefix_hex"] = Hex(probeBytes, 6),
+            ["starts_with_bom"] = probeBytes.Length >= 3
+                && probeBytes[0] == 0xef && probeBytes[1] == 0xbb && probeBytes[2] == 0xbf
+        };
+
+        // The build order `GetObjectPhysicsData` takes (1480-1508), on one buffer,
+        // each row the whole buffer after one call. The two ids carry values the
+        // pin's own field defaults give so the rows are the ones a real part
+        // produces. The stray `AddEndMap` at 1504 sits *inside* the loop, so the
+        // first iteration's stray closes the outer `<map>` that 1486 opened and
+        // the second id's `<key>` lands outside any map; the document ends with
+        // two `</map>` for one `<map>`. `build_costs.cases` records the same
+        // malformation over real prims as `two-found` and `two-one-missing`.
+        var steps = new JsonArray();
+        OsUtf8 document = Lsdx.Start();
+        void Step(string name)
+        {
+            byte[] snapshot = document.ToArray();
+            steps.Add(new JsonObject
+            {
+                ["step"] = name,
+                ["hex"] = Hex(snapshot),
+                ["text"] = Text(snapshot)
+            });
+        }
+
+        Step("Start()");
+        Lsdx.AddMap(document);
+        Step("AddMap (1486)");
+        Lsdx.AddMap("00000000-0000-0000-0000-000000000001", document);
+        Step("AddMap(uuid.ToString(), 1494)");
+        Lsdx.AddElem("PhysicsShapeType", (byte)1, document);
+        Step("AddElem(PhysicsShapeType, byte 1, 1496)");
+        Lsdx.AddElem("Density", 1000.0f, document);
+        Step("AddElem(Density, float, 1497)");
+        Lsdx.AddEndMap(document);
+        Step("AddEndMap (the per-part close, 1502)");
+        Lsdx.AddEndMap(document);
+        Step("AddEndMap (the stray at 1504, inside the loop)");
+        Lsdx.AddMap("00000000-0000-0000-0000-000000000002", document);
+        Step("AddMap(uuid.ToString(), 1494, second id)");
+        Lsdx.AddElem("PhysicsShapeType", (byte)1, document);
+        Step("AddElem(PhysicsShapeType, byte 1, 1496, second id)");
+        Lsdx.AddElem("Density", 1000.0f, document);
+        Step("AddElem(Density, float, 1497, second id)");
+        Lsdx.AddEndMap(document);
+        Step("AddEndMap (the per-part close, 1502, second id)");
+        Lsdx.AddEndMap(document);
+        Step("AddEndMap (the stray at 1504, inside the loop, second id)");
+        byte[] built = Lsdx.EndToNBBytes(document);
+
+        // The end calls. Each row is its own buffer, so the three first rows show
+        // what each appends to a document that has nothing in it. `twice` is the
+        // one that matters: `EndToNBBytes` is not idempotent and its second call
+        // on the same buffer returns only `</llsd>`, so a port that calls it
+        // twice — or that treats it as a pure function of the buffer — gets a
+        // different body.
+        OsUtf8 once = Lsdx.Start();
+        Lsdx.AddEmptyMap(once);
+        byte[] firstEnd = Lsdx.EndToNBBytes(once);
+        byte[] secondEnd = Lsdx.EndToNBBytes(once);
+        string endString = Lsdx.End(Lsdx.Start());
+        byte[] endBytes = Lsdx.EndToBytes(Lsdx.Start());
+        var ends = new JsonObject
+        {
+            ["EndToNBBytes"] = new JsonObject { ["hex"] = Hex(firstEnd), ["text"] = Text(firstEnd) },
+            ["EndToNBBytes_again"] = new JsonObject { ["hex"] = Hex(secondEnd), ["text"] = Text(secondEnd) },
+            ["End"] = new JsonObject
+            {
+                ["hex"] = Hex(Encoding.UTF8.GetBytes(endString)),
+                ["text"] = endString
+            },
+            ["EndToBytes"] = new JsonObject { ["hex"] = Hex(endBytes), ["text"] = Text(endBytes) }
+        };
+
+        // The empty forms, and the two the handlers do not use but a port might
+        // reach for. `AddEmptyMap` (1483, 1528) is the one `object_ids.Count == 0`
+        // takes; note the space before the slash in `<map />`, which a hand-written
+        // `<map/>` would not match.
+        var emptyForms = new JsonObject
+        {
+            ["AddEmptyMap"] = Document(Lsdx.Start(), sb => Lsdx.AddEmptyMap(sb)),
+            ["AddEmptyMap(name)"] = Document(Lsdx.Start(), sb => Lsdx.AddEmptyMap("m", sb)),
+            ["AddEmptyArray(name)"] = Document(Lsdx.Start(), sb => Lsdx.AddEmptyArray("items", sb)),
+            ["AddEmptyArray()"] = Document(Lsdx.Start(), sb => Lsdx.AddEmptyArray(sb)),
+            ["AddArray(name)+AddEndArray"] = Document(
+                Lsdx.Start(), sb => { Lsdx.AddArray("items", sb); Lsdx.AddEndArray(sb); }),
+            ["AddEndMap(alone)"] = Document(Lsdx.Start(), sb => Lsdx.AddEndMap(sb)),
+            ["AddMap(uuid string)"] = Document(
+                Lsdx.Start(), sb => Lsdx.AddMap("00000000-0000-0000-0000-000000000001", sb)),
+            ["AddMap(name)+AddEndMap"] = Document(
+                Lsdx.Start(), sb => { Lsdx.AddMap("selected", sb); Lsdx.AddEndMap(sb); })
+        };
+
+        // `ResourceCostSelected`'s document, which is the only well-formed one of
+        // the three: `Start`, `AddMap`, `AddMap("selected")`, three elements, then
+        // the two `AddEndMap` at 1924-1925 that close the inner and the outer map.
+        // The sums are zero here because they are the handler's own initialisers
+        // (1866-1868); `build_costs` records them over real prims.
+        OsUtf8 selected = Lsdx.Start();
+        Lsdx.AddMap(selected);
+        Lsdx.AddMap("selected", selected);
+        Lsdx.AddElem("physics", 0.0f, selected);
+        Lsdx.AddElem("streaming", 0.0f, selected);
+        Lsdx.AddElem("simulation", 0.0f, selected);
+        Lsdx.AddEndMap(selected);
+        Lsdx.AddEndMap(selected);
+        byte[] selectedBytes = Lsdx.EndToNBBytes(selected);
+
+        var floats = new JsonArray();
+        foreach ((string label, float value) in new (string, float)[]
+        {
+            // The values the cost model produces. `0.1f * (1.0f + 0.01333f *
+            // Scale.LengthSquared())` is `PhysicsCost` (1901) and `0.01333` is the
+            // comment's `0.04/3`, so the two scale rows are the two products a
+            // physical prim of the sizes the cases use can take: (2,1,1) is 6 and
+            // (2,3,4) is 29.
+            ("zero", 0.0f),
+            ("one", 1.0f),
+            ("half", 0.5f),
+            ("tenth", 0.1f),
+            ("seven-tenths", 0.7f),
+            ("fifteen-hundredths", 0.15f),
+            ("two-and-a-half", 2.5f),
+            ("three", 3.0f),
+            ("four-decimals", 0.1333f),
+            ("hundred", 100.0f),
+            // Negatives. `negative-zero` is the row that matters and it is the one
+            // place the encoder's bytes and .NET's own formatting of the same
+            // single disagree: `(-0.0f).ToString(InvariantCulture)` is `-0` and so
+            // is the widened `(double)(-0.0f)`, and the encoder writes `0`.
+            // `minus-a-tenth` keeps its sign, so the sign is dropped for zero and
+            // not for every negative — a port that formats a single with `{}` gets
+            // `-0` here and differs. None of the three caps can produce a negative
+            // single (`PhysicsCost` starts at `0.1f` and only multiplies), but
+            // `GravityModifier` reaches -1 and goes through the same overload.
+            ("negative-zero", -0.0f),
+            ("minus-a-tenth", -0.1f),
+            ("minus-one-and-a-half", -1.5f),
+            ("minus-four-decimals", -0.01333f),
+            ("minus-max-finite", -3.4028235e38f),
+            ("minus-small", -1e-8f),
+            ("brief-tenth-times-3", 0.1f * (1.0f + 0.01333f * 3.0f)),
+            ("brief-tenth-times-1", 0.1f * (1.0f + 0.01333f * 1.0f)),
+            ("scale-2-1-1", 0.1f * (1.0f + 0.01333f * 6.0f)),
+            ("scale-2-3-4", 0.1f * (1.0f + 0.01333f * 29.0f)),
+            ("base-cost", 0.1f),
+            // The non-finite three. JSON cannot hold them, so `element_text` and
+            // the two `net_*` fields carry them and `to_bits` is the only numeric
+            // witness.
+            ("negative-infinity", float.NegativeInfinity),
+            ("positive-infinity", float.PositiveInfinity),
+            ("not-a-number", float.NaN),
+            // The exponent thresholds. .NET's shortest round-trip form switches to
+            // exponential notation at `1E-05` and at `1E+09`; Rust's `Display` for
+            // `f32` never does, and spells the exponent `e30` and `e-5` without a
+            // sign padding. These rows are where a port's formatter diverges.
+            ("one-millionth", 0.000001f),
+            ("threshold-1e-4", 0.0001f),
+            ("threshold-1e-5", 1e-5f),
+            ("threshold-1e-6", 1e-6f),
+            ("small", 1e-8f),
+            ("large", 1e9f),
+            ("just-below-large", 99999999f),
+            ("seven-digits", 1234567f),
+            ("exact-2^24", 16777216f),
+            ("seven-digit-exponent", 1.7976931e30f),
+            ("max-finite", 3.4028235e38f),
+            // The G7 discriminators: seven significant digits is not what this
+            // writes, it writes the shortest string that round-trips to the
+            // single, which for these values is eight digits.
+            ("g7-discriminator-thirds", 0.33333334f),
+            ("g7-discriminator-seventh", 1f / 7f),
+            ("g7-discriminator-eight", 0.12345678f),
+            ("g7-discriminator-integer", 1234.5677f)
+        })
+            floats.Add(FloatElement(label, value));
+
+        var ints = new JsonArray();
+        foreach ((string label, int value) in new (string, int)[]
+        {
+            ("zero", 0),
+            ("one", 1),
+            ("minus-one", -1),
+            ("million", 1000000),
+            ("max", int.MaxValue),
+            ("min", int.MinValue)
+        })
+            ints.Add(IntElement(label, value));
+
+        var byteElements = new JsonArray();
+        foreach ((string label, byte value) in new (string, byte)[]
+        {
+            // `PhysShapeType.prim` is the field default (407) and the value a part
+            // nobody set reports, so `zero` is the row `GetObjectPhysicsData`
+            // writes for an ordinary prim.
+            ("zero", 0),
+            ("one", 1),
+            ("two", 2),
+            ("max", byte.MaxValue)
+        })
+            byteElements.Add(ByteElement(label, value));
+
+        // Zero through the four integer widths the encoder has, which spell it
+        // four different ways. Only the `int` and `byte` overloads are reachable
+        // from the three caps, but the spread is what makes `<integer />` readable
+        // as "this width wrote nothing" rather than as a quirk of `0`.
+        var intOverloads = new JsonArray();
+        foreach ((string label, Action<OsUtf8> element) in new (string, Action<OsUtf8>)[]
+        {
+            ("int", s => Lsdx.AddElem("v", 0, s)),
+            ("byte", s => Lsdx.AddElem("v", (byte)0, s)),
+            ("uint32", s => Lsdx.AddElem("v", (uint)0, s)),
+            ("uint64", s => Lsdx.AddElem("v", (ulong)0, s)),
+            ("double", s => Lsdx.AddElem("v", 0.0, s)),
+            ("float", s => Lsdx.AddElem("v", 0.0f, s))
+        })
+        {
+            JsonObject row = ZeroElement(element);
+            row["label"] = label + " 0";
+            intOverloads.Add(row);
+        }
+
+        var strings = new JsonArray();
+        foreach ((string label, string value) in new (string, string)[]
+        {
+            ("empty", ""),
+            ("legacy", "legacy"),
+            ("valid", "valid"),
+            ("mesh-upload-status", "mesh_upload_status"),
+            ("escapes", "a<b&c>d\"e'f"),
+            ("uuid-text", "00000000-0000-0000-0000-000000000001")
+        })
+            strings.Add(StringElement(label, value));
+
+        var bools = new JsonArray();
+        foreach (bool value in new[] { true, false })
+        {
+            OsUtf8 named = Lsdx.Start();
+            Lsdx.AddMap(named);
+            Lsdx.AddElem("v", value, named);
+            byte[] namedBytes = named.ToArray();
+            OsUtf8 bare = Lsdx.Start();
+            Lsdx.AddElem(value, bare);
+            byte[] bareBytes = bare.ToArray();
+            bools.Add(new JsonObject
+            {
+                ["label"] = value ? "true" : "false",
+                ["named_hex"] = Hex(namedBytes),
+                ["named_text"] = Text(namedBytes),
+                ["unnamed_hex"] = Hex(bareBytes),
+                ["unnamed_text"] = Text(bareBytes)
+            });
+        }
+
+        // UUIDs. `GetObjectPhysicsData` and `GetObjectCost` write the id as a
+        // *string* key (1494, 1547) and not through the UUID overload, so the key
+        // is `<key>…</key>` and not `<key><uuid>…</uuid></key>`; the element rows
+        // are recorded because the nil UUID's `<uuid />` is the same empty-element
+        // rule the integers follow.
+        var uuids = new JsonArray();
+        foreach ((string label, UUID value) in new (string, UUID)[]
+        {
+            ("zero", UUID.Zero),
+            ("one", new UUID("00000000-0000-0000-0000-000000000001"))
+        })
+        {
+            OsUtf8 named = Lsdx.Start();
+            Lsdx.AddMap(named);
+            Lsdx.AddElem("v", value, named);
+            byte[] namedBytes = named.ToArray();
+            OsUtf8 keyed = Lsdx.Start();
+            Lsdx.AddMap(value.ToString(), keyed);
+            byte[] keyedBytes = keyed.ToArray();
+            uuids.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["element_hex"] = Hex(namedBytes),
+                ["element_text"] = Text(namedBytes),
+                ["map_key_hex"] = Hex(keyedBytes),
+                ["map_key_text"] = Text(keyedBytes)
+            });
+        }
+
+        var doubling = new JsonObject
+        {
+            ["single"] = FloatElement("single", 0.1f),
+            ["double"] = DoubleElement("double", (double)0.1f),
+            ["both_in_one_document"] = Document(Lsdx.Start(), sb =>
+            {
+                Lsdx.AddMap(sb);
+                Lsdx.AddElem("single", 0.1f, sb);
+                Lsdx.AddElem("double", (double)0.1f, sb);
+            })
+        };
+
+        var doubles = new JsonArray();
+        foreach ((string label, double value) in new (string, double)[]
+        {
+            ("tenth", 0.1),
+            ("one", 1.0),
+            ("small", 1e-8),
+            ("large", 1e9),
+            ("max-finite", double.MaxValue)
+        })
+            doubles.Add(DoubleElement(label, value));
+
+        return new JsonObject
+        {
+            ["assembly"] = "UtopiaSkye.OpenMetaverse.StructuredData 1.2.9, "
+                + "OpenMetaverse.StructuredData.LLSDxmlEncode2 (public sealed static)",
+            ["buffer_type"] = "OpenMetaverse.osUTF8 (OpenMetaverse.Types 1.2.9); "
+                + "osUTF8.ToArray() is osUTF8.Length bytes. The size argument Start took "
+                + "is not the buffer's capacity: every row under `starts` reads "
+                + "capacity 131072 and the same bytes, whatever size it asked for",
+            ["starts"] = starts,
+            ["bom"] = bom,
+            ["document_steps"] = steps,
+            ["document_steps_end"] = new JsonObject
+            {
+                ["hex"] = Hex(built),
+                ["text"] = Text(built),
+                ["length"] = built.Length,
+                ["sha256"] = Digest(built)
+            },
+            ["end_calls"] = ends,
+            ["empty_forms"] = emptyForms,
+            ["resource_cost_selected_skeleton"] = new JsonObject
+            {
+                ["hex"] = Hex(selectedBytes),
+                ["text"] = Text(selectedBytes),
+                ["length"] = selectedBytes.Length,
+                ["sha256"] = Digest(selectedBytes)
+            },
+            ["floats"] = floats,
+            ["widening"] = doubling,
+            ["doubles"] = doubles,
+            ["ints"] = ints,
+            ["bytes"] = byteElements,
+            ["int_overloads_zero"] = intOverloads,
+            ["strings"] = strings,
+            ["bools"] = bools,
+            ["uuids"] = uuids
+        };
+
+        /// <summary>
+        /// One buffer through one call sequence, ended and returned whole.
+        /// </summary>
+        static JsonObject Document(OsUtf8 buffer, Action<OsUtf8> build)
+        {
+            build(buffer);
+            byte[] bytes = Lsdx.EndToNBBytes(buffer);
+            return new JsonObject
+            {
+                ["hex"] = Hex(bytes),
+                ["text"] = Text(bytes),
+                ["length"] = bytes.Length,
+                ["sha256"] = Digest(bytes)
+            };
+        }
+
+        /// <summary>One named element of zero on a map inside a fresh document.</summary>
+        static JsonObject ZeroElement(Action<OsUtf8> element)
+        {
+            OsUtf8 buffer = Lsdx.Start();
+            Lsdx.AddMap(buffer);
+            element(buffer);
+            byte[] bytes = buffer.ToArray();
+            return new JsonObject { ["named_hex"] = Hex(bytes), ["named_text"] = Text(bytes) };
+        }
+    }
+
+    /// <summary>
+    /// One case: a name, the cap it runs against, the method and the request bytes.
+    /// `name` and `cap` together identify a row — `absent-key` runs on all three
+    /// caps and answers differently on each, which is the question the section was
+    /// asked.
+    /// </summary>
+    sealed class CostCase
+    {
+        public CostCase(string name, string cap, byte[] body, string method = "POST")
+        {
+            Name = name;
+            Cap = cap;
+            Body = body;
+            Method = method;
+        }
+
+        public string Name { get; }
+        public string Cap { get; }
+        public string Method { get; }
+        public byte[] Body { get; }
+    }
+
+    /// <summary>
+    /// The three object cost caps over real prims, and `MeshUploadFlagModule`
+    /// beside them.
+    ///
+    /// <para>`GetObjectPhysicsData` (`BunchOfCaps.cs` 1467-1510), `GetObjectCost`
+    /// (1512-1573) and `ResourceCostSelected` (1864-1930) are registered by
+    /// `RegisterRegionServiceHandlers` (188-200) at a path `GetNewCapPath` (166-169)
+    /// makes from `UUID.Random()`, and each is a `SimpleOSDMapHandler` built for
+    /// `"POST"`, so `Handle` (`SimpleOSDMapHandler.cs` 88-133) answers 404 to any
+    /// other method before it reads a body. A path is random per agent, so a row
+    /// records the shape its cap path has and never its value; the bodies are the
+    /// values.</para>
+    ///
+    /// <para><c>constants</c> records the enum members, the field defaults and the
+    /// setter ranges the bodies are made of, read off the assemblies rather than
+    /// transcribed. <c>prims</c> records every value each part carries, so a body
+    /// can be traced to the numbers that produced it without a second run.
+    /// <c>cases</c> is the request-and-reply table. <c>mesh_upload_flag</c> is the
+    /// third group: the module the same assembly ships, whose capability is the one
+    /// Q919's viewer asks for before it will offer a mesh upload.</para>
+    /// </summary>
+    static JsonObject BuildCosts()
+    {
+        const string Physics = "GetObjectPhysicsData";
+        const string Cost = "GetObjectCost";
+        const string Selected = "ResourceCostSelected";
+
+        CostRig rig = CostRig.Open();
+        UUID meshRoot = CostId(1), noneChild = CostId(2), simple = CostId(3), physical = CostId(4),
+            scaled = CostId(5), refused = CostId(6), boundary = CostId(7), noneRoot = CostId(8);
+
+        var prims = new JsonArray();
+        foreach (SceneObjectPart part in rig.Parts)
+            prims.Add(PrimFacts(part));
+        JsonObject localIdFacts = LocalIdFacts(rig.Parts);
+
+        var cases = new List<CostCase>
+        {
+            // `object_ids.Count == 0` takes the `AddEmptyMap` arm at 1482-1483 and
+            // 1527-1528, so neither element loop runs and the body is the empty
+            // map. `ResourceCostSelected` has no empty arm: an empty
+            // `selected_roots` walks zero groups and still writes the document.
+            new("empty-list", Physics, IdList()),
+            new("empty-list", Cost, IdList()),
+            new("selected-empty", Selected, RootsList()),
+            // Neither `ContainsKey` arm of `ResourceCostSelected` (1870, 1894)
+            // runs, the three sums stay at their `0` initialisers (1866-1868) and
+            // the document is written anyway. This is the 200 the section's
+            // `absent-key` question turns on.
+            new("no-keys", Selected, EmptyMap()),
+            // One id, found. `GetObjectPhysicsData` writes the five elements at
+            // 1496-1500 and then *two* `AddEndMap` (1502 and the stray 1504), so
+            // the outer map is closed by the stray and the document ends with one
+            // `</map>` too many. `GetObjectCost` has one `AddEndMap` outside its
+            // loop (1568) and is well formed.
+            new("one-found", Physics, IdList(simple)),
+            new("one-found", Cost, IdList(simple)),
+            new("one-found", Selected, RootsList(simple)),
+            // Two ids in different groups. The stray at 1504 runs once per id, so
+            // the second id's `<key>` lands outside any map: this is the
+            // malformation the section's third question asks about.
+            new("two-found", Physics, IdList(simple, physical)),
+            new("two-found", Cost, IdList(simple, physical)),
+            new("two-found", Selected, RootsList(simple, physical)),
+            new("three-found", Physics, IdList(simple, physical, scaled)),
+            new("three-found", Cost, IdList(simple, physical, scaled)),
+            // One found and one not. The found id's own close and stray run, the
+            // missing id's stray runs with nothing opened between them, so the
+            // document carries two `</map>` after one `<map>` and one `<key>`.
+            new("two-one-missing", Physics, IdList(simple, UUID.Zero)),
+            new("two-one-missing", Cost, IdList(simple, UUID.Zero)),
+            // None found. `GetObjectPhysicsData` still opens the map at 1486 and
+            // the stray closes it, which leaves a well-formed document by accident;
+            // `GetObjectCost`'s `haveone` flag (1531, 1558) sends it to the zero
+            // block, whose four `AddElem(…, 0, …)` literals at 1561-1564 are the
+            // `<integer />` rows `llsdxml_encode2.ints` records.
+            new("none-found", Physics, IdList(UUID.Zero)),
+            new("none-found", Cost, IdList(UUID.Zero)),
+            // The question the section was asked: an `object_ids` key that is not
+            // there. `OSDMap`'s indexer answers a non-null undef for a missing key,
+            // and `(OSDArray)undef` throws `InvalidCastException` *inside* the
+            // handler's own `try` (1470-1478, 1515-1523), so both object-id caps
+            // answer 400 with no body at all. `ResourceCostSelected` guards with
+            // `ContainsKey`, so it answers 200 with three zeros.
+            new("absent-key", Physics, StringKey("other", "hello")),
+            new("absent-key", Cost, StringKey("other", "hello")),
+            new("absent-key", Selected, IdList(simple)),
+            // `{"object_ids": "hello"}`: the same cast, the same 400. An LLSD
+            // *array* document is refused one step earlier, by the
+            // `(OSDMap)Deserialize(...)` cast at `SimpleOSDMapHandler.cs` 99.
+            new("non-array", Physics, StringKey("object_ids", "hello")),
+            new("non-array", Cost, StringKey("object_ids", "hello")),
+            new("not-a-map", Physics, ArrayDocument()),
+            new("not-a-map", Cost, ArrayDocument()),
+            new("not-a-map", Selected, ArrayDocument()),
+            // An id whose text is not a UUID. `OSD.FromString("not-a-uuid")` is
+            // not thrown at; `AsUUID()` (1489, 1535, 1879, 1901) answers
+            // `UUID.Zero` for it without a throw, so the case is a lookup of the
+            // nil id and lands on the same row `none-found` does — recorded beside
+            // it so the two are visibly the same answer to two different requests.
+            new("non-uuid-element", Physics, IdListText("not-a-uuid")),
+            new("non-uuid-element", Cost, IdListText("not-a-uuid")),
+            new("non-uuid-element", Selected, RootsListText("not-a-uuid")),
+            // The transport cases. `SimpleOSDMapHandler.Handle` answers 404 to a
+            // method that is not the one it was built for (91-95) before it reads a
+            // body; `Deserialize` over bytes that are not LLSD throws and the same
+            // `catch` answers 400 (97-105); a zero-byte body deserialises to undef
+            // and the cast throws, so the `args == null` arm at 106-110 is never
+            // reached.
+            new("not-post", Physics, IdList(simple), "GET"),
+            new("not-post", Cost, IdList(simple), "GET"),
+            new("not-post", Selected, RootsList(simple), "GET"),
+            // Not LLSD in any of the four encodings, so the sniff's fourth arm
+            // takes it and LitJson throws inside the `try` at 96-105. Named for
+            // what it is rather than for the arm an earlier reading of this row
+            // put it in: `Deserialize` dispatches on the body's format here
+            // (Q919's third finding), and a body that is not LLSD reaches the
+            // JSON arm, not the XML one.
+            new("not-llsd", Physics, Raw("not llsd at all")),
+            new("not-llsd", Cost, Raw("not llsd at all")),
+            new("empty-body", Physics, Array.Empty<byte>()),
+            new("empty-body", Cost, Array.Empty<byte>()),
+            new("empty-body", Selected, Array.Empty<byte>()),
+            // Q919's third finding, the nine cases as the review posted them: one
+            // empty id list to each of the three handlers in each of the three
+            // encodings the sniff reads besides XML. Pin10 answered 200 to all
+            // nine and the reviewed listener answered 400 to all nine, because
+            // `object_costs.rs` read XML alone. The `empty-list` rows above are
+            // the XML control, which both sides answered 200 on.
+            new("encoding-json", Physics, JsonIdList()),
+            new("encoding-notation", Physics, NotationIdList()),
+            new("encoding-binary", Physics, BinaryIdList()),
+            new("encoding-json", Cost, JsonIdList()),
+            new("encoding-notation", Cost, NotationIdList()),
+            new("encoding-binary", Cost, BinaryIdList()),
+            new("encoding-json", Selected, JsonRootsList()),
+            new("encoding-notation", Selected, NotationRootsList()),
+            new("encoding-binary", Selected, BinaryRootsList()),
+            // The same request over the encodings that name a part the scene
+            // holds, so the arms are recorded reaching the handler and not merely
+            // being accepted by the transport: the answer has to be the one the
+            // XML spelling of the same request gives, which is what the
+            // `one-found` rows above are. Three arms on `GetObjectPhysicsData`,
+            // one each, and a fourth on `ResourceCostSelected`: the binary arm
+            // over `selected_roots`, the other cap's own key and the cap that
+            // answers 500 where those two answer 400, so the arm is witnessed on
+            // a second handler and not on one alone.
+            new("encoding-json-found", Physics, JsonIdList(simple)),
+            new("encoding-notation-found", Physics, NotationIdList(simple)),
+            new("encoding-binary-found", Physics, BinaryIdList(simple)),
+            new("encoding-binary-found", Selected, BinaryRootsList(simple)),
+            // The unspaced `<?llsd/binary?>` the pin's own serializer writes. It
+            // names no arm of the sniff, falls through to LitJson and throws
+            // there, so it is the 400 on both sides — the review measured it
+            // agreeing before the fix, and a port that normalised the spacing
+            // would answer 200 where the pin answers 400.
+            new("unspaced-binary", Physics, UnspacedBinaryIdList(simple)),
+            new("unspaced-binary", Cost, UnspacedBinaryIdList(simple)),
+            new("unspaced-binary", Selected, UnspacedBinaryIdList(simple)),
+            // `ResourceCostSelected`'s two arms. `selected_roots` goes through
+            // `GetGroupByPrim` and sums `GetSelectedCosts` over the whole linkset
+            // (2757-2774); `selected_prims` goes through `GetSceneObjectPart` and
+            // reads the three part getters (1908-1910). The mesh root and
+            // the `none` child are the two prims whose `UsesComplexCost` is true.
+            new("selected-roots", Selected, RootsList(meshRoot)),
+            new("selected-roots-none-child", Selected, RootsList(noneChild)),
+            new("selected-prims", Selected, PrimsList(noneChild)),
+            new("selected-prims-mesh-root", Selected, PrimsList(meshRoot)),
+            // The code is `else if`, roots first (1870, 1894), so with both keys
+            // present the prims arm never runs. Recorded so the branch order is a
+            // fact and not a reading of the source.
+            new("both-keys", Selected, BothKeys()),
+            // The pin's own comment at 1874-1876 says the viewer calls per object
+            // and the results are wrong; naming one root twice sums its linkset
+            // twice, because nothing deduplicates the list.
+            new("roots-twice", Selected, RootsList(meshRoot, meshRoot)),
+            new("roots-one-missing", Selected, RootsList(meshRoot, UUID.Zero)),
+            new("prims-one-missing", Selected, PrimsList(noneChild, UUID.Zero)),
+            // The unprotected casts. `ResourceCostSelected` casts at 1872 and 1896
+            // with no `try` of its own, so a value of the wrong type escapes to
+            // `SimpleOSDMapHandler.Handle`'s `catch` at 120-130 and answers 500 —
+            // the one status in this section that is not 200, 400 or 404.
+            new("roots-non-array", Selected, RootsString()),
+            new("prims-non-array", Selected, PrimsString()),
+            // `GetObjectCost` over the complex linkset, from both ends. The root
+            // and the child are the two parts whose `UsesComplexCost` (1870-1879)
+            // is true, so `GetResourcesCosts` (2699-2755) takes the summing branch
+            // at 2719-2747 for both; `simple` and `scaled` are the same call over a
+            // linkset that takes the else branch at 2748-2754.
+            new("cost-complex-root", Cost, IdList(meshRoot)),
+            new("cost-complex-child", Cost, IdList(noneChild)),
+            new("cost-simple", Cost, IdList(simple)),
+            new("cost-scaled-nonphysical", Cost, IdList(scaled)),
+            // `GetObjectPhysicsData` over the parts whose setters refused a value
+            // and over the ones at the edge of a range, so the five element rows
+            // carry the values the setters actually kept.
+            new("physics-refused", Physics, IdList(refused)),
+            new("physics-boundary", Physics, IdList(boundary)),
+            new("physics-none-child", Physics, IdList(noneChild)),
+            new("physics-mesh-root", Physics, IdList(meshRoot)),
+            new("physics-none-root", Physics, IdList(noneRoot)),
+            new("physics-complex-linkset", Physics, IdList(meshRoot, noneChild))
+        };
+
+        var caseRows = new JsonArray();
+        foreach (CostCase c in cases)
+            caseRows.Add(CostRun(rig, c));
+
+        var constants = new JsonObject
+        {
+            ["cap_names"] = new JsonArray { Physics, Cost, Selected },
+            ["cap_registration"] = "BunchOfCaps.RegisterRegionServiceHandlers (188-200), each a "
+                + "SimpleOSDMapHandler built for \"POST\" at GetNewCapPath() (166-169)",
+            ["phys_shape_type"] = new JsonObject
+            {
+                ["prim"] = (int)PhysShapeType.prim,
+                ["none"] = (int)PhysShapeType.none,
+                ["convex"] = (int)PhysShapeType.convex,
+                ["invalid"] = (int)PhysShapeType.invalid
+            },
+            ["sculpt_type"] = new JsonObject
+            {
+                ["None"] = (int)SculptType.None,
+                ["Sphere"] = (int)SculptType.Sphere,
+                ["Torus"] = (int)SculptType.Torus,
+                ["Plane"] = (int)SculptType.Plane,
+                ["Cylinder"] = (int)SculptType.Cylinder,
+                ["Mesh"] = (int)SculptType.Mesh,
+                ["llGLTF"] = (int)SculptType.llGLTF,
+                ["Invert"] = (int)SculptType.Invert,
+                ["Mirror"] = (int)SculptType.Mirror
+            },
+            ["prim_flags"] = new JsonObject
+            {
+                ["None"] = (int)PrimFlags.None,
+                ["Physics"] = (int)PrimFlags.Physics,
+                ["Phantom"] = (int)PrimFlags.Phantom,
+                ["Scripted"] = (int)PrimFlags.Scripted,
+                ["InventoryEmpty"] = (int)PrimFlags.InventoryEmpty
+            },
+            // The field defaults `SceneObjectPart.cs` 407-411 declares, read off a
+            // part nobody has touched rather than transcribed. A detached part and a
+            // `none` child are the two places `PhysActor` is null here, and the
+            // detached one is the branch `PhysicsCost` takes at 1897-1898 without a
+            // physics scene in the way; every part the scene holds has an actor,
+            // because `new SceneHelpers()` starts its `BasicScene` in its own
+            // constructor (82-103, `StartPhysicsScene` 331-342) and
+            // `BasicPhysicsPrim` overrides neither
+            // `PhysicsActor.PhysicsCost` (486-492, the base's 0.1f) nor
+            // `PhysicsCostIsShapeCount` (499, false), so 1891-1898 reads the same
+            // 0.1f either way.
+            ["detached_part"] = PrimFacts(SceneHelpers.CreateSceneObjectPart("detached", CostId(0xfe), Agent)),
+            ["setter_ranges"] = new JsonObject
+            {
+                ["density"] = new JsonArray { Num(1.0f), Num(22587.0f) },
+                ["gravity_modifier"] = new JsonArray { Num(-1.0f), Num(28.0f) },
+                ["friction"] = new JsonArray { Num(0.0f), Num(255.0f) },
+                ["restitution"] = new JsonArray { Num(0.0f), Num(1.0f) },
+                ["physics_shape_type"] = new JsonArray { 0, (int)PhysShapeType.convex }
+            },
+            ["setter_lines"] = new JsonObject
+            {
+                ["density"] = "SceneObjectPart.cs 1978-1999",
+                ["gravity_modifier"] = "SceneObjectPart.cs 2001-2022",
+                ["friction"] = "SceneObjectPart.cs 2024-2045",
+                ["restitution"] = "SceneObjectPart.cs 2047-2068",
+                ["physics_shape_type"] = "SceneObjectPart.cs 1929-1976",
+                ["scale"] = "SceneObjectPart.cs 1248-1275, clamped by ClampScale (3252+) "
+                    + "to [0.001, 256] unphysical and [0.01, 10] physical",
+                ["sculpt_type"] = "PrimitiveBaseShape.cs 656-660, a plain get/set; "
+                    + "PrimitiveBaseShape.Default (315-323) returns a fresh box per call"
+            },
+            ["cost_lines"] = new JsonObject
+            {
+                ["has_mesh"] = "SceneObjectPart.cs 1849-1854",
+                ["default_physics_shape_type"] = "SceneObjectPart.cs 1857-1867",
+                ["uses_complex_cost"] = "SceneObjectPart.cs 1870-1879",
+                ["physics_cost"] = "SceneObjectPart.cs 1882-1904, the null-actor 0.1f at 1898 "
+                    + "and the size multiply at 1901",
+                ["streaming_cost"] = "SceneObjectPart.cs 1907-1914, a constant 1.0f",
+                ["simulation_cost"] = "SceneObjectPart.cs 1917-1927, 1.0f physical and 0.5f not",
+                ["get_resources_costs"] = "SceneObjectGroup.cs 2699-2755, the summing branch "
+                    + "at 2719-2747 and the else at 2748-2754",
+                ["get_selected_costs"] = "SceneObjectGroup.cs 2757-2774"
+            },
+            ["physics_scene"] = "new SceneHelpers() starts BasicScene in its own constructor "
+                + "(82-103, StartPhysicsScene 331-342, [Startup] physics = basicphysics at 335); "
+                + "Scene.CollidablePrims defaults true (Scene.cs 1012), so ApplyPhysics "
+                + "(2335-2368) runs to its AddToPhysics at 2360 for a collidable part "
+                + "that is not a `none` child (2342-2348 returns at 2347) and is not "
+                + "phantom; the else at 2363-2367 nulls PhysActor"
+        };
+
+        return new JsonObject
+        {
+            ["constants"] = constants,
+            ["prims"] = prims,
+            ["local_id_facts"] = localIdFacts,
+            ["setter_assignments"] = rig.Setters,
+            ["cases"] = caseRows,
+            ["mesh_upload_flag"] = MeshUploadFlag(rig)
+        };
+    }
+
+    /// <summary>
+    /// What is true of the scene's local ids without naming any of them. The base
+    /// the allocator starts from is `Random.Shared` (`Scene.cs` 870) and differs
+    /// every run, but three facts about the ids it hands out do not: they are
+    /// consecutive in the order the parts were seeded, a root's `ParentID` is zero,
+    /// and a child's is its root's local id. Those are what a port has to reproduce;
+    /// the base is not, and no handler reads it.
+    /// </summary>
+    static JsonObject LocalIdFacts(List<SceneObjectPart> parts)
+    {
+        bool consecutive = true;
+        for (int i = 1; i < parts.Count; i++)
+            consecutive &= parts[i].LocalId == parts[i - 1].LocalId + 1;
+        bool rootZero = true, childIsRoot = true;
+        foreach (SceneObjectPart part in parts)
+        {
+            SceneObjectGroup group = part.ParentGroup;
+            if (group is null)
+                continue;
+            if (group.RootPart.UUID == part.UUID)
+                rootZero &= part.ParentID == 0;
+            else
+                childIsRoot &= part.ParentID == group.RootPart.LocalId;
+        }
+
+        return new JsonObject
+        {
+            ["seed_line"] = "Scene.cs 870: m_lastAllocatedLocalId = "
+                + "(int)(Random.Shared.NextDouble() * (uint.MaxValue / 4)); "
+                + "SceneBase.cs 290-293 AllocateLocalId returns "
+                + "(uint)Interlocked.Increment(ref m_lastAllocatedLocalId)",
+            ["seed_is_random_per_run"] = true,
+            ["local_ids_are_consecutive_in_seed_order"] = consecutive,
+            ["root_parent_id_is_zero"] = rootZero,
+            ["child_parent_id_is_the_root_local_id"] = childIsRoot
+        };
+    }
+
+    /// <summary>
+    /// Everything a case reads off one part, so a body can be traced to the values
+    /// that produced it. `physics_cost`, `streaming_cost` and `simulation_cost` are
+    /// `physics_cost`, `streaming_cost` and `simulation_cost` are the three
+    /// getters `ResourceCostSelected`' prims arm sums (1908-1910), and they are
+    /// `PhysicsCost` (1882-1904), `StreamingCost` (1907-1914) and `SimulationCost`
+    /// (1917-1927); `uses_complex_cost` is the switch `GetResourcesCosts` scans for
+    /// (2712); `scale_length_squared` is the value `PhysicsCost` multiplies by
+    /// (1901), read off the part rather than computed here.
+    ///
+    /// <para>`local_id` is deliberately not here. `Scene.cs` 870 seeds the scene's
+    /// local-id allocator from `Random.Shared` at construction —
+    /// `m_lastAllocatedLocalId = (int)(Random.Shared.NextDouble() * (uint.MaxValue / 4))`
+    /// — and `SceneBase.AllocateLocalId` (290-293) hands out an
+    /// `Interlocked.Increment` from it, so every run of the oracle starts at a
+    /// different base and the number differs between two runs of the same code.
+    /// `BuildCosts` records what is true of those numbers regardless of the base
+    /// under `local_id_facts`, and no handler reads a local id: all three look a
+    /// part up by UUID (`GetSceneObjectPart`, 1489 and 1535) or by group
+    /// (`GetGroupByPrim`, 1879). `parent_id_is_zero` carries the same fact about
+    /// `ParentID` — zero on a root, the root's local id on a child — without
+    /// naming the random base.</para>
+    /// </summary>
+    static JsonObject PrimFacts(SceneObjectPart part)
+    {
+        Vector3 scale = part.Scale;
+        SceneObjectGroup group = part.ParentGroup;
+        return new JsonObject
+        {
+            ["name"] = part.Name,
+            ["uuid"] = part.UUID.ToString(),
+            ["owner"] = part.OwnerID.ToString(),
+            ["group"] = group?.Name,
+            ["is_root"] = group is not null && group.RootPart.UUID == part.UUID,
+            ["parent_id_is_zero"] = part.ParentID == 0,
+            ["link_num"] = (int)part.LinkNum,
+            ["physics_shape_type"] = (int)part.PhysicsShapeType,
+            ["sculpt_type"] = (int)part.Shape.SculptType,
+            ["uses_complex_cost"] = part.UsesComplexCost,
+            ["default_physics_shape_type"] = (int)part.DefaultPhysicsShapeType(),
+            ["density"] = Num(part.Density),
+            ["friction"] = Num(part.Friction),
+            ["restitution"] = Num(part.Restitution),
+            ["gravity_modifier"] = Num(part.GravityModifier),
+            ["scale"] = new JsonArray { Num(scale.X), Num(scale.Y), Num(scale.Z) },
+            ["scale_length_squared"] = Num(scale.LengthSquared()),
+            ["flags"] = (long)part.Flags,
+            ["physics_flag"] = (part.Flags & PrimFlags.Physics) != 0,
+            ["phys_actor_null"] = part.PhysActor is null,
+            ["physics_cost"] = Num(part.PhysicsCost),
+            ["streaming_cost"] = Num(part.StreamingCost),
+            ["simulation_cost"] = Num(part.SimulationCost)
+        };
+    }
+
+    /// <summary>
+    /// One case driven the way the region drives it: the cap's path out of
+    /// `CapsHandlers.GetCapsLocalPaths()`, the handler the listener holds at that
+    /// path, and `SimpleOSDMapHandler.Handle` (88-133) over a `PostedBody`. The
+    /// path is `GetNewCapPath` (166-169), a random UUID per agent, so
+    /// `path_is_root_plus_uuid` witnesses its shape and the value is never
+    /// recorded. `content_type` is `null` because no handler in this path sets it:
+    /// the region's own server supplies the content type outside these handlers.
+    /// </summary>
+    static JsonObject CostRun(CostRig rig, CostCase c)
+    {
+        Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
+        if (!paths.TryGetValue(c.Cap, out string capPath))
+            throw new InvalidOperationException(c.Name + ": " + c.Cap + " is not registered");
+        ISimpleStreamHandler handler = rig.Server.Find(capPath)
+            ?? throw new InvalidOperationException(c.Name + ": the cap path is not on the listener");
+        var reply = new TestOSHttpResponse();
+        handler.Handle(new PostedBody(c.Method, capPath, IPAddress.Loopback, new MemoryStream(c.Body)), reply);
+        byte[] body = reply.RawBuffer;
+        return new JsonObject
+        {
+            ["name"] = c.Name,
+            ["cap"] = c.Cap,
+            ["method"] = c.Method,
+            ["path_is_root_plus_uuid"] = CapPathIsUuid(capPath),
+            ["request"] = Encoding.UTF8.GetString(c.Body),
+            // The lossless form, beside the readable one. `request` is
+            // `Encoding.UTF8.GetString` over these bytes and is therefore a
+            // rendering, not the request: LLSD binary writes every length as a
+            // big-endian 32-bit count — `6b 00 00 00 0a`, the ten bytes of the
+            // key `object_ids`, is one, in the row's own hex — so the first of
+            // those counts to reach 128 puts a byte at or above `0x80` into the
+            // body and `GetString` answers U+FFFD for it. No recorded body does:
+            // the widest binary row is 66 bytes and not one of the 71 carries a
+            // byte at or above `0x80`, so the two fields agree today, and that
+            // agreement is a property of these rows and not of the field.
+            // `request_len` and `request_sha256` are taken over `c.Body`, and
+            // this is the only field that witnesses them; the replay decodes it
+            // and asserts both. Q919's third finding is what put a binary row in
+            // the recording at all.
+            ["request_hex"] = Hex(c.Body),
+            ["request_len"] = c.Body.Length,
+            ["request_sha256"] = Digest(c.Body),
+            ["status"] = reply.StatusCode,
+            ["content_type"] = reply.ContentType,
+            ["raw_buffer_set"] = body is not null,
+            ["body"] = body is null ? null : Encoding.UTF8.GetString(body),
+            ["body_hex"] = body is null ? null : Hex(body),
+            ["body_len"] = body?.Length ?? 0,
+            ["body_sha256"] = body is null ? null : Digest(body)
+        };
+    }
+
+    /// <summary>The id `uuidTail` names in `SceneHelpers`' own spelling (718-737).</summary>
+    static UUID CostId(int tail) => new UUID(string.Format("00000000-0000-0000-0000-{0:X12}", tail));
+
+    /// <summary>
+    /// Whether a cap path has the shape `GetNewCapPath` (166-169) gives it — a
+    /// slash and a UUID, 37 characters — without recording the value. The value is
+    /// `UUID.Random()` per agent, so writing it into the fixture would make every
+    /// run differ and `verify` could never pass; the shape is the fact a port has
+    /// to reproduce.
+    /// </summary>
+    static bool CapPathIsUuid(string capPath)
+        => capPath.Length == 37 && capPath[0] == '/' && UUID.TryParse(capPath.Substring(1), out _);
+
+    /// <summary>An LLSD map request body, spelled the way the region's own LLSD
+    /// responders spell one.</summary>
+    static byte[] LlsdMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return Encoding.UTF8.GetBytes(
+            OpenMetaverse.StructuredData.OSDParser.SerializeLLSDXmlString(map));
+    }
+
+    /// <summary>
+    /// An LLSD array of ids, the shape all three handlers read: `AsUUID()` over
+    /// each element at `BunchOfCaps.cs` 1489, 1535, 1879 and 1901.
+    /// </summary>
+    static OpenMetaverse.StructuredData.OSDArray IdArray(params UUID[] ids)
+    {
+        var array = new OpenMetaverse.StructuredData.OSDArray();
+        foreach (UUID id in ids)
+            array.Add(OpenMetaverse.StructuredData.OSD.FromUUID(id));
+        return array;
+    }
+
+    /// <summary>
+    /// A request body whose one key is an array of ids. `OSDParser` is the encoder
+    /// `MeshUploadFlagModule.cs` 133 and every other LLSD responder in the region
+    /// writes with; it is not `LLSDxmlEncode2`, and the request side is only ever
+    /// read by `OSDParser.Deserialize` (`SimpleOSDMapHandler.cs` 99).
+    /// </summary>
+    static byte[] IdList(params UUID[] ids) => LlsdMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] RootsList(params UUID[] ids) => LlsdMap(map => map["selected_roots"] = IdArray(ids));
+
+    static byte[] PrimsList(params UUID[] ids) => LlsdMap(map => map["selected_prims"] = IdArray(ids));
+
+    /// <summary>Both keys at once. `ResourceCostSelected` reads `selected_roots`
+    /// first (1870) and its prims arm is an `else if` (1894), so the roots win.</summary>
+    static byte[] BothKeys() => LlsdMap(map =>
+    {
+        map["selected_roots"] = IdArray(CostId(3));
+        map["selected_prims"] = IdArray(CostId(2));
+    });
+
+    static byte[] StringKey(string key, string value)
+        => LlsdMap(map => map[key] = OpenMetaverse.StructuredData.OSD.FromString(value));
+
+    static byte[] RootsString()
+        => LlsdMap(map => map["selected_roots"] = OpenMetaverse.StructuredData.OSD.FromString("hello"));
+
+    static byte[] PrimsString()
+        => LlsdMap(map => map["selected_prims"] = OpenMetaverse.StructuredData.OSD.FromString("hello"));
+
+    /// <summary>An array of ids whose elements are text, not UUIDs.</summary>
+    static byte[] IdListText(params string[] texts) => LlsdMap(map =>
+    {
+        var array = new OpenMetaverse.StructuredData.OSDArray();
+        foreach (string text in texts)
+            array.Add(OpenMetaverse.StructuredData.OSD.FromString(text));
+        map["object_ids"] = array;
+    });
+
+    static byte[] RootsListText(params string[] texts) => LlsdMap(map =>
+    {
+        var array = new OpenMetaverse.StructuredData.OSDArray();
+        foreach (string text in texts)
+            array.Add(OpenMetaverse.StructuredData.OSD.FromString(text));
+        map["selected_roots"] = array;
+    });
+
+    static byte[] EmptyMap() => LlsdMap(_ => { });
+
+    /// <summary>An LLSD array document, which is not the map the handler casts to.</summary>
+    static byte[] ArrayDocument()
+        => Encoding.UTF8.GetBytes(OpenMetaverse.StructuredData.OSDParser.SerializeLLSDXmlString(
+            new OpenMetaverse.StructuredData.OSDArray
+            {
+                OpenMetaverse.StructuredData.OSD.FromString("hello")
+            }));
+
+    static byte[] Raw(string text) => Encoding.UTF8.GetBytes(text);
+
+    /// <summary>
+    /// The four encodings `OSDParser.Deserialize` dispatches on
+    /// (`SimpleOSDMapHandler.cs` 99), each over the same map. Q919's third
+    /// finding posted an empty id list to each of the three cost handlers in
+    /// JSON, headered notation and binary LLSD with the spaced header, and Pin10
+    /// answered 200 to all nine cases where the reviewed listener — which read
+    /// XML alone — answered 400 to all nine. XML is the control the review also
+    /// posted, and the `empty-list` rows above are it.
+    /// </summary>
+    /// <remarks>
+    /// The binary arm is spliced and not written by
+    /// <c>SerializeLLSDBinary(map, true)</c>. That writer emits the *unspaced*
+    /// <c>&lt;?llsd/binary?&gt;</c>, which names no arm of the sniff and falls
+    /// through to LitJson, where it throws; `fixtures/region-write/cases/sniff.txt`
+    /// records both spellings, `sniff-header binary-framed` for the one the
+    /// writer produces and `sniff binary-spaced-header -&gt; parsed=Map` for the
+    /// spliced one. The unspaced form is recorded as a request rather than left
+    /// as a sniff row, because the review measured it answering 400 on both sides
+    /// and a port that "fixed" the spacing would diverge from the pin.
+    /// </remarks>
+    static byte[] JsonMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return Encoding.UTF8.GetBytes(
+            OpenMetaverse.StructuredData.OSDParser.SerializeJsonString(map));
+    }
+
+    /// <summary>Framed: the writer's own header is the spaced
+    /// `&lt;? llsd/notation ?&gt;` the sniff tests for, which the same fixture
+    /// records at `sniff notation-framed`.</summary>
+    static byte[] NotationMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return OpenMetaverse.StructuredData.OSDParser.SerializeLLSDNotationToBytes(map, true);
+    }
+
+    static byte[] BinaryMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return SpliceHeader(
+            "<? llsd/binary ?>\n",
+            OpenMetaverse.StructuredData.OSDParser.SerializeLLSDBinary(map, false));
+    }
+
+    static byte[] UnspacedBinaryMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return OpenMetaverse.StructuredData.OSDParser.SerializeLLSDBinary(map, true);
+    }
+
+    static byte[] SpliceHeader(string header, byte[] payload)
+    {
+        var bytes = new List<byte>(Encoding.UTF8.GetByteCount(header) + payload.Length);
+        bytes.AddRange(Encoding.UTF8.GetBytes(header));
+        bytes.AddRange(payload);
+        return bytes.ToArray();
+    }
+
+    /// <summary>The three request shapes above, in each of the four encodings.
+    /// The wrappers exist so a case reads as the request it is and not as the
+    /// encoding it is written in.</summary>
+    static byte[] JsonIdList(params UUID[] ids) => JsonMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] NotationIdList(params UUID[] ids) => NotationMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] BinaryIdList(params UUID[] ids) => BinaryMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] UnspacedBinaryIdList(params UUID[] ids) => UnspacedBinaryMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] JsonRootsList(params UUID[] ids) => JsonMap(map => map["selected_roots"] = IdArray(ids));
+
+    static byte[] NotationRootsList(params UUID[] ids) => NotationMap(map => map["selected_roots"] = IdArray(ids));
+
+    static byte[] BinaryRootsList(params UUID[] ids) => BinaryMap(map => map["selected_roots"] = IdArray(ids));
+
+    /// <summary>
+    /// `MeshUploadFlagModule` over four configurations of `[Mesh] AllowMeshUpload`,
+    /// then `RegisterCaps` (109-119) and the handler it registers (122-135).
+    ///
+    /// <para>`Initialise` (60-71) reads `source.Configs["Mesh"]` and returns without
+    /// touching `Enabled` when the section is absent, so a region with no `[Mesh]`
+    /// keeps the `true` the constructor (55-58) set. With the section present it
+    /// reads `GetBoolean("AllowMeshUpload", Enabled)`, and Nini answers only
+    /// `true` and `false`: `yes`, `no`, `1`, `0` and the empty string all throw
+    /// `ArgumentException` ("Alias value not found"). Nothing catches it —
+    /// `Initialise` has no `try`, and its three call sites in
+    /// `RegionModulesControllerPlugin.cs` (184, 401, 463) sit outside the `try` at
+    /// 173-180, which covers only `Activator.CreateInstance` — so the throw aborts
+    /// region-module loading rather than turning the cap off. The `yes` row records
+    /// the throw and then registers the module uninitialised, which is what a caller
+    /// that swallowed it would get.</para>
+    ///
+    /// <para>`AddRegion` (73-80) subscribes `RegisterCaps` to
+    /// `EventManager.OnRegisterCaps` (923) only while `Enabled`, so the
+    /// registration is driven through `TriggerOnRegisterCaps` (2254-2273) rather
+    /// than by calling `RegisterCaps` directly: that witnesses the gate the module
+    /// itself applies without reflection, and the trigger already swallows a
+    /// subscriber's throw per subscriber. `RemoveRegion` (82-88) unsubscribes
+    /// afterwards, so the four rows do not accumulate subscriptions on the one
+    /// scene; each row still gets its own `Caps` and listener, because a path is
+    /// random and an earlier row's registration would otherwise still be there to
+    /// be found.</para>
+    ///
+    /// <para>The handler is a `SimpleStreamHandler`, not a `SimpleOSDMapHandler`: it
+    /// answers 404 to any method that is not `"GET"` (125-129) and otherwise writes
+    /// the map through `OSDParser.SerializeLLSDXmlString` (131-134). Its body is
+    /// the one byte string in this section that no `LLSDxmlEncode2` call produced.</para>
+    /// </summary>
+    static JsonObject MeshUploadFlag(CostRig rig)
+    {
+        var rows = new JsonArray();
+        foreach ((string configuration, string value) in new (string, string)[]
+        {
+            ("no-section", null),
+            ("true", "true"),
+            ("false", "false"),
+            ("yes", "yes")
+        })
+        {
+            var config = new IniConfigSource();
+            if (value is not null)
+                config.AddConfig("Mesh").Set("AllowMeshUpload", value);
+            var module = new OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule();
+            var row = new JsonObject
+            {
+                ["configuration"] = configuration,
+                ["allow_mesh_upload"] = value,
+                ["mesh_section_present"] = config.Configs["Mesh"] is not null
+            };
+            try
+            {
+                module.Initialise(config);
+                row["initialise"] = "returned";
+            }
+            catch (Exception error)
+            {
+                row["initialise"] = "threw";
+                row["throw_type"] = error.GetType().FullName;
+                row["throw_message"] = error.Message;
+            }
+            row["enabled"] = module.Enabled;
+
+            // A listener and a caps of its own per row, so `GetCapsLocalPaths`
+            // holds this row's registration and nothing an earlier row left.
+            var server = new OracleServer();
+            var caps = new OpenSim.Framework.Capabilities.Caps(
+                server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
+            module.AddRegion(rig.Scene);
+            try
+            {
+                rig.Scene.EventManager.TriggerOnRegisterCaps(Agent, caps);
+                row["registered"] = true;
+            }
+            catch (Exception error)
+            {
+                row["registered"] = false;
+                row["trigger_throw_type"] = error.GetType().FullName;
+                row["trigger_throw_message"] = error.Message;
+            }
+            finally
+            {
+                module.RemoveRegion(rig.Scene);
+            }
+
+            Dictionary<string, string> paths = caps.CapsHandlers.GetCapsLocalPaths();
+            var capsPaths = new JsonArray();
+            // Sorted by name, because `GetCapsLocalPaths` hands back a dictionary
+            // whose enumeration order is insertion order and a `Caps` registers
+            // more than one path; the recorded array must not depend on it.
+            foreach (string name in paths.Keys.OrderBy(key => key, StringComparer.Ordinal))
+            {
+                capsPaths.Add(new JsonObject
+                {
+                    ["name"] = name,
+                    ["path_is_root_plus_uuid"] = CapPathIsUuid(paths[name])
+                });
+            }
+            row["caps_paths"] = capsPaths;
+            row["mesh_upload_flag_registered"] = paths.ContainsKey("MeshUploadFlag");
+
+            if (!paths.TryGetValue("MeshUploadFlag", out string capPath))
+            {
+                row["handler"] = "not registered";
+                rows.Add(row);
+                continue;
+            }
+
+            ISimpleStreamHandler handler = server.Find(capPath)
+                ?? throw new InvalidOperationException("MeshUploadFlag: the cap path is not on the listener");
+            foreach (string method in new[] { "GET", "POST" })
+            {
+                var reply = new TestOSHttpResponse();
+                handler.Handle(new PostedBody(method, capPath, IPAddress.Loopback, new MemoryStream()), reply);
+                byte[] body = reply.RawBuffer;
+                row["handler_" + method.ToLowerInvariant()] = new JsonObject
+                {
+                    ["status"] = reply.StatusCode,
+                    ["content_type"] = reply.ContentType,
+                    ["raw_buffer_set"] = body is not null,
+                    ["body"] = body is null ? null : Encoding.UTF8.GetString(body),
+                    ["body_hex"] = body is null ? null : Hex(body),
+                    ["body_len"] = body?.Length ?? 0,
+                    ["body_sha256"] = body is null ? null : Digest(body)
+                };
+            }
+
+            rows.Add(row);
+        }
+
+        return new JsonObject
+        {
+            ["module"] = "OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule",
+            ["cap_name"] = "MeshUploadFlag",
+            ["handler_class"] = "SimpleStreamHandler (MeshUploadFlagModule.cs 111-112)",
+            ["config_key"] = "[Mesh] AllowMeshUpload (MeshUploadFlagModule.cs 62-69)",
+            ["configurations"] = rows
+        };
+    }
+
+    /// <summary>
+    /// One scene, its own listener and the prims the cost cases name.
+    ///
+    /// <para>The scene is a `SceneHelpers` one and nothing else: `SetupScene`
+    /// (122-124) over an empty `IniConfigSource`, then `SetupSceneModules`
+    /// (391-422) with `DefaultPermissionsModule` alone, the module `SaveRig.Open`
+    /// seats. None of the three caps reads a permissions module — `BunchOfCaps`'
+    /// constructor takes `IUserManagement`, `IUserAccountService` and `IMoneyModule`
+    /// off the scene at 143-145, logs at 146-147 when the first is missing, and
+    /// falls back to the region's scope at 149-153 when there is no account — so it
+    /// is seated because a region has one and a scene with no region modules at all
+    /// is not the scene these caps run on. No inventory module is seated either:
+    /// `m_assetService` at 141 is the scene's own and none of the three caps
+    /// reaches an inventory. The prims are seeded with
+    /// `SceneHelpers.CreateSceneObjectPart` (664-668) and
+    /// `SceneHelpers.CreateSceneObject` (718-737) directly rather than with
+    /// `AddSceneObject(scene, name, ownerId)` (617-628), whose four statements are
+    /// the same four statements around a `UUID.Random()` id. That substitution is
+    /// one deviation from the brief: the recorded bodies name the part they answer
+    /// for — `GetObjectPhysicsData` writes `AddMap(uuid.ToString(), lsl)` at 1494
+    /// and `GetObjectCost` at 1547 — so a random id would make every body differ
+    /// between two runs and `verify` could never pass. The fixed ids are the
+    /// harness's own spelling, `00000000-0000-0000-0000-{tail:X12}`.</para>
+    ///
+    /// <para>The brief asked for a scene with no physics module, so that every
+    /// part's `PhysActor` is null and `PhysicsCost` takes the `0.1f` branch at
+    /// 1897-1898. `new SceneHelpers()` always starts its `BasicScene`, in its own
+    /// constructor (82-103, `StartPhysicsScene` 331-342, which sets `[Startup]
+    /// physics = basicphysics` at 335), so there is no SceneHelpers scene without
+    /// one and a scene part's `PhysActor` is a `BasicPhysicsPrim`. The numbers do not move: `BasicPhysicsPrim` overrides
+    /// neither `PhysicsActor.PhysicsCost` (486-492, the base's 0.1f) nor
+    /// `PhysicsCostIsShapeCount` (499, false), so 1891-1898 reads the same 0.1f the
+    /// null branch reads and never returns the engine's count. `phys_actor_null` is
+    /// recorded per part so which of the two paths each number came from is
+    /// witnessed, and `constants.detached_part` is a part that really does have a
+    /// null `PhysActor`, which is the null branch itself.</para>
+    /// </summary>
+    sealed class CostRig
+    {
+        public Scene Scene;
+        public OracleServer Server;
+        public OpenSim.Framework.Capabilities.Caps Caps;
+        public OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps Bunch;
+        public readonly List<SceneObjectPart> Parts = new List<SceneObjectPart>();
+        public readonly JsonArray Setters = new JsonArray();
+
+        public static CostRig Open()
+        {
+            var config = new IniConfigSource();
+            Scene scene = new SceneHelpers().SetupScene("object-cost", CostRegion, 1000, 1000, config);
+            SceneHelpers.SetupSceneModules(
+                new[] { scene }, config,
+                new OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule());
+            var server = new OracleServer();
+            var caps = new OpenSim.Framework.Capabilities.Caps(
+                server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
+            var rig = new CostRig { Scene = scene, Server = server, Caps = caps };
+            // The constructor (131-164) reads `m_Scene.AssetService` (141), the
+            // region name (142) and three module interfaces (143-145), then calls
+            // `RegisterHandlers` (161), which reaches `RegisterRegionServiceHandlers`
+            // (183) and so registers the three caps. No account is created: 149
+            // reads it through `?.` and 150-153 fall back to the region's scope.
+            rig.Bunch = new OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps(
+                scene, Agent, caps,
+                new OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsConfigOptions());
+            rig.Seed();
+            return rig;
+        }
+
+        /// <summary>
+        /// The eight parts. Ids 1 and 2 are one linkset — a mesh root and a `none`
+        /// child, the two prims whose `UsesComplexCost` (1870-1879) is true, so
+        /// `GetResourcesCosts` takes the summing branch at 2719-2747 for them and
+        /// the else branch at 2748-2754 for the rest. Id 3 is the ordinary default
+        /// part, id 4 a physical part at Scale (2,3,4) whose `LengthSquared` is 29,
+        /// id 5 the same scale without the `Physics` flag so the multiply at 1901
+        /// never runs, id 6 every setter asked for a value outside its range, id 7
+        /// every setter asked for a value at the edge of its range, and id 8 a root
+        /// asked for `none`, which the setter (1943-1944) will not give it.
+        /// </summary>
+        void Seed()
+        {
+            SceneObjectGroup complex = SceneHelpers.CreateSceneObject(2, Agent, "LinksetComplex", 1);
+            Scene.AddNewSceneObject(complex, false);
+            complex.InvalidateDeepEffectivePerms();
+            for (int tail = 1; tail <= 2; tail++)
+                Parts.Add(Scene.GetSceneObjectPart(CostId(tail)));
+            SceneObjectPart meshRoot = Parts[0];
+            SceneObjectPart noneChild = Parts[1];
+            meshRoot.Shape.SculptType = (byte)SculptType.Mesh;
+            meshRoot.Scale = new Vector3(2, 1, 1);
+            meshRoot.AddFlag(PrimFlags.Physics);
+            meshRoot.Density = 100.0f;
+            meshRoot.Friction = 0.25f;
+            meshRoot.Restitution = 0.75f;
+            meshRoot.GravityModifier = 1.5f;
+            // `none` survives only on a child: the setter replaces it with
+            // `DefaultPhysicsShapeType()` when `ParentGroup.RootPart == this`
+            // (1943-1944), and `ApplyPhysics` (2342-2348) does the same for a root
+            // and returns without adding a `none` child to physics at all, so the
+            // child is the one part here whose `PhysActor` stays null.
+            noneChild.PhysicsShapeType = (byte)PhysShapeType.none;
+
+            Add("SimplePrim", CostId(3));
+
+            SceneObjectPart physical = Add("PhysicalScaled", CostId(4));
+            physical.Scale = new Vector3(2, 3, 4);
+            physical.AddFlag(PrimFlags.Physics);
+
+            SceneObjectPart scaled = Add("ScaledNonphysical", CostId(5));
+            scaled.Scale = new Vector3(2, 3, 4);
+
+            SceneObjectPart refused = Add("RefusedValues", CostId(6));
+            float before;
+            before = refused.Density;
+            refused.Density = 0.5f;
+            Refuse("Density", Num(before), Num(0.5f), Num(refused.Density));
+            before = refused.Friction;
+            refused.Friction = 300.0f;
+            Refuse("Friction", Num(before), Num(300.0f), Num(refused.Friction));
+            before = refused.Restitution;
+            refused.Restitution = 2.0f;
+            Refuse("Restitution", Num(before), Num(2.0f), Num(refused.Restitution));
+            before = refused.GravityModifier;
+            refused.GravityModifier = 100.0f;
+            Refuse("GravityModifier", Num(before), Num(100.0f), Num(refused.GravityModifier));
+            byte shape = refused.PhysicsShapeType;
+            refused.PhysicsShapeType = 7;
+            Refuse("PhysicsShapeType", shape, 7, refused.PhysicsShapeType);
+
+            SceneObjectPart boundary = Add("BoundaryValues", CostId(7));
+            boundary.Density = 22587.0f;
+            boundary.Friction = 255.0f;
+            boundary.Restitution = 1.0f;
+            boundary.GravityModifier = -1.0f;
+            boundary.Scale = new Vector3(0.5f, 0.5f, 0.5f);
+
+            SceneObjectPart noneRoot = Add("NoneShapeRoot", CostId(8));
+            byte rootShape = noneRoot.PhysicsShapeType;
+            noneRoot.PhysicsShapeType = (byte)PhysShapeType.none;
+            Refuse("PhysicsShapeType(root)", rootShape, (byte)PhysShapeType.none, noneRoot.PhysicsShapeType);
+        }
+
+        /// <summary>
+        /// One prim in the scene on its own, the four statements
+        /// `SceneHelpers.AddSceneObject` (617-628) makes around a fixed id.
+        /// </summary>
+        SceneObjectPart Add(string name, UUID id)
+        {
+            var group = new SceneObjectGroup(SceneHelpers.CreateSceneObjectPart(name, id, Agent));
+            Scene.AddNewSceneObject(group, true);
+            group.InvalidateDeepEffectivePerms();
+            SceneObjectPart part = group.RootPart;
+            Parts.Add(part);
+            return part;
+        }
+
+        /// <summary>
+        /// One setter's answer to one value: what the property held before, what it
+        /// was asked for, and what it held after. All four physics setters
+        /// (1978-2068) ignore a value outside their range without a throw and
+        /// without a log line, and `PhysicsShapeType` (1937-1975) substitutes
+        /// `DefaultPhysicsShapeType()` instead, so the only way to tell the two
+        /// apart is to read the property back.
+        /// </summary>
+        void Refuse(string property, JsonNode before, JsonNode asked, JsonNode after)
+            => Setters.Add(new JsonObject
+            {
+                ["property"] = property,
+                ["before"] = before,
+                ["asked"] = asked,
+                ["after"] = after
+            });
+
+        void Refuse(string property, byte before, byte asked, byte after)
+            => Setters.Add(new JsonObject
+            {
+                ["property"] = property,
+                ["before"] = (int)before,
+                ["asked"] = (int)asked,
+                ["after"] = (int)after
+            });
+    }
+
+    /// <summary>
+    /// The region the cost prims are seeded into. `SceneHelpers.SetupScene` takes
+    /// it as the region's id, and nothing recorded depends on it.
+    /// </summary>
+    static readonly UUID CostRegion = new UUID("00000000-0000-4000-8000-000000000919");
 }
