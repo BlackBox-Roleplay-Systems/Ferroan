@@ -5887,15 +5887,7 @@ mod tests {
     #[test]
     fn the_instant_message_module_follows_the_messaging_section() {
         let read = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
+            RegionConfig::from_configs(&server_with(text), &regions())
                 .unwrap()
                 .instant_message_module
         };
@@ -8686,18 +8678,13 @@ mod tests {
     /// configuration the pin ships.
     #[test]
     fn the_user_management_module_key_selects_the_module_or_none() {
-        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                    [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                    [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                    [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                    [Map]\nGenerateMaptiles=false\n";
         let selected = |modules: &str| {
-            let text = if modules.is_empty() {
-                base.to_owned()
+            let extra = if modules.is_empty() {
+                String::new()
             } else {
-                format!("{base}[Modules]\n{modules}\n")
+                format!("[Modules]\n{modules}\n")
             };
-            let config = RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+            let config = RegionConfig::from_configs(&server_with(&extra), &regions())
                 .expect("a configuration the pin reads");
             (config.user_management, config.user_management.enabled())
         };
