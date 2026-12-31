@@ -52,6 +52,7 @@ using Nwc.XmlRpc;
 using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.OfflineIM;
 using OpenSim.Region.CoreModules.Avatar.InstantMessage;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
@@ -95,10 +96,21 @@ string digestPath = Path.GetFullPath(args[1]);
 string literalsPath = Path.GetFullPath(args[2]);
 Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
+// The dialog bytes the three kinds that filter on one depend on, recorded rather
+// than assumed: a case file that named the wrong byte for `GroupNotice` would
+// otherwise produce a `posted=0` that reads like the pin refusing it. The first
+// five are `OfflineIMRegionModule.UndeliveredMessage` 208-215's admission list in
+// the order it tests them, the sixth is the V1 core module's extra one
+// (`OfflineMessageModule.cs` 228-233), and the last is the teleport dialog the
+// `deliver` cases carry.
 string dialogs = string.Join(",", new[]
 {
-    ((byte)InstantMessageDialog.MessageFromAgent).ToString(CultureInfo.InvariantCulture),
     ((byte)InstantMessageDialog.MessageFromObject).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.MessageFromAgent).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.GroupNotice).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.GroupInvitation).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.InventoryOffered).ToString(CultureInfo.InvariantCulture),
+    ((byte)InstantMessageDialog.TaskInventoryOffered).ToString(CultureInfo.InvariantCulture),
     ((byte)InstantMessageDialog.GodLikeRequestTeleport).ToString(CultureInfo.InvariantCulture),
 });
 
@@ -163,6 +175,7 @@ foreach (var item in document.RootElement.EnumerateArray())
         "send" => Send(item),
         "inbound" => Recorded.Of(Inbound(item)),
         "deliver" => Recorded.Of(Deliver(item)),
+        "offline" => Recorded.Of(Offline(item)),
         _ => null,
     };
     if (recorded?.Line == null)
@@ -196,15 +209,16 @@ var digestJson = new Dictionary<string, object>
     ["dialogs"] = dialogs,
     ["digest"] = digest,
 };
-// The sample carries every `inbound`, `deliver` and `send` case, whose lines are
-// the observations, and eight of the sixteen `route` ones with both `wire` ones.
-// The split is asserted and not left to the digest:
+// The sample carries every `inbound`, `deliver`, `send` and `offline` case,
+// whose lines are the observations, and eight of the sixteen `route` ones with
+// both `wire` ones. The split is asserted and not left to the digest:
 // `crates/ferroan-region/tests/instant_message_fixtures.rs` requires every kind
-// the recorder knows to appear and no `inbound`, `deliver` or `send` case to be
-// missing, so a kind cannot be added to the cases without its bytes being
-// recorded beside the digest. Which eight `route` cases the sample leaves out is
-// not claimed here, because the fixture does not say so either; the sixteen lines
-// are all under the digest and `FERROAN_IM_CANONICAL` writes them out.
+// the recorder knows to appear and no `inbound`, `deliver`, `send` or `offline`
+// case to be missing, so a kind cannot be added to the cases without its bytes
+// being recorded beside the digest. Which eight `route` cases the sample leaves
+// out is not claimed here, because the fixture does not say so either; the
+// sixteen lines are all under the digest and `FERROAN_IM_CANONICAL` writes them
+// out.
 var literalIds = new HashSet<string>
 {
     "object-wire", "bits-wire", "zero-agent", "muted", "root-before-child",
@@ -217,6 +231,13 @@ var literalIds = new HashSet<string>
     "del-agent", "del-object", "del-typing", "del-stop-typing", "del-busy",
     "del-invitation", "del-session", "del-twice", "del-child-only",
     "del-god-trusted", "del-teleport-untrusted",
+    "off-object", "off-agent-saved", "off-agent-refused", "off-agent-false",
+    "off-agent-null-lower", "off-agent-false-upper",
+    "off-typing", "off-task-inventory-offered", "off-inventory-offered",
+    "off-group-notice-forward", "off-group-notice-refused",
+    "off-group-invitation-forward", "off-group-invitation-refused",
+    "off-no-module", "off-throw", "off-empty-bucket", "off-encode",
+    "off-sender-absent", "off-child-sender",
 };
 var literalCases = new List<object>();
 foreach (var row in lines)
@@ -612,6 +633,211 @@ static string Esc(string text)
         }
     }
     return escaped.ToString();
+}
+
+/// One case of the pin's third arm, recorded from the pin's own assemblies.
+///
+/// This is the chain the other kinds cannot run, and it runs here because every
+/// link of it is a class a fixture can build: a real `OfflineIMRegionModule` is
+/// initialised from the ini, added to a scene and region-loaded — which is what
+/// subscribes it at 109 — a real `MessageTransferModule` is on the scene for it to
+/// find, the message goes in through the pin's own `HandleUndeliverableMessage`
+/// 186-205 (`public virtual`, so no reflection and no second copy of its body),
+/// and the store is a real `OfflineIMServiceRemoteConnector` posting to an
+/// `HttpListener` in this process. So `body` is the text
+/// `ServerUtils.BuildQueryString` 355-414 put on the wire for the thirteen fields
+/// `OfflineIMDataUtils.GridInstantMessage` 98-117 built, `posted` is whether
+/// either gate at 208-225 let a post through, and `notice` is the packet
+/// `FindClient` 158-167 found on the sender and 233-240 sent to it.
+///
+/// Three tokens and no more, because those three are what the port reproduces:
+/// whether either gate let a post through, the exact bytes on the wire, and what
+/// the sender was told. The reply's own `success` and `reason` are inside the
+/// notice's text at 236-237 and not a token of their own, the callback's answer at
+/// 196-199 belongs to the outbound send and the port does not carry it, and a
+/// token only one side could restate would be the two halves of a fixture agreeing
+/// with themselves — the finding Q756's review made of `consumed`. A non-2xx is
+/// therefore recorded by what it costs rather than by the throw it is:
+/// `WebUtil.cs` 1288 rethrows, nothing between 225 and 240 catches it, and the run
+/// goes on because `Offline` catches it here and the case stays in the digest with
+/// a post and no notice. `stamp` on the notice is the word `clock` and not a
+/// value: 101-102 stamps it from the wall clock, and a digest that pinned the
+/// second would fail on the next run.
+static string Offline(JsonElement item)
+{
+    var probe = new StoreProbe(Reply(item), Status(item));
+    try
+    {
+        IConfigSource config = ConfigOf(item);
+        config.Configs["Messaging"].Set("OfflineMessageModule",
+            Text(item, "module") ?? "Offline Message Module V2");
+        config.Configs["Messaging"].Set("OfflineMessageURL", probe.Url);
+        if (item.TryGetProperty("forward_group", out JsonElement forward))
+            config.Configs["Messaging"].Set(
+                "ForwardOfflineGroupMessages", forward.GetBoolean() ? "true" : "false");
+
+        var run = new Run();
+        var scene = new FixtureScene(
+            new OpenSim.Framework.RegionInfo { RegionName = "Fixture0" }, config);
+        // The presence service the other kinds register, and which this arm never
+        // calls: `FindClient` 158-167 reads the graph, not the service. It is
+        // registered so that a call the arm did not mean to make is the loud
+        // `Unexpected` rather than a null reference the catch below would report as
+        // the pin's own propagation.
+        scene.RegisterModuleInterface<IPresenceService>(InputProxy.For<IPresenceService>(
+            (method, _) => method == "GetAgents" ? null : throw Unexpected(method)));
+        // `scenes` keeps the shape the other kinds give it — one entry per scene,
+        // each an array of the agents seated on it. This arm holds one scene, so
+        // only the first entry is read and a case naming more is a fixture the pin
+        // could not have answered.
+        JsonElement listed = item.GetProperty("scenes");
+        JsonElement agents = listed[0];
+        for (int slot = 0; slot < agents.GetArrayLength(); slot++)
+        {
+            JsonElement agent = agents[slot];
+            Seat(scene, agent.GetProperty("agent").GetString(),
+                !agent.GetProperty("child").GetBoolean(),
+                agent.GetProperty("deleted").GetBoolean(), run);
+        }
+
+        // The transfer module is on the scene before the offline module is
+        // region-loaded, because 98 is the line that looks for it and 109 is the
+        // line that subscribes to it.
+        var transfer = new FixtureTransfer();
+        transfer.Initialise(config);
+        transfer.AddRegion(scene);
+        transfer.RegionLoaded(scene);
+
+        var offline = new OfflineIMRegionModule();
+        offline.Initialise(config);
+        offline.AddRegion(scene);
+        offline.RegionLoaded(scene);
+
+        string id = item.GetProperty("id").GetString();
+        try
+        {
+            transfer.Undeliverable(Message(item));
+        }
+        catch (Exception error)
+        {
+            // The pin's own propagation, and the whole of what this case records:
+            // a post and no notice. Written where a run can show it and no
+            // canonical line depends on it.
+            Console.Error.WriteLine("offline " + id + ": " + error.GetType().Name);
+        }
+        return "OFF " + id
+            + " posted=" + Count(probe.Posts)
+            + " body=" + probe.Body
+            + " notice=" + Notice(run);
+    }
+    finally
+    {
+        probe.Dispose();
+    }
+}
+
+/// The notice the sender's recording client heard, or `-` when it heard none.
+/// The fields are the ones 233-240's eight-argument constructor sets and the ones
+/// the twelve-argument one at 74-103 leaves alone: a null scene skips 95-99, so
+/// the estate reads 0 and the region the nil Guid.
+static string Notice(Run run)
+{
+    if (run.Sent.Count == 0)
+        return "none";
+    if (run.Sent.Count > 1)
+        return "count=" + Count(run.Sent.Count);
+    GridInstantMessage notice = run.Sent[0];
+    return "from=" + notice.fromAgentID
+        + " to=" + notice.toAgentID
+        + " session=" + notice.imSessionID
+        + " name=" + notice.fromAgentName
+        + " dialog=" + Number(notice.dialog)
+        + " group=" + (notice.fromGroup ? "TRUE" : "FALSE")
+        + " offline=" + Number(notice.offline)
+        + " estate=" + notice.ParentEstateID.ToString(CultureInfo.InvariantCulture)
+        + " region=" + notice.RegionID
+        + " pos=" + Pos(notice.Position.X) + "," + Pos(notice.Position.Y)
+        + "," + Pos(notice.Position.Z)
+        + " bucket=" + (notice.binaryBucket.Length == 0
+            ? "-"
+            : Convert.ToBase64String(notice.binaryBucket, Base64FormattingOptions.None))
+        + " message=" + notice.message
+        + " stamp=clock";
+}
+
+/// The reply the store answers. The default is the one the pinned service answers
+/// for a message it saved (`OfflineIMServiceRobustConnector` writes `True`), and
+/// a case that wants another says so in full, because the shape is what
+/// `ParseXmlResponse` 509-526 reads.
+static string Reply(JsonElement item)
+{
+    if (item.TryGetProperty("reply", out JsonElement reply)
+        && reply.ValueKind == JsonValueKind.String)
+        return reply.GetString();
+    return """
+        <?xml version="1.0"?>
+        <ServerResponse>
+          <RESULT>True</RESULT>
+        </ServerResponse>
+        """;
+}
+
+static int Status(JsonElement item) =>
+    item.TryGetProperty("status", out JsonElement code) && code.ValueKind == JsonValueKind.Number
+        ? code.GetInt32()
+        : 200;
+
+static string Text(JsonElement item, string name) =>
+    item.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+        ? value.GetString()
+        : null;
+
+/// The message the arm is handed. `HandleUndeliverableMessage` takes a
+/// `GridInstantMessage` and not a request, so the case builds one directly rather
+/// than going through the handler at 213-434: those coercions are `inbound`'s
+/// subject and not this kind's, and a message that arrived by hypergrid has
+/// already been through them.
+static GridInstantMessage Message(JsonElement item)
+{
+    JsonElement fields = item.GetProperty("fields");
+    return new GridInstantMessage
+    {
+        fromAgentID = Guid.Parse(fields.GetProperty("from_agent_id").GetString()),
+        toAgentID = Guid.Parse(fields.GetProperty("to_agent_id").GetString()),
+        imSessionID = Guid.Parse(fields.GetProperty("im_session_id").GetString()),
+        fromAgentName = fields.GetProperty("from_agent_name").GetString(),
+        message = fields.GetProperty("message").GetString(),
+        dialog = One(fields.GetProperty("dialog").GetString()),
+        offline = One(fields.GetProperty("offline").GetString()),
+        fromGroup = Truth(fields.GetProperty("from_group").GetString()),
+        ParentEstateID = uint.Parse(
+            fields.GetProperty("parent_estate_id").GetString(), CultureInfo.InvariantCulture),
+        RegionID = Guid.Parse(fields.GetProperty("region_id").GetString()),
+        timestamp = uint.Parse(fields.GetProperty("timestamp").GetString(), CultureInfo.InvariantCulture),
+        Position = Axes(fields),
+        binaryBucket = Convert.FromBase64String(fields.GetProperty("binary_bucket").GetString()),
+    };
+}
+
+/// The one-byte fields, which a case carries base64 the way the wire does and the
+/// `deliver` cases beside it already are.
+static byte One(string text)
+{
+    byte[] bytes = Convert.FromBase64String(text);
+    return bytes.Length == 0 ? (byte)0 : bytes[0];
+}
+
+/// `"TRUE"` and `"FALSE"`, the two texts `FieldValue` hands the pin's handler.
+static bool Truth(string text) => text.Equals("TRUE", StringComparison.OrdinalIgnoreCase);
+
+/// The three axes, which a case may write as numbers or as the strings the wire
+/// carries them in.
+static Vector3 Axes(JsonElement fields)
+{
+    float Axis(string name) => fields.GetProperty(name).ValueKind == JsonValueKind.String
+        ? float.Parse(fields.GetProperty(name).GetString(), CultureInfo.InvariantCulture)
+        : fields.GetProperty(name).GetSingle();
+    return new Vector3(Axis("position_x"), Axis("position_y"), Axis("position_z"));
 }
 
 static string Control(string name, string dialog, int raises, int sent)
@@ -1104,6 +1330,74 @@ sealed class SendWire : IDisposable
     }
 }
 
+/// The store the connector posts to: an `HttpListener` on a free loopback port
+/// that records one request and answers one reply.
+///
+/// The port is found by reserving one and releasing it. That is a race no fixture
+/// can close and one this run cannot lose: nothing else here is told to take a
+/// port, and a collision would surface as a refused connection that the case's own
+/// `posted=0` would then record as a gate rather than as a harness fault — which
+/// is why `Body` stays `-` and `answer` stays the callback's rather than a
+/// store's. The listener runs on its own thread because the connector's
+/// `MakeRequest` 162-176 is synchronous and blocks its caller.
+sealed class StoreProbe : IDisposable
+{
+    private readonly HttpListener listener = new();
+    private readonly Thread thread;
+    private readonly string reply;
+    private readonly int status;
+
+    public string Url { get; }
+    public int Posts;
+    public string Body = "-";
+
+    public StoreProbe(string reply, int status)
+    {
+        this.reply = reply;
+        this.status = status;
+        var reserve = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        reserve.Start();
+        int port = ((IPEndPoint)reserve.LocalEndpoint).Port;
+        reserve.Stop();
+        Url = "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
+        listener.Prefixes.Add(Url + "/offlineim/");
+        listener.Start();
+        thread = new Thread(Serve) { IsBackground = true, Name = "offlineim-store" };
+        thread.Start();
+    }
+
+    private void Serve()
+    {
+        while (listener.IsListening)
+        {
+            HttpListenerContext context;
+            try
+            {
+                context = listener.GetContext();
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            Posts++;
+            using (var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8))
+                Body = reader.ReadToEnd();
+            byte[] bytes = Encoding.UTF8.GetBytes(reply);
+            context.Response.StatusCode = status;
+            context.Response.ContentType = "text/xml";
+            context.Response.ContentLength64 = bytes.Length;
+            context.Response.OutputStream.Write(bytes, 0, bytes.Length);
+            context.Response.Close();
+        }
+    }
+
+    public void Dispose()
+    {
+        listener.Close();
+        thread.Join(2000);
+    }
+}
+
 /// The lightweight scene constructor provides a real graph and event manager
 /// (`Scene.cs` 1243-1279); the config override answers the `Scene.Config` read at
 /// `ScenePresence.cs` 1245.
@@ -1139,6 +1433,24 @@ sealed class FixtureTransfer : MessageTransferModule
     // 610's declaration names or this is an overload and not an exposure.
     public bool SendTo(OpenSim.Services.Interfaces.GridRegion reginfo, Hashtable xmlrpcdata)
         => doIMSending(reginfo, xmlrpcdata);
+
+    /// Raises the pin's third arm the way production does: through
+    /// `HandleUndeliverableMessage` 186-205, which is `public virtual` and so
+    /// needs neither reflection nor a second copy of its body, over the
+    /// subscription `OfflineIMRegionModule.RegionLoaded` 109 made. What comes back
+    /// is what the callback at 196-199 was given — `true` for dialog 0 and `false`
+    /// for every other stored dialog — and `"none"` is 204's own answer for an
+    /// event with no handler, which is the state a region whose
+    /// `[Messaging]` section did not select the module is in.
+    public string Undeliverable(GridInstantMessage im)
+    {
+        string answer = "none";
+        HandleUndeliverableMessage(im, delegate (bool success)
+        {
+            answer = success ? "true" : "false";
+        });
+        return answer;
+    }
 }
 
 /// Everything one run observed. `Bound` and `Unbound` are the message the raise
