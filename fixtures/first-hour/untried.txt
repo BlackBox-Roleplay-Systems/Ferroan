@@ -38,12 +38,10 @@ find-person	Q936	the door's answer is not bounded from the pin yet
 create-group	Q936	the door's answer is not bounded from the pin yet
 join-group	Q936	the door's answer is not bounded from the pin yet
 leave-group	Q936	the door's answer is not bounded from the pin yet
-take-object	Q935	taking an object answers by an inventory fetch
-rez-object	Q935	the door's answer is not bounded from the pin yet
 script-into-object	Q935	the door's answer is not bounded from the pin yet
 script-out-of-object	Q935	the door's answer is not bounded from the pin yet
 open-object-contents	Q935	the door's answer is not bounded from the pin yet
-select-land	Q935	the door's answer is not bounded from the pin yet
+select-land	Q935	the region answers this only for the parcel's owner (LandObject.cs 1745 at Pin10 has no else), and the walking account owns no parcel, so the packet would go out and come back silent on both servers; the item that closes the door is a land grant to the first-hour account
 upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
 upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
 log-out-in	Q936	logging out ends the walk; the run's teardown does it

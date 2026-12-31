@@ -33,7 +33,7 @@ use ferroan_protocol::{IncomingPacket, Msg, MsgId, field_str, message_info};
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
-use super::{Harness, Session, edit_transform::near, world};
+use super::{Harness, Session, edit_transform::near, first_hour_objects, world};
 use crate::first_hour::{self, Observed, Step, Verdict};
 use crate::session::Agent;
 
@@ -395,6 +395,13 @@ fn circuit_of(id: &str) -> Where {
         // `LLClientView.SendAvatarProperties` (3380-3397 at Pin10) writes the
         // reply on the circuit that asked for it.
         "look-at-profile" => Where::Owner,
+        // `InventoryAccessModule.CopyBundleToInventory` (634-636 at Pin10
+        // `7dbaf74dd6`) writes a take's answer to the taker's own client, and
+        // nothing else sends the message. The step's own wait drives this circuit
+        // alone rather than reaching [`wait_for_answer`], so the arm is a record
+        // of where the answer is and not an instruction to [`slice`]; it is here so
+        // that a step converted to [`Knock::Sent`] later reads the right circuit.
+        "take-object" => Where::Owner,
         _ => Where::Either,
     }
 }
@@ -556,6 +563,16 @@ struct Rez {
 struct Built {
     /// The prim the build step rezzed, which the link and copy steps act on.
     first: Option<Rezzed>,
+    /// The inventory item the take step numbered, which the rez step asks for by.
+    ///
+    /// The item's id is on no packet but the region's own answer to the take, so
+    /// this is the only way the two steps are joined: [`first_hour_objects::take_read`]
+    /// reads it off the `UpdateCreateInventoryItem` and [`taken_item`] hands it
+    /// here. It stays `None` for the rest of a run whose take went unanswered, and
+    /// [`knock`] then records the rez as [`Knock::Unready`] and not as a
+    /// [`Verdict::Missing`]: no packet went out for it, and MISSING is the region's
+    /// silence and not the walk's own empty hand.
+    taken: Option<Uuid>,
     known: BTreeSet<Uuid>,
     /// Every prim place the region has reported and the walk has noted, keyed by
     /// the prim's id and holding the place of its **latest** report.
@@ -1179,6 +1196,55 @@ async fn knock(
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
+        "take-object" => {
+            // The take acts on the prim the build rezzed, which the link and the
+            // copy steps have already used. With `DeRezAction.Take` the region
+            // deletes it after storing it -- `Scene.DeRezObjects` hands the group to
+            // the deleter with `permissionToDelete` true (`Scene.Inventory.cs`
+            // 3015-3019 at Pin10 `7dbaf74dd6`) -- so `built.first` is stale from here
+            // on and no later step of this walk reads it.
+            let Some(rezzed) = built.first else {
+                return Knock::Unready("the build step left no object to take");
+            };
+            match owner
+                .send(&first_hour_objects::take(agent, rezzed.local), true)
+                .await
+            {
+                Ok(()) => {
+                    // The item's id is on no packet but the region's own answer, so
+                    // this wait *is* the step's wait and it is also where the rez
+                    // step learns what to ask for. Nothing runs behind it.
+                    let taker = taken_item(owner, built, walker).await;
+                    built.taken = taker.item;
+                    Knock::Heard(taker.heard)
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "rez-object" => {
+            // Nothing went out without an item to ask for, and that is the walk's
+            // own empty hand rather than the region's silence: a `RezObject` naming
+            // no item would be refused at `InventoryAccessModule.RezObject` (902-931
+            // at Pin10) with nothing sent, and recording that as a MISSING would put
+            // it in the gaps list's language and blame the reference region for it.
+            let Some(item) = built.taken else {
+                return Knock::Unready("the take step left no item to rez");
+            };
+            // Drawn at the moment the request is sent, against every prim place the
+            // region has reported so far, and sent as `RayEnd` with
+            // `RayEndIsIntersection` set: the region creates the prim there and
+            // reports it, which is the place the wait looks for.
+            let Some(at) = draws.draw(&built.places) else {
+                return Knock::Unready(NO_PLACE_DRAWN);
+            };
+            match owner
+                .send(&first_hour_objects::rez_object(agent, item, at), true)
+                .await
+            {
+                Ok(()) => Knock::Sent(Seek::NewPrim { at }),
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
         "look-at-profile" => {
             let request = AvatarPropertiesRequest {
                 agent_data: avatar_properties_request::AgentData {
@@ -1240,12 +1306,21 @@ fn no_builder(step: &Step) -> &'static str {
         }
         "make-friendship" | "end-friendship" | "find-person" | "create-group" | "join-group"
         | "leave-group" => "the door's answer is not bounded from the pin yet",
-        "take-object"
-        | "rez-object"
-        | "script-into-object"
-        | "script-out-of-object"
-        | "open-object-contents"
-        | "select-land" => "the door's answer is not bounded yet",
+        "script-into-object" | "script-out-of-object" | "open-object-contents" => {
+            "the door's answer is not bounded yet"
+        }
+        // Not a reason the walk could outgrow by bounding an answer: the pin's own
+        // dispatch answers this one only for the parcel's owner. `ParcelSelectObjects`
+        // (202) reaches `LandChannel.SendForceObjectSelect`, which opens with
+        // `CanEditParcelProperties(remote_client.AgentId, this, GroupPowers.LandOptions,
+        // true)` (`LandObject.cs` 1745 at Pin10 `7dbaf74dd6`) and has no else, so
+        // an agent who holds no land power on the parcel is sent nothing and the row
+        // would be a MISSING against the reference region -- which no gaps line
+        // excuses. The item that closes the door is a land grant to the first-hour
+        // account, and until then the step stays untried on both servers.
+        "select-land" => {
+            "the region answers this only for the parcel's owner, and the walking account owns no parcel"
+        }
         "upload-texture" | "upload-mesh" => {
             "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
         }
@@ -1263,6 +1338,16 @@ fn answers(id: &str) -> &'static [MsgId] {
         "walk" => &OBJECT_ANSWERS,
         "chat" => &CHAT_ANSWERS,
         "build-object" | "link-objects" | "copy-object" => &OBJECT_ANSWERS,
+        // `rez-object` is answered by the same broadcast the build and the copy are
+        // answered with and asked by the same [`Seek::NewPrim`], because the region
+        // creates the prim at `RayEnd` and reports it: `Scene.GetNewRezLocation`
+        // (`Scene.cs` 2667 at Pin10 `7dbaf74dd6`) skips the raycast and takes
+        // `RayEnd` as the position when `RayEndIsIntersection` is set, which is what
+        // [`first_hour_objects::rez_object`] sends.
+        "rez-object" => &OBJECT_ANSWERS,
+        // Held beside the predicate that reads it, in the module the two steps of
+        // the object family live in. See [`first_hour_objects::TAKE_ANSWERS`].
+        "take-object" => &first_hour_objects::TAKE_ANSWERS,
         "look-at-profile" => &PROFILE_ANSWERS,
         "instant-message" => &MESSAGE_ANSWERS,
         _ => &[],
@@ -1816,6 +1901,70 @@ async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Rez 
     }
 }
 
+/// What [`taken_item`] found: the item the region numbered for the take, and what
+/// the wait that looked for it heard.
+struct Taker {
+    /// The inventory item's id, `None` when no create named one.
+    item: Option<Uuid>,
+    /// What the wait heard.
+    heard: Heard,
+}
+
+/// Drive the walker's circuit until the region answers the take with an inventory
+/// item, and say what that wait heard.
+///
+/// This is [`built_local`] for the take, and for the same two reasons. The item's
+/// id is on no packet but the region's own answer -- `DeRezAck` (292) is not sent
+/// anywhere in the tree, and the `KillObject` the deletion broadcasts names a
+/// local id the walk already holds -- so a step that waited behind this one would
+/// be waiting a second time for an answer in hand, and a step that found no id
+/// would have nothing to send and would record a MISSING for a packet that never
+/// went out.
+///
+/// Only this circuit is driven, which is the circuit [`circuit_of`] names for the
+/// step and the one `InventoryAccessModule.CopyBundleToInventory` (634-636 at
+/// Pin10 `7dbaf74dd6`) writes to: `SendInventoryItemCreateUpdate` is called on the
+/// taker's own client. The predicate is [`first_hour_objects::take_read`] and not
+/// [`read_of`], because the fact it reads -- an item id -- has nowhere to go
+/// through a [`Seek`]: [`read_of`] takes `built` immutably and returns a [`Read`]
+/// that carries no payload.
+///
+/// `heard.answer` names the message that carried the item, and for this step that
+/// message *is* the step's answer, so the caller hands the `Heard` straight to
+/// [`Knock::Heard`].
+async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Taker {
+    let deadline = Instant::now() + first_hour::STEP_WAIT;
+    let mut heard = Heard::default();
+    while Instant::now() < deadline {
+        if let Err(error) = session.drive(SLICE).await {
+            // A receive failure is the wait's own end and not a reason to drive on,
+            // for the reason [`slice`] gives: recording it as silence would earn a
+            // MISSING that a gaps line could excuse.
+            heard.error.get_or_insert_with(|| error.to_string());
+            return Taker { item: None, heard };
+        }
+        while let Some(packet) = session.poll_inbox() {
+            built.walker.note(&packet, built.walker.who);
+            // After the read and never before it, for the reason [`slice`] gives.
+            note_known(built, &packet);
+            match first_hour_objects::take_read(&packet, who) {
+                first_hour_objects::TakeRead::Answer(taken) => {
+                    heard.answer = Some(name_of(&packet));
+                    return Taker {
+                        item: Some(taken.item),
+                        heard,
+                    };
+                }
+                first_hour_objects::TakeRead::Wrong(reason) => {
+                    heard.wrong.get_or_insert(reason);
+                }
+                first_hour_objects::TakeRead::Other => {}
+            }
+        }
+    }
+    Taker { item: None, heard }
+}
+
 /// The `ObjectLink` the link step sends: the root the build step reported, then
 /// the child, in the order the pin reads them.
 ///
@@ -1934,7 +2083,7 @@ mod tests {
     use crate::world;
     use ferroan_protocol::msgs::{
         AvatarPropertiesReply, ChatFromSimulator, ImprovedInstantMessage as InstantMessagePacket,
-        ObjectUpdate, object_update,
+        ObjectUpdate, UpdateCreateInventoryItem, object_update, update_create_inventory_item,
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer};
     use glam::Vec3;
@@ -4081,6 +4230,239 @@ mod tests {
             "the region answered the copy at the place it drew and the row was not a PASS: {note}"
         );
         assert!(note.contains("ObjectUpdate"), "{}", note);
+    }
+
+    /// The take's own wait is the step's wait, and the number it finds is what the
+    /// rez step asks for by.
+    ///
+    /// The create is on the wire before [`knock`] runs because this step's wait is
+    /// inside the arm and not behind it -- the reason `built_local` exists -- and
+    /// a loopback datagram is not necessarily in the kernel's queue when `send_to`
+    /// returns. What the packet itself carries is measured in
+    /// `first_hour_objects::tests::the_take_asks_for_a_take_of_one_object`; what is
+    /// measured here is that the arm sends that packet, runs its own wait and hands
+    /// the id it found to the state behind it.
+    #[tokio::test]
+    async fn the_take_step_answers_with_an_item_and_leaves_it_for_the_rez() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let harness = harness();
+        let item = Uuid::from_u128(0x17);
+        let mut built = Built {
+            first: Some(Rezzed {
+                local: 4,
+                at: HERE + Vec3::Y * 2.0,
+            }),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x935);
+
+        // The region's answer to a take: a create addressed to the walker that
+        // numbers an item, which is the whole of what `take_read` reads.
+        let mut create = UpdateCreateInventoryItem::default();
+        create.agent_data.agent_id = harness.owner.principal_id;
+        create
+            .inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                item_id: item,
+                ..Default::default()
+            });
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&create, 1, true, false, &[], &mut bytes).unwrap();
+        region.send_to(&bytes, peer).await.unwrap();
+
+        let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
+        match knock(
+            &harness, &mut owner, &mut chat, step, &mut built, &mut draws,
+        )
+        .await
+        {
+            Knock::Heard(heard) => {
+                let (verdict, note) = resolve(&heard);
+                assert_eq!(
+                    verdict,
+                    Verdict::Pass,
+                    "the region numbered an item for the walker and the row was not a PASS: {note}"
+                );
+                assert!(
+                    note.contains("UpdateCreateInventoryItem"),
+                    "the note does not name what answered: {note}"
+                );
+            }
+            Knock::Unready(how) => panic!("the take step was not knocked on: {how}"),
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the take step did not run its own wait")
+            }
+        }
+        assert_eq!(
+            built.taken,
+            Some(item),
+            "the item the region numbered did not reach the state the rez step reads"
+        );
+    }
+
+    /// A create addressed to another agent is a wrong answer and not this step's,
+    /// and a real one after it still answers.
+    ///
+    /// The same walk, the same wait and the same packet with one field changed:
+    /// `SendInventoryItemCreateUpdate` writes the recipient's own id into
+    /// `AgentData.AgentID` (`LLClientView.cs` 2878 at Pin10 `7dbaf74dd6`), so a
+    /// create on the walker's circuit that names another agent was written wrong by
+    /// the region. The stray must be recorded and must not answer; the create after
+    /// it must, and must leave its item behind. That is [`Heard::wrong`]'s whole
+    /// job -- "a later answer wins over it, so a region that sends a stray packet
+    /// before the real one still records PASS" -- measured on the one step whose
+    /// wait is its own.
+    ///
+    /// The stray alone is measured in
+    /// `first_hour_objects::tests::a_create_for_another_agent_is_wrong`, and it is
+    /// not repeated here because this step's wait runs for fifteen seconds when
+    /// nothing answers, which is right for a walk and wrong for a test whose region
+    /// stays silent -- the reason [`waited`] exists.
+    #[tokio::test]
+    async fn a_take_answered_for_another_agent_is_not_the_takers() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let harness = harness();
+        let item = Uuid::from_u128(0x17);
+        let mut built = Built {
+            first: Some(Rezzed {
+                local: 4,
+                at: HERE + Vec3::Y * 2.0,
+            }),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x935);
+
+        // The stray first and the answer after it, in that order on the wire.
+        let mut stray = UpdateCreateInventoryItem::default();
+        stray.agent_data.agent_id = harness.chat.principal_id;
+        stray
+            .inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                item_id: Uuid::from_u128(0x18),
+                ..Default::default()
+            });
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&stray, 1, true, false, &[], &mut bytes).unwrap();
+        region.send_to(&bytes, peer).await.unwrap();
+        let mut create = UpdateCreateInventoryItem::default();
+        create.agent_data.agent_id = harness.owner.principal_id;
+        create
+            .inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                item_id: item,
+                ..Default::default()
+            });
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&create, 2, true, false, &[], &mut bytes).unwrap();
+        region.send_to(&bytes, peer).await.unwrap();
+
+        let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
+        match knock(
+            &harness, &mut owner, &mut chat, step, &mut built, &mut draws,
+        )
+        .await
+        {
+            Knock::Heard(heard) => {
+                assert!(
+                    heard.wrong.is_some(),
+                    "the region answered wrongly and the row does not say so"
+                );
+                let (verdict, note) = resolve(&heard);
+                assert_eq!(
+                    verdict,
+                    Verdict::Pass,
+                    "a stray before the real answer lost the row: {note}"
+                );
+            }
+            Knock::Unready(how) => panic!("the take step was not knocked on: {how}"),
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the take step did not run its own wait")
+            }
+        }
+        assert_eq!(
+            built.taken,
+            Some(item),
+            "the item after the stray did not reach the state the rez step reads"
+        );
+    }
+
+    /// The rez step asks for the item the take numbered, at a place it drew.
+    ///
+    /// The packet's own fields are measured in
+    /// `first_hour_objects::tests::the_rez_asks_for_the_item_at_the_place_drawn`;
+    /// what is measured here is that the arm joins the two steps -- it reads the id
+    /// out of the state and sends a request whose answer is a new prim at a drawn
+    /// place, which is the [`Seek`] the build and the copy are already answered by.
+    #[tokio::test]
+    async fn the_rez_step_asks_for_the_item_the_take_numbered() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built {
+            taken: Some(Uuid::from_u128(0x17)),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x935);
+        let step = crate::first_hour::Step::find("rez-object").expect("the walk knocks on it");
+        match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Sent(Seek::NewPrim { at }) => {
+                assert_ne!(at, Vec3::ZERO, "the rez step asked for no place at all");
+            }
+            Knock::Sent(_) => panic!("the rez step asked for something other than a new prim"),
+            Knock::Unready(how) => panic!("the rez step was not knocked on: {how}"),
+            Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the rez step did not send a request")
+            }
+        }
+    }
+
+    /// An object step with nothing to act on sends nothing, and that is a FAIL of
+    /// the walk's own and not a MISSING of the region's.
+    ///
+    /// Both empty hands are measured here rather than reasoned about: the take with
+    /// no prim from the build, and the rez with no item from the take. Neither
+    /// sends a packet, so neither has an answer to be missing -- which is the whole
+    /// difference [`Knock::Unready`] exists to keep, and `row_of` reads it as a
+    /// [`Verdict::Fail`] in `a_step_the_walk_never_sent_is_a_fail_and_not_a_missing`.
+    #[tokio::test]
+    async fn an_object_step_with_nothing_to_act_on_sends_no_packet() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built::default();
+        let mut draws = Draws::new(0x935);
+        for id in ["take-object", "rez-object"] {
+            let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
+            match knock(
+                &harness(),
+                &mut owner,
+                &mut chat,
+                step,
+                &mut built,
+                &mut draws,
+            )
+            .await
+            {
+                Knock::Unready(how) => assert!(
+                    !how.is_empty(),
+                    "{id} sent nothing and named no reason for it"
+                ),
+                Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                    panic!("{id} sent a packet with nothing to act on")
+                }
+            }
+        }
     }
 
     /// The bound of distinct prim ids, read from the one place it is written.

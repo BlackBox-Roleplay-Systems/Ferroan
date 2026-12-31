@@ -135,6 +135,8 @@ pub const KNOCKED: &[&str] = &[
     "build-object",
     "link-objects",
     "copy-object",
+    "take-object",
+    "rez-object",
 ];
 
 /// The first hour, in the order the brief lists it. Steps 1 to 38 are the
