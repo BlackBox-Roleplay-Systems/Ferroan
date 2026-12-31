@@ -382,9 +382,19 @@ impl ObjectCosts {
 ///
 /// The unspaced `<?llsd/binary?>` the pin's own serializer writes names no arm
 /// on either side and is the 400 on both, which the review measured; the sniff
-/// table is `fixtures/region-write/cases/sniff.txt`, sixteen rows this function
+/// table is `fixtures/region-write/cases/sniff.txt`, the rows this function
 /// reproduces without changing any of them.
-fn deserialize_body(route: &str, body: &[u8]) -> Option<Llsd> {
+///
+/// The saved-item offer reads the same dispatch (Q880). `SimpleOSDMapHandler.Handle`
+/// 99 is the one call site behind the block's seven saver handlers — the six
+/// granted names at `caps_policy.rs` 93-98, and the seventh instance at
+/// `BunchOfCaps.cs` 279, whose two names at 280-281, `UpdateScriptTask` and
+/// `UpdateScriptTaskInventory`, no granted name carries — so the offer in
+/// `fetch_caps.rs`'s `save_request` is the fourth caller and takes the route
+/// with it: the JSON arm's two bounds report under the cap's own name, and an
+/// offer body is a handful of fields against [`MAX_RPC_BODY_BYTES`]'s 1 MiB, so
+/// the bound is headroom and not a limit any viewer reaches.
+pub(crate) fn deserialize_body(route: &str, body: &[u8]) -> Option<Llsd> {
     if sniffs_framed(body) {
         return parse_body(body);
     }
