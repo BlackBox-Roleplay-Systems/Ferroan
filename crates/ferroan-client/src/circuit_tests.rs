@@ -1191,6 +1191,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // profile service for. `Missing` stands for the region's own answer, which
             // `avatar_properties.rs` gives past its `subscribed()` gate.
             SceneCall::AvatarPropertiesUpdate(_) => Ok(SceneReply::Missing),
+            // Q927: the (175) `AvatarInterestsUpdate`, which a test scene has no
+            // profile service for. `Missing` stands for the region's own answer, which
+            // `avatar_properties.rs` gives past its `subscribed()` gate.
+            SceneCall::AvatarInterestsUpdate(_) => Ok(SceneReply::Missing),
             // Q921: the (43) `ClassifiedInfoRequest`, which a test scene has no
             // profile service for. `Missing` stands for the region's own answer, which
             // `classified_info.rs` gives past its `subscribed()` gate.
