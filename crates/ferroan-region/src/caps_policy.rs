@@ -31,10 +31,11 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCapsModule.cs
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
-// The two agent-inventory saver grants Q857 added follow
+// The five inventory-saver grants Q857 and Q896 added follow
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //     (the constructor 131-160, which sets `ItemUpdatedCall` from
-//      `m_Scene.CapsUpdateItemAsset` at 155, and
+//      `m_Scene.CapsUpdateItemAsset` at 156 and both task-script delegates from
+//      `m_Scene.CapsUpdateTaskInventoryScriptAsset` at 157-158, and
 //      `RegisterInventoryServiceHandlers` 240-300)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -71,22 +72,40 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // path, and the recording's `registration` reads that path in the
     // listener's simple-stream dictionary for all sixteen `SimpleOSDMapHandler`
     // names, and not for `NewFileAgentInventory`, which `Caps.RegisterHandler`
-    // (244-246) adds as an ordinary stream handler. The two names a viewer is
-    // given for the types this
-    // part serves are granted here, unconditionally, in the same group as the
-    // inventory upload: the whole block sits behind `ItemUpdatedCall is not
-    // null` (249), and the constructor sets that delegate from
-    // `m_Scene.CapsUpdateItemAsset` (155) with nothing the configuration can
-    // turn off. `NewFileAgentInventory` (244-246) was granted above as the
-    // upload path this row followed; of the other fourteen,
-    // `UpdateNotecardAgentInventory`'s partner (254) is marked "// a object inv"
-    // and `UpdateScriptAgentInventory` (262) "//legacy", and the gesture,
-    // settings, material and anim-set pairs serve types this row does not;
-    // `UpdateScriptTask` and `UpdateScriptTaskInventory` (277-281) are the
-    // compile-and-start saver. All belong to the row's second part.
-    // `docs/found/Q857.md` records the split.
+    // (244-246) adds as an ordinary stream handler. The six names the two save
+    // rows serve are granted here, unconditionally, in the same group as the
+    // inventory upload. The notecard and script pairs sit behind
+    // `ItemUpdatedCall is not null` (249) and the constructor sets that delegate
+    // from `m_Scene.CapsUpdateItemAsset` (156) with nothing the configuration can
+    // turn off; the script-task pair sits behind `TaskScriptUpdatedCall is not
+    // null` (277) and the constructor sets both of its delegates from
+    // `m_Scene.CapsUpdateTaskInventoryScriptAsset` (157-158), so three names and
+    // not two are the compile-and-start saver's. `NewFileAgentInventory`
+    // (244-246) was granted before either row, as the upload path Q857 followed.
+    // Of the eleven names not granted, three are not savers at all —
+    // `SetScriptEngine` (284-288), `CopyInventoryFromNotecard` (290-291) and
+    // `CreateInventoryCategory` (293-294) — and eight serve types neither row
+    // serves: `UpdateAnimSetAgentInventory` (257), `UpdateScriptAgentInventory`
+    // (262, "//legacy"), `UpdateSettingsAgentInventory` (265),
+    // `UpdateMaterialAgentInventory` (269), `UpdateGestureAgentInventory` (273)
+    // and the settings, material and gesture task partners (266, 270, 274).
+    // `UpdateAnimSetTaskInventory` is not among the seventeen: its registration
+    // is commented out at the pin (258), so it registers nothing and there is
+    // nothing to grant. `docs/found/Q857.md` and `docs/found/Q896.md` record the
+    // split.
     grants.grant("UpdateNotecardAgentInventory", CapTarget::Local);
+    // Q896's notecard task name (254), the pin's own "// a object inv": the same
+    // handler as the agent name above, reached through
+    // `UpdateInventoryItemAsset`'s object branch and `Scene.CapsUpdateItemAsset`'s.
+    grants.grant("UpdateNotecardTaskInventory", CapTarget::Local);
     grants.grant("UpdateScriptAgent", CapTarget::Local);
+    // Q896's compile-and-start saver (280-281), the pair registered under one
+    // handler behind `TaskScriptUpdatedCall`. `UpdateScriptTaskInventory` is the
+    // pin's own "//legacy" name and is granted with its partner: a viewer that
+    // sends it must be answered, and a seed that refused it would answer at the
+    // listener rather than at the cap.
+    grants.grant("UpdateScriptTask", CapTarget::Local);
+    grants.grant("UpdateScriptTaskInventory", CapTarget::Local);
     // LandManagementModule.EventManagerOnRegisterCaps registers
     // RemoteParcelRequest and ParcelPropertiesUpdate on every agent's cap
     // set, independent of the client-stack section below, so both are
@@ -252,26 +271,43 @@ mod tests {
 
     /// `BunchOfCaps.RegisterInventoryServiceHandlers` 250-275 registers six
     /// agent-inventory savers, one per asset type, each under a name a viewer
-    /// is given and a second name of the same handler. This row serves the
-    /// notecard and the script, so those two agent names are granted and the
-    /// rest of the block is not: the anim-set, settings, material and gesture
-    /// savers belong to later parts of the row, and `UpdateScriptTask` /
-    /// `UpdateScriptTaskInventory` (277-281) are the compile-and-start saver
-    /// behind `TaskScriptUpdatedCall`, which is the second part.
-    /// `docs/found/Q857.md` records the split.
+    /// is given and a second name of the same handler. Q857 served the notecard
+    /// and the script in an agent's own inventory, so those two agent names are
+    /// granted; Q896 (P5.104a) serves the same two handlers inside an object, and
+    /// grants their three task names — `UpdateNotecardTaskInventory` (254, "// a
+    /// object inv") and the `UpdateScriptTask` pair (280-281) behind
+    /// `TaskScriptUpdatedCall`. The other eight saver names stay ungranted:
+    /// `UpdateAnimSetTaskInventory` registers nothing at the pin, its
+    /// registration commented out at 258, and `UpdateScriptAgentInventory` (262),
+    /// `UpdateSettingsAgentInventory` (265), `UpdateMaterialAgentInventory` (269),
+    /// `UpdateGestureAgentInventory` (273) and the settings, material and gesture
+    /// task partners (266, 270, 274) serve types neither row serves.
+    /// `docs/found/Q857.md` and `docs/found/Q896.md` record the split.
     #[test]
-    fn the_two_agent_inventory_savers_this_row_serves_are_granted() {
+    fn the_six_inventory_saver_names_the_two_save_rows_grant() {
         let grants = grants("[Startup]\n");
-        assert!(grants.contains("UpdateNotecardAgentInventory"));
-        assert!(grants.contains("UpdateScriptAgent"));
-        assert!(!grants.contains("UpdateNotecardTaskInventory"));
-        assert!(!grants.contains("UpdateAnimSetAgentInventory"));
-        assert!(!grants.contains("UpdateScriptAgentInventory"));
-        assert!(!grants.contains("UpdateSettingsAgentInventory"));
-        assert!(!grants.contains("UpdateMaterialAgentInventory"));
-        assert!(!grants.contains("UpdateGestureAgentInventory"));
-        assert!(!grants.contains("UpdateScriptTask"));
-        assert!(!grants.contains("UpdateScriptTaskInventory"));
+        for name in [
+            "NewFileAgentInventory",
+            "UpdateNotecardAgentInventory",
+            "UpdateNotecardTaskInventory",
+            "UpdateScriptAgent",
+            "UpdateScriptTask",
+            "UpdateScriptTaskInventory",
+        ] {
+            assert!(grants.contains(name), "{name} is not granted");
+        }
+        for name in [
+            "UpdateAnimSetAgentInventory",
+            "UpdateScriptAgentInventory",
+            "UpdateSettingsAgentInventory",
+            "UpdateSettingsTaskInventory",
+            "UpdateMaterialAgentInventory",
+            "UpdateMaterialTaskInventory",
+            "UpdateGestureAgentInventory",
+            "UpdateGestureTaskInventory",
+        ] {
+            assert!(!grants.contains(name), "{name} is granted");
+        }
     }
 
     /// `ExperienceModule.RegisterCaps` fires on the region's own
@@ -606,11 +642,13 @@ Cap_GetAsset = localhost
 
     /// The seventeen names `BunchOfCaps.RegisterInventoryServiceHandlers`
     /// registers at the pin (`fixtures/viewer-bakes/cases.json`,
-    /// `saved_item_asset.registration`), and of those the three the shipped
-    /// configuration grants: the upload path this row followed, and the two
-    /// savers this row adds.
+    /// `saved_item_asset.registration`), and of those the six the shipped
+    /// configuration grants: the upload path Q857 followed, the two agent savers
+    /// it adds, and the three task names Q896 (P5.104a) adds. `UpdateAnimSetTask
+    /// Inventory` is not among the seventeen, its registration being commented
+    /// out at the pin (258).
     #[test]
-    fn the_saved_item_registration_seventeen_names_and_three_granted() {
+    fn the_saved_item_registration_seventeen_names_and_six_granted() {
         let document: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -646,10 +684,14 @@ Cap_GetAsset = localhost
             vec![
                 "NewFileAgentInventory",
                 "UpdateNotecardAgentInventory",
-                "UpdateScriptAgent"
+                "UpdateNotecardTaskInventory",
+                "UpdateScriptAgent",
+                "UpdateScriptTask",
+                "UpdateScriptTaskInventory"
             ],
-            "in the pin's own order: the upload path granted before this row, \
-             then the two savers it adds, and none of the other fourteen"
+            "in the pin's own order: the upload path granted before either row, \
+             then the two agent savers Q857 adds, then the three task names Q896 \
+             adds, and none of the other eleven"
         );
     }
 

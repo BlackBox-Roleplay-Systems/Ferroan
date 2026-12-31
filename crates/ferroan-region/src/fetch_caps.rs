@@ -104,13 +104,23 @@ use ferroan_diag::{
     REGION_SAVE_PENDING_UPLOADS, REGION_SAVE_TASK_REQUESTS, REGION_SAVE_UPLOAD_BYTES,
 };
 use ferroan_llsd::{Llsd, from_xml, to_xml};
+#[cfg(test)]
+use ferroan_scene::{InventoryItem, ObjectGroup, ObjectPart, blank_item, blank_part};
 use ferroan_scene::{
     ViewerAlert,
     money::{MoneyModule, UploadMoney},
+    object_item_save::{
+        ObjectItemCommit, ObjectItemPhase, ObjectItemRefusal, ObjectItemSave, ObjectItemSaveAnswer,
+    },
 };
 use ferroan_scripting::{apply_save_target, save_target_here};
 use ferroan_services::{Asset, content_type};
 use ferroan_types::{PERM_COPY, PERM_MODIFY};
+// The two masks a recorded prim's own masks are named with, which the rig's part
+// builder writes and no lib code reads: the agent arm's gates take their bits from
+// `SAVE_EDIT_MASK` below and the scene's from their own.
+#[cfg(test)]
+use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_ALL_EFFECTIVE};
 use uuid::Uuid;
 
 use crate::config::{RegionConfig, ScriptEditors, StaffPermissions};
@@ -139,8 +149,8 @@ const MAX_UPLOAD_NAME_UNITS: usize = 64;
 const MAX_UPLOAD_DESCRIPTION_UNITS: usize = 128;
 /// `ExpiringCapBase.Start(30000)` — `ItemUpdater` (`UpdateItemAsset.cs` 406)
 /// expires thirty seconds after the offer, whether or not the bytes arrived.
-/// `TaskInventoryScriptUpdater` 500 takes the same thirty, and belongs to the
-/// task arm this row does not serve.
+/// `TaskInventoryScriptUpdater` 500 takes the same thirty, so the task arm's
+/// savers (Q896) share this bound and not one of their own.
 const SAVE_TTL: Duration = Duration::from_secs(30);
 /// `SimpleBinaryHandler.MaxDataSize = 10000000` (`UpdateItemAsset.cs` 131),
 /// set on the `ItemUpdater` every saver adds. A different number from the
@@ -182,12 +192,26 @@ const SAVE_INV_LSL: i32 = 10;
 /// The four alerts `InventoryAccessModule.CapsUpdateInventoryItemAsset` sends
 /// the saving avatar (341-358): two refusals behind `m_bypassPermissions`, each
 /// `SendAgentAlertMessage(text, false)` before it answers `UUID.Zero`, and two
-/// `SendAlertMessage(text)` before 412 stores the asset. The switch's four
-/// other arms send alerts of their own and belong to the row's second part.
+/// `SendAlertMessage(text)` before 412 stores the asset. The agent switch's
+/// four other arms — AnimationSet, Gesture, Settings and Material — send alerts
+/// of their own and stay open.
+///
+/// The three the object-side arms send (Q896) are the same words from the same
+/// pin methods and so the same constants: `Scene.CapsUpdateItemAsset`'s object
+/// branch sends `Insufficient permissions to edit notecard` modal on
+/// `CanEditNotecard`'s refusal (`Scene.Inventory.cs` 784) and `Notecard
+/// updated` as chat on the admission (788), and
+/// `Scene.CapsUpdateTaskInventoryScriptAsset` sends `Insufficient permissions
+/// to edit script` modal on `CanEditScript`'s refusal (892). The task-script
+/// arm sends no alert of its own on a success: its answer carries the compile
+/// errors instead.
 const SAVE_REFUSE_NOTECARD: &str = "Insufficient permissions to edit notecard";
 const SAVE_REFUSE_SCRIPT: &str = "Insufficient permissions to edit script";
 const SAVE_ALERT_NOTECARD: &str = "Notecard updated";
 const SAVE_ALERT_SCRIPT: &str = "Script updated";
+/// The task-script arm's own LLSD texts (Q896), each cited to the line that
+/// writes it.
+///
 const LSL_ON_LUAU: u32 = 0x0100_0000;
 const FLAGS_FETCH2: u32 = 0xff;
 const PERM_ALL: u32 = 0x8e000;
@@ -252,13 +276,19 @@ struct PendingUpload {
     cost: i32,
 }
 
-/// One waiting saver: the `ItemUpdater` (`UpdateItemAsset.cs` 387-466) the
-/// offer built and the pin's listener holds at its random path until the
-/// bytes arrive or the thirty second timer fires. It carries no name, no
-/// description and no type — the saver reads all three off the item the
-/// agent's own inventory already holds (`InventoryAccessModule.cs` 322-334),
-/// and the asset it stores takes the item's name and description verbatim
-/// (`Scene.Inventory.cs` 1650-1657).
+/// One waiting saver: the `ItemUpdater` (`UpdateItemAsset.cs` 387-466) or the
+/// `TaskInventoryScriptUpdater` (472-603) the offer built and the pin's
+/// listener holds at its random path until the bytes arrive or the thirty
+/// second timer fires.
+///
+/// The agent arm carries no name, no description and no type — the saver reads
+/// all three off the item the agent's own inventory already holds
+/// (`InventoryAccessModule.cs` 322-334), and the asset it stores takes the
+/// item's name and description verbatim (`Scene.Inventory.cs` 1650-1657). An
+/// object-side saver (Q896) carries none of the three either: its pin holds
+/// `m_objectID` alone (`UpdateItemAsset.cs` 391-397) and reads the row's own
+/// words inside the save, at `Scene.Inventory.cs` 767-772 and again at 852, so
+/// this one asks the frame for them at the completion and not at the offer.
 struct PendingSave {
     agent_id: Uuid,
     path: String,
@@ -277,7 +307,45 @@ struct PendingSave {
     /// `Scene.CapsUpdateItemAsset` (755-756) hands to
     /// `StoreScriptCompileTarget`. `None` is the pin's null: the field was
     /// absent, or the cap was not the script's, and neither stores a target.
+    /// The task arm carries its own through [`ObjectArm::compile_target`] and
+    /// leaves this one `None`: `Scene.CapsUpdateTaskInventoryScriptAsset`
+    /// applies the target to the row at 918 and never calls
+    /// `StoreScriptCompileTarget`, which is the agent branch's only home for
+    /// it (755-756).
     compile_target: Option<String>,
+    /// `None` on the agent arm (Q857) and the object's identity on the three
+    /// object-side names (Q896). One field rather than a second list, because
+    /// the two arms share the listener's path registry, the thirty second
+    /// expiry and both bounds, and a completion finds its arm by looking the
+    /// path up here exactly as it finds the saver.
+    object: Option<ObjectArm>,
+}
+
+/// What an object-side saver (Q896, P5.104a) carries that an agent-side one
+/// does not: which prim the item lives in, and which of the two handlers built
+/// the saver.
+///
+/// The pin's `ItemUpdater` holds `m_objectID` alone of these
+/// (`UpdateItemAsset.cs` 391-397, the offer's constructor argument at 127);
+/// its `TaskInventoryScriptUpdater` holds `m_primID`, `m_isScriptRunning`,
+/// `m_experienceKey` and `m_compileTarget` besides (479-486, 315-316), and
+/// those four belong to the script arm this row does not serve yet, whose saver
+/// would carry them here. So the notecard arm's saver is the pin's own shape and
+/// holds no row of its own: the frame thread is where the row lives, and the
+/// completion asks the frame for it once, at the gate the scene call runs
+/// (`Scene.Inventory.cs` 767-772), which is also where the pin reads the three
+/// words it mints the asset under (852).
+#[derive(Clone)]
+struct ObjectArm {
+    /// The `task_id` the offer read: `GetSceneObjectPart(objectID)`'s argument
+    /// (`UpdateItemAsset.cs` 83 and 269, `Scene.Inventory.cs` 760 and 897),
+    /// and the prim the frame writes and the start names.
+    object_id: Uuid,
+    /// Which of the two handlers built this saver. `UpdateNotecardTaskInventory`
+    /// and the two names sharing `UpdateScriptTaskInventory`'s handler reach
+    /// different scene calls and answer different LLSD classes, so the
+    /// completion reads the arm off the saver and not off the request.
+    kind: ObjectItemSave,
 }
 
 pub struct FetchCaps {
@@ -286,10 +354,13 @@ pub struct FetchCaps {
     library: Library,
     bad: Mutex<Vec<(Uuid, Instant)>>,
     upload: Mutex<Vec<PendingUpload>>,
-    /// The waiting savers of `UpdateScriptAgent` and
-    /// `UpdateNotecardAgentInventory` (Q857), kept apart from the uploads
-    /// because the two answer different LLSD classes and bound their body
-    /// differently.
+    /// The waiting savers of the five inventory-saver names (Q857's two
+    /// agent-side ones and Q896's three object-side ones), kept apart from the
+    /// uploads because they answer different LLSD classes and bound their body
+    /// differently. One list holds both arms: a completion finds its saver by
+    /// the path the listener registered and reads the arm off it
+    /// ([`PendingSave::object`]), so a second list would only move the
+    /// lookup.
     save: Mutex<Vec<PendingSave>>,
     /// `PermissionsModule.m_bypassPermissions` (158: `serverside_object_
     /// permissions` inverted, and left at its field default 81 when no
@@ -492,12 +563,21 @@ impl FetchCaps {
             // second name with `false`. The pair shares one handler and so one
             // path, which the first registration has already put in the
             // listener's simple-stream dictionary, so both names answer. This
-            // row dispatches the two agent-side names of the notecard and the
-            // script; the object-side and legacy names of those two handlers,
-            // and `UpdateScriptTask`/`UpdateScriptTaskInventory` (277-281),
-            // the compile-and-start saver, are the row's second part.
-            "UpdateNotecardAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_NOTECARD).await,
+            // row dispatches the notecard handler under both of its names —
+            // 253 and 254 are one `SimpleOSDMapHandler` and one delegate, and
+            // the arm is chosen by the `task_id` and not by the name — and the
+            // script's agent-side name. `UpdateScriptTask` and its legacy twin
+            // (280-281) are a second handler object whose save ends in
+            // `CreateScriptInstanceEr`, and the leg that leg needs is the
+            // row's open remainder: [`FetchCaps::unserved_task_request`]
+            // answers it and `region.save-task-requests` holds the readout.
+            "UpdateNotecardAgentInventory" | "UpdateNotecardTaskInventory" => {
+                self.save_offer(&exchange, SAVE_ASSET_NOTECARD).await
+            }
             "UpdateScriptAgent" => self.save_offer(&exchange, SAVE_ASSET_LSL_TEXT).await,
+            "UpdateScriptTask" | "UpdateScriptTaskInventory" => {
+                self.unserved_task_request(&exchange)
+            }
             "" => self.complete(&exchange).await,
             _ => CapAnswer::miss(),
         }
@@ -1249,32 +1329,12 @@ impl FetchCaps {
         if item_id.is_nil() {
             return save_error("failed to recode request", Uuid::nil());
         }
-        if !task_id.is_nil() {
-            // 66-104 sends a `task_id` into the object's task inventory
-            // through `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs`
-            // 750-770). Ferroan serves the agent arm in this row and has no
-            // door that reads a task item's type on the frame thread or
-            // repoints one at a new asset, so the request is refused and
-            // reported rather than saved against the agent's own inventory,
-            // where the same item id means a different item.
-            // `region.save-task-requests` holds the readout.
-            let agent = exchange.agent_id.to_string();
-            ferroan_diag::hit(&ferroan_diag::Hit {
-                id: REGION_SAVE_TASK_REQUESTS,
-                kind: Kind::Hard,
-                configured: 0,
-                observed: 1,
-                action: ferroan_diag::Action::Refuse,
-                route: SAVE_ROUTE,
-                agent_id: Some(&agent),
-            });
-            return CapAnswer::miss();
-        }
         // Ferroan's own bound on the target read above, and the one refusal
         // here the pin does not also reach: the text is outside-chosen and a
         // waiting saver retains it, which [`MAX_SAVE_TARGET_UNITS`] holds why
         // cutting it would not do. It runs before the item is read, so a
-        // request refused here reads nothing else either.
+        // request refused here reads nothing else either, and it runs before
+        // the arm below so both arms are bounded by the one id.
         if let Some(target) = &compile_target {
             let units = target.encode_utf16().count();
             if units > MAX_SAVE_TARGET_UNITS {
@@ -1290,6 +1350,27 @@ impl FetchCaps {
                 });
                 return CapAnswer::miss();
             }
+        }
+        if !task_id.is_nil() {
+            // 66-104 sends a `task_id` into the object's task inventory: the
+            // same handler, the same `ItemUpdater`, and a second branch of
+            // `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 750-860) that
+            // reads the row out of the prim's inventory instead of the
+            // agent's. Q896's `UpdateNotecardTaskInventory` (254) is the same
+            // handler under a second name, so the two arrive here and the arm
+            // is chosen by the `task_id` and not by the name, exactly as the
+            // pin chooses it.
+            // 66-104's own `atype` decides which arm of the scene call the
+            // save reaches, and only the notecard's is served here: the script's
+            // ends in `CreateScriptInstanceEr`, whose leg is the row's open
+            // remainder, so a script saved through the agent's own cap into a
+            // prim is refused the same way its own two names are.
+            if asset_type == SAVE_ASSET_LSL_TEXT {
+                return self.unserved_task_request(exchange);
+            }
+            return self
+                .save_offer_object(exchange, ObjectItemSave::Notecard, task_id, item_id)
+                .await;
         }
         // 104-114 with `ItemAssetType`'s agent arm (145-155): the item the
         // agent owns and nothing else. A missing item and one another agent
@@ -1313,10 +1394,10 @@ impl FetchCaps {
         if i8::try_from(item.asset_type).unwrap_or(i8::MIN) != asset_type {
             return save_error("item is not of this type", Uuid::nil());
         }
-        let path = format!("/{}", Uuid::new_v4());
         let pending = PendingSave {
             agent_id: exchange.agent_id,
-            path: path.clone(),
+            // `GetNewCapPath()` is a bare random UUID (`BunchOfCaps.cs` 166-169).
+            path: format!("/{}", Uuid::new_v4()),
             // `Scene.CreateAsset` mints `UUID.Random()`
             // (`Scene.Inventory.cs` 1650-1657), and the completion answers
             // that id as `new_asset`.
@@ -1326,7 +1407,135 @@ impl FetchCaps {
             expires: Instant::now() + SAVE_TTL,
             storing: false,
             compile_target,
+            // 66-104's other branch: a `task_id` above went to the object arm,
+            // so what is left here is the agent's own inventory.
+            object: None,
         };
+        self.register_save(exchange, pending)
+    }
+
+    /// A task-side save the region cannot carry to the frame at all: no frame
+    /// is up, the frame could not answer the read, or the request is the script
+    /// arm this row leaves open. The pin answers a null `GetSceneObjectPart`
+    /// with "object not found" (84-86, 269-272), and that is the nearest true
+    /// answer to a read that never reached the thread the row lives on, so the
+    /// refusal is the one the recording carries and
+    /// `region.save-task-requests` is the readout for a request Ferroan did not
+    /// serve. It is not a 404: the pin answers every one of these 200 with an
+    /// `LLSDAssetUploadError`.
+    fn unserved_task_request(&self, exchange: &CapExchange) -> CapAnswer {
+        let agent = exchange.agent_id.to_string();
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: REGION_SAVE_TASK_REQUESTS,
+            kind: Kind::Hard,
+            configured: 0,
+            observed: 1,
+            action: ferroan_diag::Action::Refuse,
+            route: SAVE_ROUTE,
+            agent_id: Some(&agent),
+        });
+        save_error("object not found", Uuid::nil())
+    }
+
+    /// The object arm's offer, behind both `UpdateNotecardTaskInventory` (254)
+    /// and the `task_id` branch of `UpdateInventoryItemAsset` (66-104).
+    ///
+    /// Everything the pin gates here it gates on the frame thread's own data —
+    /// `GetSceneObjectPart(objectID)` at 83 and 269, `CanEditObjectInventory`
+    /// at 94 and 279, `ItemAssetType` at 106 and 145-155 — so the gate is one
+    /// queued read, [`TerrainFrame::save_object_item_asset`] with
+    /// [`ObjectItemPhase::Offer`]. The pin re-runs the first two at the completion
+    /// (`Scene.Inventory.cs` 760-771) and adds the arm's own gate there, and so
+    /// does this: the completion asks the same door again, first with
+    /// [`ObjectItemPhase::Save`] for those gates and then with
+    /// [`ObjectItemPhase::Commit`] for the write.
+    ///
+    /// The offer mints the path and the asset id and answers
+    /// `LLSDAssetUploadResponse` exactly as the agent arm's does
+    /// (116-137 and 297-318), which is why both end in
+    /// [`FetchCaps::register_save`]. It mints no words of the row's: the saver
+    /// carries the prim and the handler and nothing else, as the pin's
+    /// `ItemUpdater` does (391-397).
+    async fn save_offer_object(
+        &self,
+        exchange: &CapExchange,
+        kind: ObjectItemSave,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> CapAnswer {
+        let Some(frame) = self.frame.get() else {
+            return self.unserved_task_request(exchange);
+        };
+        let posted = match frame
+            .save_object_item_asset(
+                exchange.agent_id,
+                object_id,
+                item_id,
+                kind,
+                ObjectItemPhase::Offer,
+            )
+            .map_err(|error| error.to_string())
+        {
+            Ok(gate) => gate.wait().await.map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        let offered = match posted {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the object save gate for {object_id}/{item_id} failed: {error}"
+                );
+                return self.unserved_task_request(exchange);
+            }
+        };
+        // 84-114 and 269-291, in the pin's order and with the pin's texts: the
+        // part, the inventory permission, the item, the item's type. Every one
+        // is a 200 with an `LLSDAssetUploadError` whose `identifier` is
+        // `UUID.Zero` and not the item's, which is 73-80's shape and not the
+        // agent arm's.
+        match offered {
+            // The phase was `Offer`, so the frame ran the gate and wrote nothing.
+            // The row's words come back at the completion, where the pin reads
+            // them; `Saved` is the commit's answer and cannot arrive here.
+            ObjectItemSaveAnswer::Offered(_) | ObjectItemSaveAnswer::Saved { .. } => {}
+            ObjectItemSaveAnswer::Refused(refusal) => {
+                let message = match refusal {
+                    ObjectItemRefusal::NoPart => "object not found",
+                    ObjectItemRefusal::NoInventory => "No permissions to edit objec",
+                    ObjectItemRefusal::NoItem => "item not found",
+                    ObjectItemRefusal::WrongType => "item is not of this type",
+                    // The notecard arm has no `CanEditScript` gate at the
+                    // offer, so neither of these two arrives from it; they are
+                    // the script arm's two, and the arm is refused above.
+                    ObjectItemRefusal::NoScript => "No permissions to edit script",
+                    ObjectItemRefusal::NoNotecard => SAVE_REFUSE_NOTECARD,
+                };
+                return save_error(message, Uuid::nil());
+            }
+        }
+        let pending = PendingSave {
+            agent_id: exchange.agent_id,
+            path: format!("/{}", Uuid::new_v4()),
+            asset_id: Uuid::new_v4(),
+            item_id,
+            peer: exchange.peer,
+            expires: Instant::now() + SAVE_TTL,
+            storing: false,
+            // 67-69 reads a target only for `AssetType.LSLText`, and this arm's
+            // cap is the notecard's.
+            compile_target: None,
+            object: Some(ObjectArm { object_id, kind }),
+        };
+        self.register_save(exchange, pending)
+    }
+
+    /// The four steps both arms' offers end in: the two waiting-saver bounds,
+    /// the path's registration on the agent's own listener, and the reply that
+    /// names it. The pin repeats them at 116-137 and 297-318, once per handler,
+    /// because the two handlers are separate objects; nothing between the two
+    /// copies differs but the text of the arm that produced the saver.
+    fn register_save(&self, exchange: &CapExchange, pending: PendingSave) -> CapAnswer {
+        let path = pending.path.clone();
         let mut slots = self
             .save
             .lock()
@@ -1459,6 +1668,7 @@ impl FetchCaps {
                 expires: slots[index].expires,
                 storing: true,
                 compile_target: slots[index].compile_target.clone(),
+                object: slots[index].object.clone(),
             };
             // 418's `Stop()`: the path is consumed before the save runs, so a
             // second POST misses and the entry leaves on the guard's drop.
@@ -1483,6 +1693,16 @@ impl FetchCaps {
         };
         if !allowed {
             return save_plain(StatusCode::UNAUTHORIZED);
+        }
+        // 66-104 and 230-325 build two different savers and reach two different
+        // branches of one scene call, so the completion branches on the saver
+        // and not on the request: the path was minted by an offer that read the
+        // `task_id`, and by the time the bytes arrive the request that carries
+        // them is a bare POST to a random path with no name on it.
+        if let Some(arm) = pending.object.as_ref() {
+            return self
+                .save_complete_object(&pending, arm, &exchange.body)
+                .await;
         }
         // The two gates `Scene.CapsUpdateItemAsset` (743-758) puts ahead of
         // everything else, and both answer the same `UUID.Zero` that
@@ -1715,6 +1935,169 @@ impl FetchCaps {
         map.insert("new_everyone_mask", 0);
         map.insert("inventory_item_flags", 0);
         save_llsd(map)
+    }
+
+    /// The object arm's completion: `ItemUpdater.process` (416-465) with
+    /// `OnUpLoad` reaching the second branch of `Scene.CapsUpdateItemAsset`
+    /// (750-860) rather than the inventory module's.
+    ///
+    /// Everything the transport answers has already run above — the path's
+    /// `Stop()`, the 401, the empty body's 400 and the 413 past `MaxDataSize`
+    /// are the uploader's, and both arms share one — so what is left is the
+    /// pin's own order: the presence gate (745-749), the part and the item
+    /// (760-771), the item's own gate and its alert (777-788), the asset
+    /// (851-853) and the row's repoint (854-856).
+    ///
+    /// The gates the offer ran are run again, because the pin's are too, and
+    /// because between the two POSTs the prim can have been deleted, the item
+    /// taken out of it, or the agent's permission taken away. The scene call's
+    /// gates are not the offer's, though: `CanEditNotecard` (782-786) is reached
+    /// only here, and the item's type (106) is the offer's test alone, because
+    /// the pin's switch (777-850) has no default. So the completion asks the door
+    /// for [`ObjectItemPhase::Save`] first, and the words the asset is stored
+    /// under are the row's as that gate read them — 852's own order, gate then
+    /// `CreateAsset` then `Store` then the write at 856.
+    ///
+    /// A refusal here is the agent arm's text and not the script arm's:
+    /// `ItemUpdater.process` (437-444) turns a zero answer into
+    /// `Failed to update inventory item asset` with the item's own id, and that
+    /// is the closure 127 subscribed, so every way this branch comes back empty
+    /// answers the same thing.
+    async fn save_complete_object(
+        &self,
+        pending: &PendingSave,
+        arm: &ObjectArm,
+        body: &[u8],
+    ) -> CapAnswer {
+        let refused = || save_error("Failed to update inventory item asset", pending.item_id);
+        let Some(frame) = self.frame.get() else {
+            return refused();
+        };
+        // 745-749: the presence gate, which both branches of the scene call
+        // reach before anything else. A frame that is not up has no scene to
+        // look in, and a read the frame cannot answer is the same absence the
+        // pin's own lookup answers.
+        if !self.seated(pending.agent_id).await {
+            tracing::warn!(
+                "ferroan-region: [CapsUpdateItemAsset]: Avatar {} cannot be found to update its prim item asset",
+                pending.agent_id
+            );
+            return refused();
+        }
+        // 760-788 through the same door the offer used, at the phase that runs
+        // the scene call's own gates and writes nothing: the part, the item,
+        // `CanEditObjectInventory` and the arm's gate inside the switch.
+        let posted = match frame
+            .save_object_item_asset(
+                pending.agent_id,
+                arm.object_id,
+                pending.item_id,
+                arm.kind,
+                ObjectItemPhase::Save,
+            )
+            .map_err(|error| error.to_string())
+        {
+            Ok(gate) => gate.wait().await.map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        let offered = match posted {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the object save for {}/{} could not be gated: {error}",
+                    arm.object_id,
+                    pending.item_id
+                );
+                return refused();
+            }
+        };
+        match offered {
+            // 782-786: `CanEditNotecard`'s prim-inventory branch, and the only
+            // refusal in this branch that alerts before it answers zero.
+            ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoNotecard) => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Dialog(SAVE_REFUSE_NOTECARD.to_owned(), false),
+                );
+                refused()
+            }
+            // 760-775: a part that is gone, an item that is gone and an
+            // inventory the agent may not edit. None of the three alerts, which
+            // is 760-788's own shape. A row of another type cannot reach this
+            // arm either: the type is the offer's test alone (106-114), because
+            // the pin's switch (777-850) has no default and falls through it to
+            // the write.
+            ObjectItemSaveAnswer::Refused(_) | ObjectItemSaveAnswer::Saved { .. } => refused(),
+            ObjectItemSaveAnswer::Offered(facts) => {
+                // 788: `SendAlertMessage("Notecard updated")`, on the saving
+                // avatar's own client and before the store runs. The script
+                // arm's twin at 790-797 sends nothing, and this arm has no
+                // script rows: the offer's type check refused them.
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Chat(SAVE_ALERT_NOTECARD.to_owned()),
+                );
+                // 851-853: `CreateAsset` takes the row's own name and
+                // description, the row's own type and the agent as creator, and
+                // the bytes are the upload's. The row is the one the gate above
+                // read a moment ago, which is 852's own order and not the
+                // offer's.
+                let asset = Asset {
+                    id: pending.asset_id,
+                    name: facts.name.clone(),
+                    description: facts.description.clone(),
+                    type_code: i8::try_from(facts.inv_type).unwrap_or(SAVE_ASSET_NOTECARD),
+                    local: false,
+                    temporary: false,
+                    creator_id: pending.agent_id.to_string(),
+                    flags: 0,
+                    data: body.to_vec(),
+                    upload_attempts: 0,
+                };
+                let stored = match &self.assets {
+                    Some(client) => !client.store(&asset).await.is_err(),
+                    None => false,
+                };
+                if stored {
+                    // 854-856: the row's repoint, in one frame mutation that
+                    // also stops the old script's instance the way
+                    // `RemoveScriptInstance` does. A frame that cannot be asked
+                    // is logged and carries on, which is the agent arm's own
+                    // answer for a write there is no client to fail.
+                    if let Err(error) = frame.save_object_item_asset(
+                        pending.agent_id,
+                        arm.object_id,
+                        pending.item_id,
+                        arm.kind,
+                        ObjectItemPhase::Commit(ObjectItemCommit {
+                            asset_id: pending.asset_id,
+                            running: false,
+                            experience: Uuid::nil(),
+                            compile_target: None,
+                        }),
+                    ) {
+                        tracing::warn!(
+                            "ferroan-region: the object save for {}/{} was stored but not written: {error}",
+                            arm.object_id,
+                            pending.item_id
+                        );
+                    }
+                }
+                // 449-456: `LLSDAssetUploadComplete`, the seven-field shape
+                // both arms answer, because `ItemUpdated` (163-170) answers
+                // whatever the scene call returned and the two branches differ
+                // in where the item is read from and not in what is answered.
+                let mut map = Llsd::new_map();
+                map.insert("new_asset", pending.asset_id.to_string());
+                map.insert("new_inventory_item", pending.item_id);
+                map.insert("state", "complete");
+                map.insert("new_next_owner_mask", 0);
+                map.insert("new_group_mask", 0);
+                map.insert("new_everyone_mask", 0);
+                map.insert("inventory_item_flags", 0);
+                save_llsd(map)
+            }
+        }
     }
 
     /// `Scene.StoreScriptCompileTarget` (`Scene.Inventory.cs` 721-731): keep the
@@ -5033,9 +5416,11 @@ mod tests {
         }
     }
 
-    /// A saver rig: the real capability listener carrying the two names the
-    /// pin registers (`BunchOfCaps.cs` 253 and 261, both `addToListener:
-    /// true`), and the inventory and asset services behind it.
+    /// A saver rig: the real capability listener carrying the five names the
+    /// pin registers for the two save rows (`BunchOfCaps.cs` 253, 254, 261,
+    /// 280-281 — four of them `addToListener: true`, and 254 the pin's own
+    /// "// a object inv" registered `false`, which advertises nothing and leaves
+    /// the name invokable), and the inventory and asset services behind it.
     struct SaveRig {
         caps: Arc<FetchCaps>,
         mock: Arc<SaveMock>,
@@ -5080,6 +5465,32 @@ mod tests {
                     .as_str()
                     .to_owned(),
             )
+        }
+
+        /// The path the object arm's notecard cap answers
+        /// (`BunchOfCaps.cs` 254, the pin's own "// a object inv", on the same
+        /// handler and delegate as the agent name above). Exchanged beside
+        /// [`Self::names`] and not in place of it: the six `an-object-*` cases
+        /// name this one cap and the agent arm's cases name the other, so a rig
+        /// that holds prims asks for both.
+        async fn object_name(&self, http: &reqwest::Client) -> String {
+            let (status, bytes) = post_bytes_type(
+                http,
+                &format!("{}{}", self.base, self.seed),
+                "application/llsd+xml",
+                &to_xml(&{
+                    let mut names = Llsd::new_array();
+                    names.push("UpdateNotecardTaskInventory");
+                    names
+                }),
+            )
+            .await;
+            assert_eq!(status, 200);
+            from_xml(&bytes)
+                .unwrap()
+                .get("UpdateNotecardTaskInventory")
+                .as_str()
+                .to_owned()
         }
 
         /// How many uploaders are waiting for a completion: the pin's
@@ -5293,7 +5704,7 @@ mod tests {
 
     /// The configuration a save rig is built with. Every field is the shipped
     /// region's answer, so a test names only what it changes.
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct SaveRigOptions {
         /// What the asset service does with a store.
         store: AssetStore,
@@ -5308,6 +5719,13 @@ mod tests {
         /// `[Startup] ScriptEngineChoice`, whose shipped answer is `true`
         /// (`RegionServerDefaults.ini` 336).
         engine_choice: bool,
+        /// The prims the region holds, admitted before the first avatar attaches
+        /// (`scene_open.rs` 50). Empty for every case but the object arm's six,
+        /// and a rig with none is built exactly as it was before: `with_objects`
+        /// over no groups is `start_without_map`'s own call (`scene_open.rs`
+        /// 27-29 and 40-49), so no case this row did not add changes region under
+        /// it.
+        objects: Vec<ferroan_scene::ObjectGroup>,
     }
 
     impl Default for SaveRigOptions {
@@ -5319,6 +5737,7 @@ mod tests {
                 script_editors: ScriptEditors::All,
                 inventory_access: true,
                 engine_choice: true,
+                objects: Vec::new(),
             }
         }
     }
@@ -5420,6 +5839,7 @@ mod tests {
             script_editors,
             inventory_access,
             engine_choice,
+            objects,
         } = options;
         let mock = Arc::new(SaveMock {
             answers: std::sync::Mutex::new(answers),
@@ -5546,11 +5966,25 @@ mod tests {
         };
         // The frame the completion reads the agent's presence from
         // (`Scene.Inventory.cs` 745). Both agents carry a viewer circuit, so a
-        // test can tell the saver's alerts from a stranger's.
+        // test can tell the saver's alerts from a stranger's. A rig with prims
+        // admits them before the first avatar attaches and is the region the six
+        // `an-object-*` cases were recorded on, and it is the only kind whose
+        // region this call changes: the object arm's two gates are the scene's own
+        // (`CanEditObjectInventory` and `CanEditNotecard`,
+        // `PermissionsModule.cs` 1390-1403 and 1443-1518), both of which read
+        // `m_bypassPermissions` first, and every one of the six ran with it off.
+        // A rig with none keeps the store's own default, because the agent arm's
+        // two gates are the cap's and not the scene's (the two `save_offer` guard
+        // arms read `permissions_bypass`) and no case this row did not add would
+        // answer differently under it.
+        let held_objects = !objects.is_empty();
         let frame = Arc::new(
-            ferroan_scene::TerrainFrame::start_without_map()
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(objects), None)
                 .expect("a region with no heightmap still starts a frame"),
         );
+        if held_objects {
+            frame.set_bypass_permissions(bypass);
+        }
         let feed = save_viewer(&frame, save_agent(), "Saver").await;
         let stranger_feed = save_viewer(&frame, save_stranger(), "Stranger").await;
         let caps = Arc::new(FetchCaps {
@@ -5576,9 +6010,24 @@ mod tests {
         let gate = save_gate();
         caps.bind_staff(gate.clone());
         let mut grants = ferroan_client::CapGrantSet::default();
+        // The five savers `caps_policy.rs` 96-108 grants, so the rig's region and
+        // the shipped one answer the same seed: Q857's two agent names and Q896's
+        // three task names. The two script-task names are granted here although
+        // this row refuses what they reach, because a seed that refused them would
+        // answer at the listener rather than at the cap and the refusal the
+        // recording carries would be the wrong one's.
         grants.grant("UpdateScriptAgent", ferroan_client::CapTarget::Local);
         grants.grant(
             "UpdateNotecardAgentInventory",
+            ferroan_client::CapTarget::Local,
+        );
+        grants.grant(
+            "UpdateNotecardTaskInventory",
+            ferroan_client::CapTarget::Local,
+        );
+        grants.grant("UpdateScriptTask", ferroan_client::CapTarget::Local);
+        grants.grant(
+            "UpdateScriptTaskInventory",
             ferroan_client::CapTarget::Local,
         );
         let registry = ferroan_client::CapsRegistry::with_grants(
@@ -6218,14 +6667,19 @@ mod tests {
         }
     }
 
-    /// A `task_id` belongs to the object arm, which this row does not serve
-    /// (`UpdateItemAsset.cs` 82-102 and `Scene.Inventory.cs` 751-775). The
-    /// request is refused with an empty 404 and counted under
-    /// `region.save-task-requests`, rather than saved against the agent's own
-    /// inventory where the same item id means another item.
+    /// A `task_id` belongs to the object arm (`UpdateItemAsset.cs` 66-104 and
+    /// `Scene.Inventory.cs` 750-770), and Q896 serves its notecard half. The
+    /// rig's frame holds no such prim, so the gate answers the refusal the pin
+    /// answers for one it cannot find: "object not found" with a zero
+    /// identifier, a 200 and not a miss, because the pin answers every one of
+    /// these refusals 200 with an `LLSDAssetUploadError`. It answers it without
+    /// reporting under `region.save-task-requests`, which is the readout for a
+    /// request the region could not carry to the frame at all, and this one was
+    /// carried.
     #[tokio::test]
-    async fn a_task_bearing_save_is_refused_and_counted() {
+    async fn a_task_bearing_save_reaches_the_frames_gate() {
         let rig = save_rig(vec![SaveItem::Notecard]).await;
+        let before = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
         let answer = rig
             .caps
             .handle(save_exchange(
@@ -6236,9 +6690,14 @@ mod tests {
                 None,
             ))
             .await;
-        assert!(!answer.handled, "the miss, which the listener answers 404");
-        assert_eq!(answer.status, StatusCode::NOT_FOUND);
-        assert!(answer.body.is_empty());
+        assert!(answer.handled);
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            "<llsd><map><key>message</key><string>object not found</string>\
+             <key>identifier</key>\
+             <uuid>00000000-0000-0000-0000-000000000000</uuid></map></llsd>"
+        );
         assert!(
             rig.caps.save.lock().unwrap().is_empty(),
             "nothing waits behind a refused request"
@@ -6248,10 +6707,33 @@ mod tests {
             "and the item is never read, because the object arm is the one that \
              would save it"
         );
-        assert!(
-            ferroan_diag::metrics().contains("region.save-task-requests"),
-            "the refusal reports through its own limit id"
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS),
+            before,
+            "the frame served the read, so there is no unserved request to report"
         );
+    }
+
+    /// The same request under the name Q896 grants for it, and the same answer:
+    /// `UpdateNotecardTaskInventory` (254) and `UpdateNotecardAgentInventory`
+    /// (253) are one `SimpleOSDMapHandler` and one delegate at the pin, and the
+    /// arm is chosen by the `task_id` and not by the name.
+    #[tokio::test]
+    async fn the_task_inventory_notecard_name_reaches_the_same_arm() {
+        let rig = save_rig(vec![SaveItem::Notecard]).await;
+        let answer = rig
+            .caps
+            .handle(save_exchange(
+                save_agent(),
+                "UpdateNotecardTaskInventory",
+                "/seed",
+                save_request(save_item_id(), Uuid::from_u128(0x7e5), ""),
+                None,
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&answer.body).contains("object not found"));
+        assert!(rig.caps.save.lock().unwrap().is_empty());
     }
 
     /// The compile target the offer retains is bounded, and the bound refuses
@@ -7329,6 +7811,7 @@ mod tests {
                     expires: Instant::now() + SAVE_TTL,
                     storing: false,
                     compile_target: None,
+                    object: None,
                 });
             }
         }
@@ -7492,6 +7975,128 @@ mod tests {
         }
     }
 
+    /// The asset id a recorded object row is seeded with. The pin's rig stores a
+    /// document of its own and then records `OldAsset` for whatever id came back,
+    /// so a replay has to seed one id it can name and read the label back off the
+    /// row the save leaves.
+    const RECORDED_OLD_ASSET: u128 = 0x0857_900F;
+
+    /// The label the recording gives that seeded asset, the pair
+    /// [`NEW_ASSET_LITERAL`] gives the one a store minted.
+    const RECORDED_OLD_ASSET_LABEL: &str = "OLD-ASSET";
+
+    /// One recorded object row, in the fields the object arm's gates and its write
+    /// read.
+    ///
+    /// Everything the recording carries is read off it and nothing else is
+    /// invented: the four permission columns and `running` are `blank_item`'s own
+    /// defaults, which are the pin's constructor defaults — `ITEM_PERM` at
+    /// `xml_read.rs` 67 is `FULL_MASK_PERMISSIONS_GENERAL` (`TaskInventoryItem.cs`
+    /// 118-122) and `blank_item`'s `running` is the `true` its constructor sets at
+    /// 172-176 whatever the item's type, as [`RecordedItem`]'s sibling below
+    /// records for the oracle's row too.
+    fn recorded_object_row(item: &serde_json::Value) -> InventoryItem {
+        let mut row = blank_item(0);
+        row.item_id = item["id"]
+            .as_str()
+            .expect("the recording's row id")
+            .parse()
+            .expect("the recording's row id is a uuid");
+        row.asset_id = Uuid::from_u128(RECORDED_OLD_ASSET);
+        row.name = item["name"].as_str().expect("a row name").to_owned();
+        row.description = item["description"]
+            .as_str()
+            .expect("a row description")
+            .to_owned();
+        row.inv_type = item["inv_type"].as_i64().expect("an inv type") as i32;
+        row.asset_type = item["asset_type"].as_i64().expect("an asset type") as i32;
+        row.owner_id = pin_agent(item["owner"].as_str().expect("a row owner"));
+        row.current_permissions = item["permissions"].as_u64().expect("the row's own bits") as u32;
+        row.flags = item["flags"].as_u64().expect("the row's flags") as u32;
+        row
+    }
+
+    /// The prims the recorded object cases name, admitted into one region before
+    /// the first avatar attaches (`scene_open.rs` 50): one group per distinct
+    /// `prim_id` the recording carries, each holding the rows it carries for that
+    /// prim and owned by the `prim_owner` it names. A `prim_owner` of `null` names
+    /// no prim at all, which is `an-object-that-is-not-there`'s figure — a
+    /// `prim_id` the region was never told about, and the case's own `object not
+    /// found`.
+    ///
+    /// Two figures here are the region's and not the recording's, and both are
+    /// premises rather than results. The part's masks are the owner's-own-prim
+    /// masks, because `CanEditObjectInventory` (`PermissionsModule.cs` 1390-1403)
+    /// asks `GetObjectPermissions(userID, sog, true)` of the prim and a prim whose
+    /// owner may edit nothing would refuse every case, including the one that is
+    /// recorded as admitting; a stranger's prim carries the same masks and the
+    /// agent still gets nobody's bits from them, which is what
+    /// `an-object-a-stranger-owns` is recorded on. The position is arbitrary and
+    /// distinct per prim, because no recorded figure reads one and two prims
+    /// sharing a point would be a linkset the region's own physics did not ask
+    /// for.
+    fn recorded_object_groups(cases: &[serde_json::Value]) -> Vec<ObjectGroup> {
+        let mut prims: Vec<(Uuid, Uuid, Vec<InventoryItem>)> = Vec::new();
+        for case in cases {
+            if !case["in_prim"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let Some(owner) = case["prim_owner"].as_str() else {
+                continue;
+            };
+            let prim = case["prim_id"]
+                .as_str()
+                .expect("an in-prim case names its prim")
+                .parse()
+                .expect("the recording's prim id is a uuid");
+            let owner = pin_agent(owner);
+            let index = match prims.iter().position(|(known, _, _)| *known == prim) {
+                Some(index) => index,
+                None => {
+                    prims.push((prim, owner, Vec::new()));
+                    prims.len() - 1
+                }
+            };
+            assert_eq!(
+                prims[index].1, owner,
+                "the recording names two owners for one prim"
+            );
+            if case["item"].is_object() {
+                prims[index].2.push(recorded_object_row(&case["item"]));
+            }
+        }
+        prims
+            .into_iter()
+            .enumerate()
+            .map(|(index, (prim, owner, items))| ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![recorded_object_part(prim, owner, items, index)],
+            })
+            .collect()
+    }
+
+    /// The prim itself: the owner the recording names, the default shape's masks
+    /// and no contents but the rows the recording carries.
+    fn recorded_object_part(
+        prim: Uuid,
+        owner: Uuid,
+        items: Vec<InventoryItem>,
+        index: usize,
+    ) -> ObjectPart {
+        let mut part = blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.name = "the prim".to_owned();
+        part.description = "what it holds".to_owned();
+        part.group_position = [128.0 + 2.0 * index as f32, 128.0, 25.0];
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_ALL_EFFECTIVE;
+        part.items = items;
+        part
+    }
+
     /// Every recorded case, replayed over the real listener.
     ///
     /// Each expected value is the pinned code's own: `tools/viewer-bakes-oracle`
@@ -7609,6 +8214,19 @@ mod tests {
         let administrator_paths = administrator.names(&http).await;
         let no_choices_paths = no_choices.names(&http).await;
         let refusing_paths = refusing.names(&http).await;
+        // The region the six `an-object-*` cases were recorded on: the prims they
+        // name, admitted before the first avatar attaches, and nothing else in it.
+        // Its rows come out of the recording and not out of a figure this test
+        // chose, so a save is replayed against the row the pin's own rig held.
+        let objects = save_rig_full(
+            Vec::new(),
+            SaveRigOptions {
+                objects: recorded_object_groups(cases),
+                ..SaveRigOptions::default()
+            },
+        )
+        .await;
+        let object_path = objects.object_name(&http).await;
         // The grammar the recording captured of the pin's own parse
         // (`user_set_parse.values`), so a case whose `script_editors` is the
         // number the enum declares `Administrators` as selects the rig that
@@ -7692,38 +8310,69 @@ mod tests {
                 ),
                 None => panic!("{name}: the recording names no inventory access module"),
             }
-            let (rig, paths) = match (bypass, seated, god, engine_choice, editor_set, store) {
-                (_, false, _, _, _, _) => (&unseated, &unseated_paths),
-                (true, _, _, _, _, _) => (&bypassed, &bypassed_paths),
-                (false, true, false, true, None | Some(ScriptEditors::All), AssetStore::Admits) => {
-                    (&served, &served_paths)
+            // Whether the case saves inside a prim rather than into the agent's own
+            // inventory. `UpdateInventoryItemAsset` branches on whether the request
+            // named a task and not on the cap's name (`UpdateItemAsset.cs` 51 and
+            // on, read at `Scene.Inventory.cs` 751-758), so the recording carries
+            // the flag beside the two ids it names and the six run on the one
+            // region that holds those prims.
+            let in_prim = case["in_prim"].as_bool().unwrap_or(false);
+            let cap = case["cap"].as_str().expect("a cap name");
+            let (rig, paths): (&SaveRig, Option<&(String, String)>) = if in_prim {
+                // The object arm's six run on the region built for them and on no
+                // other configuration: one recorded on a region without its prim
+                // would meet `object not found` for the wrong reason, and the six
+                // were all recorded on this one with permissions enforced.
+                assert!(
+                    !bypass
+                        && seated
+                        && !god
+                        && engine_choice
+                        && editor_set.is_none()
+                        && store == AssetStore::Admits,
+                    "{name}: the recording names an object case on a configuration the \
+                     object region was not built for"
+                );
+                (&objects, None)
+            } else {
+                match (bypass, seated, god, engine_choice, editor_set, store) {
+                    (_, false, _, _, _, _) => (&unseated, Some(&unseated_paths)),
+                    (true, _, _, _, _, _) => (&bypassed, Some(&bypassed_paths)),
+                    (
+                        false,
+                        true,
+                        false,
+                        true,
+                        None | Some(ScriptEditors::All),
+                        AssetStore::Admits,
+                    ) => (&served, Some(&served_paths)),
+                    (
+                        false,
+                        true,
+                        false,
+                        true,
+                        Some(ScriptEditors::Administrators),
+                        AssetStore::Admits,
+                    ) => (&editors, Some(&editors_paths)),
+                    (
+                        false,
+                        true,
+                        true,
+                        true,
+                        Some(ScriptEditors::Administrators),
+                        AssetStore::Admits,
+                    ) => (&administrator, Some(&administrator_paths)),
+                    (false, true, false, false, None, AssetStore::Admits) => {
+                        (&no_choices, Some(&no_choices_paths))
+                    }
+                    (false, true, false, true, None, AssetStore::Refuses) => {
+                        (&refusing, Some(&refusing_paths))
+                    }
+                    _ => panic!(
+                        "{name}: the recording names a configuration no rig was built for, \
+                         and the case would run on the wrong region"
+                    ),
                 }
-                (
-                    false,
-                    true,
-                    false,
-                    true,
-                    Some(ScriptEditors::Administrators),
-                    AssetStore::Admits,
-                ) => (&editors, &editors_paths),
-                (
-                    false,
-                    true,
-                    true,
-                    true,
-                    Some(ScriptEditors::Administrators),
-                    AssetStore::Admits,
-                ) => (&administrator, &administrator_paths),
-                (false, true, false, false, None, AssetStore::Admits) => {
-                    (&no_choices, &no_choices_paths)
-                }
-                (false, true, false, true, None, AssetStore::Refuses) => {
-                    (&refusing, &refusing_paths)
-                }
-                _ => panic!(
-                    "{name}: the recording names a configuration no rig was built for, \
-                     and the case would run on the wrong region"
-                ),
             };
             let row = case
                 .get("item")
@@ -7755,20 +8404,31 @@ mod tests {
                     .expect("the request")
                     .contains("<key>target</key>"),
             );
-            rig.mock.requeue(match &row {
-                Some(row) => vec![SaveAnswer::Recorded(row.clone()); reads],
-                None => vec![SaveAnswer::Kind(SaveItem::Refused); reads],
+            rig.mock.requeue(match (in_prim, &row) {
+                // The object arm reads the prim's own row and never reaches the
+                // agent's inventory, so its queue is left empty and any read of
+                // the agent's rows answers a refusal and fails the case, as the
+                // three reads above fail one that asks twice.
+                (true, _) => Vec::new(),
+                (false, Some(row)) => vec![SaveAnswer::Recorded(row.clone()); reads],
+                (false, None) => vec![SaveAnswer::Kind(SaveItem::Refused); reads],
             });
 
             // ---- the offer ----
-            let cap = case["cap"].as_str().expect("a cap name");
-            let path = if cap == "UpdateScriptAgent" {
-                &paths.0
+            // The object arm's own cap path, which no agent case asks for and so
+            // no agent rig's seed answers; every other case reads the pair its own
+            // rig exchanged, and the two names differ only for the script arm.
+            let path: &str = if in_prim {
+                object_path.as_str()
             } else {
-                &paths.1
+                let paths = paths.expect("an agent case runs on a rig that answered the pair");
+                if cap == "UpdateScriptAgent" {
+                    paths.0.as_str()
+                } else {
+                    paths.1.as_str()
+                }
             };
             let before = rig.waiting();
-            let tasks = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
             let request = case["request"].as_str().expect("the request");
             let (status, body, wire) = if case["offer_method"].as_str().unwrap() == "GET" {
                 get_and_type(&http, path).await
@@ -7783,20 +8443,6 @@ mod tests {
                  null, and `HttpResponse` sends `DefaultContentType` in its place \
                  (10, read at 262)"
             );
-            if name == "a-task-item" {
-                // `UpdateInventoryItemAsset` (82-92) answers `object not found`
-                // with a zero identifier before `ItemAssetType` runs. Ferroan
-                // has no frame-thread door to the object's inventory, so the
-                // request is counted and missed instead.
-                assert_eq!(status, 404, "{name}: Ferroan misses a task request");
-                assert!(body.is_empty(), "{name}: a miss carries no body");
-                assert!(
-                    limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS) > tasks,
-                    "{name}: and reports it under its own id"
-                );
-                assert_eq!(case["uploaders_added"].as_u64().unwrap(), 0);
-                continue;
-            }
             assert_eq!(
                 status,
                 case["offer_status"].as_u64().expect("a status") as u16,
@@ -7963,154 +8609,260 @@ mod tests {
                 .iter()
                 .filter(|path| *path == "/assets/")
                 .count();
-            match (case.get("stored").filter(|s| !s.is_null()), stored) {
-                (Some(recorded), 1) => {
-                    let asset = rig.mock.stored_asset();
-                    assert_eq!(
-                        asset.type_code,
-                        recorded["type"].as_i64().unwrap() as i8,
-                        "{name}: the stored asset's type"
-                    );
-                    assert_eq!(
-                        asset.name,
-                        recorded["name"].as_str().unwrap(),
-                        "{name}: the stored asset's name"
-                    );
-                    assert_eq!(
-                        asset.description,
-                        recorded["description"].as_str().unwrap(),
-                        "{name}: the stored asset's description"
-                    );
-                    assert!(!asset.local, "{name}: a local asset is not stored");
-                    assert!(!asset.temporary, "{name}: a temporary asset is not stored");
-                    assert_eq!(
-                        asset.flags,
-                        recorded["flags"].as_i64().unwrap() as i32,
-                        "{name}: the stored asset's flags"
-                    );
-                    assert_eq!(
-                        asset.creator_id,
-                        pin_agent(recorded["creator"].as_str().unwrap()).to_string(),
-                        "{name}: the stored asset's creator is the agent whose cap it was"
-                    );
-                    assert_eq!(
-                        asset.data.len(),
-                        recorded["data_len"].as_u64().unwrap() as usize,
-                        "{name}: the stored asset's length"
-                    );
-                    assert_eq!(
-                        format!("{:x}", Sha256::digest(&asset.data)),
-                        recorded["data_sha256"].as_str().unwrap(),
-                        "{name}: the stored asset's bytes"
-                    );
-                    let before = case["item"]
-                        .as_object()
-                        .expect("the item the save read before it wrote");
-                    let after = case["item_after"]
-                        .as_object()
-                        .expect("a stored save leaves an item behind");
-                    // 416 repoints the item and writes it as 413 left it, so the
-                    // first write carries the flags the item had *before* the
-                    // save. 730 writes it again when the rule the offer's target
-                    // named moved a bit, and that write carries the flags the
-                    // recording ends at; 727-728 answers before it when the rule
-                    // changed nothing. Comparing the first write against the
-                    // second's flags would pass on a region that never applied the
-                    // rule at all, so the two are compared against the two rows
-                    // the recording carries.
-                    let moved = before["flags"] != after["flags"];
-                    assert_eq!(
-                        writes.len(),
-                        usize::from(moved) + 1,
-                        "{name}: 416 repoints the item, and 730 {}",
-                        if moved {
-                            "stored the flags the target moved"
-                        } else {
-                            "found no bit to move"
-                        }
-                    );
-                    let text = |value: &serde_json::Value| match value {
-                        serde_json::Value::String(text) => text.clone(),
-                        serde_json::Value::Number(number) => number.to_string(),
-                        other => panic!("{name}: {other} is not a value a form carries"),
+            if in_prim {
+                // The object arm writes the prim's own row and never reaches the
+                // inventory service: `Scene.CapsUpdateItemAsset`'s object branch
+                // assigns `item.AssetID` on the part it holds and hands it to
+                // `sop.Inventory.UpdateInventoryItem` (`Scene.Inventory.cs`
+                // 852-856), and the form writes at 416 belong to the agent
+                // branch's `ItemUpdater` alone. So nothing was written here, and
+                // what the recording witnesses of the write is the row it left
+                // behind and not a form.
+                assert!(
+                    writes.is_empty(),
+                    "{name}: the object arm writes the prim's row, and not the \
+                     inventory service"
+                );
+                // Four of the six refuse at the offer and name no row after it,
+                // because 760-786 answers before 852 stores anything. The two
+                // that reach the write each name the row it left.
+                if let Some(recorded) = case.get("object_after").filter(|row| !row.is_null()) {
+                    let prim = case["prim_id"]
+                        .as_str()
+                        .expect("an object case names its prim")
+                        .parse()
+                        .expect("the recording's prim id is a uuid");
+                    let item = case["item"]["id"]
+                        .as_str()
+                        .expect("an object case that wrote names its row")
+                        .parse()
+                        .expect("the recording's row id is a uuid");
+                    let row = rig
+                        .frame
+                        .object_item_row(prim, item)
+                        .expect("the frame takes a row request")
+                        .wait()
+                        .await
+                        .expect("the frame answers the row")
+                        .unwrap_or_else(|| {
+                            panic!("{name}: the scene holds no such row after the save")
+                        });
+                    // The asset the recording labels, named here in the region's own
+                    // words: `NEW-ASSET` is the document 854 stored and
+                    // `OLD-ASSET` the one the row was seeded with. A case that
+                    // refused at 782 stored nothing, so only the case that reached
+                    // 852-856 may name a stored asset, and `stored_asset` is the one
+                    // store's own answer.
+                    let label = recorded["asset_id"].as_str().expect("the row's asset");
+                    let expected = match label {
+                        NEW_ASSET_LITERAL => rig.mock.stored_asset().id,
+                        RECORDED_OLD_ASSET_LABEL => Uuid::from_u128(RECORDED_OLD_ASSET),
+                        other => panic!(
+                            "{name}: the recording names {other:?} as the row's asset after the \
+                             save, and neither figure here stands for it"
+                        ),
                     };
-                    // Every field but the asset, which the save moves, and the
-                    // flags, which each write carries a different one of.
-                    for (field, key) in [
-                        ("ID", "id"),
-                        ("AssetType", "asset_type"),
-                        ("InvType", "inv_type"),
-                        ("Owner", "owner"),
-                        ("Name", "name"),
-                        ("Description", "description"),
-                        ("CurrentPermissions", "permissions"),
-                    ] {
-                        let expected = match key {
-                            // The pin's owner is the agent it serves as its own;
-                            // this rig's is one of its own.
-                            "owner" => pin_agent(after[key].as_str().unwrap()).to_string(),
-                            _ => text(&after[key]),
+                    assert_eq!(
+                        row.asset_id, expected,
+                        "{name}: the asset the save left the row on"
+                    );
+                    // 852-856 writes the asset and nothing else, so every other
+                    // field is the row it was seeded with: the name and the
+                    // description the asset was minted from, the two types, the
+                    // flags, and the two the pin's own constructor defaults and
+                    // leaves alone (`TaskInventoryItem.cs` 172-176).
+                    assert_eq!(
+                        row.name,
+                        recorded["name"].as_str().expect("a row name"),
+                        "{name}: the save left the row's name"
+                    );
+                    assert_eq!(
+                        row.description,
+                        recorded["description"].as_str().expect("a row description"),
+                        "{name}: the save left the row's description"
+                    );
+                    assert_eq!(
+                        row.inv_type,
+                        recorded["inv_type"].as_i64().expect("an inv type") as i32,
+                        "{name}: the save left the row's inventory type"
+                    );
+                    assert_eq!(
+                        row.asset_type,
+                        recorded["type"].as_i64().expect("an asset type") as i32,
+                        "{name}: the save left the row's asset type"
+                    );
+                    assert_eq!(
+                        row.flags,
+                        recorded["flags"].as_u64().expect("the row's flags") as u32,
+                        "{name}: the save left the row's flags"
+                    );
+                    assert_eq!(
+                        row.running,
+                        recorded["running"].as_bool().expect("a running flag"),
+                        "{name}: 852-856 writes the asset and not the row's running flag, which \
+                         `TaskInventoryItem`'s constructor set at 172-176"
+                    );
+                    assert_eq!(
+                        row.experience_id,
+                        Uuid::parse_str(
+                            recorded["experience_id"]
+                                .as_str()
+                                .expect("an experience id")
+                        )
+                        .expect("the recording's experience id is a uuid"),
+                        "{name}: the save left the row's experience"
+                    );
+                }
+            } else {
+                match (case.get("stored").filter(|s| !s.is_null()), stored) {
+                    (Some(recorded), 1) => {
+                        let asset = rig.mock.stored_asset();
+                        assert_eq!(
+                            asset.type_code,
+                            recorded["type"].as_i64().unwrap() as i8,
+                            "{name}: the stored asset's type"
+                        );
+                        assert_eq!(
+                            asset.name,
+                            recorded["name"].as_str().unwrap(),
+                            "{name}: the stored asset's name"
+                        );
+                        assert_eq!(
+                            asset.description,
+                            recorded["description"].as_str().unwrap(),
+                            "{name}: the stored asset's description"
+                        );
+                        assert!(!asset.local, "{name}: a local asset is not stored");
+                        assert!(!asset.temporary, "{name}: a temporary asset is not stored");
+                        assert_eq!(
+                            asset.flags,
+                            recorded["flags"].as_i64().unwrap() as i32,
+                            "{name}: the stored asset's flags"
+                        );
+                        assert_eq!(
+                            asset.creator_id,
+                            pin_agent(recorded["creator"].as_str().unwrap()).to_string(),
+                            "{name}: the stored asset's creator is the agent whose cap it was"
+                        );
+                        assert_eq!(
+                            asset.data.len(),
+                            recorded["data_len"].as_u64().unwrap() as usize,
+                            "{name}: the stored asset's length"
+                        );
+                        assert_eq!(
+                            format!("{:x}", Sha256::digest(&asset.data)),
+                            recorded["data_sha256"].as_str().unwrap(),
+                            "{name}: the stored asset's bytes"
+                        );
+                        let before = case["item"]
+                            .as_object()
+                            .expect("the item the save read before it wrote");
+                        let after = case["item_after"]
+                            .as_object()
+                            .expect("a stored save leaves an item behind");
+                        // 416 repoints the item and writes it as 413 left it, so the
+                        // first write carries the flags the item had *before* the
+                        // save. 730 writes it again when the rule the offer's target
+                        // named moved a bit, and that write carries the flags the
+                        // recording ends at; 727-728 answers before it when the rule
+                        // changed nothing. Comparing the first write against the
+                        // second's flags would pass on a region that never applied the
+                        // rule at all, so the two are compared against the two rows
+                        // the recording carries.
+                        let moved = before["flags"] != after["flags"];
+                        assert_eq!(
+                            writes.len(),
+                            usize::from(moved) + 1,
+                            "{name}: 416 repoints the item, and 730 {}",
+                            if moved {
+                                "stored the flags the target moved"
+                            } else {
+                                "found no bit to move"
+                            }
+                        );
+                        let text = |value: &serde_json::Value| match value {
+                            serde_json::Value::String(text) => text.clone(),
+                            serde_json::Value::Number(number) => number.to_string(),
+                            other => panic!("{name}: {other} is not a value a form carries"),
                         };
-                        for (index, write) in writes.iter().enumerate() {
+                        // Every field but the asset, which the save moves, and the
+                        // flags, which each write carries a different one of.
+                        for (field, key) in [
+                            ("ID", "id"),
+                            ("AssetType", "asset_type"),
+                            ("InvType", "inv_type"),
+                            ("Owner", "owner"),
+                            ("Name", "name"),
+                            ("Description", "description"),
+                            ("CurrentPermissions", "permissions"),
+                        ] {
+                            let expected = match key {
+                                // The pin's owner is the agent it serves as its own;
+                                // this rig's is one of its own.
+                                "owner" => pin_agent(after[key].as_str().unwrap()).to_string(),
+                                _ => text(&after[key]),
+                            };
+                            for (index, write) in writes.iter().enumerate() {
+                                assert_eq!(
+                                    form_text(write, field),
+                                    expected,
+                                    "{name}: write {index} left {field} alone"
+                                );
+                            }
+                        }
+                        assert_eq!(
+                            form_field(&writes[0], "AssetID"),
+                            asset.id.to_string(),
+                            "{name}: 413 moved the item onto the asset 412 minted"
+                        );
+                        assert_eq!(
+                            form_field(&writes[0], "Flags"),
+                            text(&before["flags"]),
+                            "{name}: and 416 wrote the flags the item had"
+                        );
+                        if moved {
+                            // The second write's asset id is the rig's own artifact and
+                            // not the product's: 723 re-reads from a queue of seeded
+                            // rows, so it hands back the item as it was seeded where
+                            // the pin's service — which stores at 416 before 723
+                            // reads — hands back the repointed one.
+                            // `a_script_save_keeps_the_compile_target_the_editor_named`
+                            // records the same limitation; the flags are the field the
+                            // recording witnesses.
                             assert_eq!(
-                                form_text(write, field),
-                                expected,
-                                "{name}: write {index} left {field} alone"
+                                form_field(&writes[1], "Flags"),
+                                text(&after["flags"]),
+                                "{name}: 729 stored the flags the rule gave"
                             );
                         }
                     }
-                    assert_eq!(
-                        form_field(&writes[0], "AssetID"),
-                        asset.id.to_string(),
-                        "{name}: 413 moved the item onto the asset 412 minted"
-                    );
-                    assert_eq!(
-                        form_field(&writes[0], "Flags"),
-                        text(&before["flags"]),
-                        "{name}: and 416 wrote the flags the item had"
-                    );
-                    if moved {
-                        // The second write's asset id is the rig's own artifact and
-                        // not the product's: 723 re-reads from a queue of seeded
-                        // rows, so it hands back the item as it was seeded where
-                        // the pin's service — which stores at 416 before 723
-                        // reads — hands back the repointed one.
-                        // `a_script_save_keeps_the_compile_target_the_editor_named`
-                        // records the same limitation; the flags are the field the
-                        // recording witnesses.
+                    // The store was asked and took nothing, which is what
+                    // `an-asset-store-that-refuses` records: 414 answered
+                    // `UUID.Zero` (177-180), 419 never read it, and 416 wrote the
+                    // item onto an asset the store never took. Ferroan discards 414's
+                    // answer as the pin does, so the repointing and the write both
+                    // happen and the reply still names the new id — which is the
+                    // state [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
+                    // records rather than a second outcome.
+                    (None, 1) => {
+                        assert_eq!(writes.len(), 1, "{name}: 416 wrote the move");
                         assert_eq!(
-                            form_field(&writes[1], "Flags"),
-                            text(&after["flags"]),
-                            "{name}: 729 stored the flags the rule gave"
+                            form_field(&writes[0], "AssetID"),
+                            rig.mock.stored_asset().id.to_string(),
+                            "{name}: onto the asset 412 minted, which 414 never took"
+                        );
+                        assert_eq!(
+                            form_field(&writes[0], "Flags"),
+                            case["item"]["flags"].as_i64().unwrap().to_string(),
+                            "{name}: and left the flags where they were"
                         );
                     }
+                    (None, 0) => assert!(
+                        writes.is_empty(),
+                        "{name}: nothing stored, so nothing written"
+                    ),
+                    (.., count) => panic!("{name}: {count} asset documents for one save"),
                 }
-                // The store was asked and took nothing, which is what
-                // `an-asset-store-that-refuses` records: 414 answered
-                // `UUID.Zero` (177-180), 419 never read it, and 416 wrote the
-                // item onto an asset the store never took. Ferroan discards 414's
-                // answer as the pin does, so the repointing and the write both
-                // happen and the reply still names the new id — which is the
-                // state [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
-                // records rather than a second outcome.
-                (None, 1) => {
-                    assert_eq!(writes.len(), 1, "{name}: 416 wrote the move");
-                    assert_eq!(
-                        form_field(&writes[0], "AssetID"),
-                        rig.mock.stored_asset().id.to_string(),
-                        "{name}: onto the asset 412 minted, which 414 never took"
-                    );
-                    assert_eq!(
-                        form_field(&writes[0], "Flags"),
-                        case["item"]["flags"].as_i64().unwrap().to_string(),
-                        "{name}: and left the flags where they were"
-                    );
-                }
-                (None, 0) => assert!(
-                    writes.is_empty(),
-                    "{name}: nothing stored, so nothing written"
-                ),
-                (.., count) => panic!("{name}: {count} asset documents for one save"),
             }
 
             // ---- whether the upload left an uploader behind ----
