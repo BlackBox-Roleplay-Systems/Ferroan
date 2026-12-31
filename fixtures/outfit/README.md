@@ -1,0 +1,123 @@
+# Outfit fixture
+
+The wide copy and the stored appearance row, at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`: what the pin's `AvatarAppearance`
+carries beside a viewer packet's four fields (`AvatarAppearance.cs` 256-294 —
+`m_wearables` under `copyWearables` at 259-275, `m_attachments` unconditionally
+at 291-294), and the LLSD `Pack` turns it into under the default
+`EntityTransferContext`, which is the document `BotPersistenceManager.cs`
+294-310 writes into `persistent_bots.appearance_data` and 1074-1091 reads back
+through `Unpack` (939-1069).
+[tools/outfit-oracle](../../tools/outfit-oracle/README.md) records it and
+`cargo xtask outfit verify` holds it against the pin, so a pin move fails until
+someone re-runs `generate` and confirms the copy still carries both halves.
+
+`outfits.txt` is three `case` blocks over two outfits that differ in exactly one
+wearable layer and exactly one attachment record, run through save, change and
+change back. Every id in it is drawn, so the fixture carries no account's.
+
+Three header figures come off the bare constructor and decide whether `Pack`
+takes its early return at 788-789:
+
+```
+default_layers 15
+default_bakes 64
+default_serial 0
+```
+
+`default_bakes` is `Texture.GetBakesBytes().Length`, and 64 is not zero, so the
+pin's usual path writes `wearables` and `te8` and the early return is a branch
+this fixture never takes. `crate::appearance_data::pack` stands in for it with an
+empty `AvatarLook::texture`, and no row here witnesses that branch.
+
+Then per case:
+
+```
+case <name>
+serial <int>
+height <float>
+aphz <float>
+visual_params <int>
+layers <int>
+layer <i> [<item>:<asset> ...]        (one per layer, empty where the layer is empty)
+attach <int>
+attachpoint <point> <item>:<asset>
+xml <llsd>...</llsd>                  (one line, the serialized row)
+unpack_layers <int>
+unpack_layer <i> [<item>:<asset> ...]
+unpack_attach <int>
+unpack_attachpoint <point> <item>:<asset>
+unpack_height <float>
+```
+
+and one trailing flag:
+
+```
+change_back_matches_save true
+```
+
+- **`case` names the copy.** Each is `new AvatarAppearance(source)` — the
+  constructor at 229 that passes `copyWearables: true, copyBaked: true` — over
+  outfit A (`save`, `change-back`) or outfit B (`change`). `change-back` exists
+  to be compared with `save`: the program compares the two serialized rows
+  itself and throws rather than recording a copy that lost an id, so the trailing
+  flag is the C# run's verdict and not a figure the reader computes.
+- **`serial`, `height`, `aphz`, `visual_params`** are the four fields a viewer
+  packet reads and the wide copy carries beside them. `height` is the `R` format
+  of an `f32`, so it reads `1.9` where the row's own `<real>` reads
+  `1.899999976158142`; the two are the same value at two precisions and the
+  consuming test compares at `f32`. `visual_params` is a byte count, not the
+  bytes.
+- **`layer <i> ...`** is `Wearables[i]` in `AvatarWearable`'s own slot order:
+  BODY 0, SKIN 1, HAIR 2, EYES 3, SHIRT 4, PANTS 5, and so to UNIVERSAL 16.
+  Layers 0-5 are filled here and 6-14 are empty. Layer 0 is the BODY the two
+  outfits wear identically, so SHIRT at index 4 is the only layer that differs;
+  layers 1, 2, 3 and 5 are the pin's `SetDefaultWearables` (327-330) defaults,
+  which is why they carry ids this repository never wrote. An empty layer is
+  written as `layer <i>` with nothing after the index, so `layers 15` and fifteen
+  `layer` lines always agree and the consuming test's count assertion is not
+  vacuous.
+- **`attachpoint <point> ...`** is `GetAttachments()` (568-580) read point by
+  point. Two records: point 4, which the two outfits differ in, and point 6,
+  which every case carries identically **with its item and asset in the other
+  order** — `cccc…:bbbb…` is the asset first. That inversion is deliberate and is
+  the fixture's guard against a pack or a read that swaps the two columns, which
+  a pair of correctly ordered records would not notice.
+- **`xml`** is `OSDParser.SerializeLLSDXmlString(copy.Pack(new EntityTransferContext()))`,
+  one line because a serialized row carries no newline and a fixture line that
+  did would not survive the compare. Its key order is the evidence: `serial`,
+  `height`, `aphz`, `wearables`, `te8`, `visualparams`, `attachments` — the
+  `sendPV8` branch (781-845), which the default context takes because
+  `VersionInfo.SimulationServiceVersionSupportedMax` is 0.8
+  (`EntityTransferContext.cs` 34-40, `VersionInfo.cs` 79). So `te8` and not the
+  PV7 `textures` face list, no `wrbls8` because fifteen layers is not past
+  `MAXWEARABLE_PV7`, and no `bakedcache` or `bc8` because `m_cacheitems` is null
+  (847-855). `OSDMap` carries no key enumerator the program can reach, so the
+  order is not listed as a line; the consuming test reads it out of the document.
+  The `<binary>` values are base64.
+- **`unpack_*`** is the row read back the way `SpawnBot` reads it:
+  `OSDParser.DeserializeLLSDXml` into a fresh `AvatarAppearance` whose `Unpack`
+  fills it, with the ids and the height it answers. Every line here mirrors its
+  pre-pack counterpart exactly, which is the fixture's second half — and
+  `unpack_layers` is 15 because `Unpack` resizes to what the array holds and not
+  to the constructor's fifteen, so a row carrying more layers than the default
+  would answer more than 15 and this count is where that would show.
+
+The consuming test is
+[outfit_recording.rs](../../crates/ferroan-scene/tests/outfit_recording.rs). Its
+first test feeds each `xml` line to `crate::appearance_data::unpack` and holds
+the answer against both the `layer` and `attachpoint` lines and the `unpack_*`
+lines, so one document is read by two readers and compared three ways. Its
+second builds the equivalent `AvatarLook` from the same recorded ids and the
+pin's own two binaries, packs it, and holds the key order and the ids against the
+pin's document. The third is the vacuity guard for both: the change differs from
+the save in exactly layer 4 and exactly the point-4 record, and not in anything
+else. The fourth holds `change-back`'s row byte for byte against `save`'s.
+
+What no row here witnesses. Ferroan's `Outfit::default` is the empty pair and not
+the pin's six defaults — `crate::bot::empty_appearance` records that divergence
+(Q631) — so the filled layers 1, 2, 3 and 5 are the pin's and nothing in this
+crate produces them. `AvatarLook` carries no serial, so `pack` writes the zero an
+appearance Ferroan built never set. And nothing in production calls
+`crate::appearance_data` yet; the module's own doc says so, and the row this
+fixture witnesses is the shape the column will hold when something does.

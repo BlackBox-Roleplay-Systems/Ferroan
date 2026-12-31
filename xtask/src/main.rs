@@ -830,6 +830,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
        cargo xtask viewer-time generate|verify
+       cargo xtask outfit generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
@@ -1237,6 +1238,13 @@ fn main() -> ExitCode {
         // every figure the pose is computed from read back beside it.
         ["stand-pose", "generate"] => access_oracle::run("stand-pose", "StandPoseOracle", true),
         ["stand-pose", "verify"] => access_oracle::run("stand-pose", "StandPoseOracle", false),
+        // Q899 (P5.47c1): the wide copy and the stored row, the same shape again
+        // — the pin's own `AvatarAppearance` copied, packed and unpacked at Pin10,
+        // over two outfits that differ in one wearable layer and one attachment
+        // record, with every item and asset id compared across save, change and
+        // change back.
+        ["outfit", "generate"] => access_oracle::run("outfit", "OutfitOracle", true),
+        ["outfit", "verify"] => access_oracle::run("outfit", "OutfitOracle", false),
         // Q511b (P4.G14.1b): the local teleport's velocity, the same shape again —
         // a TestScene presence driven through the pin's own
         // `ScenePresence.LocalTeleport` at Pin10, recording the boundary clamp
