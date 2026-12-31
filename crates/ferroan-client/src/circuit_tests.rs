@@ -18485,10 +18485,16 @@ async fn a_return_whose_crossing_restored_a_group_posts_no_initialize_over_it() 
 /// left behind over the one the crossing had installed. The initialize belongs
 /// to the presence's creation and runs once there.
 ///
-/// The three arrivals are the three the review measured: the circuit's own, a
-/// crossing that carried `transferred`, and a teleport that carried none. The
-/// return slot is left unset, as in the test above: it carries the promotion
-/// handshake and nothing of the two writes.
+/// Four arrivals, and both writers the once-only rule has. The review measured
+/// the last three: the circuit's own, a crossing that carried `transferred` and
+/// a later teleport that carried none. The first two are the other window — a
+/// teleport between the circuit's arrival and its first crossing, where no
+/// restore has run yet and the only write that can settle the word is the one
+/// `send_arrival` makes for the initialize it posts. Each writer therefore has a
+/// test that reddens when its own assignment is deleted: this one for
+/// `send_arrival`'s, and the test above, which drives a single arrival, for
+/// `finish_return`'s. The return slot is left unset, as in the test above: it
+/// carries the promotion handshake and nothing of the two writes.
 #[tokio::test]
 async fn a_second_return_on_one_circuit_does_not_replay_the_login_group() {
     let opened = Uuid::from_u128(0x0a);
@@ -18527,7 +18533,26 @@ async fn a_second_return_on_one_circuit_does_not_replay_the_login_group() {
         }
     }));
 
-    // The circuit's own arrival, which is the presence's creation.
+    // The circuit's own arrival, which is the presence's creation. This is the
+    // initialize, and the word it settles is the one every arrival below is
+    // measured against.
+    state
+        .send_arrival(io.as_ref(), peer(), &expect)
+        .await
+        .unwrap();
+    // A teleport between that arrival and the circuit's first crossing, which
+    // carries no group. No restore has run yet, so nothing stands between this
+    // arrival and a replay of the group the circuit opened with but the write
+    // the initialize itself made.
+    let first_teleport = crate::return_hop::ReturnPose {
+        origin: Uuid::from_u128(0xfc),
+        active_group: None,
+        ..Default::default()
+    };
+    state
+        .finish_return(expect.agent_id, first_teleport)
+        .await
+        .unwrap();
     state
         .send_arrival(io.as_ref(), peer(), &expect)
         .await
@@ -18546,7 +18571,9 @@ async fn a_second_return_on_one_circuit_does_not_replay_the_login_group() {
         .send_arrival(io.as_ref(), peer(), &expect)
         .await
         .unwrap();
-    // A later teleport on the same circuit, which carries no group.
+    // A later teleport on the same circuit, which carries no group: the review's
+    // own window, where the cache held the transferred group and a third arrival
+    // must not put the group the agent left behind back over it.
     let teleport = crate::return_hop::ReturnPose {
         origin: Uuid::from_u128(0xfd),
         active_group: None,
@@ -18574,8 +18601,8 @@ async fn a_second_return_on_one_circuit_does_not_replay_the_login_group() {
     assert_eq!(
         posted.len(),
         1,
-        "the initialize ran once, at the presence's creation, and the two later \
-         arrivals owed none: every post was {calls:#?}"
+        "the initialize ran once, at the presence's creation, and the three \
+         later arrivals owed none: every post was {calls:#?}"
     );
     let (index, group) = posted[0];
     assert_eq!(
