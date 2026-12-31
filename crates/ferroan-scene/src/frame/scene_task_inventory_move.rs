@@ -165,6 +165,13 @@ impl Scene {
         // per viewer and bounded, and a drag past the bound is refused in silence,
         // the same answer a refused gate gives, because the pin's own queue is the
         // circuit's packet buffer and not a Ferroan one.
+        //
+        // The seat's owner the drag is deferred under (Q915's review FIX, the
+        // replacement-seat case): each pending drag carries it, and the drain
+        // discards a drag whose circuit no longer seats the viewer while leaving
+        // one whose circuit does, so a replacement view child that took the seat
+        // keeps its own queue and the departed circuit's drags leave with it.
+        let seat_owner = self.presences.get(&agent).map(|avatar| avatar.owner);
         if let Some(wait) = self.task_move_waits.get_mut(&agent)
             && wait.in_flight
         {
@@ -178,7 +185,8 @@ impl Scene {
                 );
                 return;
             }
-            wait.pending.push_back((local_id, item_id, folder));
+            wait.pending
+                .push_back((local_id, item_id, folder, seat_owner));
             return;
         }
         // 2084-2086: `if (itemId.IsZero()) return;`, whose own comment is "Can't
@@ -335,11 +343,6 @@ impl Scene {
                 // counter that does not reset.
                 self.task_move_generation += 1;
                 let generation = self.task_move_generation;
-                // The seat's owner the admission lands on (Q915's review FIX, the
-                // replacement-seat case): the drain reads it back and leaves the
-                // queue alone once a replacement view child has taken the seat
-                // under a different owner, which stamps no generation of its own.
-                let circuit = self.presences.get(&agent).map(|avatar| avatar.owner);
                 if super::send_inventory_op(
                     OpJob::MoveTaskItem(MoveTaskItemJob {
                         actor: agent,
@@ -355,7 +358,6 @@ impl Scene {
                     let wait = self.task_move_waits.entry(agent).or_default();
                     wait.in_flight = true;
                     wait.generation = generation;
-                    wait.circuit = circuit;
                 }
             }
         }
@@ -442,20 +444,21 @@ impl Scene {
     /// drain carry on to the one behind. The entry leaves once no drag is queued and
     /// none is out.
     ///
-    /// Two gates decide whether the drain runs, and both are the pin's disposal
-    /// of the closed circuit's waiting queue (`JobEngine.cs` 107, 123, 221): a
+    /// Two things decide what the drain does, and both are the pin's disposal of
+    /// the closed circuit's waiting queue (`JobEngine.cs` 107, 123, 221): a
     /// waiting drag does not survive the closure of its viewer's circuit. The
     /// first is the `generation`, the number the in-flight move was admitted
     /// under; a completion whose generation is no longer the entry's belongs to an
     /// older move with a newer one still out, so the drain leaves the entry alone.
-    /// The second is the seat's owner (Q915's review FIX, the replacement-seat
-    /// case): a replacement view child takes the seat under a new owner without
-    /// admitting a move of its own, so it stamps no generation, and the departing
-    /// circuit's `Remove` is refused by the owner check before it drops the entry;
-    /// once the seat belongs to a different generation the waiting drags leave with
-    /// it and the replacement's next drag opens a fresh entry. The in-flight move's
-    /// own removal is gated by neither; it ran in [`Self::apply_move_task_item_done`]
-    /// before this, so the move still finishes and only the drain is discarded.
+    /// The second is each drag's own circuit (Q915's review FIX, the
+    /// replacement-seat case): a replacement view child takes the seat under a new
+    /// owner without admitting a move of its own, so it stamps no generation, and
+    /// the departing circuit's `Remove` is refused by the owner check before it
+    /// drops the entry. The drain therefore discards a drag whose circuit no longer
+    /// seats the viewer and re-runs one whose circuit does, so the departed
+    /// circuit's drags leave with it while the replacement's own queue is
+    /// preserved. The in-flight move's own removal is gated by neither; it ran in
+    /// [`Self::apply_move_task_item_done`] before this, so the move still finishes.
     ///
     /// The completion's place in `region.inventory-op-jobs` is freed before this
     /// runs, so the first re-run that admits a job takes a freed place and not a
@@ -467,16 +470,6 @@ impl Scene {
         // An older move's completion, with a newer one still out: leave the entry —
         // and any replacement's queue — alone.
         if entry.generation != generation {
-            return;
-        }
-        // The generation ties the completion to the move, but not to the seat: a
-        // replacement view child took the seat under a new owner without stamping a
-        // generation, and the departing circuit's `Remove` was refused before it
-        // dropped this entry. The seat now belongs to a different generation, so
-        // the circuit that asked for this drain has closed and its waiting drags go
-        // with it; the replacement's next drag opens a fresh entry.
-        if self.presences.get(&actor).map(|avatar| avatar.owner) != entry.circuit {
-            self.task_move_waits.remove(&actor);
             return;
         }
         // The move that just landed is over: this viewer has no job out, so the
@@ -499,7 +492,14 @@ impl Scene {
                 wait.pending.pop_front()
             };
             match next {
-                Some((local_id, item_id, folder)) => {
+                Some((local_id, item_id, folder, circuit)) => {
+                    // The drag's circuit must still seat the viewer: a drag the
+                    // departed circuit deferred leaves with it, while a drag the
+                    // seated circuit deferred re-runs (Q915's review FIX, the
+                    // replacement-seat case).
+                    if self.presences.get(&actor).map(|avatar| avatar.owner) != circuit {
+                        continue;
+                    }
                     self.apply_move_task_inventory(actor, local_id, item_id, folder);
                 }
                 None => {

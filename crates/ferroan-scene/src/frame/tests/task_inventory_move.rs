@@ -866,3 +866,110 @@ fn a_replacement_seat_discards_the_departed_circuits_waiting_drag() {
          row B and posted a job"
     );
 }
+
+/// The review's replacement-seat case from the other side: the drag the
+/// replacement circuit itself deferred must survive the departed circuit's
+/// completion. The review ties the waiting drags to the originating circuit —
+/// each drag carries the seat's owner it was deferred under — and the drain
+/// discards a drag whose circuit no longer seats the viewer while re-running one
+/// whose circuit does. Here the replacement takes the seat first, so the drag
+/// that arrives after it defers under the replacement's circuit; the departed
+/// circuit's first move completes, its in-flight removal finishes, and the drain
+/// must re-run the replacement's drag and post its job. The pin gives every
+/// circuit its own `JobEngine`, and the disposal at `JobEngine.cs` 123 takes the
+/// closed circuit's own waiting queue with it — the replacement's queue is a
+/// different object and stays.
+///
+/// This is the edge a whole-entry circuit tie misses: one that reads the seat's
+/// owner once and discards the whole entry would drop the replacement's own drag
+/// beside the departed circuit's, where the per-drag tie keeps it. Red on the
+/// whole-entry state: the inbox comes back empty and the "re-runs and posts its
+/// job" assertion below fails.
+#[test]
+fn a_replacement_circuits_own_waiting_drag_survives_the_departed_circuits_completion() {
+    let frame = move_frame(
+        vec![
+            move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED),
+            move_row(MOVE_ROW_B, "scroll", owner_uuid(), LOCKED, LOCKED),
+        ],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row_a = row_uuid();
+    let row_b = Uuid::from_u128(MOVE_ROW_B);
+
+    // The departing circuit's first drag admits and posts one job; the row
+    // carries no Copy, so the completion's 2034-2036 test takes it out of the
+    // part.
+    move_drag(&frame, mover, row_a, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the first drag admits one job");
+    let first = jobs.remove(0);
+
+    // A replacement view child takes the seat under a different owner before any
+    // further drag arrives: the region seats it during admission and the frame
+    // records the new owner at the `ViewChild` arm. The replacement admits no
+    // move of its own, so it stamps no generation.
+    frame
+        .seat_view_child(
+            mover,
+            pose_at([132.0, 64.0, 25.0]),
+            Uuid::from_u128(MOVE_REPLACEMENT),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the view child seats");
+
+    // The drag that arrives now belongs to the replacement circuit: it defers
+    // behind the departing circuit's first move, and the drain must tie it to the
+    // seat it was deferred under — the replacement's, not the departed circuit's.
+    move_drag(&frame, mover, row_b, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the drag queues behind the departing circuit's first move"
+    );
+
+    // The old circuit's cleanup runs, but the owner check refuses it: the seat
+    // now belongs to the replacement.
+    let leaving = frame
+        .remove_owned(mover, Uuid::nil())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the cleanup answers");
+    assert!(
+        leaving.is_none(),
+        "the old owner's cleanup must be refused: the replacement took the seat"
+    );
+
+    // The departing circuit's first move completes. Its in-flight removal still
+    // finishes, so row A leaves the part at 2069; the departure discards the
+    // departed circuit's own waiting queue (`JobEngine.cs` 123), and the
+    // replacement circuit's queue is a different object, so the drag the
+    // replacement deferred re-runs and posts its job.
+    move_complete(&frame, first);
+    assert!(
+        move_stored_row(&frame, row_a).is_none(),
+        "the in-flight move still finishes: the non-copy row leaves the part (2069)"
+    );
+    assert!(
+        move_stored_row(&frame, row_b).is_some(),
+        "the re-run drag built an item but its job has not completed: row B stays"
+    );
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(
+        jobs.len(),
+        1,
+        "the replacement's own deferred drag re-runs and posts its job: the \
+         departed circuit's disposal must not take the seated circuit's queue \
+         with it"
+    );
+    assert_eq!(
+        move_job(jobs.remove(0)).item_id,
+        row_b,
+        "the re-run job is the replacement's drag, for row B"
+    );
+}
