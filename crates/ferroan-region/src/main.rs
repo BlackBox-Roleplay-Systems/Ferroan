@@ -2492,8 +2492,33 @@ impl ferroan_client::EntityUpdates for SceneFeed {
     }
 
     fn take_avatar_packets(&self, max: usize) -> Vec<ferroan_client::AvatarPacket> {
+        self.scene_to_client(self.feed.take_avatar_packets(max))
+    }
+
+    /// One throttle category at a time, converted the same way. The circuit asks
+    /// the three in [`ferroan_scene::PacketCategory::ALL`]'s order and holds one
+    /// message per category, so a transfer's chunks waiting on their own bucket
+    /// cannot keep a health update from leaving (Q939).
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<ferroan_client::AvatarPacket> {
+        self.scene_to_client(self.feed.take_avatar_packets_on(category, max))
+    }
+}
+
+impl SceneFeed {
+    /// The scene's packet enum into the circuit's, which is the only difference
+    /// between the two asks above. The scene classifies the region's packet and
+    /// the circuit classifies the datagram it writes; this turns one into the
+    /// other and leaves the order the feed served them in.
+    fn scene_to_client(
+        &self,
+        packets: Vec<ferroan_scene::AvatarPacket>,
+    ) -> Vec<ferroan_client::AvatarPacket> {
         let mut out = Vec::new();
-        for packet in self.feed.take_avatar_packets(max) {
+        for packet in packets {
             match packet {
                 ferroan_scene::AvatarPacket::CameraConstraint(plane) => {
                     out.push(ferroan_client::AvatarPacket::camera_constraint(plane));

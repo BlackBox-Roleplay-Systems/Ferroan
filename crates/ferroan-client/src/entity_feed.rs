@@ -852,9 +852,41 @@ pub trait EntityUpdates: Send + Sync {
     fn has_updates(&self) -> bool;
     /// `ProcessEntityUpdates(max_bytes)` for stored full and avatar terse updates.
     fn take_updates(&self, batch: &mut crate::TaskBatch);
-    /// At most `max` waiting avatar packets, the oldest first, in the order
-    /// the region sent them. The rest wait for a later pass.
+    /// At most `max` waiting avatar packets, the oldest first, the task
+    /// category's ahead of the land category's and the land category's ahead of
+    /// the asset's. The rest wait for a later pass.
+    ///
+    /// The three categories were never one order: the pin writes each packet
+    /// straight onto the outbox of its own category and services the outboxes
+    /// independently, so this hands over the feed in
+    /// [`ferroan_scene::PacketCategory::ALL`]'s order and not in the order the
+    /// region sent them. A feed that keeps one queue for all three keeps one
+    /// order, which is this method's and not the guarantee.
     fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket>;
+
+    /// At most `max` waiting avatar packets of **one** category, the oldest
+    /// first, in the order the region sent them. The other two categories stay
+    /// in their own queues and are not spent by this call.
+    ///
+    /// The circuit asks one category at a time and in
+    /// [`ferroan_scene::PacketCategory::ALL`]'s order, and this is the door
+    /// that lets it: with a single feed the circuit could only take the head,
+    /// so a transfer answer's chunks filling the asset bucket reached past the
+    /// health update waiting behind them and the update never left although the
+    /// task outbox had credit and nothing was unacknowledged (Q939). The pin
+    /// has no such coupling — `LLUDPClient.DequeueOutgoing` 528-540 inspects the
+    /// categories in ascending number and sends from the first with a packet and
+    /// room — and one queue per category is what makes the two the same shape.
+    ///
+    /// This has no default. A feed that keeps one queue for all three cannot
+    /// answer for one category without spending the others, and an answer of
+    /// "nothing" from a feed that holds something is the stall this removes
+    /// wearing a different coat, so every implementation says for itself.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket>;
     /// `SendInitialData` asked for another terrain and overlay pass.
     /// A feed that never reaches that gate leaves this false.
     fn take_land_pass(&self) -> bool {

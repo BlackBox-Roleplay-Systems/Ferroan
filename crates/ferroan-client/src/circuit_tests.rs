@@ -273,6 +273,16 @@ impl crate::EntityUpdates for LandPass {
         Vec::new()
     }
 
+    /// The rig holds no avatar packets at all, so every category is empty and
+    /// the ask is the same three times over.
+    fn take_avatar_packets_on(
+        &self,
+        _: ferroan_scene::PacketCategory,
+        _: usize,
+    ) -> Vec<AvatarPacket> {
+        Vec::new()
+    }
+
     fn take_land_pass(&self) -> bool {
         self.flag.swap(false, Ordering::AcqRel)
     }
@@ -338,6 +348,16 @@ impl crate::EntityUpdates for WindSource {
     fn take_updates(&self, _: &mut crate::TaskBatch) {}
 
     fn take_avatar_packets(&self, _: usize) -> Vec<AvatarPacket> {
+        Vec::new()
+    }
+
+    /// The rig holds no avatar packets at all, so every category is empty and
+    /// the ask is the same three times over.
+    fn take_avatar_packets_on(
+        &self,
+        _: ferroan_scene::PacketCategory,
+        _: usize,
+    ) -> Vec<AvatarPacket> {
         Vec::new()
     }
 
@@ -537,6 +557,16 @@ impl crate::EntityUpdates for TerrainSource {
     fn take_updates(&self, _: &mut crate::TaskBatch) {}
 
     fn take_avatar_packets(&self, _: usize) -> Vec<AvatarPacket> {
+        Vec::new()
+    }
+
+    /// The rig holds no avatar packets at all, so every category is empty and
+    /// the ask is the same three times over.
+    fn take_avatar_packets_on(
+        &self,
+        _: ferroan_scene::PacketCategory,
+        _: usize,
+    ) -> Vec<AvatarPacket> {
         Vec::new()
     }
 
@@ -3047,6 +3077,24 @@ impl crate::EntityUpdates for ferroan_scene::terse::ViewerFeed {
         Vec::new()
     }
 
+    /// What this rig lets through is the sender's own animations and those join
+    /// the task outbox, so it asks the task category alone. An ask for another
+    /// would take packets out of the frame's feed to drop them here, and this
+    /// rig has no answer for either.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        if category != ferroan_scene::PacketCategory::Task {
+            return Vec::new();
+        }
+        // Named, because `self` is the frame's own feed here and its inherent
+        // `take_avatar_packets` would be found first and return the scene's
+        // packets rather than this crate's.
+        crate::EntityUpdates::take_avatar_packets(self, max)
+    }
+
     fn take_land_pass(&self) -> bool {
         ferroan_scene::terse::ViewerFeed::take_land_pass(self)
     }
@@ -3240,6 +3288,20 @@ impl crate::EntityUpdates for MoneyFeed {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The money answers are task packets and they are the only ones this rig
+    /// keeps, so it asks the task category alone: an ask for another would take
+    /// packets out of the frame's feed to drop them here.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        if category != ferroan_scene::PacketCategory::Task {
+            return Vec::new();
+        }
+        self.take_avatar_packets(max)
     }
 
     fn take_land_pass(&self) -> bool {
@@ -6653,6 +6715,20 @@ impl crate::EntityUpdates for DwellFeed {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A dwell reply is the one packet this rig keeps and the one the pin writes on
+    /// the land category, so it asks that category alone: an ask for another
+    /// would take packets out of the frame's feed to drop them here.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        if category != ferroan_scene::PacketCategory::Land {
+            return Vec::new();
+        }
+        self.take_avatar_packets(max)
     }
 
     fn take_land_pass(&self) -> bool {
@@ -10659,8 +10735,13 @@ async fn dwell_replies_do_not_grow_the_land_bucket_past_the_window() {
         "and no dwell reply joined the task outbox on the way"
     );
     assert_eq!(
-        state.held_avatar.as_ref().map(|(bucket, _)| *bucket),
-        Some(AvatarBucket::Land),
+        state
+            .held_avatar
+            .iter()
+            .filter_map(|held| held.as_ref())
+            .map(|held| held.bucket)
+            .collect::<Vec<_>>(),
+        vec![AvatarBucket::Land],
         "the reply that did not fit waits in the hold slot, and it is a dwell reply on the land \
          bucket"
     );
@@ -10703,7 +10784,7 @@ async fn dwell_replies_do_not_grow_the_land_bucket_past_the_window() {
     for _ in 0..4_096 {
         let idle = source.packets.lock().unwrap().is_empty()
             && state.pending_land.is_empty()
-            && state.held_avatar.is_none();
+            && state.held_avatar.iter().all(Option::is_none);
         if idle {
             break;
         }
@@ -10734,7 +10815,7 @@ async fn dwell_replies_do_not_grow_the_land_bucket_past_the_window() {
     assert!(
         source.packets.lock().unwrap().is_empty()
             && state.pending_land.is_empty()
-            && state.held_avatar.is_none(),
+            && state.held_avatar.iter().all(Option::is_none),
         "all {offered} replies left the feed, the hold slot and the bucket \
          within the {frames} frames the drain was given"
     );
@@ -11943,7 +12024,7 @@ async fn a_reply_past_the_whole_window_is_refused_by_the_splitter_and_the_batch_
         "the refusal reported udp.split-datagrams"
     );
     assert!(
-        state.held_avatar.is_none(),
+        state.held_avatar.iter().all(Option::is_none),
         "a message no window can carry is refused, not held"
     );
     assert!(
@@ -17352,6 +17433,30 @@ impl crate::EntityUpdates for BlockFeed {
         let mut packets = self.packets.lock().unwrap();
         let count = max.min(packets.len());
         packets.drain(..count).collect()
+    }
+
+    /// This rig queues one vector for all three categories, so it scans for the
+    /// packets that join the asked one and removes those in place, leaving the
+    /// rest in the order they came. That is the feed's own contract and the
+    /// reason the circuit can ask a category by name (Q939): a chunk held in the
+    /// asset queue must not be served by an ask for the task packets queued
+    /// behind it, and a rig that drained from the front would serve exactly that.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<crate::AvatarPacket> {
+        let mut packets = self.packets.lock().unwrap();
+        let mut taken = Vec::new();
+        let mut index = 0;
+        while index < packets.len() && taken.len() < max {
+            if avatar_bucket(&packets[index]).category() == category {
+                taken.push(packets.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        taken
     }
 }
 
@@ -24354,6 +24459,20 @@ impl crate::EntityUpdates for UploadFeed {
             .collect()
     }
 
+    /// The upload's three packets are task packets and they are the only ones this
+    /// rig keeps, so it asks the task category alone: an ask for another would
+    /// take packets out of the frame's feed to drop them here.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        if category != ferroan_scene::PacketCategory::Task {
+            return Vec::new();
+        }
+        self.take_avatar_packets(max)
+    }
+
     fn take_land_pass(&self) -> bool {
         self.inner.take_land_pass()
     }
@@ -24611,6 +24730,20 @@ impl crate::EntityUpdates for XferFeed {
                 _ => None,
             })
             .collect()
+    }
+
+    /// An `Xfer` chunk is a task packet and it is the only one this rig keeps, so
+    /// it asks the task category alone: an ask for another would take packets
+    /// out of the frame's feed to drop them here.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        if category != ferroan_scene::PacketCategory::Task {
+            return Vec::new();
+        }
+        self.take_avatar_packets(max)
     }
 
     fn take_land_pass(&self) -> bool {
@@ -28952,6 +29085,227 @@ async fn a_dry_asset_bucket_holds_a_transfer_answer_until_the_bucket_refills() {
          family's one resend cannot give it"
     );
     assert!(state.pending_asset.is_empty(), "and the bucket drained");
+}
+/// A task packet queued behind a transfer larger than the window still leaves.
+///
+/// The other half of the family above, and the one Q939's finding names. Those
+/// two dry the asset bucket, which is the pin's own `DequeueOutgoing` refusing a
+/// packet whose category has no credit and keeping it at the head
+/// (`LLUDPClient.cs` 638-660). This one fills it to the window instead, which is
+/// Ferroan's bound and not the pin's: 256 packets queued on `pending_asset` with
+/// nothing unacknowledged, so the asset bucket has no room and the task bucket
+/// has all of it and the credit to spend. A 180,000-byte answer is 300 chunks of
+/// `MaxTransferBytesPerPacket` (600) and the pin writes the header and every
+/// chunk on `Asset` (`LLClientView.cs` 3758, 3769, 3802 and 3820), so the answer
+/// outlasts the window it is charged against, and the health update
+/// `SendHealth` puts on `Task` (3443) arrives behind it in the region's feed.
+///
+/// One hold slot for the whole circuit turned that into a deadlock. The first
+/// message that did not fit went into the single slot and the pass stopped there,
+/// so the health update waited behind an outbox that had room, had credit and
+/// had no unacknowledged packet at all — 256 asset packets queued, one message
+/// held, and the feed's task packet never served across three passes. The pin
+/// has no such coupling: three outboxes and three token buckets serviced
+/// independently (`LLUDPClient.cs` 528-540), and the only thing they share is
+/// the acknowledgement gate at 611, which here is open. The hold is per category
+/// now and the pass goes on past a full one.
+///
+/// What is asserted is the admission and not the throttle, the ping or the drain
+/// that follow it in a frame, so the batch is taken through `take_avatar_packets`
+/// itself as the Q884 tests take theirs.
+#[tokio::test(start_paused = true)]
+async fn a_task_packet_behind_a_transfer_larger_than_the_window_still_leaves() {
+    use ferroan_protocol::msgs::{HealthMessage, TransferInfo, TransferPacket};
+
+    /// 180,000 bytes at 600 a chunk, the review's own figure.
+    const CHUNKS: usize = 300;
+    let transfer_id =
+        recorded_uuid(&xfer_transfer_case("transfer_asset_plain")["setup"]["transfer_id"]);
+    let mut header = TransferInfo::default();
+    header.transfer_info.transfer_id = transfer_id;
+    header.transfer_info.channel_type = 2;
+    header.transfer_info.status = 0;
+    header.transfer_info.target_type = 0;
+    header.transfer_info.size = (CHUNKS as i32) * 600;
+    header.transfer_info.params = vec![0; 20];
+    let chunk = || {
+        let mut chunk = TransferPacket::default();
+        chunk.transfer_data.transfer_id = transfer_id;
+        chunk.transfer_data.channel_type = 2;
+        chunk.transfer_data.status = 1;
+        chunk.transfer_data.data = vec![7; 600];
+        chunk
+    };
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::TransferInfo(Box::new(header)));
+        for _ in 0..CHUNKS {
+            packets.push(crate::AvatarPacket::TransferPacket(Box::new(chunk())));
+        }
+        // Last, which is the finding's shape: the health update arrives behind
+        // the whole answer and not beside it.
+        packets.push(crate::AvatarPacket::Health(1.0));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    // The asset bucket full to the window and the reliable window empty, the
+    // finding's own figures. What the queued payloads hold is incidental: both
+    // `bucket_room` and the check inside the loop count datagrams and not bytes.
+    let filler = || Payload {
+        bytes: vec![0; 1],
+        coding: Coding::Plain,
+        reliable: true,
+    };
+    while state.pending_asset.len() < MAX_UNACKED {
+        state.pending_asset.push_back(filler());
+    }
+    assert_eq!(state.task_room(), MAX_UNACKED);
+    assert_eq!(
+        state.asset_room(),
+        0,
+        "the asset outbox is full to the window"
+    );
+    assert!(state.unacked.is_empty(), "and nothing is unacknowledged");
+
+    let id_of =
+        |payload: &Payload| ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id);
+    let held = |state: &State, category: ferroan_scene::PacketCategory| {
+        state.held_avatar[category.slot()]
+            .as_ref()
+            .map(|held| (held.bucket, id_of(&held.payloads.0[0])))
+    };
+    let before = limit_hits(UDP_AVATAR_HOLD, "delay");
+
+    state
+        .take_avatar_packets()
+        .expect("the hold is a value the batch acts on, not an error");
+
+    assert_eq!(
+        state.pending_task.len(),
+        1,
+        "the health update left past a full asset outbox: the pin services the \
+         categories independently and a task packet is not held behind an asset \
+         one"
+    );
+    assert_eq!(
+        id_of(&state.pending_task[0]),
+        Ok(HealthMessage::ID),
+        "and what left is the health message and not a chunk of the answer"
+    );
+    assert_eq!(
+        state.pending_asset.len(),
+        MAX_UNACKED,
+        "the full bucket stayed full: nothing joined it and nothing left it"
+    );
+    assert_eq!(
+        held(&state, ferroan_scene::PacketCategory::Asset),
+        Some((AvatarBucket::Asset, Ok(TransferInfo::ID))),
+        "the answer's head is what waits, in the asset category's own slot"
+    );
+    assert!(
+        state
+            .held_avatar
+            .iter()
+            .enumerate()
+            .all(
+                |(slot, entry)| slot == ferroan_scene::PacketCategory::Asset.slot()
+                    || entry.is_none()
+            ),
+        "and no other category holds anything"
+    );
+    let left = source.packets.lock().unwrap();
+    assert_eq!(
+        left.len(),
+        CHUNKS,
+        "every chunk of the answer is still in the feed behind the held header, \
+         in the order the region sent them"
+    );
+    assert!(
+        left.iter()
+            .all(|packet| matches!(packet, crate::AvatarPacket::TransferPacket(_))),
+        "and the health update is gone from the feed rather than passed by"
+    );
+    drop(left);
+    assert!(
+        limit_hits(UDP_AVATAR_HOLD, "delay") > before,
+        "the wait reported udp.avatar-hold as a delay, one episode and not one per pass"
+    );
+
+    // The drain lets the bucket out and the answer follows without the region
+    // sending it again: a hold is a delay and not a loss.
+    state.pending_asset.clear();
+    state
+        .take_avatar_packets()
+        .expect("the header now fits the window");
+    assert_eq!(
+        id_of(&state.pending_asset[0]),
+        Ok(TransferInfo::ID),
+        "the held header reached the asset bucket ahead of the chunks behind it"
+    );
+    assert_eq!(
+        state.pending_asset.len(),
+        MAX_UNACKED,
+        "and the pass went on filling the bucket a packet at a time, as the window allows"
+    );
+    assert_eq!(
+        held(&state, ferroan_scene::PacketCategory::Asset),
+        Some((AvatarBucket::Asset, Ok(TransferPacket::ID))),
+        "the chunk that did not fit waits in the same slot"
+    );
+    let left = source.packets.lock().unwrap();
+    assert_eq!(
+        left.len(),
+        CHUNKS - MAX_UNACKED,
+        "the rest of the answer stayed in the feed, in order: the header and \
+         `MAX_UNACKED - 1` chunks filled the bucket and one more chunk is held, \
+         so `MAX_UNACKED` of the 300 have left it"
+    );
+    drop(left);
+
+    // And a health update that arrives while a chunk is held leaves too. This is
+    // the half that needs a slot of its own per category rather than one for the
+    // circuit: with a single slot the held chunk occupies it, the pass reads the
+    // task category as occupied and takes nothing, and the review's "the health
+    // update never left despite available Task credit" comes back one pass later
+    // instead of one pass earlier. The pin's three outboxes are three separate
+    // queues (`LLUDPClient.cs` 519) and neither holds the other's admission.
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::Health(2.0));
+    state
+        .take_avatar_packets()
+        .expect("a held chunk is a delay on the asset category alone");
+    assert_eq!(
+        state.pending_task.len(),
+        2,
+        "the second health update left past the held chunk"
+    );
+    assert_eq!(
+        id_of(&state.pending_task[1]),
+        Ok(HealthMessage::ID),
+        "and it is behind the first in the outbox, in the order the feed served them"
+    );
+    assert_eq!(
+        held(&state, ferroan_scene::PacketCategory::Asset),
+        Some((AvatarBucket::Asset, Ok(TransferPacket::ID))),
+        "the chunk is still held and was not overwritten by the pass"
+    );
+    assert_eq!(
+        source.packets.lock().unwrap().len(),
+        CHUNKS - MAX_UNACKED,
+        "and the answer in the feed was not touched"
+    );
 }
 
 /// A held transfer answer wakes the circuit at the asset bucket's own refill,

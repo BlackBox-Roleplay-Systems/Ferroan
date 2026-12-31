@@ -81,7 +81,7 @@ use tokio::sync::Notify;
 use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
-use crate::avatars::{AvatarPacket, AvatarPackets};
+use crate::avatars::{AvatarPacket, AvatarPackets, PacketCategory};
 use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
@@ -1193,10 +1193,31 @@ impl ViewerFeed {
         }
     }
 
-    /// The oldest `max` waiting avatar packets, in the order the frame sent
-    /// them. The rest stay for the next pass.
+    /// The oldest `max` waiting avatar packets, the task category's first, then
+    /// the land category's, then the asset's. The rest stay for the next pass.
+    ///
+    /// Three categories were never one order — the pin writes each packet
+    /// straight onto the outbox of its own category — so this hands over the
+    /// feed in [`PacketCategory::ALL`]'s order and not in the order the frame
+    /// sent them. A caller that wants one category and the others left where
+    /// they are wants [`Self::take_avatar_packets_on`].
     pub fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket> {
         self.packets().take(max)
+    }
+
+    /// The oldest `max` waiting avatar packets of one category, in the order the
+    /// frame sent them. The other two categories stay in their own queues.
+    ///
+    /// This is the door a circuit serves a category from: it asks one at a time
+    /// and in [`PacketCategory::ALL`]'s order, so a transfer answer's chunks
+    /// filling the asset queue cannot reach past a health update waiting behind
+    /// them (`docs/found/Q939.md`).
+    pub fn take_avatar_packets_on(
+        &self,
+        category: PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        self.packets().take_on(category, max)
     }
 
     /// Bytes of transfer answer this viewer's feed still carries, the figure
