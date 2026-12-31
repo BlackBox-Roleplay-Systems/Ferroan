@@ -12669,6 +12669,16 @@ impl TerrainFrame {
     /// [`Self::save_object_item_asset`] has answered
     /// [`ObjectItemSaveAnswer::Saved`].
     ///
+    /// **No caller yet, and no case witnesses this door.** The start leg is not
+    /// open: the two script-task names are refused at the region and counted
+    /// under `region.save-task-requests` — the refusal
+    /// `frame/scene_object_item_save.rs` 200–201 records, and
+    /// `docs/found/Q896.md`:3 for the half of the row that is served. So this
+    /// door's `admit_source_len` refusal and [`SAVED_SCRIPT_ARRIVAL`]'s three
+    /// figures are written and unreached, and a case cut now would freeze an
+    /// arrival shape the pin has not been driven through a save. They are named
+    /// here rather than left for a reader to search for a caller and find none.
+    ///
     /// The arrival is [`SAVED_SCRIPT_ARRIVAL`], a `NewRez` state source with
     /// `PostOnRez` false and the start parameter 0 the call itself passes, so
     /// `state_entry` runs and no arrival changed. It is named rather than reused

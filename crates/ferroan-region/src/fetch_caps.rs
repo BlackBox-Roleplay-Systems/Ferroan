@@ -363,7 +363,7 @@ struct PendingSave {
 #[derive(Clone)]
 struct ObjectArm {
     /// The `task_id` the offer read: `GetSceneObjectPart(objectID)`'s argument
-    /// (`UpdateItemAsset.cs` 83 and 269, `Scene.Inventory.cs` 760 and 897),
+    /// (`UpdateItemAsset.cs` 84 and 269, `Scene.Inventory.cs` 760 and 897),
     /// and the prim the frame writes and the start names.
     object_id: Uuid,
     /// Which of the two handlers built this saver. `UpdateNotecardTaskInventory`
@@ -7053,7 +7053,7 @@ mod tests {
     }
 
     /// The two script-task names this row grants and does not serve
-    /// (`UpdateItemAsset.cs` 277-281 register them behind
+    /// (`BunchOfCaps.cs` 277-281 register them behind
     /// `TaskScriptUpdatedCall`, whose save ends in `CreateScriptInstanceEr`).
     /// One is [`a_script_task_name_is_refused_and_counted`] under each name,
     /// because the two are separate registrations at the pin and a name that

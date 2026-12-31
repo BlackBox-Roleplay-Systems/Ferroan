@@ -5889,11 +5889,17 @@ impl StoredScene {
     ///
     /// The walk is [`Self::item_experience`]'s — the runtime layer first, then
     /// the stored snapshot — and it answers the three cases the pin's two
-    /// handlers tell apart. `GetSceneObjectPart(objectID)` (a null part is
-    /// `"object not found"` at `UpdateItemAsset.cs` 268 and
-    /// `Scene.Inventory.cs` 917) and `Inventory.GetInventoryItem(itemID)` (a
-    /// null item is `"item not found"` at `UpdateItemAsset.cs` 152 and the
-    /// LogError at `Scene.Inventory.cs` 919) are one read here because the two
+    /// handlers tell apart, and each reads the part before the item and refuses
+    /// the two separately. `GetSceneObjectPart(objectID)`: a null part answers
+    /// `"object not found"` at `UpdateItemAsset.cs` 88 in the item handler and
+    /// at 273 in the script-task handler, and the scene call behind them
+    /// answers it at `Scene.Inventory.cs` 760–765 and 897–899.
+    /// `Inventory.GetInventoryItem(itemID)`: a null item answers
+    /// `"item not found"` at `UpdateItemAsset.cs` 110, the message 107–110
+    /// writes when `ItemAssetType` (106) answers `sbyte.MinValue` — and that
+    /// value is what the read at 153–154 answers for a part that is not zero —
+    /// and the scene call logs it at `Scene.Inventory.cs` 767–772 and 904–913.
+    /// They are one read here because the two
     /// refusals the cap writes are different and the store need not decide which
     /// of them the caller means: the part's absence answers [`Self::MissingPart`]
     /// and the item's absence inside a part the scene holds answers
@@ -9266,7 +9272,7 @@ impl StoredScene {
     /// Record one item's script end for the frame's drain (Q896, P5.104a):
     /// Ferroan's counterpart of the pin's
     /// `part.Inventory.RemoveScriptInstance(item.ItemID, false)`
-    /// (`Scene.Inventory.cs` 923, the stop the task-inventory script save runs
+    /// (`Scene.Inventory.cs` 927, the stop the task-inventory script save runs
     /// before it writes the row and starts the new instance).
     ///
     /// The route is the one [`Self::add_task_item`]'s exclusive removal already

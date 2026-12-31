@@ -265,7 +265,7 @@ pub(crate) const fn remote_load_arrival(start_parameter: i32) -> StartArrival {
 /// The task-inventory script save's arrival shape (Q896, P5.104a). The pin's
 /// `Scene.CapsUpdateTaskInventoryScriptAsset` starts the new script with
 /// `part.Inventory.CreateScriptInstanceEr(item.ItemID, 0, false,
-/// DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 936 at Pin10
+/// DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 957 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): a `NewRez` state source, so no
 /// arrival changed (`ArrivalChange`'s default, `PhloxExecutionScheduler.cs`
 /// 619-638), `PostOnRez` false, and the start parameter 0 the call itself
