@@ -2039,16 +2039,6 @@ pub const BOT_SEED_BODY: &str = "bot.seed-body";
 pub const BOT_EVENT_BODY: &str = "bot.event-body";
 pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
-/// The datagrams one bounded pull may read off a circuit's socket that already
-/// holds them (Q922). The first-hour walk accounts for what both of its circuits
-/// carry before an object request goes out, so that a prim the region was already
-/// serving cannot answer it; a pull that waited would both spend a wait doing that
-/// and read traffic the region has not sent yet, so it reads what is already in the
-/// kernel's receive queue and stops at `WouldBlock`. Past this many datagrams the
-/// pull refuses instead of carrying on: a socket holding that many unread datagrams
-/// is a region talking faster than the walk reads it, and an account that stopped
-/// early would leave the very packets it exists to record still queued.
-pub const BOT_SOCKET_DRAIN: &str = "bot.socket-drain";
 /// The bytes of one Q922 first-hour expected-gap list, read back from
 /// `fixtures/first-hour/gaps.txt` before a single line of it is parsed. The
 /// list holds one line per step the walk did and the server did not answer, and
