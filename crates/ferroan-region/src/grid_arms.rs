@@ -358,15 +358,16 @@ mod tests {
 
     /// A dialog neither arm takes is refused and holds the slot for the
     /// subscription behind it, which is 515's `default: break;` and 210's return.
-    /// Dialog 3 is the one the fixtures already carry: `del-invitation` in
+    /// Two of the seven below are recorded at the pin as a raise the switch
+    /// refused and not as a dialog it never saw: `del-invitation` in
     /// `fixtures/instant-message/cases.json` sets its `fields.dialog` to `Aw==`,
-    /// and the line `tools/instant-message-oracle` records for it in
+    /// which is 3, and the line the oracle records for it in
     /// `fixtures/instant-message/literals.json` answers `raise=1` with
-    /// `filter=none`, so the two sides agree on a dialog that is neither an
-    /// answer nor an invitation. The oracle's second control drives the same
-    /// dialog byte, and `Program.cs` 146-148 keeps the four controls out of
-    /// `cases.json` so that editing the fixture cannot change what the harness
-    /// has to prove about itself.
+    /// `filter=none`; `del-god-trusted` is dialog 250 in the same shape, and
+    /// `Program.cs` 366-368 names those two as the cases that tell a refused
+    /// raise apart from a passed one. The oracle's second control drives dialog 3
+    /// too and is no case here, `Program.cs` 146-148 keeping the four controls
+    /// out of `cases.json`.
     #[test]
     fn a_dialog_neither_arm_takes_holds_its_slot() {
         for dialog in [0u8, 3, 19, 20, 41, 42, 250] {
