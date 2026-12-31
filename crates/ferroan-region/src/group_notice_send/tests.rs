@@ -3202,3 +3202,179 @@ async fn an_unknown_attachment_type_is_stored_and_sent_as_two_hundred_fifty_five
     );
     region.finish().await;
 }
+
+// --------------------------------------------------- 510's event, not recorded
+
+/// 510's subscriber. It records the two ids the pin's delegate carries and, beside
+/// them, what the member walk had reached by the time the callback ran — which is
+/// the only synchronous witness that 510 precedes 515, because the raise and the
+/// walk are on one task's stack and nothing else separates them.
+///
+/// [`messages`] **takes** the feed's packets, so the callback's read is not a peek
+/// and the test's later read is not a second look at the same queue: what the
+/// callback took and what the test took are two disjoint halves of one order, and
+/// a raise moved after the walk would swap them.
+struct NoticeRecorder {
+    feed: Arc<ViewerFeed>,
+    calls: Mutex<Vec<(Uuid, Uuid)>>,
+    seen: Mutex<Vec<usize>>,
+}
+
+impl NoticeRecorder {
+    fn new(feed: Arc<ViewerFeed>) -> Arc<Self> {
+        Arc::new(Self {
+            feed,
+            calls: Mutex::new(Vec::new()),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> Vec<(Uuid, Uuid)> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn seen(&self) -> Vec<usize> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+}
+
+impl super::NewGroupNotice for NoticeRecorder {
+    fn on_new_group_notice(&self, group: Uuid, notice: Uuid) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((group, notice));
+        self.seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(messages(&self.feed).len());
+    }
+}
+
+/// 510 raises once per successful store, with the row already written and the
+/// member walk not yet run.
+///
+/// **Not recorded.** The fixture holds no event and the oracle's rig subscribes
+/// nothing: `tools/group-notices-oracle/Program.cs` drives `GroupsModule` and reads
+/// the store, and `OnNewGroupNotice` appears nowhere in it. The source is the C# at
+/// the pin — `Source/OpenSim.Region.Framework/Interfaces/IGroupsModule.cs` 33's
+/// delegate and 37's declaration on the interface,
+/// `Addons/OpenSim.Addons.Groups/GroupsModule.cs` 759's event, 509's `if` over
+/// 503-508's `AddGroupNotice`, 510's invoke as its first statement and 515's walk
+/// after it — and the pin's own tree holds no subscriber, the only other mention
+/// being a test double declaring an empty event. The three figures this test holds
+/// are therefore the pin's structure and not a recording: one callback for three
+/// deliveries, the two arguments equal to the stored row's own group and id, and
+/// the walk's message absent from the feed at callback time.
+#[tokio::test]
+async fn a_successful_store_raises_the_new_notice_event_once_and_before_the_walk() {
+    let sender = rig_sender();
+    let region = Region::open(FAN_OUT, None, Some(Answer::Null)).await;
+    let mut feeds = Vec::new();
+    for index in 0..5 {
+        let agent = member_agent(index);
+        feeds.push((agent, region.seat(agent).await));
+    }
+    let (to_agent, to_feed) = feeds
+        .iter()
+        .find(|(agent, _)| *agent == member_a())
+        .expect("case 5's first member row is seated")
+        .clone();
+    let recorder = NoticeRecorder::new(Arc::clone(&to_feed));
+    region
+        .notices
+        .events
+        .subscribe(Arc::clone(&recorder) as Arc<dyn super::NewGroupNotice>);
+
+    let outcome = region.send(sender, packet(&body(), Vec::new())).await;
+    let Outcome::Stored { delivered } = outcome else {
+        panic!("503's true branch stored a notice, got {outcome:?}");
+    };
+    assert_eq!(delivered as u32, 3, "515 walked the same five rows");
+
+    assert_eq!(
+        recorder.seen(),
+        vec![0],
+        "510 runs before 515's walk, so the message the walk builds was not in the \
+         feed yet; {to_agent} is the member it delivers to"
+    );
+    let calls = recorder.calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "510 raises once per successful store and not once per message, and {delivered} \
+         messages went out"
+    );
+    let (group, notice) = calls[0];
+
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1);
+    let stored = &rows[0];
+    assert_eq!(
+        stored.group_id,
+        group.to_string(),
+        "510's first argument is 509's `GroupID`, which is the row's own"
+    );
+    assert_eq!(
+        stored.notice_id(),
+        notice,
+        "510's second is 453's minted id, which is the row's own and the one every \
+         delivered message carries"
+    );
+
+    let delivered_messages = messages(&to_feed);
+    assert_eq!(
+        delivered_messages.len(),
+        1,
+        "{to_agent}: one message, and it arrived after the raise the callback found the \
+         feed empty of"
+    );
+    region.finish().await;
+}
+
+/// 510 is inside 509's `if`, so a refusal above the store raises nothing and stores
+/// nothing.
+///
+/// **Not recorded**, for the reason the test above gives. The seed is case 1b's: a
+/// membership row whose `SelectedRoleID` is the zero id and no
+/// `os_groups_rolemembership` row, which is `membership_of`'s `held.is_empty()`
+/// branch answering 0 powers, so 440's test fails and the arm answers before 453
+/// mints an id, before 503 writes and before 510 raises.
+#[tokio::test]
+async fn a_sender_without_send_notices_raises_nothing() {
+    let sender = rig_sender();
+    let region = Region::open(
+        &member_sql(&sender.to_string(), &Uuid::nil().to_string(), true),
+        None,
+        Some(Answer::Null),
+    )
+    .await;
+    let feed = region.seat(sender).await;
+    let recorder = NoticeRecorder::new(Arc::clone(&feed));
+    region
+        .notices
+        .events
+        .subscribe(Arc::clone(&recorder) as Arc<dyn super::NewGroupNotice>);
+
+    let outcome = region.send(sender, packet(&body(), Vec::new())).await;
+    assert_eq!(outcome, Outcome::NoPower, "440-444's refusal");
+    assert!(
+        recorder.calls().is_empty(),
+        "510 is the first statement inside 509's `if`, and 440 returns before it"
+    );
+    assert!(
+        region.stored().await.is_empty(),
+        "453's id was never written"
+    );
+    assert!(
+        messages(&feed).is_empty(),
+        "442's alert is an alert and not an instant message, and 515 never ran"
+    );
+    region.finish().await;
+}

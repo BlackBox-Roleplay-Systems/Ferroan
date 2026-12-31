@@ -338,6 +338,81 @@ impl Attachment {
     }
 }
 
+/// `IGroupsModule.cs` 33's `public delegate void NewGroupNotice(UUID groupID,
+/// UUID noticeID);`, which 37 declares on the interface so that any module holding
+/// a groups module may attach, and which
+/// `Addons/OpenSim.Addons.Groups/GroupsModule.cs` 759 declares as the module's own
+/// event.
+///
+/// **The pin has no subscriber.** Its declaration is at 759, its two raise sites are
+/// 510 in this arm and `Source/OpenSim.Region.OptionalModules/Avatar/XmlRpcGroups/
+/// GroupsModule.cs` 581, and the only other mention in the tree is a test double
+/// declaring an empty event (`Tests/WebRtcVoiceRegionModule.Tests/
+/// GroupRingRootOnlyTests.cs` 42). So what a subscriber *does* is Ferroan's and not
+/// a port, and what its timing and its two arguments are is the pin's: 510 raises
+/// once per successful store, after 503-508 has written the row and before 515 walks
+/// the members.
+///
+/// The second raise site is the XML-RPC groups module's own create path, which is
+/// not ported here — Q767 (P5.28) names the reading half of that module and the
+/// write half is nobody's row yet — so one raise site exists in this port and it is
+/// 510's.
+pub trait NewGroupNotice: Send + Sync + 'static {
+    /// 510's `OnNewGroupNotice?.Invoke(GroupID, NoticeID)`, with the two arguments
+    /// in the pin's own order: the group the notice was stored in and the id 453
+    /// minted and 456 wrote.
+    fn on_new_group_notice(&self, group: Uuid, notice: Uuid);
+}
+
+/// 759's `public event NewGroupNotice OnNewGroupNotice;` as a list of subscribers.
+///
+/// One per [`GroupNoticeSend`], which is one per region: the pin's event belongs to
+/// the module instance and not to the process, and a second region's notices are a
+/// second module's.
+#[derive(Default)]
+pub struct OnNewGroupNotice {
+    subscribers: Mutex<Vec<Arc<dyn NewGroupNotice>>>,
+}
+
+impl OnNewGroupNotice {
+    /// Attach `subscriber`. 759's `+=`, which the pin's own tree never performs.
+    ///
+    /// `allow(dead_code)` and not a door with nothing behind it. This is a module of
+    /// the region **binary**, which has no external caller for the lint to count,
+    /// and the pin attaches no subscriber either — its own tree holds the
+    /// declaration at 759, the two invokes at 510 and
+    /// `XmlRpcGroups/GroupsModule.cs` 581, and one test double declaring an empty
+    /// event. A region module that wants the event reaches it as
+    /// `crate::group_notice_send::OnNewGroupNotice`, and the two tests beside
+    /// `a_successful_store_raises_the_new_notice_event_once_and_before_the_walk`
+    /// open this door and are what keep it honest.
+    #[allow(dead_code)]
+    pub fn subscribe(&self, subscriber: Arc<dyn NewGroupNotice>) {
+        self.subscribers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(subscriber);
+    }
+
+    /// 510's invoke, over every subscriber.
+    ///
+    /// The list is copied under the lock and the callbacks run outside it, which is
+    /// what a C# delegate chain does: a handler attached during a raise is not
+    /// called by that raise, and a handler that attaches one cannot deadlock the
+    /// raise it is running inside. The pin's `?.Invoke` reads the field once and
+    /// calls the chain it read.
+    fn raise(&self, group: Uuid, notice: Uuid) {
+        let subscribers = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        for subscriber in subscribers {
+            subscriber.on_new_group_notice(group, notice);
+        }
+    }
+}
+
 /// The region's group notice create path (Q942, row P5.28a): the four handles the
 /// arm needs and nothing else. Built once at dispatch, beside
 /// [`ferroan_region::group_chat::GroupChat`], because the two read the same
@@ -352,6 +427,11 @@ pub(super) struct GroupNoticeSend {
     /// 485's `scene.InventoryService.GetItem`. `None` is a region with no
     /// `[InventoryService] InventoryServerURI`, which the module doc names.
     inventory: Option<InventoryClient>,
+    /// 759's event, which 510 raises. Shared with every clone of this handle, so a
+    /// subscriber attached to one is attached to all of them and hears every notice
+    /// the region stores. Nothing in this port attaches one and the pin attaches
+    /// none; the field is the door and [`OnNewGroupNotice::subscribe`] opens it.
+    events: Arc<OnNewGroupNotice>,
 }
 
 impl GroupNoticeSend {
@@ -371,6 +451,7 @@ impl GroupNoticeSend {
             frame,
             delivery,
             inventory,
+            events: Arc::new(OnNewGroupNotice::default()),
         }
     }
 
@@ -489,10 +570,14 @@ impl GroupNoticeSend {
             // inside the `if`, so a notice the store refused reaches nobody.
             return Outcome::NotStored;
         }
-        // 510: `OnNewGroupNotice?.Invoke(GroupID, NoticeID);`. No Ferroan
-        // subscriber and no event queue element it would build — the pin's event is
-        // a C# delegate other modules may have attached, and nothing in this region
-        // attaches to it.
+        // 510: `OnNewGroupNotice?.Invoke(GroupID, NoticeID);`. The first statement
+        // inside 509's `if`, so a store that answered false reaches nothing above,
+        // and before 515's member walk, so a subscriber reads the row 503-508 has
+        // just written and no message the walk is about to build. The pin raises
+        // into an empty list here; so does this, and the list is a door and not a
+        // queue — 510's invoke is synchronous and on this task's stack, exactly as
+        // the delegate's is.
+        self.events.raise(group, notice_id);
         let delivered = self.fan_out(agent, group, notice_id).await;
         Outcome::Stored { delivered }
     }
