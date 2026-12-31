@@ -1302,16 +1302,21 @@ mod tests {
             "the reference resolves `latin1` from the declaration and this decoder does not know the name",
         ),
         // The same two names over a high byte, which is the shape a real reply
-        // takes. Here the lone 0xE9 is not UTF-8 and the decoder refuses the bytes
-        // before it reaches the name, so these rows witness the bytes and not the
-        // rule above; the name rule is witnessed by the four ASCII-only rows.
+        // takes. The two rows diverge for different reasons and each says which,
+        // because the fixture's own bytes do: `iso-8859-1` keeps the 0xE9, so its
+        // body is 99 bytes, the lone 0xE9 is not UTF-8, and the decoder refuses it
+        // as a byte before it reaches the name; `us-ascii` replaces the 0xE9 with
+        // `?`, so its body is 97 bytes, holds no byte above 127, is valid ASCII and
+        // is refused on the name alone — the rule the four ASCII-only rows above
+        // witness. Reading a lone 0xE9 into both rows is what the earlier draft of
+        // this list did, and the fixture contradicts it.
         (
             "iso-8859-1-high-byte",
             "the reference resolves `iso-8859-1` from the declaration and reads the high byte; this decoder's UTF-8 reading refuses the lone 0xE9 before it reaches the name, which it does not know either",
         ),
         (
             "us-ascii-high-byte",
-            "the reference resolves `us-ascii` from the declaration and reads the high byte; this decoder's UTF-8 reading refuses the lone 0xE9 before it reaches the name, which it does not know either",
+            "the reference resolves `us-ascii` from the declaration and answers `?` for the high byte it cannot encode; that body is 97 bytes of valid ASCII, so this decoder refuses the name it does not know and not a byte, as the four rows above do",
         ),
         (
             "nil-wrong-namespace",

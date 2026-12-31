@@ -409,9 +409,12 @@ static class Program
         // names are each witnessed twice, and the second row is the one that
         // matters: an ASCII-only body is valid UTF-8, so the reference reading it
         // in the name it declares and Ferroan refusing it are both answers about
-        // the *name*. The high-byte rows are the shape a real reply would take,
-        // and there the lone 0xE9 is not UTF-8 and this decoder refuses the bytes
-        // before it ever reaches the name.
+        // the *name*. The high-byte rows are the shape a real reply would take, and
+        // the two of them diverge differently, which the bytes recorded beside them
+        // show: `iso-8859-1` keeps the 0xE9, so its body is 99 bytes and not UTF-8
+        // and this decoder refuses the bytes before it ever reaches the name, while
+        // `us-ascii` cannot encode the 0xE9 and writes `?` for it, so its body is
+        // 97 bytes of valid ASCII and the refusal there is on the name alone.
         AddReply(
             cases,
             "utf32-mark",
