@@ -1,12 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The groups bridge: the seven group requests the circuit posts — the (368)
-//! activate, the (237) names, the (351) profile, the (375) titles and Q759's
-//! three writes, the (339) create, the (341) update and the (370) accept-notices
-//! flags — each one answered from the group connector and not from the frame, as
-//! `GroupsModule` answers them (`Addons/OpenSim.Addons.Groups/GroupsModule.cs`
-//! 323, 788-799, 804-826, 891-924, 949-958, 960-966 and 968-1022 at Pin10
+//! The groups bridge: the eight group requests the circuit posts — the (368)
+//! activate, the (237) names, the (366) members, the (351) profile, the (375)
+//! titles and Q759's three writes, the (339) create, the (341) update and the
+//! (370) accept-notices flags — each one answered from the group connector and
+//! not from the frame, as `GroupsModule` answers them
+//! (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 323, 788-799, 804-826,
+//! 828-845, 891-924, 949-958, 960-966 and 968-1022 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
 //!
 //! Q758 (row P5.24a) moved these out of the region binary's `main.rs` and edited
@@ -23,15 +24,16 @@
 //!
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it. The
-//! call sites are the seven `if let` arms in `dispatch_circuits`'s login-scene
-//! closure and the seven match arms in `scene_call_with_address`.
+//! call sites are the eight `if let` arms in `dispatch_circuits`'s login-scene
+//! closure and the eight match arms in `scene_call_with_address`.
 
 use super::*;
 use ferroan_client::{
-    CreateWriteSlots, GROUP_ANSWER_PARTS, SceneGroupMembership, SceneGroupProfile, SceneGroupReply,
-    SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold,
-    WriteHoldRelease,
+    CreateWriteSlots, GROUP_ANSWER_PARTS, SceneGroupMember, SceneGroupMembership,
+    SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate,
+    SceneResult, WriteHold, WriteHoldRelease,
 };
+use ferroan_region::groups::member_agent_id;
 
 /// `GroupsModule.ActivateGroup` (788-799) for one (368): the choice stored
 /// through `SetAgentActiveGroup`, then `SendAgentGroupDataUpdate(remoteClient,
@@ -194,11 +196,14 @@ async fn agent_group_rows(
 /// profile passes (898); the two connectors read that difference one statement
 /// and neither finds a row by it (`groups.rs`'s `group_record`).
 ///
-/// Divergence: the pin's `HandleUUIDGroupNameRequest` (8967-8981) drops the
-/// whole request when the client's presence is null, deleted, or in transit and
-/// not in local transit. Ferroan's frame carries no transit or deleted flag for
-/// this path to read, so a seated viewer's names are answered whatever the
-/// crossing state; `docs/found/Q758.md` records it.
+/// Divergence, narrower than it was: the pin's `HandleUUIDGroupNameRequest`
+/// (`LLClientView.cs` 8967-8981) drops the whole request when the client's
+/// presence is null, deleted, or in transit and not in local transit. The frame
+/// carries the two crossing words now (Q762 gave them to it for the
+/// `GroupMemberData` cap, `BunchOfCaps.cs` 2188-2189), but this bridge takes no
+/// frame and still answers a seated viewer's names whatever the crossing state;
+/// `docs/found/Q758.md` records the divergence and `docs/found/Q762.md` records
+/// that the words it needs are now on the frame.
 pub(super) fn group_names(groups: GroupsClient, agent: Uuid, ids: Vec<Uuid>) -> SceneAnswer {
     if !groups.registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));
@@ -219,6 +224,50 @@ pub(super) fn group_names(groups: GroupsClient, agent: Uuid, ids: Vec<Uuid>) -> 
             ));
         }
         Ok(SceneReply::GroupNames(names))
+    })
+}
+
+/// `GroupsModule.GroupMembersRequest` (828-845) for one (366): the whole member
+/// list of the group the request names, each row's principal narrowed as
+/// [`member_agent_id`] narrows it. The module passes
+/// `GetRequestingAgentIDStr(remoteClient)` (834, 1697-1700) — the agent's own id
+/// as text — and the request's group id, and tests **no permission of any
+/// kind**: no membership, no power, no god gate, and not even that the group
+/// exists. `LLClientView.HandleGroupMembersRequest` (11941-11985) tests none
+/// either, so any viewer with a circuit may ask for any group's member list; the
+/// only filter is the service's own visibility rule (326-330), which answers
+/// inside [`GroupsClient::group_members`]. `docs/found/Q762.md` records it.
+///
+/// The list leaves whole, not in blocks: the pin reads `members.Count` once at
+/// 11950 before its loop and writes that total into every (367)'s
+/// `GroupData.MemberCount` (11967), so a block count the bridge does not know yet
+/// cannot change what the first block says. The blocks of 25 are the circuit's
+/// (11954-11956) and [`SceneReply::GroupMembers`] is empty for a group with no
+/// members, which sends no packet at all (11952).
+pub(super) fn group_members(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let rows = match groups.group_members(agent, group).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!("ferroan-region: group member list lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        Ok(SceneReply::GroupMembers(
+            rows.into_iter()
+                .map(|row| SceneGroupMember {
+                    agent_id: member_agent_id(&row.agent_id),
+                    contribution: row.contribution,
+                    online_status: row.online_status,
+                    agent_powers: row.agent_powers,
+                    title: row.title,
+                    is_owner: row.is_owner,
+                })
+                .collect(),
+        ))
     })
 }
 
@@ -2182,5 +2231,71 @@ mod tests {
         assert!(!east.accept_notices);
         assert!(!east.list_in_profile);
         scratch.dir.assert_removed();
+    }
+
+    /// Q762: the (366) arm hands this bridge the connector, the circuit's agent
+    /// and the packet's group, in that order.
+    ///
+    /// A source-structure witness of that arm and of nothing inside this file.
+    /// The three needles that used to read this file's own source were satisfied
+    /// by the assertion text that read them: `include_str!` of a file sees the
+    /// test module inside it, so a needle spelled out in an `assert!` in that
+    /// module is always found in the haystack. Reversing the bridge's two
+    /// arguments at 182 — `group_members(group, agent)` — was measured against
+    /// both bridge tests and both stayed green, which is the vacuity this
+    /// replacement answers. The arm's needle is not self-referential: its
+    /// haystack is `circuit_dispatch.rs`, a different file, and a deleted or
+    /// reordered argument there takes it down.
+    ///
+    /// What is left inside this file is carried behaviourally by
+    /// `the_members_bridge_answers_the_group_the_packet_named` in the binary's
+    /// own test module, which runs the registered bridge over the seeded store
+    /// with two distinct ids and reddens on that same reversal. It is the only
+    /// stronger witness this bridge has: the registered branch needs a connector
+    /// that answers, the library's HTTP stub is not compiled into this target,
+    /// and the region's real store needs the sqlite enrolment the binary's tests
+    /// build.
+    #[test]
+    fn the_members_arm_passes_the_packet_s_group_as_its_third_argument() {
+        let dispatch: String = include_str!("circuit_dispatch.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            dispatch.contains(
+                "ifletSceneCall::GroupMembers(group)=call\
+                 {returngroup_members(groups.clone(),agent,group);}"
+            ),
+            "the (366) arm must post the packet's own group as the bridge's third \
+             argument, beside the connector and the circuit's agent, or the region \
+             answers the member list of another group"
+        );
+    }
+
+    /// A region with no groups connector answers the (366) with no group and no
+    /// packet, as `HandleGroupMembersRequest`'s null-module return
+    /// (`LLClientView.cs` 11943-11944) does. The one part of this bridge a test
+    /// can run without a connector: [`GroupsClient::default`] registers none, and
+    /// the guard answers `Missing` rather than the empty list an unopened client's
+    /// own `group_members` would hand back, so the viewer sends no (367) at all
+    /// (11952).
+    #[tokio::test]
+    async fn a_region_with_no_connector_answers_missing_for_the_members_request() {
+        let answer = group_members(GroupsClient::default(), requesting(), asked());
+        assert!(!answer.refused(), "the frame took the post");
+        let reply = answer.reply().await;
+        assert!(
+            matches!(reply, Ok(SceneReply::Missing)),
+            "an unregistered connector answers no group and not an empty list: {reply:?}"
+        );
+    }
+
+    fn requesting() -> Uuid {
+        Uuid::from_u128(0x762)
+    }
+
+    fn asked() -> Uuid {
+        Uuid::from_u128(0x366)
     }
 }

@@ -348,6 +348,8 @@ impl TerrainFrame {
         let (landmark_tx, landmark_rx) =
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (rez_new_script_tx, rez_new_script_rx) =
+            tokio::sync::mpsc::channel(REZ_NEW_SCRIPT_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
         let (environment_store_tx, environment_store_rx) =
@@ -358,20 +360,22 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
-        // The `region.inventory-op-jobs` count (Q854, extended by Q855, by
-        // Q912 and by Q915): moves, removals, the three viewer edits and the
-        // task items a viewer drags out of an object's contents, admitted and
-        // not yet answered. The first five are reserved by
-        // `inventory_move_items`, `inventory_remove_items`,
-        // `inventory_update_items`, `inventory_copy_items` and
-        // `inventory_link_items`, each on the thread that posted it; Q915's is
-        // reserved by `scene_task_inventory_move`, which runs on this same
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855, Q911,
+        // Q912, Q915 and Q929): moves, removals, creations, folder operations,
+        // the three viewer edits, the task items a viewer drags out of an
+        // object's contents and the two gesture toggles admitted and not yet
+        // answered, reserved by the ten doors — `inventory_move_items`,
+        // `inventory_remove_items`, `inventory_create_item`,
+        // `inventory_folder_op`, `inventory_update_items`,
+        // `inventory_copy_items`, `inventory_link_items`,
+        // `scene_task_inventory_move`, `activate_gestures` and
+        // `deactivate_gestures` — each on the thread that posted it, and freed
+        // when the frame applies a job's last delivery, or by the worker where
+        // the job has no delivery to apply. Q915's door runs on this same
         // thread and holds the sender and the count on `Scene` beside the
         // scene's other worker queues, so all admissions count against one
-        // bound and one channel. A place is freed when the frame applies a
-        // job's last delivery, or by the worker where the job has no delivery
-        // to apply; Q915's job always has one, because 711-715's reply rides
-        // whatever the add answered.
+        // bound and one channel; its job always has a delivery to apply,
+        // because 711-715's reply rides whatever the add answered.
         let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
@@ -383,6 +387,14 @@ impl TerrainFrame {
         let set_home_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
+        // Q939's asset-transfer read queue, its own for the reason
+        // `docs/limits/region.transfer-jobs.md` records: a second producer on
+        // the notecard queue would stale that row's arithmetic, which D-Q790
+        // puts out of this row's reach. The item read and the asset read share
+        // one queue because both are one viewer's open transfer and the pin
+        // bounds neither.
+        let (transfer_tx, transfer_rx) = tokio::sync::mpsc::channel(TRANSFER_JOBS);
+        let transfer_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         // Q368's owner-identity queue, its own and not the account queue's for
         // the reason `docs/limits/region.owner-name-jobs.md` records: a second
@@ -621,6 +633,10 @@ impl TerrainFrame {
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
             inventory_op_waiting: Arc::clone(&inventory_op_waiting),
+            transfer_tx: transfer_tx.clone(),
+            _transfer_hold: None,
+            transfer_waiting: Arc::clone(&transfer_waiting),
+            transfers: HashMap::new(),
             notecard_cfg,
             chat_throttle,
             notecard_cache: NotecardCache::new(),
@@ -732,6 +748,7 @@ impl TerrainFrame {
             buy_rx: Mutex::new(Some(buy_rx)),
             set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            transfer_rx: Mutex::new(Some(transfer_rx)),
             account_rx: Mutex::new(Some(account_rx)),
             owner_name_rx: Mutex::new(Some(owner_name_rx)),
             group_powers_rx: Mutex::new(Some(group_powers_rx)),
@@ -745,6 +762,8 @@ impl TerrainFrame {
             terrain_decode_rx: Mutex::new(Some(terrain_decode_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
+            rez_new_script_tx,
+            rez_new_script_rx: Mutex::new(Some(rez_new_script_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
             environment_store_rx: Mutex::new(Some(environment_store_rx)),
@@ -764,6 +783,7 @@ impl TerrainFrame {
             buy_waiting,
             set_home_waiting,
             notecard_waiting,
+            transfer_waiting,
             name_places,
             name_waiters,
             name_entered,
@@ -873,6 +893,20 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's transfer worker takes this once and fetches each admitted
+    /// job (Q939). Every job the inbox takes back its `region.transfer-jobs`
+    /// slot, so the frame's reservation keeps counting the jobs accepted and
+    /// untaken. The viewer's own `transfer.inflight` figure is **not** here:
+    /// it is the scene's, and it is released when the answer lands rather than
+    /// when the job is taken, because the read is still open in between.
+    pub fn transfer_inbox(&self) -> Option<TransferInbox> {
+        self.transfer_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| TransferInbox::new(rx, Arc::clone(&self.transfer_waiting)))
     }
 
     /// The region's account worker takes this once and runs each admitted

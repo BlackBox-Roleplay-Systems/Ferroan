@@ -1430,7 +1430,11 @@ fn reset_item_ids(part: &mut ObjectPart, uuid: &mut impl FnMut() -> Uuid) {
 
 /// `SceneObjectPartInventory.ChangeInventoryOwner`: every item takes the new
 /// owner, keeping the previous one, and the inventory serial steps, wrapping
-/// as the pin's unchecked increment does (Q71).
+/// as the pin's unchecked increment does (Q71). The copy carries no grant words
+/// to zero, which is the difference from `object_owner.rs`'s port of the same
+/// method; `item.OwnerChanged = true` (254) is not a difference, and Q897's
+/// review carries it here too, so a copied object's scripts are posted their
+/// owner event when the group next resumes them.
 fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
     if part.items.is_empty() {
         return;
@@ -1440,6 +1444,7 @@ fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
             item.last_owner_id = item.owner_id;
         }
         item.owner_id = owner;
+        item.owner_changed = true;
     }
     part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
 }

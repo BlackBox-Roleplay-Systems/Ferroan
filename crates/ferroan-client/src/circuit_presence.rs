@@ -170,7 +170,12 @@ impl State {
     /// count is what [`MAX_GENERIC_REQUESTS`] reads and what the replay's wait
     /// settles on, so the worker lowers it as its last instruction and a job that
     /// was never admitted never raised it.
-    fn request_generic_bridge(
+    /// `pub(super)` and not private from Q862 onward: Q914's three friendship
+    /// doors (`circuit_friends.rs`) post onto the same one queue and worker, and
+    /// the pin registers all of those packets async on the same engine
+    /// (`LLClientView.cs` 8546-8548), so the count, the queue and the worker are
+    /// one bound and not two.
+    pub(super) fn request_generic_bridge(
         &mut self,
         expect: &CircuitExpect,
         call: SceneCall,

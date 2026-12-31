@@ -2080,6 +2080,7 @@ async fn hold_recorded_seat(
                 },
                 // This hold records no dress, so the hop returns none.
                 attachments: Vec::new(),
+                active_group: None,
             },
         )
         .unwrap_or_else(|error| panic!("{label}: the hold {error}"))
