@@ -20538,6 +20538,269 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q941's production hand-off, on the chain Q912 holds above: the session
+    /// `LLClientView.cs` 13574 writes into 681's removal element is the arriving
+    /// circuit's own, and the one place the region hands that session to the frame
+    /// is `circuit_dispatch.rs`'s attach site, `frame.new_feed_for(expect.session_id)`.
+    ///
+    /// Every other case that reads a `SessionID` builds its own seat by calling
+    /// `new_feed_for` itself, so reverting that line to `new_feed()` — which leaves
+    /// the feed's session nil, as `ViewerFeed::sharing` does — leaves them all green
+    /// and writes a nil where the pin writes the connection's session. This case
+    /// seats the viewer by **logging it in over a real circuit**, so the feed it is
+    /// seated on is the one the dispatch built and nothing in the test names a
+    /// session, and then walks a refused add over that circuit: a 426 whose 616 add
+    /// the inventory service refuses, so 658–662's fallback moves the item and 661's
+    /// `ChangePlacement` posts. The element that comes back carries the circuit's
+    /// session and not nil.
+    ///
+    /// The expectation source is the C# at Pin10 `7dbaf74dd6`: `Scene.Inventory.cs`
+    /// 614–672 and 674–688, `LLClientView.cs` 13574's `SessionId` off `m_sessionId`
+    /// (404) and 13575's element, and 1753/1756 for the link's own item and owner.
+    /// The rig is Q912's; the stub service differs only in refusing the first add
+    /// and answering the two folder reads the fallback (641) and 680 make. The
+    /// order ahead of 267 is not what this case witnesses — the two worker cases do
+    /// that off the feed — it witnesses the session's source.
+    #[tokio::test]
+    async fn the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session()
+    {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The sink `startup.rs` 2337 installs in a region and the harness does
+        // not, because it runs no startup pass. Without one `Scene::emit_event`
+        // logs the drop and neither element is observable.
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::default();
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let adds = Arc::new(AtomicUsize::new(0));
+        // The folder 641 resolves and 680 reads the parent of. One row serves
+        // both, so 683's and 685's two names are the rig's and not a comparison
+        // this case makes; the elements' contents are `placement.rs`'s own.
+        let root = Uuid::from_u128(0x941_03f0);
+        // Seeded with the seated agent once the seat is up, so the row 641 answers
+        // carries a real owner and 680's read of its parent asks for that owner.
+        let folder_owner: Arc<Mutex<Uuid>> = Arc::new(Mutex::new(Uuid::nil()));
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let adds = Arc::clone(&adds);
+                let folder_owner = Arc::clone(&folder_owner);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let adds = Arc::clone(&adds);
+                    let folder_owner = Arc::clone(&folder_owner);
+                    let root = root;
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let terms = posted_terms(&body);
+                        let owner = *folder_owner
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let answer = match posted_term(&terms, "METHOD").as_str() {
+                            // 616's add refused and 658's answered: the one shape
+                            // in which `AddInventoryItem` reaches 661.
+                            "ADDITEM" => {
+                                let seen = adds.fetch_add(1, Ordering::SeqCst);
+                                format!(
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>",
+                                    if seen > 0 { "True" } else { "False" }
+                                )
+                            }
+                            "GETROOTFOLDER" | "GETFOLDER" => format!(
+                                "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT><folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>-1</Type><Version>1</Version><Name>a folder</Name><Owner>{owner}</Owner><ID>{root}</ID></folder></ServerResponse>"
+                            ),
+                            _ => "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>".to_owned(),
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        // The seat. Nothing here names a session: the dispatch builds the feed and
+        // stamps `expect.session_id` on it, which is the value under test.
+        let (expect, socket) = seated_viewer(&harness).await;
+        // 1815's gate, as in Q912's rig: a viewer the frame does not hold is
+        // refused and makes no call at all.
+        scene_until(
+            &frame,
+            |f| f.presence(expect.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+        *folder_owner.lock().unwrap_or_else(|poison| poison.into_inner()) = expect.agent_id;
+        assert_ne!(
+            expect.session_id,
+            Uuid::nil(),
+            "the circuit's session is a real one, so the assertion below is not satisfied \
+             by a nil on both sides"
+        );
+        // Whatever the arrival queued, from here on every element is the refused
+        // add's.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+
+        let item = Uuid::from_u128(0x941_0301);
+        let folder = Uuid::from_u128(0x941_03f1);
+        // 426: one block naming a folder of its own, so 657's `IsNotZero()` holds
+        // and 661 runs. A link reads nothing — 1837–1842 hands the core the linked
+        // item's id as the new item's asset id — so the add is the only call, and
+        // asset type 24 is not a folder type, which keeps 628's lookup out and the
+        // root the only folder the fallback can resolve.
+        let mut link = ferroan_protocol::msgs::LinkInventoryItem::default();
+        link.agent_data.agent_id = expect.agent_id;
+        link.agent_data.session_id = expect.session_id;
+        link.inventory_block = ferroan_protocol::msgs::link_inventory_item::InventoryBlock {
+            callback_id: 41,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            old_item_id: item,
+            type_: 24,
+            inv_type: 6,
+            name: b"Jacket\0".to_vec(),
+            description: b"an outfit piece\0".to_vec(),
+        };
+        send(&socket, &link, 3).await;
+
+        // The chain ran to the end: 1777's reply still arrives, so 658's add was
+        // stored and 664's `true` was returned and 1775's caller answered.
+        let reply =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            reply.inventory_data[0].callback_id, 41,
+            "the link's own callback id, so the reply is this packet's and not another's"
+        );
+
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| posted_term(&posted_terms(body), "METHOD"))
+            .collect();
+        assert_eq!(
+            methods,
+            ["ADDITEM", "GETROOTFOLDER", "ADDITEM", "GETFOLDER"],
+            "616's refused add, the fallback's root read and second add, and 680's read of \
+             that folder's parent — and no type lookup, 24 not being a folder type"
+        );
+        let stored = posted_terms(&bodies[2]);
+        assert_eq!(
+            posted_term(&stored, "Folder"),
+            root.to_string(),
+            "658 stored the item in the folder 641 resolved and not the packet's"
+        );
+        assert_eq!(
+            posted_term(&stored, "Owner"),
+            expect.agent_id.to_string(),
+            "1753 stamps the circuit's agent as the owner"
+        );
+        let parent = posted_terms(&bodies[3]);
+        assert_eq!(
+            posted_term(&parent, "ID"),
+            Uuid::nil().to_string(),
+            "680 asks for the parent of the folder 641 resolved, which is the nil the \
+             stub's own row names as its parent"
+        );
+        assert_eq!(
+            posted_term(&parent, "PRINCIPAL"),
+            expect.agent_id.to_string(),
+            "680 asks that folder's owner, which is the circuit's agent"
+        );
+
+        let owed = {
+            let elements = elements.lock().unwrap_or_else(|poison| poison.into_inner());
+            elements.clone()
+        };
+        assert_eq!(
+            owed.len(),
+            2,
+            "681's removal and 682's bulk update, and no third: {owed:?}"
+        );
+        for (to, _) in &owed {
+            assert_eq!(
+                *to,
+                expect.agent_id,
+                "both elements go to the item owner's own seated viewer, 676's read"
+            );
+        }
+        let removal = &owed[0].1;
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>ItemID</key><uuid>{}</uuid>", posted_term(&stored, "ID"))),
+            "the element is about the item this packet's add stored: {removal}"
+        );
+        assert!(
+            removal.contains(&format!(
+                "<key>SessionID</key><uuid>{}</uuid>",
+                expect.session_id
+            )),
+            "13574's SessionID is the circuit's own session, carried from the dispatch's \
+             attach site and not nil: {removal}"
+        );
+        let bulk = &owed[1].1;
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// Q929's closing check, holding the same chain Q855's does for a removal and
     /// over the two packets the row adds: a 316 and then a 317 out over the
     /// admitted agent's own UDP socket, through the circuit's arms, through the
