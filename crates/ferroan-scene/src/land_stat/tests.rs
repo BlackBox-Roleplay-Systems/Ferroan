@@ -1,0 +1,481 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The land-stat report's script section, against
+//! `EstateManagementModule.HandleLandStatRequest` 1927-2092 and
+//! `LLClientView.SendLandStatReply` 3611-3688 at Pin10 `7dbaf74dd6`.
+//!
+//! The figures here are hand-built `ObjectScriptStats`, not engine marks:
+//! `ferroan-scripting`'s own tests carry the admission filter and the
+//! millisecond unit
+//! (`runtime::tests::the_reports_figure_is_milliseconds_and_its_bounds_are_strict`),
+//! and what these carry is the report's own walk — the three empty replies and
+//! which type each carries, the order rule, the cap, the two skips, the parcel
+//! flag, the three filter branches and the element's shape.
+
+use super::*;
+use ferroan_llsd::Map;
+
+fn root(local_id: u32, owner: Uuid, name: &str, parcel: (i32, &str)) -> LandStatRoot {
+    LandStatRoot {
+        local_id,
+        task_id: Uuid::from_u128(u128::from(local_id) * 7),
+        task_name: name.to_owned(),
+        owner_id: owner,
+        position: [1.0, 2.0, 3.0],
+        rezzed_unix: 1_700_000_000 + local_id,
+        parcel_id: parcel.0,
+        parcel_name: parcel.1.to_owned(),
+        urls: 0,
+    }
+}
+
+fn stat(local_id: u32, time_ms: f32, memory: i32) -> ObjectScriptStats {
+    ObjectScriptStats {
+        local_id,
+        time_ms,
+        memory,
+    }
+}
+
+fn request(report_type: u32, request_flags: u32, filter: &str) -> LandStatRequest {
+    LandStatRequest {
+        parcel_id: 0,
+        report_type,
+        request_flags,
+        filter: filter.to_owned(),
+    }
+}
+
+const OWNER_A: Uuid = Uuid::from_u128(742_000_000_000_000_000_000_000_000_000_001);
+
+/// The two names the report's rows carry: one resolved and one the pin's miss
+/// text for, which is what `GetUserName` answers when `GetUser` does
+/// (`UserManagementModule.cs` 399-404).
+fn names() -> LandStatNames {
+    let mut names = LandStatNames::new();
+    names.insert(OWNER_A, Some(("Ada".to_owned(), "Lovelace".to_owned())));
+    names
+}
+
+/// The element's `body`, which is where every field the report writes lives.
+fn body(event: &Llsd) -> &Llsd {
+    match event {
+        Llsd::Map(map) => map.get("body").expect("the event carries a body"),
+        other => panic!("the event is not a map: {other:?}"),
+    }
+}
+
+/// A map element's keys in the order the writer emitted them, read as `&str`.
+/// The order is what these tests assert — `SendLandStatReply` writes each key
+/// with a literal, so the element's shape is the pin's key sequence and a
+/// reordering is a wire change. The `&str` is not cosmetic: `collect::<Vec<_>>`
+/// against a `vec![…into()]` leaves the target type to infer, and six unrelated
+/// `From<&str>` impls in the workspace's dependency graph make that inference
+/// ambiguous.
+fn key_order(map: &Map) -> Vec<&str> {
+    map.keys().map(String::as_str).collect()
+}
+
+/// An unknown report type answers an empty reply carrying **its own** type and
+/// then the script report, because 1935-1936 has no `return` — the outcome TB236
+/// records and the double send the TASKS.md row names. A known type answers one
+/// reply, and the empty reply an engine with no figures answers carries the
+/// **literal 0** at 1983 and not the request's type, which is the difference
+/// from 1946.
+#[test]
+fn an_unknown_type_answers_its_own_empty_reply_and_then_the_report() {
+    let roots = [root(1, OWNER_A, "Box", (0, "Home"))];
+    let stats = [stat(1, 19.0, 4096)];
+
+    let unknown = land_stat_plan(&request(2, 0, ""), &roots, &stats, true);
+    assert_eq!(unknown.sends.len(), 2, "the unknown type did not double-send");
+    assert_eq!(unknown.sends[0].report_type, 2, "the first reply is not the request's type");
+    assert!(unknown.sends[0].candidates.is_empty(), "the first reply carries rows");
+    assert_eq!(unknown.sends[1].report_type, 0, "the second reply is not the literal 0");
+    assert_eq!(unknown.sends[1].candidates.len(), 1, "the report lost its row");
+
+    let known = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
+    assert_eq!(known.sends.len(), 1, "a known type double-sent");
+
+    let bare = land_stat_plan(&request(0, 0, ""), &roots, &[], true);
+    assert_eq!(bare.sends.len(), 1, "an engine with no figures answered twice");
+    assert_eq!(bare.sends[0].report_type, 0, "the empty reply is not the literal 0");
+
+    // 1944-1948: with no script module answering, the empty reply carries the
+    // request's own type — 2 here, where 1983 would have carried 0.
+    let engineless = land_stat_plan(&request(2, 0, ""), &roots, &stats, false);
+    assert_eq!(engineless.sends.len(), 2, "the engineless path did not double-send");
+    assert_eq!(engineless.sends[0].report_type, 2, "the first reply is not the request's type");
+    assert_eq!(engineless.sends[1].report_type, 2, "1946 answers the request's type, not 0");
+    assert!(engineless.sends[1].candidates.is_empty(), "1946 answers rows");
+
+    // 1929-1933: the colliders report is Q742a's and the pin's handler returns
+    // there, so Ferroan plans nothing for it.
+    let colliders = land_stat_plan(&request(1, 0, ""), &roots, &stats, true);
+    assert!(colliders.sends.is_empty(), "report 1 is not this row's");
+}
+
+/// [`ROW_ORDER_RULE`]: descending `Score`, stable. Two roots carrying an equal
+/// figure keep the order the engine enumerated them in, which is what makes two
+/// servers' rows differ in order while carrying the same figures.
+#[test]
+fn the_rows_run_in_descending_score_and_stably() {
+    let roots = [
+        root(1, OWNER_A, "Slow", (0, "Home")),
+        root(2, OWNER_A, "Fast", (0, "Home")),
+        root(3, OWNER_A, "Middle", (0, "Home")),
+        root(4, OWNER_A, "Twin", (0, "Home")),
+        root(5, OWNER_A, "TwinTwo", (0, "Home")),
+    ];
+    // 4 and 5 carry an equal figure and 4 is enumerated first, so the stable
+    // sort keeps 4 ahead of 5; a sort that is not stable, or one that orders by
+    // local id instead, puts 5 first.
+    let stats = [
+        stat(4, 50.0, 2048),
+        stat(2, 100.0, 2048),
+        stat(5, 50.0, 2048),
+        stat(3, 75.0, 2048),
+    ];
+    let plan = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
+    let send = finish_send(&request(0, 0, ""), &plan.sends[0], &names());
+    let ids: Vec<u32> = send.rows.iter().map(|row| row.task_local_id).collect();
+    assert_eq!(ids, vec![2, 3, 4, 5], "the rows are not descending and stable");
+    assert_eq!(
+        send.rows.iter().map(|row| row.score).collect::<Vec<_>>(),
+        vec![100.0, 75.0, 50.0, 50.0],
+        "the scores are not the figures in descending order"
+    );
+}
+
+/// The cap at 2087-2088: `if (items >= 100) break`, tested after the add, so a report
+/// holds 100 rows and not 101 however many roots the engine answers for.
+#[test]
+fn the_report_holds_at_most_one_hundred_rows() {
+    let roots: Vec<LandStatRoot> = (1..=140)
+        .map(|id| root(id, OWNER_A, "Box", (0, "Home")))
+        .collect();
+    // Descending figures, so the cap keeps the loudest 100 and the skip of the
+    // quietest 40 is the cap's and not the filter's.
+    let stats: Vec<ObjectScriptStats> = (1..=140).map(|id| stat(id, id as f32, 2048)).collect();
+    let plan = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
+    assert_eq!(plan.sends[0].candidates.len(), 140, "the walk capped before the cap");
+    let send = finish_send(&request(0, 0, ""), &plan.sends[0], &names());
+    assert_eq!(send.rows.len(), REPORT_ROWS, "the report is not capped at 100");
+    assert_eq!(
+        send.rows.first().map(|row| row.score),
+        Some(140.0),
+        "the loudest row is not first"
+    );
+    assert_eq!(
+        send.rows.last().map(|row| row.score),
+        Some(41.0),
+        "the cap kept the wrong end"
+    );
+}
+
+/// A figure whose root the scene no longer holds is the pin's `sop == null` at
+/// 2019 and is skipped, and the row-level skip at 2034-2038 is ported even
+/// though one engine cannot reach it: a figure of zero time and zero memory with
+/// no urls is dropped, and the same figure with a url is kept.
+#[test]
+fn a_missing_root_is_skipped_and_the_row_level_skip_is_ported() {
+    let roots = [root(1, OWNER_A, "Box", (0, "Home"))];
+    // Root 9 is a figure whose part the scene no longer holds — the pin's
+    // `sop == null` at 2019 — and root 1's figure is zero time and zero memory
+    // with no urls, which 2034-2038 drops.
+    let stats = [stat(9, 19.0, 4096), stat(1, 0.0, 0)];
+    let plan = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
+    assert!(
+        plan.sends[0].candidates.is_empty(),
+        "a figure the walk should have dropped reached its second half"
+    );
+
+    // The same figure with a url survives the skip, which is the third conjunct
+    // at 2029 and the only way that conjunct is observable.
+    let mut with_url = roots[0].clone();
+    with_url.urls = 3;
+    let plan = land_stat_plan(&request(0, 0, ""), &[with_url], &[stat(1, 0.0, 0)], true);
+    assert_eq!(
+        plan.sends[0].candidates.len(),
+        1,
+        "the url conjunct dropped a row"
+    );
+    let send = finish_send(&request(0, 0, ""), &plan.sends[0], &names());
+    assert_eq!(send.rows[0].urls, 3, "the url count did not reach the row");
+}
+
+/// The parcel flag at 2040-2042 keeps only the roots on the requested parcel,
+/// and a flag of zero keeps every root however many parcels they stand on.
+#[test]
+fn the_parcel_flag_keeps_only_the_requested_parcel() {
+    let roots = [
+        root(1, OWNER_A, "Here", (7, "Home")),
+        root(2, OWNER_A, "There", (8, "Elsewhere")),
+    ];
+    let stats = [stat(1, 19.0, 2048), stat(2, 9.0, 2048)];
+
+    let flagged = LandStatRequest {
+        parcel_id: 7,
+        ..request(0, 1, "")
+    };
+    let plan = land_stat_plan(&flagged, &roots, &stats, true);
+    let send = finish_send(&flagged, &plan.sends[0], &names());
+    assert_eq!(send.rows.len(), 1, "the parcel flag kept both roots");
+    assert_eq!(send.rows[0].task_name, "Here", "the parcel flag kept the wrong root");
+
+    let plain = land_stat_plan(&request(0, 0, ""), &roots, &stats, true);
+    let send = finish_send(&request(0, 0, ""), &plain.sends[0], &names());
+    assert_eq!(send.rows.len(), 2, "a flag of zero dropped a root");
+}
+
+/// The three filter branches run in the pin's order — owner at 2052, task at
+/// 2057, parcel at 2062 — and the `0x02` branch rejoins `firstname.lastname` at
+/// 1995-2003 before matching. A word carrying no filter bit sets `hasfilter` and
+/// matches nothing, which is the pin's own shape at 1991 against 2048-2065.
+#[test]
+fn the_three_filter_branches_run_in_the_pins_order() {
+    let roots = [root(1, OWNER_A, "Widget", (0, "Home Sweet Home"))];
+    let stats = [stat(1, 19.0, 2048)];
+    let resolved = names();
+
+    // 0x02: the owner, and the rejoin turns `ada.lovelace` into `ada lovelace`.
+    let by_owner = land_stat_plan(&request(0, 0x02, "ada.lovelace"), &roots, &stats, true);
+    let send = finish_send(
+        &request(0, 0x02, "ada.lovelace"),
+        &by_owner.sends[0],
+        &resolved,
+    );
+    assert_eq!(send.rows.len(), 1, "the owner filter dropped a match");
+    assert_eq!(send.rows[0].owner_name, "Ada Lovelace", "the name is not the pin's join");
+
+    // The same word with the owner resolved to nothing reads as the pin's miss
+    // text, which the filter then does not match.
+    let bare = finish_send(&request(0, 0x02, "ada.lovelace"), &by_owner.sends[0], &LandStatNames::new());
+    assert!(bare.rows.is_empty(), "the miss text matched the owner filter");
+
+    // 0x04: the task.
+    let by_task = land_stat_plan(&request(0, 0x04, "WIDGET"), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0x04, "WIDGET"), &by_task.sends[0], &resolved).rows.len(),
+        1,
+        "the task filter is case sensitive"
+    );
+
+    // 0x08: the parcel.
+    let by_parcel = land_stat_plan(&request(0, 0x08, "sweet"), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0x08, "sweet"), &by_parcel.sends[0], &resolved).rows.len(),
+        1,
+        "the parcel filter dropped a match"
+    );
+
+    // 0x02 wins over 0x04 and 0x08 when the word carries both, which is the
+    // order of the pin's `else if` chain.
+    let both = land_stat_plan(&request(0, 0x06, "widget"), &roots, &stats, true);
+    assert!(
+        finish_send(&request(0, 0x06, "widget"), &both.sends[0], &resolved)
+            .rows
+            .is_empty(),
+        "the owner branch did not win over the task branch"
+    );
+
+    // A word carrying no filter bit at all: `hasfilter` is true and no branch
+    // runs, so every row is kept.
+    let none = land_stat_plan(&request(0, 0x10, "widget"), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0x10, "widget"), &none.sends[0], &resolved).rows.len(),
+        1,
+        "a word with no filter bit filtered"
+    );
+
+    // 1991: no filter bit at all, so the text is never read.
+    let unflagged = land_stat_plan(&request(0, 0, "widget"), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0, "widget"), &unflagged.sends[0], &resolved).rows.len(),
+        1,
+        "an unflagged filter was applied"
+    );
+}
+
+/// 2006's `filter.Trim()` discards its result, so a trailing space survives into
+/// the lowercased text the branches match against and a filter that would match
+/// on the pin does not match here. The test pins the bug rather than the fix.
+#[test]
+fn the_discarded_trim_leaves_its_space_in_the_filter() {
+    let roots = [root(1, OWNER_A, "Widget", (0, "Home"))];
+    let stats = [stat(1, 19.0, 2048)];
+    let resolved = names();
+    let plan = land_stat_plan(&request(0, 0x04, "widget "), &roots, &stats, true);
+    assert!(
+        finish_send(&request(0, 0x04, "widget "), &plan.sends[0], &resolved)
+            .rows
+            .is_empty(),
+        "the discarded trim was carried as a fix"
+    );
+    // The same text without the space matches, which is what tells the two
+    // apart rather than a filter that matches nothing at all.
+    let plan = land_stat_plan(&request(0, 0x04, "widget"), &roots, &stats, true);
+    assert_eq!(
+        finish_send(&request(0, 0x04, "widget"), &plan.sends[0], &resolved).rows.len(),
+        1,
+        "the unspaced filter did not match"
+    );
+}
+
+/// The merge at 1950-1977 accumulates two entries under one root local id, and
+/// its memory accumulation wraps the way the pin's unchecked C# `int` does. One
+/// engine answers one entry per root, so the accumulation is reachable only by a
+/// second engine, and the test hands the merge both.
+#[test]
+fn the_merge_accumulates_two_engines_and_wraps_its_memory() {
+    let merged = merge_engine_stats(&[
+        stat(1, 10.0, i32::MAX),
+        stat(1, 5.0, 2048),
+        stat(2, 1.0, 1),
+    ]);
+    let first = merged.iter().find(|(id, _, _)| *id == 1).expect("root 1");
+    assert_eq!(first.1, 15.0, "the times did not accumulate");
+    assert_eq!(first.2, -2_147_481_601, "the memory did not wrap");
+    let second = merged.iter().find(|(id, _, _)| *id == 2).expect("root 2");
+    assert_eq!((second.1, second.2), (1.0, 1), "the second root moved");
+}
+
+/// The element's shape: `message` beside `body`, the three-word `RequestData`,
+/// and the two row arrays with the pin's key order inside each map.
+#[test]
+fn the_event_carries_the_header_and_the_two_arrays() {
+    let roots = [root(1, OWNER_A, "Widget", (0, "Home"))];
+    let stats = [stat(1, 19.0, 4096)];
+    let plan = land_stat_plan(&request(0, 1, ""), &roots, &stats, true);
+    let send = finish_send(&request(0, 1, ""), &plan.sends[0], &names());
+    let event = land_stat_event(&send);
+
+    let Llsd::Map(map) = &event else {
+        panic!("the event is not a map");
+    };
+    assert_eq!(map.get("message"), Some(&Llsd::String("LandStatReply".to_owned())));
+    let body = body(&event);
+    let Llsd::Map(body) = body else {
+        panic!("the body is not a map");
+    };
+    assert_eq!(
+        key_order(body),
+        vec!["RequestData", "ReportData", "DataExtended"],
+        "the body's keys are not the pin's order"
+    );
+
+    let Llsd::Map(request_data) = body.get("RequestData").expect("RequestData") else {
+        panic!("RequestData is not a map");
+    };
+    assert_eq!(request_data.get("ReportType"), Some(&Llsd::Integer(0)));
+    assert_eq!(request_data.get("RequestFlags"), Some(&Llsd::Integer(1)));
+    assert_eq!(request_data.get("TotalObjectCount"), Some(&Llsd::Integer(1)));
+
+    let Llsd::Array(report) = body.get("ReportData").expect("ReportData") else {
+        panic!("ReportData is not an array");
+    };
+    let Llsd::Map(row) = &report[0] else {
+        panic!("a row is not a map");
+    };
+    assert_eq!(
+        key_order(row),
+        vec![
+            "LocationX",
+            "LocationY",
+            "LocationZ",
+            "OwnerName",
+            "Score",
+            "TaskID",
+            "TaskLocalID",
+            "TaskName",
+        ],
+        "the row's keys are not the pin's order at 3656-3663"
+    );
+    // `Score` is the engine's millisecond figure and `OwnerName` the resolved
+    // pair, which is the pair of fields the two named rules are about.
+    assert_eq!(row.get("Score"), Some(&Llsd::Real(19.0)));
+    assert_eq!(row.get("OwnerName"), Some(&Llsd::String("Ada Lovelace".to_owned())));
+    assert_eq!(row.get("TaskID"), Some(&Llsd::Uuid(Uuid::from_u128(7))));
+
+    let Llsd::Array(extended) = body.get("DataExtended").expect("DataExtended") else {
+        panic!("DataExtended is not an array");
+    };
+    let Llsd::Map(extra) = &extended[0] else {
+        panic!("an extended row is not a map");
+    };
+    assert_eq!(
+        key_order(extra),
+        vec![
+            "MonoScore",
+            "OwnerID",
+            "ParcelName",
+            "PublicURLs",
+            "Size",
+            "TimeStamp",
+        ],
+        "the extended row's keys are not the pin's order at 3674-3679"
+    );
+    assert_eq!(extra.get("MonoScore"), Some(&Llsd::Real(0.0)));
+    assert_eq!(extra.get("Size"), Some(&Llsd::Real(4096.0)));
+    assert_eq!(extra.get("TimeStamp"), Some(&Llsd::Integer(1_700_000_001)));
+}
+
+/// 3649: both arrays are written only when `lsrpia.Length > 0`, so an empty
+/// reply's element carries the header alone.
+#[test]
+fn the_two_arrays_are_absent_when_there_are_no_rows() {
+    let send = LandStatSend {
+        report_type: 2,
+        request_flags: 0,
+        rows: Vec::new(),
+    };
+    let event = land_stat_event(&send);
+    let body = body(&event);
+    let Llsd::Map(body) = body else {
+        panic!("the body is not a map");
+    };
+    assert_eq!(
+        key_order(body),
+        vec!["RequestData"],
+        "an empty reply wrote the row arrays"
+    );
+    let Llsd::Map(request_data) = body.get("RequestData").expect("RequestData") else {
+        panic!("RequestData is not a map");
+    };
+    assert_eq!(request_data.get("ReportType"), Some(&Llsd::Integer(2)));
+    assert_eq!(request_data.get("TotalObjectCount"), Some(&Llsd::Integer(0)));
+}
+
+/// A word above `i32::MAX` saturates rather than wrapping negative: an LLSD
+/// integer is 32 bits and the pin's uint overload has no representation for a
+/// larger one, and `RequestFlags` is the viewer's own word so it is the field
+/// that can reach it.
+#[test]
+fn a_word_above_the_integer_width_saturates() {
+    assert_eq!(widen(i32::MAX as u32), i32::MAX);
+    assert_eq!(widen(u32::MAX), i32::MAX);
+    assert_eq!(widen(7), 7);
+}
+
+/// The two named rules the module doc carries, pinned as strings so a doc and a
+/// constant cannot drift and so a comparison between two servers' reports has
+/// one place to read them from.
+#[test]
+fn the_two_named_rules_are_the_ones_the_docs_name() {
+    assert_eq!(ROW_ORDER_RULE, "descending Score, stable");
+    assert_eq!(SCORE_UNIT_RULE, "Score is milliseconds; ScriptTotal is seconds");
+}
+
+/// [`joined_owner_name`]: the pin's join and its miss text.
+#[test]
+fn the_owner_name_is_the_pins_join_or_its_miss_text() {
+    assert_eq!(
+        joined_owner_name(Some(&("Ada".to_owned(), "Lovelace".to_owned())), OWNER_A),
+        "Ada Lovelace"
+    );
+    assert_eq!(
+        joined_owner_name(None, OWNER_A),
+        format!("UnknownUMM2 {OWNER_A}")
+    );
+}

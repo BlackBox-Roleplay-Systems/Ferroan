@@ -1,0 +1,657 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The land-stat report's script section (Q742, P5.21): the report the pin's
+//! `EstateManagementModule.HandleLandStatRequest` builds for `reportType` 0, the
+//! element it enqueues, and the deferral its `OwnerName` column needs.
+//!
+//! The pin's handler is
+//! `Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs`
+//! 1927-2092 at Pin10 `7dbaf74dd6`, its reply is
+//! `LLClientView.SendLandStatReply`
+//! (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 3611-3688),
+//! and its two inbound arms are `LLClientView.cs` 11000-11004 (the
+//! `LandStatRequest` packet) and 11229-11234 (the `scripts` and `colliders`
+//! `EstateOwnerMessage` cases). `reportType` 1 — the top-colliders report — is
+//! Q742a's and is not here; [`land_stat_plan`] answers nothing for it.
+//!
+//! # The two named rules
+//!
+//! [`SCORE_UNIT_RULE`] is the report's `Score` against the object-detail codes'
+//! script time. The report's `Score` is the engine's own figure in
+//! **milliseconds**, written undivided: `HandleLandStatRequest` passes
+//! `entry.time` straight to `LandStatReportItem.Score` (2072), and the figure
+//! the engine answers is already milliseconds — `PhloxEngine.GetTopObjectStats`
+//! casts `st.ExecMs` (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2304) and
+//! `XMREngine.GetTopObjectStats` casts `instance.m_CPUTime`, whose own doc calls
+//! it "a representative execution time in milliseconds of all scripts in the
+//! link set" (`Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs` 2076,
+//! 2102-2107). The object-detail codes read the *same* held session in
+//! **seconds**, because `LSLSystemAPI`'s `ScriptTotal` divides the group's sum by
+//! 1000.0f (`LSLSystemAPI.cs` 11402). [`ferroan_scripting::ObjectScriptStats`]
+//! carries the first and [`ferroan_scripting::ScriptTotals`] the second, so a
+//! comparison between two servers' `Score` columns is one quantity in two units
+//! and no arithmetic on either side makes them equal.
+//!
+//! [`ROW_ORDER_RULE`] is the order the rows are written in: descending `Score`,
+//! stable. `OrderByDescending(e => e.time)` at 2011 is LINQ-to-Objects, which
+//! sorts stably, so two roots carrying an equal figure keep the order the
+//! engine's dictionary enumerated them in — and that order is the engine's own
+//! and not the region's, which is why two servers can report the same figures in
+//! a different order.
+//!
+//! # The admission filter is per script
+//!
+//! The report's two bounds — `0.001f` and `1024`, passed at 1956 — are applied
+//! by the engine **per script** and not per root (`PhloxEngine.cs` 2309 sits
+//! inside the per-instance loop and outside the merge at 2311-2325), so a script
+//! that fails both is in neither figure and a root whose scripts all fail it
+//! produces no entry at all.
+//! [`ferroan_scripting::SharedRuntime::object_script_stats`] carries that, and
+//! the row-level skip at 2034 and 2037 — `entry.time < 0.001 && entry.memory <
+//! 1024`, with the url count as a third conjunct — is therefore unreachable on a
+//! region with one engine: an entry exists only if some script passed
+//! `time > 0.001 || memory > 1024`, and the sum keeps whichever half passed. It
+//! is ported anyway, because the pin's code has it and a second engine would
+//! change what the merge can produce.
+//!
+//! # The three empty replies, and which type each carries
+//!
+//! The handler sends up to two replies, and the `reportType` it writes is not
+//! the same in all three places:
+//!
+//! - 1935-1936, an unknown report type: an empty reply carrying **that type**,
+//!   and then the handler **goes on** — there is no `return` — so the script
+//!   report follows it. This is the outcome TB236 records and the double send
+//!   the TASKS.md row names.
+//! - 1944-1948, no script module answers: an empty reply carrying the request's
+//!   own type, and a `return`.
+//! - 1981-1986, the merged figures are empty: an empty reply carrying the
+//!   **literal 0**, and a `return`.
+//!
+//! The last two are not the same constant, so a report type of 2 over a region
+//! whose engine holds nothing answers `2` and then `0`. [`LandStatPlan`] carries
+//! the sends in the order the pin makes them, so the difference is in the data
+//! and not in a branch the caller has to know.
+//!
+//! # The walk runs in two halves, and the name is why
+//!
+//! `UserManager.GetUserName(so.OwnerID)` (2044) is synchronous on the pin and
+//! backed by `m_userCacheByID` with an account-service and a grid-user leg behind
+//! it (`Source/OpenSim.Region.CoreModules/Framework/UserManagement/
+//! UserManagementModule.cs` 399-404, 990-1077). Neither leg may run on
+//! Ferroan's frame thread (D39), and the pin reads it **inside** the walk at
+//! 2040 — after the two row skips and the parcel flag at 2018-2042 and before
+//! the three filter branches and the 100-row cap at 2048-2088. So the walk
+//! splits at that point: [`land_stat_plan`] runs the ordered figures, the merge,
+//! the part test, the skips and the parcel flag, and [`finish_send`] runs the
+//! filters, the cap and the rows once the region's answer has landed.
+//!
+//! The split resolves a name for a root the pin would not have resolved — the
+//! pin stops looking at 100 reported rows and Ferroan asks for every surviving
+//! root's owner — and that is unobservable: a name lookup spends a request and
+//! moves no byte of the reply. What the split does **not** move is the cap,
+//! because the filters run before it on both sides.
+//!
+//! The names arrive as a [`LandStatNames`] map and this module does not say where
+//! they come from, because the pin's `UserManager` is not a frame input either:
+//! the reach is the region's, and a reply carrying rows has to leave the frame
+//! for it on a queue of its own — the reason
+//! `docs/limits/region.owner-name-jobs.md` gives for Q368's queue is that a
+//! second producer on a shared queue stales that row's recorded arithmetic.
+//! [docs/found/Q742.md](../../../docs/found/Q742.md) records what is wired and
+//! what is not. A send with no rows needs no name, and
+//! [`LandStatPlan::needs_names`] is the rule that says so: the pin's three empty
+//! replies carry `new LandStatReportItem[0]` and never reach 2044.
+
+use std::collections::HashMap;
+
+use ferroan_llsd::Llsd;
+use ferroan_scripting::ObjectScriptStats;
+use uuid::Uuid;
+
+/// The report's execution-time floor, `0.001f` at
+/// `EstateManagementModule.cs` 1956: a millisecond figure against a
+/// millisecond reading, so one microsecond and not one millisecond.
+pub const REPORT_TIME_FLOOR_MS: f32 = 0.001;
+
+/// The report's memory floor, `1024` at `EstateManagementModule.cs` 1956, in
+/// bytes.
+pub const REPORT_MEMORY_FLOOR_BYTES: i32 = 1024;
+
+/// The report's row cap: `if (items >= 100) break` at 2087, tested after the
+/// add, so a report holds at most 100 rows however many roots the engine answers
+/// for.
+pub const REPORT_ROWS: usize = 100;
+
+/// [`ROW_ORDER_RULE`], named so a comparison between two servers' reports
+/// carries it and so the rule is one string and not two docs that can drift.
+pub const ROW_ORDER_RULE: &str = "descending Score, stable";
+
+/// [`SCORE_UNIT_RULE`], named for the same reason.
+pub const SCORE_UNIT_RULE: &str = "Score is milliseconds; ScriptTotal is seconds";
+
+/// The report's request, as the two inbound arms carry it: `parcelID`,
+/// `reportType`, `requestFlags` and `filter`
+/// (`LLClientView.cs` 11000-11004 and 11229-11234).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandStatRequest {
+    /// `RequestData.ParcelLocalID`, which the parcel flag at 2037 tests against.
+    /// Both `EstateOwnerMessage` cases pass `0`.
+    pub parcel_id: i32,
+    /// `RequestData.ReportType`: 0 is the script report, 1 the colliders report
+    /// (Q742a's) and anything else the empty reply at 1935.
+    pub report_type: u32,
+    /// `RequestData.RequestFlags`, the bit field 1991-2065 reads.
+    pub request_flags: u32,
+    /// `RequestData.Filter`, the text the three filter branches match against.
+    pub filter: String,
+}
+
+/// One root the report can name, as the pin reads it off `SceneObjectPart` and
+/// `SceneObjectGroup` inside the walk at 2015-2089.
+///
+/// Everything the row needs except [`LandStatRow::owner_name`], which the
+/// region's answer supplies, and except the two engine figures, which
+/// [`LandStatCandidate`] carries under this root's local id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandStatRoot {
+    /// The group's root local id, `so.LocalId` (2074) and the key the engine's
+    /// figures are merged under.
+    pub local_id: u32,
+    /// `so.UUID`, the row's `TaskID`.
+    pub task_id: Uuid,
+    /// `so.Name`, the row's `TaskName` and the task-filter's text.
+    pub task_name: String,
+    /// `so.OwnerID`, the name lookup's key and the row's `OwnerID`.
+    pub owner_id: Uuid,
+    /// `so.AbsolutePosition`, the row's three location fields and the parcel
+    /// lookup's key.
+    pub position: [f32; 3],
+    /// `Utils.DateTimeToUnixTime(sop.Rezzed)` (2080), the row's `TimeStamp`.
+    pub rezzed_unix: u32,
+    /// `land.LandData.LocalID`, which the parcel flag at 2041 tests. The pin
+    /// reads it off `Scene.LandChannel.GetLandObject(so.AbsolutePosition)`
+    /// (2040) and dereferences it at 2041 **before** the null test at 2046, so a
+    /// null land faults the request; Ferroan answers the parcel flag's skip and
+    /// [`LandStatRow::parcel_name`]'s `"unknown"` for a position the parcel map
+    /// holds no land for, and the divergence is recorded in
+    /// [docs/found/Q742.md](../../../docs/found/Q742.md).
+    pub parcel_id: i32,
+    /// `land.LandData.Name`, the row's `ParcelName` and the parcel-filter's
+    /// text, or `"unknown"` at 2046.
+    pub parcel_name: String,
+    /// `urlModule.GetUrlCount(sop.UUID)` (2029), the row's `PublicURLs`. Zero
+    /// where the region holds no url module, which is the pin's null branch at
+    /// 2027 and 2037.
+    pub urls: i32,
+}
+
+/// One root that survived the walk's skips and carries its engine figures: the
+/// pin's `entry` beside the `so` it resolved, at the point 2044 reads the name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandStatCandidate {
+    /// The root the figures are about.
+    pub root: LandStatRoot,
+    /// `entry.time`, in milliseconds, under [`SCORE_UNIT_RULE`].
+    pub score: f32,
+    /// `entry.memory`, in bytes.
+    pub bytes: i32,
+}
+
+/// One `SendLandStatReply` the pin's handler makes, in the order it makes them,
+/// with its rows built.
+///
+/// `rows` is empty for the three empty replies at 1936, 1946 and 1983, and
+/// `report_type` is the request's own type for the first two and the literal 0
+/// for the third and for the report itself at 2091.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandStatSend {
+    /// The `reportType` argument, which the element writes as `ReportType`.
+    pub report_type: u32,
+    /// The `requestFlags` argument, echoed unchanged.
+    pub request_flags: u32,
+    /// The rows, which the element writes as `ReportData` and `DataExtended` and
+    /// counts into `TotalObjectCount`.
+    pub rows: Vec<LandStatRow>,
+}
+
+/// One planned send: the same three fields with the rows still to be built.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedSend {
+    /// The `reportType` argument.
+    pub report_type: u32,
+    /// The `requestFlags` argument.
+    pub request_flags: u32,
+    /// The roots that survived 2018-2042, in the order the walk reached them,
+    /// each with its figures. Empty for the three empty replies, which carry no
+    /// rows and need no name.
+    pub candidates: Vec<LandStatCandidate>,
+}
+
+impl PlannedSend {
+    /// Whether this send carries candidates, and so whether it needs an owner
+    /// name and leaves the frame.
+    pub fn needs_names(&self) -> bool {
+        !self.candidates.is_empty()
+    }
+}
+
+/// One row of the report, as `LandStatReportItem`
+/// (`Source/OpenSim.Framework/LandStatReportItem.cs`) carries it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandStatRow {
+    /// `LocationX`, `LocationY` and `LocationZ` — `so.AbsolutePosition`.
+    pub location: [f32; 3],
+    /// `OwnerName` — `UserManager.GetUserName(so.OwnerID)`'s text, which
+    /// [`finish_send`] fills from the region's answer.
+    pub owner_name: String,
+    /// `Score` — `entry.time`, in milliseconds, under [`SCORE_UNIT_RULE`].
+    pub score: f32,
+    /// `TaskID` — `so.UUID`.
+    pub task_id: Uuid,
+    /// `TaskLocalID` — `so.LocalId`.
+    pub task_local_id: u32,
+    /// `TaskName` — `so.Name`.
+    pub task_name: String,
+    /// `OwnerID` — `so.OwnerID`.
+    pub owner_id: Uuid,
+    /// `ParcelName` — `land.LandData.Name` or `"unknown"`.
+    pub parcel_name: String,
+    /// `Urls` — the url count.
+    pub urls: i32,
+    /// `Bytes` — `entry.memory`, in bytes.
+    pub bytes: i32,
+    /// `Time` — `Utils.DateTimeToUnixTime(sop.Rezzed)`.
+    pub time: u32,
+}
+
+/// The names the region answered, keyed by owner id, and the miss text for an
+/// owner whose `GetUser` answered false.
+pub type LandStatNames = HashMap<Uuid, Option<(String, String)>>;
+
+/// The plan for one request: the sends the pin's handler makes, in order, with
+/// the rows still to be built.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandStatPlan {
+    /// The sends, in the order the handler makes them.
+    pub sends: Vec<PlannedSend>,
+    /// The distinct owner ids the sends' candidates carry, which is every
+    /// lookup the region has to run. Sorted, so the worker's answer order does
+    /// not depend on a hash iteration and the frame's fill is the only order.
+    pub owners: Vec<Uuid>,
+}
+
+impl LandStatPlan {
+    /// Whether any send in the plan carries a candidate, and so whether the plan
+    /// leaves the frame for the region's answer at all.
+    pub fn needs_names(&self) -> bool {
+        self.sends.iter().any(PlannedSend::needs_names)
+    }
+}
+
+/// The pin's handler, 1927-2042: the report type's three branches, the merge
+/// over the engine's figures, the ordered walk's part test, the two row skips
+/// and the parcel flag.
+///
+/// `script_engine` is the pin's `scriptModules == null || Length == 0` at 1944 —
+/// Ferroan's one engine is the region's script runtime, and a region started
+/// without one has no engine to ask. `roots` is every root the frame holds a
+/// live record for; a figure whose root is not among them is the pin's
+/// `sop == null` at 2019.
+pub fn land_stat_plan(
+    request: &LandStatRequest,
+    roots: &[LandStatRoot],
+    stats: &[ObjectScriptStats],
+    script_engine: bool,
+) -> LandStatPlan {
+    // 1929-1933: the colliders report is another row's, and the pin's handler
+    // returns here. Ferroan sends nothing for it until Q742a lands, which is a
+    // divergence recorded rather than a silent zero.
+    if request.report_type == 1 {
+        return LandStatPlan {
+            sends: Vec::new(),
+            owners: Vec::new(),
+        };
+    }
+
+    let mut sends = Vec::new();
+    // 1935-1936: an unknown type answers an empty reply carrying **its own**
+    // type, and the handler goes on — there is no `return` — so whatever the
+    // script section produces follows it.
+    if request.report_type != 0 {
+        sends.push(PlannedSend {
+            report_type: request.report_type,
+            request_flags: request.request_flags,
+            candidates: Vec::new(),
+        });
+    }
+
+    // 1944-1948: with no script module answering, an empty reply carrying the
+    // request's own type and a return.
+    if !script_engine {
+        sends.push(PlannedSend {
+            report_type: request.report_type,
+            request_flags: request.request_flags,
+            candidates: Vec::new(),
+        });
+        return LandStatPlan {
+            sends,
+            owners: Vec::new(),
+        };
+    }
+
+    // 1950-1977: the merge over every registered engine. Ferroan runs one, so
+    // the accumulation never runs twice on one root; the loop is kept because
+    // the TASKS.md row reads "merged across engines" as this row's code taking
+    // the pin's loop over one module's stats.
+    let merged = merge_engine_stats(stats);
+    if merged.is_empty() {
+        // 1981-1986: an empty merged figure answers an empty reply carrying the
+        // literal 0 — not the request's type, which is the difference from 1946.
+        sends.push(PlannedSend {
+            report_type: 0,
+            request_flags: request.request_flags,
+            candidates: Vec::new(),
+        });
+        return LandStatPlan {
+            sends,
+            owners: Vec::new(),
+        };
+    }
+
+    sends.push(PlannedSend {
+        report_type: 0,
+        request_flags: request.request_flags,
+        candidates: walk(request, roots, &merged),
+    });
+
+    let mut owners: Vec<Uuid> = sends
+        .iter()
+        .flat_map(|send| send.candidates.iter().map(|candidate| candidate.root.owner_id))
+        .collect();
+    owners.sort();
+    owners.dedup();
+    LandStatPlan { sends, owners }
+}
+
+/// The pin's merge loop (1950-1977) over the one engine's figures.
+///
+/// The dictionary is keyed by the root local id and the accumulation is
+/// `acc.time += d.time` and `acc.memory += d.memory` (1964-1965), so two entries
+/// under one key add and one entry is copied. [`ObjectScriptStats`] already
+/// answers one entry per root, so the accumulation never runs twice on a Ferroan
+/// region; it is kept because a second engine is what the loop exists for.
+///
+/// The answer keeps the engine's **enumeration order** and not a hash order.
+/// The pin's `mergedData.Values` enumerates a `Dictionary<uint, _>` whose order
+/// .NET does not promise but which, built by successive inserts with no removal,
+/// runs in insertion order — and [`ROW_ORDER_RULE`] sorts stably, so that order
+/// is what breaks a tie between two roots carrying an equal figure. A hash order
+/// here would make the tie-break arbitrary and the report's rows unordered
+/// between two runs of one region.
+fn merge_engine_stats(stats: &[ObjectScriptStats]) -> Vec<(u32, f32, i32)> {
+    let mut merged: HashMap<u32, (f32, i32)> = HashMap::new();
+    let mut order: Vec<u32> = Vec::new();
+    for stat in stats {
+        if !merged.contains_key(&stat.local_id) {
+            order.push(stat.local_id);
+            merged.insert(stat.local_id, (0.0, 0));
+        }
+        // An internal invariant: the key was inserted above or is already held,
+        // so this cell exists and the map is not poisoned by anything outside.
+        let entry = merged.get_mut(&stat.local_id).expect("the key was just inserted");
+        entry.0 += stat.time_ms;
+        // The pin's `acc.memory += d.memory` is an unchecked C# `int`
+        // accumulation, so it wraps past `i32::MAX` instead of trapping.
+        entry.1 = entry.1.wrapping_add(stat.memory);
+    }
+    order
+        .into_iter()
+        .map(|id| {
+            let (time, memory) = merged[&id];
+            (id, time, memory)
+        })
+        .collect()
+}
+
+/// The ordered walk's first half, 2011-2042: the figures in descending time, the
+/// part test, the two row skips and the parcel flag.
+fn walk(
+    request: &LandStatRequest,
+    roots: &[LandStatRoot],
+    merged: &[(u32, f32, i32)],
+) -> Vec<LandStatCandidate> {
+    // A lookup, so a figure whose root the scene no longer holds is skipped at
+    // 2019 without walking the roots per figure. Duplicate local ids cannot
+    // occur: the stored scene keys parts by local id.
+    let by_id: HashMap<u32, &LandStatRoot> =
+        roots.iter().map(|root| (root.local_id, root)).collect();
+
+    // 2011, under [`ROW_ORDER_RULE`].
+    let mut ordered = merged.to_vec();
+    ordered.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut candidates = Vec::new();
+    for (local_id, time, memory) in ordered {
+        // 2017-2020: the object may have been deleted since the data was read.
+        let Some(root) = by_id.get(&local_id) else {
+            continue;
+        };
+        // 2023: `so == null || so.IsDeleted || so.inTransit` has no Ferroan
+        // counterpart — the stored scene holds no deleted group and the frame
+        // offers no root it does not hold a live record for — so the walk
+        // reaches here with a live root or not at all.
+        let urls = (*root).urls;
+        // 2027-2038: the row-level skip. Unreachable on one engine for the
+        // reason this module's doc gives, and ported because the pin's code has
+        // it and the url count is a third conjunct a second engine could turn.
+        if time < REPORT_TIME_FLOOR_MS && memory < REPORT_MEMORY_FLOOR_BYTES && urls == 0 {
+            continue;
+        }
+        // 2040-2042: the parcel flag.
+        if (request.request_flags & 1) != 0 && (*root).parcel_id != request.parcel_id {
+            continue;
+        }
+        candidates.push(LandStatCandidate {
+            root: (*root).clone(),
+            score: time,
+            bytes: memory,
+        });
+    }
+    candidates
+}
+
+/// The walk's second half, 2044-2089: the three filter branches, the 100-row cap
+/// and the rows, with [`LandStatRow::owner_name`] filled from `names`.
+///
+/// `names` is the region's answer for [`LandStatPlan::owners`]; an owner it does
+/// not name reads as the pin's miss text, which is what `GetUserName` answers
+/// when `GetUser` does (403).
+pub fn finish_send(request: &LandStatRequest, planned: &PlannedSend, names: &LandStatNames) -> LandStatSend {
+    let filter = reformatted_filter(request);
+    let mut rows = Vec::new();
+    for candidate in &planned.candidates {
+        let root = &candidate.root;
+        // 2044: the name, which the region answered.
+        let owner_name = joined_owner_name(names.get(&root.owner_id).and_then(|pair| pair.as_ref()), root.owner_id);
+        // 2045-2046: the task and parcel names are the root's own.
+        let task_name = root.task_name.clone();
+        let parcel_name = root.parcel_name.clone();
+        // 2048-2065: the three filter branches, in the pin's order — owner,
+        // then task, then parcel — and none of them when the word carries no
+        // filter bit, which `request_flags & 0x0e` at 1991 allows.
+        if let Some(filter) = filter.as_ref() {
+            let matched = if (request.request_flags & 0x0000_0002) != 0 {
+                owner_name.to_lowercase().contains(filter)
+            } else if (request.request_flags & 0x0000_0004) != 0 {
+                task_name.to_lowercase().contains(filter)
+            } else if (request.request_flags & 0x0000_0008) != 0 {
+                parcel_name.to_lowercase().contains(filter)
+            } else {
+                true
+            };
+            if !matched {
+                continue;
+            }
+        }
+        rows.push(LandStatRow {
+            location: root.position,
+            owner_name,
+            score: candidate.score,
+            task_id: root.task_id,
+            task_local_id: root.local_id,
+            task_name,
+            owner_id: root.owner_id,
+            parcel_name,
+            urls: root.urls,
+            bytes: candidate.bytes,
+            time: root.rezzed_unix,
+        });
+        // 2084-2088: the cap, tested after the add.
+        if rows.len() >= REPORT_ROWS {
+            break;
+        }
+    }
+    LandStatSend {
+        report_type: planned.report_type,
+        request_flags: planned.request_flags,
+        rows,
+    }
+}
+
+/// The pin's filter reformat (1989-2009), or `None` where `hasfilter` stays
+/// false.
+///
+/// Two of the pin's own behaviours are carried rather than corrected. `filter`'s
+/// `Trim()` at 2006 discards its result — `string` is immutable in .NET and the
+/// line assigns nothing — so a leading or trailing space survives into the
+/// lowercased text the three branches match against; and `ToLower()` at 2007 runs
+/// under the server's current culture, which on a shipped region is invariant.
+/// The `0x02` branch's `firstname.lastname` rejoin (1995-2003) replaces the
+/// **first** `.` with a space only when the index is greater than zero and not
+/// the last character, and leaves the text alone otherwise.
+fn reformatted_filter(request: &LandStatRequest) -> Option<String> {
+    // 1991: `(requestFlags & 0x0e) != 0 && !string.IsNullOrWhiteSpace(filter)`.
+    // Rust's `trim` is Unicode whitespace where .NET's is `Char.IsWhiteSpace`,
+    // and the two agree on every text a viewer's filter field carries.
+    if (request.request_flags & 0x0e) == 0 || request.filter.trim().is_empty() {
+        return None;
+    }
+    let mut filter = request.filter.clone();
+    if (request.request_flags & 0x0000_0002) != 0 {
+        // 1995-2003: the first `.`, replaced by a space when there is text
+        // after it.
+        if let Some(index) = filter.find('.') {
+            if index > 0 {
+                let mut rejoined = filter[..index].to_owned();
+                if index < filter.chars().count() - 1 {
+                    rejoined.push(' ');
+                    rejoined.push_str(&filter[index + 1..]);
+                }
+                filter = rejoined;
+            }
+        }
+    }
+    // 2006's `filter.Trim()` is discarded by the pin and is not here.
+    let lowered = filter.to_lowercase();
+    // 2008: `hasfilter = filter.Length > 0`.
+    if lowered.is_empty() {
+        None
+    } else {
+        Some(lowered)
+    }
+}
+
+/// The owner name a resolved pair reads as: the pin's `GetUserName(uuid)` join,
+/// `user.FirstName + " " + user.LastName`
+/// (`UserManagementModule.cs` 399-404), and its miss text
+/// `"UnknownUMM2 " + uuid.ToString()` (403) when `GetUser` answers false.
+pub fn joined_owner_name(pair: Option<&(String, String)>, owner: Uuid) -> String {
+    match pair {
+        Some((first, last)) => format!("{first} {last}"),
+        None => format!("UnknownUMM2 {owner}"),
+    }
+}
+
+/// The `LandStatReply` element the pin enqueues
+/// (`LLClientView.SendLandStatReply` 3639-3687 at Pin10).
+///
+/// `StartEvent("LandStatReply")` writes the `message` map with its `body` map
+/// (`EventQueueGetHandlers.cs` 48-56), `AddArrayAndMap("RequestData", …)` writes
+/// the three-word header, and the two row arrays follow only when
+/// `lsrpia.Length > 0` (3649). Every key keeps the order the pin writes it in,
+/// which is the order [`ferroan_llsd`] preserves.
+///
+/// The element carries the rows' names, so it is built **after** the region's
+/// answer lands.
+pub fn land_stat_event(send: &LandStatSend) -> Llsd {
+    let mut body = Llsd::new_map();
+    // 3643-3647: `AddArrayAndMap("RequestData", sb)`, three `AddElem`s, then
+    // `AddEndMapAndArray`. `TotalObjectCount` is `(uint)lsrpia.Length` (3646),
+    // the row count and not a separate argument.
+    let mut request_data = Llsd::new_map();
+    request_data.insert("ReportType", Llsd::Integer(widen(send.report_type)));
+    request_data.insert("RequestFlags", Llsd::Integer(widen(send.request_flags)));
+    request_data.insert(
+        "TotalObjectCount",
+        Llsd::Integer(widen(send.rows.len() as u32)),
+    );
+    body.insert("RequestData", request_data);
+
+    // 3649-3684: both arrays, and only when there is at least one row.
+    if !send.rows.is_empty() {
+        let mut report_data = Vec::with_capacity(send.rows.len());
+        let mut data_extended = Vec::with_capacity(send.rows.len());
+        for row in &send.rows {
+            // 3656-3664: `LocationX`, `LocationY`, `LocationZ`, `OwnerName`,
+            // `Score`, `TaskID`, `TaskLocalID`, `TaskName`, in that order.
+            let mut item = Llsd::new_map();
+            item.insert("LocationX", Llsd::Real(f64::from(row.location[0])));
+            item.insert("LocationY", Llsd::Real(f64::from(row.location[1])));
+            item.insert("LocationZ", Llsd::Real(f64::from(row.location[2])));
+            item.insert("OwnerName", Llsd::String(row.owner_name.clone()));
+            item.insert("Score", Llsd::Real(f64::from(row.score)));
+            item.insert("TaskID", Llsd::Uuid(row.task_id));
+            item.insert("TaskLocalID", Llsd::Integer(widen(row.task_local_id)));
+            item.insert("TaskName", Llsd::String(row.task_name.clone()));
+            report_data.push(item);
+
+            // 3669-3680: `MonoScore`, `OwnerID`, `ParcelName`, `PublicURLs`,
+            // `Size`, `TimeStamp`. `MonoScore` is the literal `0.0f` (3674) —
+            // Ferroan runs no Mono engine — and `Size` is `(float)item.Bytes`
+            // (3678), a byte count read as a float.
+            let mut extended = Llsd::new_map();
+            extended.insert("MonoScore", Llsd::Real(0.0));
+            extended.insert("OwnerID", Llsd::Uuid(row.owner_id));
+            extended.insert("ParcelName", Llsd::String(row.parcel_name.clone()));
+            extended.insert("PublicURLs", Llsd::Integer(row.urls));
+            extended.insert("Size", Llsd::Real(f64::from(row.bytes)));
+            extended.insert("TimeStamp", Llsd::Integer(widen(row.time)));
+            data_extended.push(extended);
+        }
+        body.insert("ReportData", Llsd::Array(report_data));
+        body.insert("DataExtended", Llsd::Array(data_extended));
+    }
+
+    // 3641 and 3686: `StartEvent`'s two maps and `EndEventToBytes`'s two closes,
+    // which the `Llsd` tree already carries as `message` beside `body`.
+    let mut event = Llsd::new_map();
+    event.insert("message", "LandStatReply");
+    event.insert("body", body);
+    event
+}
+
+/// A `u32` as the `Llsd` integer the pin's `AddElem` over a `uint` writes.
+///
+/// The pin's uint overload writes the value as an LLSD integer, and an LLSD
+/// integer is 32 bits, so a word above `i32::MAX` has no representation the
+/// element can carry; it saturates rather than wrapping negative, which no
+/// viewer reads as the number the region meant. `RequestFlags` is the one field
+/// that can reach it, being the viewer's own word.
+fn widen(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests;
