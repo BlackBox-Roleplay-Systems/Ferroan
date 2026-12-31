@@ -338,8 +338,9 @@ impl Scene {
     /// item is the one the service holds **after** the add, so its folder is
     /// the folder `Scene.AddInventoryItem` (614-672) left it in when a
     /// fallback moved it, and the `ChangePlacement` packets that move would
-    /// buy (661 and 674-688) have no Ferroan path yet, as `take_drive`'s copy of
-    /// the method records.
+    /// buy (661 and 674-688) reach the viewer ahead of this reply: 661 runs
+    /// inside the add and 1777 is after the call, so the pin's order is the
+    /// placement trio first and this create-update second (Q941).
     ///
     /// `FailedToCreate` is `m_dialogModule.SendAlertToUser(remoteClient,
     /// "Failed to create item")` at 1781, on the arm where `AddInventoryItem`

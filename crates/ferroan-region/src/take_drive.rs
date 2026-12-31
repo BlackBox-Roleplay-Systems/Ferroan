@@ -29,7 +29,7 @@
 //   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
 //     (CopyBundleToInventory 496–650, the HTTP face of CreateAsset 1411–1420)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//     (AddInventoryItem 614–670, ChangePlacement 672–685)
+//     (AddInventoryItem 614–672, ChangePlacement 674–688)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT

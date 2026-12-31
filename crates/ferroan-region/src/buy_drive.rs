@@ -874,7 +874,7 @@ mod tests {
         root: Uuid,
         version: i32,
         refuse_root: bool,
-        /// The `Scene.AddInventoryItem` refusal (614–670) at its last step:
+        /// The `Scene.AddInventoryItem` refusal (614–672) at its last step:
         /// every `ADDITEM` answers false and nothing is stored, so the
         /// fallback chain runs to its end and the caller reads the refusal.
         refuse_items: bool,
@@ -3324,7 +3324,7 @@ mod tests {
     /// service refuses the add — the category folder's, then the fallback
     /// chain's — the branch answers "Cannot buy now. Your inventory is
     /// unavailable" to the buyer and posts no create-update reply. The mock
-    /// refuses every add, so `Scene.AddInventoryItem`'s chain (614–670) runs
+    /// refuses every add, so `Scene.AddInventoryItem`'s chain (614–672) runs
     /// to its end: the category add, the type-folder lookup the mock answers
     /// with no folder, the root lookup and the fallback add the root folder
     /// carries.

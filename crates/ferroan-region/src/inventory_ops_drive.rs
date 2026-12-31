@@ -37,7 +37,7 @@
 //      split at 1145-1159; CopyInventoryItem 1592-1644 with the library-first
 //      lookup 1597-1604 and the two mask sets 1619-1644; the private
 //      CreateNewInventoryItem 1745-1790; HandleLinkInventoryItem 1804-1852; and
-//      AddInventoryItem 614-670, which take_drive's copy of the same method
+//      AddInventoryItem 614-672, which take_drive's copy of the same method
 //      already runs)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleMoveInventoryItem 10525-10545, which raises the event the scene's

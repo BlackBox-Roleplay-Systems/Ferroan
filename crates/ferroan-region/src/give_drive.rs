@@ -75,10 +75,15 @@
 //!
 //! `Scene.AddInventoryItem`'s `ChangePlacement` branch — the alert and the
 //! remove-and-re-add a viewer gets when the first `AddItem` was refused and the
-//! fallback moved the item (658–662, the method at 674) — is not ported. It needs
-//! `RemoveInventoryItem` and the folder bulk-update element, which no ported
-//! row has, and it is reachable only when the inventory service refuses a
-//! store. `docs/found/Q625.md` records it.
+//! fallback moved the item (658–662, the method at 674) — is not ported **here**:
+//! this worker keeps the pin's own `bool`, which 1431 discards, and posts nothing.
+//! The reason is no longer that the messages have no Ferroan form — Q941 ported
+//! all three, and this crate's other inventory callers post them through the
+//! frame — but that on a give the pin would tell the recipient to remove an item
+//! it never received and re-add one it did, `originalFolder.IsNotZero()` being
+//! true on every path that reaches 661 because 1398–1421 has just filled the
+//! folder in. `docs/found/Q625.md` records the branch and `docs/found/Q941.md`
+//! the messages; `add_inventory_item`'s own doc carries the same measurement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
