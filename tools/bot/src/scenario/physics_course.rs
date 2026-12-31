@@ -98,11 +98,15 @@
 //! at 10.35 m; the region's `TeleportLocal` is verified against the request
 //! before a single update is sent; then [`APPROACH_STEPS`] updates of the same
 //! scripted mechanics walk the walker into the wall; and the gate is the
-//! watcher's own view - the walker counts as reached within [`REACH_BAND`]
-//! metres of the face, a band wider than the largest hold the recorded legs
-//! measured ([`RECORDED_HOLD`], from Q909's FIX 6) and short of the landing
-//! band, so a teleport alone cannot satisfy it. The run's verdict records each
-//! walker's reach, or the run fails with why it did not get there.
+//! watcher's own view, judged against the wall's finite near face by [`reach`]
+//! and not against a distance down the line alone - the walker counts as reached
+//! when the watcher saw it within [`REACH_BAND`] metres of the face, across the
+//! face's own width and not past it, a band wider than the largest hold the
+//! recorded legs measured ([`RECORDED_HOLD`], from Q909's FIX 6) and short of
+//! the landing band, so a teleport alone cannot satisfy it. The run's verdict
+//! records each walker's reach, or the run fails with why it did not get there -
+//! and a walker seen past the face or beside it fails as a miss and not as a
+//! negative hold, which is the review's FIX on the wall.
 //!
 //! The landing stands past the wall at 11.5 to 14.5 m and no side reaches it on
 //! foot. The refusal holds the walk at 7.5 m, the approach's walker is held at
@@ -237,8 +241,16 @@ const APPROACH_STEPS: usize = 12;
 /// width of the landing's band, which `the_approach_lands_in_the_gap_and_reaches_the_wall`
 /// holds inside the gap between the high step and the wall.
 const LAND_TOL: f32 = 0.4;
-/// How close to the wall's near face the walker has to get for the approach to
-/// count, in metres.
+/// How wide the band in front of the wall's near face is, in metres: the walk's
+/// own measure of "at the wall", and the distance the gate allows between the
+/// watcher's view of the walker and the face.
+///
+/// It is a width and not a threshold, and the review's FIX on the wall is that the
+/// gate had been reading it as one. A pose counts when it stands between the band's
+/// near limit, [`wall_face`]'s face less this, and the face itself - and when it
+/// stands across the face's own width as well as down its line. A pose past the
+/// face or beside it is a miss and fails the run, because a walker that went
+/// through the wall or around it was not held by it.
 ///
 /// Wider than [`RECORDED_HOLD`], the largest hold any recorded leg measured short
 /// of a face, and short of the landing band's far edge at
@@ -489,14 +501,25 @@ const _: () = {
 /// landing band's far edge, or a walker handed to the landing without walking
 /// passes; and the script has to carry the camera field past the wall's near
 /// face, or the last updates press nothing.
+///
+/// The last two are the review's FIX on the wall, and both are about the gate
+/// judging a pose against the face and not against a distance down the line. The
+/// band has to have a width, or its two limits - the near limit the loop waits for
+/// and the face itself it will not pass - are one point and the gate is a single
+/// pose rather than a band. And the landing's own tolerance has to sit inside the
+/// face's half-width, or a walker the landing verified within [`LAND_TOL`] of the
+/// request could be standing off the face's width before it had walked a step, and
+/// the gate would fail the run on a landing it had itself accepted.
 const _: () = {
     let high_far = COURSE[2].along + COURSE[2].size.x * 0.5;
-    let wall_near = COURSE[3].along - COURSE[3].size.x * 0.5;
+    let (wall_near, half_width) = wall_face();
     assert!(high_far < APPROACH_ALONG - LAND_TOL);
     assert!(APPROACH_ALONG + LAND_TOL < wall_near);
     assert!(wall_near - REACH_BAND > APPROACH_ALONG + LAND_TOL);
     assert!(REACH_BAND > RECORDED_HOLD);
     assert!(APPROACH_ALONG + APPROACH_STEPS as f32 * SCRIPT_STRIDE > wall_near);
+    assert!(REACH_BAND > 0.0);
+    assert!(LAND_TOL < half_width);
 };
 
 /// Every prim the run rezzes and deletes, in the order it rezzes them: the five
@@ -893,6 +916,86 @@ fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
     Vec3::new(position.x - start.x, position.y - start.y, 0.0).dot(forward) >= FORWARD
 }
 
+/// The wall's near face in the walk's own frame: how far down the line it stands
+/// and how far it reaches either side of it, in metres.
+///
+/// Both are read off [`COURSE`]'s wall box and not written down a second time, so
+/// the gate and the packet that rezzes the prim cannot disagree about where the
+/// face is. The face is finite in both directions, and that is the whole of the
+/// review's FIX on the wall: the box is 0.3 m thick along the line and 3.0 m wide
+/// across it, so its near face stands at one end of the thickness and ends at the
+/// other, and it ends a metre and a half either side of the centreline. A pose is
+/// on the face only between those edges.
+///
+/// The index names a box and not a name, so
+/// `the_approach_lands_in_the_gap_and_reaches_the_wall` holds the name and the
+/// order at it in place.
+const fn wall_face() -> (f32, f32) {
+    let wall = COURSE[3];
+    (wall.along - wall.size.x * 0.5, wall.size.y * 0.5)
+}
+
+/// What one pose the watcher saw of the walker says about the wall's near face.
+///
+/// Three answers and not two, because the gate has to tell "not yet" apart from
+/// "not at the wall". A walker still short of the band is one the run is waiting
+/// for; a walker at the wall's distance that is past the face or beside it has not
+/// been held by the wall, and reading it as the first would leave a missing
+/// collision to run out the clock and then report a hold - which is what the gate
+/// did before this FIX, on a distance down the line alone.
+#[derive(Debug, PartialEq)]
+enum Reach {
+    /// The watcher has not seen the walker as far down the line as the band's near
+    /// limit, or has seen a pose whose distances are not numbers. The gate keeps
+    /// sampling.
+    Short,
+    /// The pose is on the finite near face and within [`REACH_BAND`] of it: the
+    /// hold, in metres, between the pose and the face. Zero means the watcher saw
+    /// the walker at the face itself, and a hold of zero is the watcher's own view
+    /// of a walker touching it.
+    Held(f32),
+    /// The watcher has seen the walker at or past the band's near limit and not on
+    /// the face: how far down the walk line and how far across it, in metres. The
+    /// wall did not hold it - the walker went past the face or beside it - and the
+    /// run fails with both numbers instead of reporting a hold.
+    Miss(f32, f32),
+}
+
+/// The gate on one pose: where the watcher saw the walker against the wall's
+/// finite near face.
+///
+/// `origin` is the arrival and `forward` the arrival's own horizontal facing, the
+/// pair every piece of the course is placed from, so `down` and `side` are measured
+/// in the frame the wall was rezzed in and not in a world axis. `side` is the
+/// horizontal perpendicular of `forward`, and its sign is taken: the wall stands
+/// across the line, so a metre to either side of it is the same fact.
+///
+/// Only a pose that has reached the band is judged. A view from before the
+/// approach - the walk leaves the walker at 7.5 m against the refusal, three
+/// metres short of the face - is [`Reach::Short`] whatever its side distance is,
+/// so the gate cannot fail a run on a stale view of a walk that is over, and
+/// cannot pass one on a walker that never came near the wall.
+///
+/// A pose whose distances are not finite numbers is [`Reach::Short`] too. The
+/// watcher's view is a decoded avatar block and so external input: a NaN satisfies
+/// no comparison, and a gate that read one as [`Reach::Held`] would report a hold
+/// nothing measured.
+fn reach(position: Vec3, origin: Vec3, forward: Vec3) -> Reach {
+    let (wall_near, half_width) = wall_face();
+    let delta = Vec3::new(position.x - origin.x, position.y - origin.y, 0.0);
+    let down = delta.dot(forward);
+    let side = delta.dot(Vec3::Z.cross(forward));
+    if !down.is_finite() || !side.is_finite() || down < wall_near - REACH_BAND {
+        return Reach::Short;
+    }
+    // The face's own far limit, and its own edges. Past either the walker was not
+    // held by the wall: it went through the face or beside it.
+    if down > wall_near || side.abs() > half_width {
+        return Reach::Miss(down, side);
+    }
+    Reach::Held(wall_near - down)
+}
+
 /// The wall's approach, the re-review's third FIX verbatim: "use the same short
 /// approach from beyond the high step on both servers, and record that each
 /// walker reaches it."
@@ -915,13 +1018,18 @@ fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
 /// nothing the region said, so the two servers are handed the same packets and
 /// differ by however far each got.
 ///
-/// The gate is the watcher's own view and not the walker's: the walker counts
-/// as reached within [`REACH_BAND`] metres of the wall's near face, a band
-/// wider than [`RECORDED_HOLD`], the largest hold any recorded leg measured
-/// short of a face, and past the landing band's far edge, so a walker handed to
-/// the landing without walking cannot satisfy it. What the run records is the
-/// reach itself - how far short of the face the watcher last saw the walker -
-/// or the run fails with why the walker never got there.
+/// The gate is the watcher's own view and not the walker's, and it judges that
+/// view against the wall's **finite near face** and not against a distance down
+/// the walk line: the pose has to be within [`REACH_BAND`] metres of the face,
+/// on the side of it the face covers, and not past the face itself. The band is
+/// wider than [`RECORDED_HOLD`], the largest hold any recorded leg measured short
+/// of a face, and sits past the landing band's far edge, so a walker handed to
+/// the landing without walking cannot satisfy it. A pose at the wall's distance
+/// that is beside the face or past it is a `Miss` and fails the run with both of
+/// its numbers, because a wall that did not hold the walker is a finding and not
+/// a hold of `-1.6500 m`. What the run records is the reach itself - how far
+/// short of the face the watcher saw the walker - or the run fails with why the
+/// walker never got there. [`reach`] holds the judgment and its tests drive it.
 async fn approach_wall(
     walker: &mut ObserverSession,
     watcher: &mut ObserverSession,
@@ -994,17 +1102,25 @@ async fn approach_wall(
         .send(&stop, false)
         .await
         .map_err(|error| error.to_string())?;
-    // The gate: the watcher's own view of the walker, within [`REACH_BAND`] of
-    // the wall's near face. Pre-approach views cannot satisfy it - nothing had
-    // moved the walker past 7.5 m when the walk handed over - so the last
-    // position the walk left needs no clearing.
-    let wall_near = COURSE[3].along - COURSE[3].size.x * 0.5;
+    // The gate: the watcher's own view of the walker, judged against the wall's
+    // finite near face by [`reach`] and by nothing here. Pre-approach views are
+    // `Short` - nothing had moved the walker past 7.5 m when the walk handed over -
+    // so the last position the walk left needs no clearing.
+    let (wall_near, half_width) = wall_face();
     let deadline = Instant::now() + WAIT;
-    let along = loop {
+    let hold = loop {
         if let Some(position) = watcher.seen.peer_terse.or(watcher.seen.position) {
-            let down = Vec3::new(position.x - origin.x, position.y - origin.y, 0.0).dot(forward);
-            if down >= wall_near - REACH_BAND {
-                break down;
+            match reach(position, origin, forward) {
+                Reach::Held(hold) => break hold,
+                Reach::Miss(down, side) => {
+                    return Err(format!(
+                        "the walker was not held by the wall: the watcher saw it \
+                         {down:.4} m down the walk line and {side:.4} m across it, \
+                         and the face's own limits are {wall_near:.4} m down the \
+                         line and {half_width:.4} m across it"
+                    ));
+                }
+                Reach::Short => {}
             }
         }
         if Instant::now() >= deadline {
@@ -1016,8 +1132,7 @@ async fn approach_wall(
         watcher.step().await?;
     };
     Ok(format!(
-        "the walker reached the wall, held {:.4} m short of the face at {wall_near:.2} m",
-        wall_near - along
+        "the walker reached the wall, held {hold:.4} m short of the face at {wall_near:.2} m"
     ))
 }
 
@@ -1800,6 +1915,243 @@ mod tests {
             wall_far < face(&COURSE[4], true),
             "the wall's far face at {wall_far} reaches the landing's near face at {}",
             face(&COURSE[4], true)
+        );
+    }
+
+    /// The gate judges a pose against the wall's finite near face and not against a
+    /// distance down the walk line: this review's FIX, both of its misses, and the
+    /// recorded hold the gate has to keep passing.
+    ///
+    /// Where every expected value comes from. The face's own numbers are read off
+    /// [`COURSE`]'s wall box by [`wall_face`], the same function the gate calls, so
+    /// no test here can pass on a box the packet does not rezz. The two misses are
+    /// the review's own and at the course's own dimensions: "a walker 10.35 m along
+    /// and 3.0 m to the side ... although the wall ends 1.5 m from the centreline",
+    /// and "a walker 12.0 m straight down the course ... held -1.6500 m short" -
+    /// the second written here as the face plus that shortfall, so the number is the
+    /// review's and not a literal of mine. The recorded hold is 0.2450 m, the figure
+    /// both of Q909's FIX 3 witness legs reported and the one `docs/found/Q909.md`
+    /// carries out of their verdict, "the walker reached the wall, held 0.2450 m
+    /// short of the face at 10.35 m". The band's near limit is [`REACH_BAND`] short
+    /// of the face and the face's edges are its box's own half-width.
+    #[test]
+    fn the_wall_gate_judges_the_face_and_not_only_the_distance() {
+        let (wall_near, half_width) = wall_face();
+        let origin = Vec3::ZERO;
+        let forward = Vec3::X;
+        // In this frame the pose's own coordinates are the two distances: `down` is
+        // its X and `side` is its Y, because `Vec3::Z.cross(forward)` is `Y` when
+        // `forward` is `X`.
+        let at = |down: f32, side: f32| reach(Vec3::new(down, side, 0.0), origin, forward);
+
+        // The recorded hold passes, and passes as the hold both witness legs
+        // reported: 0.2450 m short of a face at 10.35 m.
+        let recorded = at(wall_near - 0.2450, 0.0001);
+        assert!(
+            matches!(recorded, Reach::Held(hold) if (hold - 0.2450).abs() < 1.0e-4),
+            "the recorded hold no longer passes the gate: {recorded:?}"
+        );
+
+        // The review's first miss: the face's own distance down the line and twice
+        // the face's own half-width across it. The gate before this FIX read the
+        // first number alone and reported a hold of 0.0000 m for a walker that
+        // missed the wall.
+        let beside = at(wall_near, 3.0);
+        assert!(
+            matches!(beside, Reach::Miss(down, side)
+                if (down - wall_near).abs() < 1.0e-4 && (side - 3.0).abs() < 1.0e-4),
+            "a walker 3.0 m across the line, where the face ends {half_width} m from \
+             it, is not a miss carrying both of its numbers: {beside:?}"
+        );
+
+        // The review's second miss: straight down the course and 1.65 m past the
+        // face, which the gate before this FIX reported as held -1.6500 m short.
+        let past = at(wall_near + 1.65, 0.0);
+        assert!(
+            matches!(past, Reach::Miss(down, side)
+                if (down - wall_near - 1.65).abs() < 1.0e-4 && side.abs() < 1.0e-4),
+            "a walker 1.65 m past the face is not a miss carrying both of its \
+             numbers: {past:?}"
+        );
+
+        // The band's two limits and the face itself, on the line's centreline.
+        let near_limit = at(wall_near - REACH_BAND, 0.0);
+        assert!(
+            matches!(near_limit, Reach::Held(hold) if (hold - REACH_BAND).abs() < 1.0e-4),
+            "the band's near limit is not held at the band's own width: {near_limit:?}"
+        );
+        let before = at(wall_near - REACH_BAND - 1.0e-3, 0.0);
+        assert_eq!(
+            before,
+            Reach::Short,
+            "a pose a millimetre short of the band is judged rather than waited for"
+        );
+        let at_face = at(wall_near, 0.0);
+        assert!(
+            matches!(at_face, Reach::Held(hold) if hold.abs() < 1.0e-4),
+            "the face itself is not a hold of zero metres: {at_face:?}"
+        );
+        let past_face = at(wall_near + 1.0e-3, 0.0);
+        assert!(
+            matches!(past_face, Reach::Miss(..)),
+            "a pose a millimetre past the face is not a miss: {past_face:?}"
+        );
+
+        // The face's own two edges, across the line: on the edge is on the face, a
+        // millimetre past it is not.
+        let edge = at(wall_near - 0.2450, half_width);
+        assert!(
+            matches!(edge, Reach::Held(_)),
+            "a pose at the face's own edge is not on the face: {edge:?}"
+        );
+        let beyond = at(wall_near - 0.2450, half_width + 1.0e-3);
+        assert!(
+            matches!(beyond, Reach::Miss(..)),
+            "a pose a millimetre past the face's edge is not a miss: {beyond:?}"
+        );
+
+        // A stale view from before the approach is `Short` and not a miss, whatever
+        // its side distance: the walk leaves the walker at 7.5 m against the
+        // refusal, and the gate must not fail a run on a view of a walk that is
+        // over.
+        let stale = at(7.5, 3.0);
+        assert_eq!(
+            stale,
+            Reach::Short,
+            "a pre-approach view is judged as a miss rather than waited for"
+        );
+
+        // A pose whose distances are not numbers is `Short` too. The watcher's view
+        // is a decoded avatar block and so external input: a NaN satisfies no
+        // comparison, and a gate that read one as a hold would report a green run
+        // on a number nothing measured.
+        let nan = at(f32::NAN, 0.0);
+        assert_eq!(
+            nan,
+            Reach::Short,
+            "a NaN pose is judged rather than waited for"
+        );
+        let infinite = at(wall_near - 0.2450, f32::INFINITY);
+        assert_eq!(
+            infinite,
+            Reach::Short,
+            "an infinite side distance is judged rather than waited for"
+        );
+    }
+
+    /// The gate's two distances are measured in the frame the wall was rezzed in
+    /// and not in a world axis: the recorded hold and both of the review's misses
+    /// again, read with the walk running along Y from an arrival that is not at the
+    /// origin.
+    ///
+    /// The test above sets `forward` to `X` and `origin` to zero, which makes the
+    /// two distances the pose's own coordinates and would still pass on a gate that
+    /// read `position.x` and `position.y` instead of projecting them. This one turns
+    /// the frame, so a gate that projected onto a world axis reddens it.
+    #[test]
+    fn the_wall_gate_measures_the_face_in_the_walk_s_own_frame() {
+        let (wall_near, half_width) = wall_face();
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let forward = world::horizontal_forward(facing);
+        assert!(
+            (forward - Vec3::Y).length() < 1.0e-6,
+            "the facing this test turns the frame with does not put the walk along Y"
+        );
+        let across = Vec3::Z.cross(forward);
+
+        let recorded = reach(origin + forward * (wall_near - 0.2450), origin, forward);
+        assert!(
+            matches!(recorded, Reach::Held(hold) if (hold - 0.2450).abs() < 1.0e-4),
+            "the recorded hold does not pass in a turned frame: {recorded:?}"
+        );
+        let beside = reach(origin + forward * wall_near + across * 3.0, origin, forward);
+        assert!(
+            matches!(beside, Reach::Miss(..)),
+            "a walker 3.0 m across the line is not a miss in a turned frame: {beside:?}"
+        );
+        let past = reach(origin + forward * (wall_near + 1.65), origin, forward);
+        assert!(
+            matches!(past, Reach::Miss(..)),
+            "a walker past the face is not a miss in a turned frame: {past:?}"
+        );
+        // The face's own edge, in the turned frame: on it is on the face and a
+        // millimetre past it is not.
+        let edge = reach(
+            origin + forward * (wall_near - 0.2450) + across * half_width,
+            origin,
+            forward,
+        );
+        assert!(
+            matches!(edge, Reach::Held(_)),
+            "a pose at the face's own edge is not on the face in a turned frame: {edge:?}"
+        );
+    }
+
+    /// The gate the two tests above drive is the gate [`approach_wall`] runs, and
+    /// the wall's face is read in one place.
+    ///
+    /// Driving [`reach`] proves the predicate. It cannot prove that the run calls
+    /// it: the fault this review's FIX names was not in a predicate nobody called
+    /// but in the comparison written inline at the one call site, which read a
+    /// distance down the line and nothing else. A copy of that comparison left
+    /// inside `approach_wall`, or a face recomputed there out of [`COURSE`], would
+    /// leave every test above green and the run wrong, so this reads the file and
+    /// holds the call, the absence of a second judgment, and the one place the
+    /// wall's index is read.
+    #[test]
+    fn the_wall_gate_the_approach_runs_is_the_one_the_tests_drive() {
+        let source = include_str!("physics_course.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let approach = function_source(
+            production,
+            "async fn approach_wall(",
+            "world::teleport_to_looking_at(",
+        );
+        let approach = squashed(approach);
+        let face = function_source(production, "const fn wall_face(", "COURSE[3]");
+        let face = squashed(face);
+
+        // The call, once, and the face read once.
+        assert_eq!(
+            approach.matches("reach(position,origin,forward)").count(),
+            1,
+            "`approach_wall` calls the gate {} times and not once, so the judgment \
+             the run makes is not the judgment these tests drive",
+            approach.matches("reach(position,origin,forward)").count()
+        );
+        assert_eq!(
+            approach.matches("wall_face()").count(),
+            1,
+            "`approach_wall` reads the wall's face {} times and not once, so the \
+             numbers its failure message carries and the ones the gate judged are \
+             not the same reading",
+            approach.matches("wall_face()").count()
+        );
+
+        // And no second judgment inside the approach. The band, the face and the
+        // width belong to the gate; the approach's own text carries none of them,
+        // and in particular no comparison of a pose against a distance down the
+        // line, which is the form this FIX's fault took.
+        for text in ["REACH_BAND", "COURSE[", "wall_near-"] {
+            assert_eq!(
+                approach.matches(text).count(),
+                0,
+                "`approach_wall` carries {text:?}, so it judges a pose against a \
+                 number of its own and not against the face these tests drive"
+            );
+        }
+
+        // The wall's index is read in one place, the function the gate and the
+        // message take the face from. `rez_order` reads the same box by the same
+        // index and this count is over `wall_face` alone for that reason.
+        assert_eq!(
+            face.matches("COURSE[3]").count(),
+            1,
+            "`wall_face` reads the wall's box {} times and not once",
+            face.matches("COURSE[3]").count()
         );
     }
 
