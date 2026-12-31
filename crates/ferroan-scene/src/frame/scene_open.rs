@@ -358,20 +358,22 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
-        // The `region.inventory-op-jobs` count (Q854, extended by Q855, by
-        // Q912 and by Q915): moves, removals, the three viewer edits and the
-        // task items a viewer drags out of an object's contents, admitted and
-        // not yet answered. The first five are reserved by
-        // `inventory_move_items`, `inventory_remove_items`,
-        // `inventory_update_items`, `inventory_copy_items` and
-        // `inventory_link_items`, each on the thread that posted it; Q915's is
-        // reserved by `scene_task_inventory_move`, which runs on this same
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855, Q911,
+        // Q912, Q915 and Q929): moves, removals, creations, folder operations,
+        // the three viewer edits, the task items a viewer drags out of an
+        // object's contents and the two gesture toggles admitted and not yet
+        // answered, reserved by the ten doors — `inventory_move_items`,
+        // `inventory_remove_items`, `inventory_create_item`,
+        // `inventory_folder_op`, `inventory_update_items`,
+        // `inventory_copy_items`, `inventory_link_items`,
+        // `scene_task_inventory_move`, `activate_gestures` and
+        // `deactivate_gestures` — each on the thread that posted it, and freed
+        // when the frame applies a job's last delivery, or by the worker where
+        // the job has no delivery to apply. Q915's door runs on this same
         // thread and holds the sender and the count on `Scene` beside the
         // scene's other worker queues, so all admissions count against one
-        // bound and one channel. A place is freed when the frame applies a
-        // job's last delivery, or by the worker where the job has no delivery
-        // to apply; Q915's job always has one, because 711-715's reply rides
-        // whatever the add answered.
+        // bound and one channel; its job always has a delivery to apply,
+        // because 711-715's reply rides whatever the add answered.
         let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();

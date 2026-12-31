@@ -1165,6 +1165,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryResponse(_)
             | SceneCall::InventoryMove(_)
             | SceneCall::InventoryRemove(_)
+            | SceneCall::InventoryCreate(_)
+            | SceneCall::InventoryFolder(_)
             | SceneCall::InventoryUpdate(_)
             | SceneCall::InventoryCopy(_)
             | SceneCall::InventoryLink(_)

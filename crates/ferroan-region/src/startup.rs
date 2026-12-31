@@ -2084,15 +2084,17 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
-        // The inventory-operations worker (Q854, its removals Q855, its three
-        // edits Q912). An admitted move the viewer itself queued waits here for
-        // the inventory service's `MoveItems` and its read-backs, and an admitted
-        // edit waits for its reads and writes; the frame holds the admit and the
-        // worker is the queue's one receiver. A closed queue — no
-        // inventory-operations worker holds the receiver, a missing inventory URI,
-        // or an inbox already taken — is not the bound: the job drops with its own
-        // log line instead and nothing moves, is edited or is sent. Only a full
-        // queue reports `region.inventory-op-jobs` (docs/LIMITS.md).
+        // The inventory-operations worker (Q854, its removals Q855, its create
+        // and four folder operations Q911, its three edits Q912). An admitted
+        // operation the viewer itself queued waits here for the inventory
+        // service's answer — a move's `MoveItems` and its read-backs, a create's
+        // add, a folder operation's write, an edit's reads and writes — and the
+        // frame holds the admit and the worker is the queue's one receiver. A
+        // closed queue — no inventory-operations worker holds the receiver, a
+        // missing inventory URI, or an inbox already taken — is not the bound:
+        // the job drops with its own log line instead and nothing moves, is
+        // stored, is edited or is sent. Only a full queue reports
+        // `region.inventory-op-jobs` (docs/LIMITS.md).
         match frame.inventory_op_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -2103,6 +2105,13 @@ async fn stage_workers(
                 let inventory = http.as_ref().and_then(|http| {
                     InventoryClient::new(&config.inventory_server_uri, http.clone())
                 });
+                // Q911: the landmark branch of a create stores one asset
+                // (`InventoryAccessModule.cs` 214-215), and a region with no
+                // asset service URI holds `None` there, which is the pin's null
+                // `m_ServerURI` (`AssetServicesConnector.cs` 347-348): `Store`
+                // answers null without a request and the item keeps the random
+                // id `CreateAsset` made. Every other job kind ignores it.
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
                 match inventory {
                     Some(inventory) => {
                         // Q912's three edits read what the inventory service does
@@ -2122,6 +2131,7 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             inventory,
+                            assets,
                             gates,
                         ));
                     }

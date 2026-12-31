@@ -112,37 +112,38 @@ use ferroan_protocol::msgs::{
     AgentWearablesRequest, AvatarInterestsReply, AvatarNotesUpdate, AvatarPickerReply,
     AvatarPickerRequest, AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromViewer,
     ClassifiedDelete, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
-    CopyInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship, DetachAttachmentIntoInv,
-    DisableSimulator, EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage,
-    ForceObjectSelect, ForceScriptControlRelease, FreezeUser, GenericMessage, GetScriptRunning,
-    GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
-    GroupActiveProposalsRequest, GroupMembersReply, GroupMembersRequest, GroupNoticeRequest,
-    GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest,
-    GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage,
-    KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply,
-    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
-    MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
-    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
-    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
-    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, PickDelete, RegionHandshakeReply, RemoveInventoryFolder,
-    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
+    CopyInventoryItem, CreateInventoryFolder, CreateInventoryItem, DeRezObject, DeactivateGestures,
+    DeclineFriendship, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
+    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
+    FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
+    GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
+    GroupMembersReply, GroupMembersRequest, GroupNoticeRequest, GroupNoticesListReply,
+    GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
+    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
+    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
+    ModifyLand, MoneyBalanceRequest, MoveInventoryFolder, MoveInventoryItem, MoveTaskInventory,
+    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
+    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
+    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
+    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
+    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
+    PurgeInventoryDescendents, RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem,
+    RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
     RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
     ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
     SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
     TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, ViewerEffect,
-    agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
-    group_members_reply, group_notices_list_reply, group_profile_reply, group_titles_reply,
-    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    UUIDNameRequest, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
+    ViewerEffect, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
+    force_object_select, group_members_reply, group_notices_list_reply, group_profile_reply,
+    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -900,6 +901,22 @@ pub enum SceneCall {
     /// authenticated agent, which is what both scene methods pass as the
     /// principal, and no id in the post names an agent.
     InventoryRemove(ferroan_scene::inventory_ops::RemoveItems),
+    /// `CreateInventoryItem` (305) (Q911): the one `InventoryBlock` the
+    /// viewer sent, with the creation date captured where the packet is
+    /// decoded, as `LLClientView.HandleCreateInventoryItem` (10411-10427)
+    /// captures `Util.UnixTimeSinceEpoch()` where the handler runs (10426).
+    /// One post and no answer on this channel: the answer is the region's —
+    /// the frame seats the `UpdateCreateInventoryItem` (267) the worker's
+    /// create earns, carrying the block's callback id back.
+    InventoryCreate(ferroan_scene::inventory_ops::CreateItem),
+    /// One of the four folder-family packets (Q911): `CreateInventoryFolder`
+    /// (273), `UpdateInventoryFolder` (274), `MoveInventoryFolder` (275) or
+    /// `PurgeInventoryDescendents` (285). One post, no answer: none of the
+    /// pin's four scene methods (`Scene.PacketHandlers.cs` 639-735) sends the
+    /// creator anything. The update and move posts carry their blocks in
+    /// packet order and one job runs the walk, as the pin raises the event
+    /// once per block and its scene method runs once per raise.
+    InventoryFolder(ferroan_scene::inventory_ops::FolderOp),
     /// `UpdateInventoryItem` (Q912): every block of one packet, in packet order,
     /// each with the item id, the transaction id and the fourteen fields
     /// `LLClientView.HandleUpdateInventoryItem` (10479-10509) assigns. One post,
@@ -7138,6 +7155,154 @@ impl State {
                         folder_event: true,
                         item_event: true,
                     }),
+                );
+            }
+        } else if packet.id == CreateInventoryItem::ID {
+            // `HandleCreateInventoryItem` (LLClientView.cs 10411-10427) reads
+            // the one `InventoryBlock`, checks the packet's own `AgentData`
+            // against the session's at 10414-10415 and raises
+            // `OnCreateNewInventoryItem` with the block's fields in the
+            // handler's reading order and `Util.UnixTimeSinceEpoch()`
+            // (`Util.cs` 1143) captured where the handler runs (10426). The
+            // arm re-runs no id check of its own: the template gives the
+            // message both ids (`message_template.msg` 6770-6772), so
+            // `valid_packet_ids` on the arrival path has already dropped a
+            // packet whose agent or session is not this circuit's, as the pin
+            // drops one at `LLUDPServer.PacketReceived` (1327-1331) over
+            // `NeedValidateIDs`. This decode is Ferroan's handler thread, so
+            // the date is captured here. `Scene` subscribes the event
+            // (`Scene.cs` 3670-3690) and `InventoryAccessModule.CreateNewInventoryItem`
+            // (`InventoryAccessModule.cs` 162-302) runs the create and the
+            // 267 answer that carries the callback id back (Q911).
+            //
+            // Both `Variable 1` fields are at most 255 bytes each
+            // (`Reader::var1`'s one-byte length, so neither needs a bound of
+            // its own) and go through `Util.FieldToString` (`Util.cs`
+            // 1680-1740) the way the handler reads them. The wire's `Type`
+            // and `InvType` are signed bytes and `WearableType` the unsigned
+            // one; the pin's `ushort` and `short` casts round-trip them
+            // unchanged.
+            if let Ok(request) = packet.decode::<CreateInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryCreate(ferroan_scene::inventory_ops::CreateItem {
+                        callback_id: request.inventory_block.callback_id,
+                        folder_id: request.inventory_block.folder_id,
+                        transaction_id: request.inventory_block.transaction_id,
+                        next_owner_mask: request.inventory_block.next_owner_mask,
+                        asset_type: request.inventory_block.type_,
+                        inv_type: request.inventory_block.inv_type,
+                        sub_type: request.inventory_block.wearable_type,
+                        name: field_to_string(&request.inventory_block.name),
+                        description: field_to_string(&request.inventory_block.description),
+                        creation_date: SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i32,
+                    }),
+                );
+            }
+        } else if packet.id == CreateInventoryFolder::ID {
+            // `HandleCreateInventoryFolder` (LLClientView.cs 10372-10379)
+            // reads the one `FolderData` block and raises
+            // `OnCreateNewInventoryFolder` with the folder's id, the type as
+            // a `ushort`, the name through `Util.FieldToString` and the
+            // parent — no session or agent check of its own, because the
+            // template gives the message both ids
+            // (`crates/ferroan-protocol/message_template.msg` 6087-6089) and
+            // `valid_packet_ids` on the arrival path already dropped a
+            // mismatch, as `LLUDPServer.PacketReceived` (1327-1331) drops one
+            // in the pin over `NeedValidateIDs`. `Scene` subscribes
+            // the event (`Scene.cs` 3670-3690) and
+            // `Scene.HandleCreateInventoryFolder`
+            // (`Scene.PacketHandlers.cs` 639-649) adds the folder and warns
+            // with the user's name and id when the service refuses (Q911).
+            //
+            // The name is a `Variable 1` field, at most 255 bytes.
+            if let Ok(request) = packet.decode::<CreateInventoryFolder>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryFolder(ferroan_scene::inventory_ops::FolderOp::Create(
+                        ferroan_scene::inventory_ops::FolderBlock {
+                            folder_id: request.folder_data.folder_id,
+                            parent_id: request.folder_data.parent_id,
+                            type_code: request.folder_data.type_,
+                            name: field_to_string(&request.folder_data.name),
+                        },
+                    )),
+                );
+            }
+        } else if packet.id == UpdateInventoryFolder::ID {
+            // `HandleUpdateInventoryFolder` (LLClientView.cs 10381-10396)
+            // checks the event and the packet's own `AgentData` at
+            // 10387-10388 and raises once per `FolderData` block;
+            // `Scene.HandleUpdateInventoryFolder`
+            // (`Scene.PacketHandlers.cs` 660-679) runs once per raise too,
+            // reading each folder back before writing it. The post carries
+            // the blocks in packet order and one job runs the walk (Q911).
+            // Each name is a `Variable 1` field, at most 255 bytes.
+            if let Ok(request) = packet.decode::<UpdateInventoryFolder>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryFolder(ferroan_scene::inventory_ops::FolderOp::Update(
+                        request
+                            .folder_data
+                            .iter()
+                            .map(|block| ferroan_scene::inventory_ops::FolderBlock {
+                                folder_id: block.folder_id,
+                                parent_id: block.parent_id,
+                                type_code: block.type_,
+                                name: field_to_string(&block.name),
+                            })
+                            .collect(),
+                    )),
+                );
+            }
+        } else if packet.id == MoveInventoryFolder::ID {
+            // `HandleMoveInventoryFolder` (LLClientView.cs 10398-10409)
+            // checks the event and raises once per `InventoryData` block —
+            // no session or agent check of its own, and `AgentData.Stamp` is
+            // unread by the pin: the template's own comment beside it
+            // (`crates/ferroan-protocol/message_template.msg` 6122) asks
+            // whether the server should re-timestamp children and nothing in
+            // the raise or the scene method answers it.
+            // `Scene.HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs`
+            // 681-696) reads each folder back and moves what it finds (Q911).
+            if let Ok(request) = packet.decode::<MoveInventoryFolder>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryFolder(ferroan_scene::inventory_ops::FolderOp::Move(
+                        request
+                            .inventory_data
+                            .iter()
+                            .map(|block| ferroan_scene::inventory_ops::FolderMove {
+                                folder_id: block.folder_id,
+                                parent_id: block.parent_id,
+                            })
+                            .collect(),
+                    )),
+                );
+            }
+        } else if packet.id == PurgeInventoryDescendents::ID {
+            // `HandlePurgeInventoryDescendents` (LLClientView.cs
+            // 10473-10477) reads the one `InventoryData` block and raises,
+            // running no check of its own — the template gives the message
+            // both ids (`crates/ferroan-protocol/message_template.msg`
+            // 6355-6357) and `valid_packet_ids` on the arrival path already
+            // dropped a mismatch, as `LLUDPServer.PacketReceived` (1327-1331)
+            // does in the pin over `NeedValidateIDs`.
+            // `Scene.HandlePurgeInventoryDescendents`
+            // (`Scene.PacketHandlers.cs` 703-718) runs `PurgeFolderAsync`
+            // (720-735) on the thread pool, which empties the folder's
+            // descendants and answers nothing; the connector's call carries
+            // the folder's id alone (`XInventoryServicesConnector.cs`
+            // 406-411) (Q911).
+            if let Ok(request) = packet.decode::<PurgeInventoryDescendents>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryFolder(ferroan_scene::inventory_ops::FolderOp::Purge(
+                        request.inventory_data.folder_id,
+                    )),
                 );
             }
         } else if packet.id == LinkInventoryItem::ID {
@@ -13543,6 +13708,8 @@ mod tests {
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
                 | SceneCall::InventoryRemove(_)
+                | SceneCall::InventoryCreate(_)
+                | SceneCall::InventoryFolder(_)
                 | SceneCall::InventoryUpdate(_)
                 | SceneCall::InventoryCopy(_)
                 | SceneCall::InventoryLink(_)

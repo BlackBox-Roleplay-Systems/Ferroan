@@ -763,6 +763,14 @@ mod scene_engine_identity;
 // carries the module line, the one dispatch arm below naming the row's eight
 // constants in name order, and no body.
 mod scene_forced_link_counts;
+// Q911's own module: the one combined frame read a `CreateInventoryItem`
+// (305) needs — the creator's presence, the region id and handle, and the
+// environment module's default Settings asset — which only the frame thread
+// holds and the region's inventory worker awaits once per create. As with
+// `scene_inventory_edits` and `scene_inventory_getters` below, this file
+// carries the module line and the body; the request variant and the dispatch
+// arm below are the edits this file carries.
+mod scene_inventory_create;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
 // Q912's own module, written into it from the start as Q795c's split asks of a
@@ -4355,6 +4363,20 @@ pub(crate) enum Request {
         settings: CullSettings,
         reply: oneshot::Sender<()>,
     },
+    /// The facts one `CreateInventoryItem` (305, Q911) needs that only the
+    /// frame thread holds: the creator's presence the pin's
+    /// `TryGetScenePresence` (`InventoryAccessModule.cs` 199) wraps every
+    /// branch in, the region id and handle and the presence's position the
+    /// landmark branch formats (205-223, `GenerateLandmark` 304-313), and
+    /// the environment module's default Settings asset (226-232). Posted by
+    /// the region's inventory worker before it runs the create, so the
+    /// worker awaits once per create and the frame thread is the one that
+    /// reads itself.
+    InventoryCreateFacts {
+        agent: Uuid,
+        sub_type: u8,
+        reply: oneshot::Sender<crate::inventory_ops::InventoryCreateFacts>,
+    },
     /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
     /// region's copy worker after the item was added
     /// (`InventoryAccessModule.cs` 623–640). The frame resolves the recipient
@@ -6720,27 +6742,35 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 pub const RESPONSE_JOBS: usize = 16;
 
 /// Viewer inventory operations the region has admitted and not yet answered
-/// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
-/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
-/// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
-/// this is a Ferroan bound like [`RESPONSE_JOBS`]: the frame thread does no I/O
-/// (D39) and the move needs a worker. One job is one packet, not one item: a
-/// packet carries up to 255 blocks (`Reader::block_count` reads the list count
-/// as one byte) and the worker makes the one `MoveItems` call and the
-/// read-backs for all of them, so the bound is on how much inventory work a
-/// region has taken on at once, not on how many items one viewer may move.
+/// (`region.inventory-op-jobs`, Q854, extended by Q855, Q911, Q912 and Q929).
+/// C# runs `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to
+/// completion on the packet's own handler thread — the `MoveItems` call and
+/// every `GetItem` read-back inside it — so this is a Ferroan bound like
+/// [`RESPONSE_JOBS`]: the frame thread does no I/O (D39) and the move needs a
+/// worker. Eight kinds share it: a move (Q854), the three removals (Q855), a
+/// create and the four folder packets (Q911), the three edits (Q912) and the
+/// two gesture toggles (Q929), all of them on the region's one inventory
+/// worker. One job is one packet, not one item: a packet carries up to 255 blocks
+/// (`Reader::block_count` reads the list count as one byte) and the worker
+/// makes the one `MoveItems` call and the read-backs for all of them, so the
+/// bound is on how much inventory work a region has taken on at once, not on
+/// how many items one viewer may move.
 ///
 /// The count is jobs admitted *and not yet answered*, and not only the ones
 /// still in the queue: a place is reserved before the job is built and freed
-/// when the frame applies the job's last delivery, so a job the worker has
-/// taken and a frame that has not seated its rows still hold one. A channel of
-/// the same capacity on its own gives its place back when the worker receives
-/// the job, and a slow frame would then accumulate completions without bound
-/// (Q854's independent review). A full bound refuses the packet before any
-/// service call: nothing moves, no element is sent and the mover hears nothing.
-/// The pin has no queue-full condition to answer that with, and a move the
-/// inventory service refuses is a different case: 1691-1692 logs the answer and
-/// the read-backs run regardless, which is the order the worker keeps.
+/// when the frame applies the job's last delivery, or by the worker where the
+/// job answers nothing and so has no delivery to wait for — a removal, a folder
+/// operation, a gesture toggle, a create the service refused, and a move whose
+/// read-backs found no row — so a job the worker has taken and a frame that has
+/// not seated its rows still hold one. A channel of the same capacity on its own
+/// gives its place back when the worker receives the job, and a slow frame would
+/// then accumulate completions without bound (Q854's independent review). A full
+/// bound refuses the packet before any service call: nothing moves, nothing is
+/// stored, no element is sent and the viewer hears nothing. The pin has no
+/// queue-full condition to answer that with, and a move the inventory service
+/// refuses is a different case:
+/// 1691-1692 logs the answer and the read-backs run regardless, which is the
+/// order the worker keeps.
 pub const INVENTORY_OP_JOBS: usize = 16;
 
 /// Notecard fetch jobs the frame has accepted and the region's notecard
@@ -6952,20 +6982,23 @@ pub struct TerrainFrame {
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Inventory operations the viewer sent and the region's inventory worker
     /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
-    /// packet's worth of work: a move's blocks (Q854) or a removal's two id
-    /// lists (Q855). Handed out once by [`Self::inventory_op_inbox`], as
-    /// `response_rx` above is.
+    /// packet's worth of work: a move's blocks (Q854), a removal's two id lists
+    /// (Q855), a create's one item (Q911), a folder operation's `FolderData`
+    /// blocks (Q911), an update's or a copy's item list and a link's one item
+    /// (Q912) and a toggle's item list (Q929). Handed out once by
+    /// [`Self::inventory_op_inbox`], as `response_rx` above is.
     inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
     inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>>>,
     /// Operations the frame has admitted and the region has not answered yet —
-    /// the `region.inventory-op-jobs` count (Q854, extended by Q855). A
-    /// [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved here before
-    /// the job is built and freed when the frame applies the job's last
-    /// delivery, or by the worker itself where the job answers nothing and so
-    /// has no delivery to wait for — a removal, and a move whose read-backs
-    /// found no row. The count holds the jobs the worker has taken as well as
-    /// the ones still in `inventory_op_tx`, and a slow frame holds capacity
-    /// instead of the completions piling up behind it.
+    /// the `region.inventory-op-jobs` count (Q854, extended by Q855, Q911, Q912
+    /// and Q929). A [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved
+    /// here before the job is built and freed when the frame applies the job's
+    /// last delivery, or by the worker itself where the job answers nothing and
+    /// so has no delivery to wait for — a removal, a folder operation, a gesture
+    /// toggle, a create the service refused, and a move whose read-backs found
+    /// no row. The count holds the jobs the worker has taken as well as the ones
+    /// still in `inventory_op_tx`, and a slow frame holds capacity instead of
+    /// the completions piling up behind it.
     inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
@@ -9625,6 +9658,89 @@ impl TerrainFrame {
             },
         ));
         Ok(())
+    }
+
+    /// One admitted `CreateInventoryItem` (305, Q911): the packet's fields
+    /// and the actor ride the job into the region's inventory worker, which
+    /// runs the pin's `InventoryAccessModule.CreateNewInventoryItem`
+    /// (162-302) and answers the creator with the 267 carrying the packet's
+    /// callback id when the item was stored, or with the alert the pin sends at
+    /// 1781 when the service refused the add. The place in the bound is taken
+    /// here, as the move's and the removal's are, and is freed when the frame
+    /// applies the job's last post — or by the worker itself when no delivery
+    /// comes, which is every road that answers nothing: a missing folder, an
+    /// add whose connector threw, and the Settings branch's two nulls.
+    ///
+    /// The post is [`Self::inventory_update_items`]'s and not the move's, and the
+    /// reason is the same one Q912 FIX 6 gives: 1777's
+    /// `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` are both
+    /// calls on the `remoteClient` the packet arrived on, so the circuit is
+    /// read off the viewer attached to `agent` at admission — the only moment it
+    /// is known, `Scene::viewers` being this thread's own state (D39) — and
+    /// stamped into the job, instead of being resolved by agent id when the
+    /// answer lands, by which time a reconnected creator would be handed the old
+    /// circuit's callback id.
+    pub fn inventory_create_item(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::CreateItem,
+    ) -> Result<(), TerrainError> {
+        // The same reservation as the move's: before the job is built, so a
+        // refused packet allocates nothing. A post the stopped frame refuses
+        // drops the request and with it the slot.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.request(Request::InventoryEdit {
+            agent,
+            edit: crate::inventory_ops::EditAdmission::Create(packet),
+            slot,
+        })
+    }
+
+    /// One admitted folder-family packet — `CreateInventoryFolder` (273),
+    /// `UpdateInventoryFolder` (274), `MoveInventoryFolder` (275) or
+    /// `PurgeInventoryDescendents` (285, Q911) — for the region's inventory
+    /// worker, which makes each op's service calls and answers the creator
+    /// nothing, as the pin's four scene methods do
+    /// (`Scene.PacketHandlers.cs` 639-735). None of the four needs a frame
+    /// read, so the worker frees the place in the bound when the op is made,
+    /// as a removal's worker does.
+    pub fn inventory_folder_op(
+        &self,
+        agent: Uuid,
+        op: crate::inventory_ops::FolderOp,
+    ) -> Result<(), TerrainError> {
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Folder(
+            crate::inventory_ops::FolderJob {
+                actor: agent,
+                op,
+                slot,
+            },
+        ));
+        Ok(())
+    }
+
+    /// The facts one create needs from the frame (Q911): the presence, the
+    /// region ids and handle and the default Settings asset, read in one
+    /// request. This does not take an inbound slot — like [`Self::presence`],
+    /// the worker's create is bounded by the job's own place in
+    /// [`INVENTORY_OP_JOBS`], and the read only reports what the frame holds.
+    pub fn inventory_create_facts(
+        &self,
+        agent: Uuid,
+        sub_type: u8,
+    ) -> Result<Pending<crate::inventory_ops::InventoryCreateFacts>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InventoryCreateFacts {
+            agent,
+            sub_type,
+            reply,
+        })?;
+        Ok(answer)
     }
 
     /// Hand one admitted inventory operation to the region's inventory worker.
@@ -13744,6 +13860,18 @@ fn send_inventory_op(
         // Q915's task move carries one item and is counted as one, as the
         // counting comment above has always said of a move.
         crate::inventory_ops::OpJob::MoveTaskItem(move_job) => (move_job.actor, "task moves", 1),
+        // Q911's two. A create carries one item, and a folder job is counted in
+        // the blocks its packet carried.
+        crate::inventory_ops::OpJob::Create(create_job) => (create_job.actor, "creations", 1),
+        crate::inventory_ops::OpJob::Folder(folder_job) => {
+            let ids = match &folder_job.op {
+                crate::inventory_ops::FolderOp::Create(_)
+                | crate::inventory_ops::FolderOp::Purge(_) => 1,
+                crate::inventory_ops::FolderOp::Update(blocks) => blocks.len(),
+                crate::inventory_ops::FolderOp::Move(moves) => moves.len(),
+            };
+            (folder_job.actor, "folder operations", ids)
+        }
         // Q929's two. The count is the packet's blocks, as a move's is: the job
         // carries every `Data.ItemID` the packet named and the walk makes two
         // service calls per id inside it.
@@ -15571,6 +15699,13 @@ fn answer(
         Request::Interest { settings, reply } => {
             scene.interest = settings;
             let _ = reply.send(());
+        }
+        Request::InventoryCreateFacts {
+            agent,
+            sub_type,
+            reply,
+        } => {
+            let _ = reply.send(scene.inventory_create_facts(agent, sub_type));
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             // The packet first, as the pin sends it: 623–640's reply goes out
@@ -44241,6 +44376,7 @@ mod tests {
     mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_create_facts;
     mod inventory_edits_replay;
     mod inventory_names_replay;
     mod inventory_replay;
@@ -91905,6 +92041,249 @@ mod tests {
             on_second.is_empty(),
             "the replacement session is handed nothing, so it never matches a \
              callback id to a request it did not make: {on_second:?}"
+        );
+    }
+
+    /// Q911 finding 5: the create's two replies ride the circuit the 305 arrived
+    /// on, and a creator that reconnected while the add was outstanding is told
+    /// nothing on its new circuit.
+    ///
+    /// The reviewed shape (`33d3b6ebdf`) kept the agent UUID as the job's only
+    /// caller identity — `CreateJob` held `actor` and `slot` and nothing else —
+    /// and the worker answered with `frame.inventory_create_update(actor,
+    /// update)`, whose door resolves `Scene::viewers` when the packet leaves
+    /// (`deliver_create_update` into `Scene::send`). A reconnect while the add
+    /// was outstanding therefore handed the new session the old circuit's
+    /// callback id, and the viewer matched a reply to a request its own session
+    /// never made. The pin has no such moment: 1777's
+    /// `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` are both
+    /// calls on the `remoteClient` the packet arrived on, and `OutPacket` hands
+    /// the packet to that client's own connection (`LLClientView.cs` 12928 and
+    /// 12970). Q912 FIX 6 gave the three edits the circuit and the delivery type;
+    /// the create joins them on the job the frame stamps at admission and the
+    /// worker clones into every post it makes.
+    ///
+    /// This is the test above with the create's own door in place of the copy's,
+    /// and the two are not the same witness. That one admits a copy and posts a
+    /// `CopyJob`'s answer; this one admits a create through
+    /// `TerrainFrame::inventory_create_item` — `Request::InventoryEdit`'s
+    /// `EditAdmission::Create` arm and the `CreateJob` that arm builds — and
+    /// asserts the admission stamped *that* job's circuit, which is the only
+    /// moment it can be read at all. The second half is the alert: 1781's reply
+    /// across a reconnect. Q912 FIX 5's test holds the alert's place but passes
+    /// `Some(&first)` by hand and attaches no second session, so neither of the
+    /// two replies this finding names had been witnessed over a reconnect.
+    ///
+    /// What reddens here is the frame's side of the binding. The worker's own
+    /// posting — `create_job`'s two `OpAnswer::sent` calls, each carrying
+    /// `job.circuit` — is `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// and is not exercised by a frame test; the chain over a real socket, with
+    /// no reconnect, is `main.rs`'s packet-305 test. An `OpAnswer` whose
+    /// `CreateUpdate` or `FailedToCreate` arm resolved the feed by `actor`, which
+    /// is the old shape, seats the packet on the replacement session and fails
+    /// both halves below.
+    #[test]
+    fn a_reconnect_during_a_pending_create_leaves_both_replies_with_the_old_circuit() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+
+        let creator = Uuid::from_u128(0x911_0301);
+        let item = Uuid::from_u128(0x911_0310);
+        let folder = Uuid::from_u128(0x911_0311);
+        let asset = Uuid::from_u128(0x911_0312);
+        let frame = TerrainFrame::start_without_map().unwrap();
+        // The barrier the answer is read behind, for the reason the bound test's
+        // is: a request with an answer on the frame's own channel.
+        let settled = || {
+            frame
+                .stored_attachment_rows(creator)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        };
+        // The create-update packets one feed holds, with the callback id and the
+        // agent id each carries, and the alerts the other holds.
+        let create_updates = |feed: &ViewerFeed| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::CreateUpdate(update) => Some((
+                        update.agent_data.agent_id,
+                        update.inventory_data[0].callback_id,
+                        update.inventory_data[0].item_id,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let alerts = |feed: &ViewerFeed| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlertModal(text, modal) => Some((text, modal)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // 305's one block, as `HandleCreateInventoryItem` (10411-10427) reads
+        // it: a notecard, whose branch stores no asset and so answers the
+        // create-update without an asset service.
+        let create = |callback_id: u32| crate::inventory_ops::CreateItem {
+            callback_id,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            next_owner_mask: 0x82_000,
+            asset_type: 7,
+            inv_type: 7,
+            sub_type: 0,
+            name: "Q911 Note".to_owned(),
+            description: "made-by-Q911".to_owned(),
+            creation_date: 1_600_000_000,
+        };
+        let made = crate::create_update::CreateUpdateItem {
+            item_id: item,
+            asset_id: asset,
+            folder,
+            creator_id: creator,
+            owner_id: creator,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            owner_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            group_mask: 0,
+            everyone_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_owner_mask: 49_152,
+            asset_type: 6,
+            inv_type: 6,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "Q911 Note".to_owned(),
+            description: "made-by-Q911".to_owned(),
+            creation_date: 1_600_000_000,
+        };
+
+        // The first session, attached before the create and gone during it.
+        let (_first_id, first, _first_seeds) = attach(&frame, creator);
+        frame.inventory_create_item(creator, create(53)).unwrap();
+        settled();
+        // The frame hands out its one receiver, so this handle is held across
+        // both halves below and dropped at the end: a second
+        // `inventory_op_inbox` after this one is dropped answers `None`, which
+        // is a test's own error and not a frame's.
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = match inbox.try_recv().expect("the create is admitted") {
+            crate::inventory_ops::OpJob::Create(job) => job,
+            other => panic!("a create packet queues a create job, not {other:?}"),
+        };
+        // The admission stamped the feed the packet arrived on, and it did so
+        // while that feed was the one the agent held.
+        let admitted = job.circuit.clone().expect("an attached viewer's feed");
+        assert!(
+            Arc::ptr_eq(&admitted, &first),
+            "the admission stamped the feed the packet arrived on and not some other"
+        );
+
+        // The reconnect: the first circuit leaves and a second one takes the
+        // agent's place before the worker answers. Both feeds are drained here,
+        // so what is read below is what the answer seated and nothing either
+        // session's own attach or leaving put there.
+        frame.remove(creator).unwrap().blocking_wait().unwrap();
+        let (_second_id, second, _second_seeds) = attach(&frame, creator);
+        settled();
+        let _ = first.take_avatar_packets(usize::MAX);
+        let _ = second.take_avatar_packets(usize::MAX);
+
+        // 1777's reply, posted exactly as `create_job` posts it: the payload on
+        // the circuit the job carries, then the job's place. The agent id is the
+        // same either way — a reconnect does not change it — and that is what
+        // made the old shape reach the wrong session.
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::sent(
+                creator,
+                job.circuit.as_ref(),
+                crate::inventory_ops::OpDelivery::CreateUpdate {
+                    callback_id: 53,
+                    item: made,
+                },
+                job.slot.clone(),
+            ))
+            .unwrap();
+        let slot = job.slot;
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::ended(
+                creator,
+                job.circuit.as_ref(),
+                slot,
+            ))
+            .unwrap();
+        settled();
+
+        let on_first = create_updates(&first);
+        assert_eq!(
+            on_first,
+            vec![(creator, 53, item)],
+            "the circuit that made the create is told about it, with the callback \
+             id its own packet carried and the item its own add made"
+        );
+        let on_second = create_updates(&second);
+        assert!(
+            on_second.is_empty(),
+            "the replacement session is handed nothing, so it never matches a \
+             callback id to a request it did not make: {on_second:?}"
+        );
+
+        // 1781's reply over the same road, on the second session's own
+        // reconnect: the refused add's alert rides the circuit its job was
+        // admitted with, and the session that took the agent's place afterwards
+        // is handed nothing either.
+        frame.inventory_create_item(creator, create(54)).unwrap();
+        settled();
+        let refused = match inbox.try_recv().expect("the second create is admitted") {
+            crate::inventory_ops::OpJob::Create(job) => job,
+            other => panic!("a create packet queues a create job, not {other:?}"),
+        };
+        let admitted = refused.circuit.clone().expect("an attached viewer's feed");
+        assert!(
+            Arc::ptr_eq(&admitted, &second),
+            "the second admission stamped the feed the second packet arrived on"
+        );
+        frame.remove(creator).unwrap().blocking_wait().unwrap();
+        let (_third_id, third, _third_seeds) = attach(&frame, creator);
+        settled();
+        let _ = second.take_avatar_packets(usize::MAX);
+        let _ = third.take_avatar_packets(usize::MAX);
+
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::sent(
+                creator,
+                refused.circuit.as_ref(),
+                crate::inventory_ops::OpDelivery::FailedToCreate,
+                refused.slot.clone(),
+            ))
+            .unwrap();
+        let slot = refused.slot;
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::ended(
+                creator,
+                refused.circuit.as_ref(),
+                slot,
+            ))
+            .unwrap();
+        settled();
+
+        let on_second = alerts(&second);
+        assert_eq!(
+            on_second,
+            vec![(crate::inventory_ops::CREATE_FAILED_ALERT.to_owned(), false)],
+            "1781's alert rides the circuit the refused create came in on, once \
+             and non-modally, as `SendAlertToUser` (`DialogModule.cs` 83-86) \
+             forwards it"
+        );
+        let on_third = alerts(&third);
+        assert!(
+            on_third.is_empty(),
+            "the replacement session is handed no alert for a create it did not \
+             make: {on_third:?}"
         );
     }
 

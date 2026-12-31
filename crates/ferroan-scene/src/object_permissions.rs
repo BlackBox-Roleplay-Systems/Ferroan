@@ -300,10 +300,14 @@ impl ActionPermissions<'_> {
     /// it and then answers through the arm below, as 1426–1427 falls through to
     /// `CanViewScript`'s administrator branch (944–950).
     ///
-    /// The sibling key `allowed_script_creators` (175–176) and the `GrantLSL`
-    /// compile gate (185–194, read by `CanCompileScript` 2555–2566) are not
-    /// here: no Ferroan gate reads them, and
-    /// [docs/found/Q846.md](../../../docs/found/Q846.md) records that.
+    /// The sibling key `allowed_script_creators` (175–176) is read, but by no
+    /// object-permission gate: it moves `m_allowedScriptCreators`, which only
+    /// `CanCreateUserInventory` (2478–2488) tests, and that is the inventory
+    /// create's and the link's gate over in `ferroan-region`
+    /// (`create_gate_admits` and `perform_link`), not this one — Q911 finding 2
+    /// put it on the create's call site. The `GrantLSL` compile gate (185–194,
+    /// read by `CanCompileScript` 2555–2566) is read by no Ferroan gate at all,
+    /// and [docs/found/Q846.md](../../../docs/found/Q846.md) records that.
     ///
     /// The item is `None` where the pin's `GetInventoryItem(script)` answers
     /// null (2141–2143), which refuses. The user-inventory branch (2092–2126)

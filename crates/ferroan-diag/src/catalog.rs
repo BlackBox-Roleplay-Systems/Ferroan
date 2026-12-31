@@ -1339,21 +1339,27 @@ pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Inventory operations the frame has admitted and the region has not answered
-/// yet (`region.inventory-op-jobs`, Q854). One job is one viewer
-/// `MoveInventoryItem` packet, and a place is taken when the frame admits it
-/// and freed when the frame applies that job's last delivery — or by the
-/// worker, where the job's read-backs found no row and post no completion —
-/// so the count holds jobs the worker has already taken and moved as well as
-/// the ones still sitting in the frame's channel. A packet carries up to 255
-/// blocks, because the template gives `InventoryData` a one-byte count, and the
-/// worker makes the one `MoveItems` call and every `GetItem` read-back for all
-/// of them, so this bounds packets in flight and not items. C# runs
-/// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
-/// the packet's own handler thread, so the bound is a Ferroan one like
-/// `region.response-jobs` is: the frame thread does no I/O (D39). A full bound
-/// refuses the packet before any service call — nothing moves and the mover
-/// hears nothing. The pin has no queue to fill; a move the inventory service
-/// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
+/// yet (`region.inventory-op-jobs`, Q854, extended by Q855, Q911, Q912 and
+/// Q929). One job is one viewer packet of whichever of the eight kinds `OpJob`
+/// carries — `MoveInventoryItem` (Q854), the three removals (Q855),
+/// `CreateInventoryItem` and the four folder packets (Q911), the three edits
+/// (Q912) and the two gesture toggles (Q929) — and a place is taken when the
+/// frame admits it and freed when the frame applies that job's last delivery,
+/// or by the worker where the job answers nothing and so has no delivery to
+/// wait for: a removal, a folder operation, a gesture toggle, a create the
+/// service refused, and a move whose read-backs found no row. The count
+/// therefore holds jobs the worker has already taken as well as the ones still
+/// sitting in the frame's channel. A
+/// move packet carries up to 255 blocks, because the template gives
+/// `InventoryData` a one-byte count, and the worker makes the one `MoveItems`
+/// call and every `GetItem` read-back for all of them, so this bounds packets in
+/// flight and not items. C# runs `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
+/// thread, so the bound is a Ferroan one like `region.response-jobs` is: the
+/// frame thread does no I/O (D39). A full bound refuses the packet before any
+/// service call — nothing moves, nothing is stored and the viewer hears nothing.
+/// The pin has no queue to fill; a move the inventory service refuses still
+/// answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// Task moves one seated circuit has deferred while an earlier move of its is
 /// still out (`region.task-move-queued`, Q915). The pin's per-circuit `JobEngine`
@@ -1378,6 +1384,43 @@ pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// and a replaced or removed generation's queue is dropped at the moment the seat
 /// changes rather than left for the drain to discard.
 pub const REGION_TASK_MOVE_QUEUED: &str = "region.task-move-queued";
+/// Purges one region runs beside its ordered inventory worker
+/// (`region.inventory-purges`, Q911 finding 6). `PurgeInventoryDescendents`
+/// (285) is the one inventory packet the pin does not run to completion on the
+/// packet's own thread: `Scene.HandlePurgeInventoryDescendents`
+/// (`Scene.PacketHandlers.cs` 703-718) raises `PurgeFolderAsync` on the thread
+/// pool behind a `FireAndForget` (709-712) and returns, so a purge is ordered
+/// against nothing that follows it. Ferroan's region runs every admitted
+/// inventory job through one worker to keep two writes of one agent to one
+/// folder in order, and a purge that joined that queue held every later write of
+/// every viewer in the region for the length of one `PurgeFolder` call. Four
+/// places per region, hard: a purge that finds them all taken is dropped with
+/// this readout and the viewer is told nothing, which is what the pin's own
+/// fire-and-forget tells them. The place in `region.inventory-op-jobs` goes back
+/// when the purge gets one of these, because from that line the purge is no
+/// longer a job waiting on the ordered worker. The pin has no ceiling to compare
+/// with — its thread pool is unbounded — so 4 is a Ferroan bound and not a
+/// ported one, and it is the count of purges in flight and not of folders.
+pub const REGION_INVENTORY_PURGES: &str = "region.inventory-purges";
+/// UTF-16 code units one `CreateInventoryCategory` folder name may carry
+/// (`region.inventory-category-folder-name`, Q911 finding 8). The cut itself is
+/// the pin's and not a Ferroan one: `BunchOfCaps.CreateInventoryCategory` tests
+/// `folderName.Length > 63` at 1245 and takes `Substring(0, 63)` at 1246, 63
+/// being the length `InventoryFolderBase.Name` keeps. What the pin does not do is
+/// say so — its one debug line (1276-1277) belongs to the six body refusals and
+/// the two read failures, and a name it shortened is none of those — so an
+/// operator reading a region's diagnostics cannot see that a folder was saved
+/// under a different name than the viewer typed. This reports the cut, and only a
+/// cut: a name of exactly 63 units takes 1245's false branch and reports nothing.
+/// The observed value is the count the viewer's name carried rather than the
+/// bound, because that is the number the request put here, and the action is
+/// `Truncate`: the name's prefix survives and its tail is cut, which is what
+/// `Substring(0, 63)` does. The count is in UTF-16 code units and not in
+/// characters, because `.Length` at 1245 counts units and an astral character
+/// therefore costs two of them. The bound is the pin's, so unlike most of this
+/// catalog it refuses nothing: the folder is still added, under the shortened
+/// name.
+pub const REGION_INVENTORY_CATEGORY_FOLDER_NAME: &str = "region.inventory-category-folder-name";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object
