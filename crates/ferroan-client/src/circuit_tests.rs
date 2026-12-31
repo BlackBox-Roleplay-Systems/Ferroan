@@ -9463,6 +9463,194 @@ async fn a_large_role_member_list_loses_no_block_to_the_task_outbox() {
     );
 }
 
+/// The (372)'s swallow, and the claim that makes it worth a test and not only a
+/// paragraph in the crate's README: a role list past the splitter's budget costs
+/// the reply and nothing else. `send_group_role_data` returns `Ok(())` for a
+/// message the packing refuses, queues no datagram, and leaves the readout under
+/// `udp.split-datagrams` — the shape `send_group_notices` gives the (59) and
+/// `a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit`
+/// drives end to end over a real circuit and a real socket. Turning the
+/// `if let Err` into `?` sends that error to the serve loop's `?` and ends
+/// service over one group's role list, and no other test in the item sees the
+/// difference: the recording's twenty-five cases are all far inside the budget.
+///
+/// The list is sized from the packing's own answer and not from a count typed to
+/// fit it, as the (59)'s test does. A role row carrying three maximum-width
+/// strings is 796 bytes — 16 for the `RoleID`, and one length byte with 255
+/// bytes each for `Name`, `Title` and `Description`, `string_to_bytes(…, 255)`
+/// and `Writer::var1` both cutting at the byte the length byte carries, which is
+/// the divergence [TB481](../../../docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md)
+/// records — and against the 63 fixed bytes of the header, the message number,
+/// the two 16-byte ids, `RoleCount` and one count byte a second block does not
+/// fit the 1,200-byte packing, so one role takes one datagram and 257 roles need
+/// 257 against a budget of 256. `BIG` is well past that; the probe is what says
+/// so, and not this comment.
+#[tokio::test]
+async fn a_role_list_past_the_split_budget_costs_the_reply_and_not_the_caller() {
+    use ferroan_protocol::msgs::{GroupRoleDataReply, group_role_data_reply};
+
+    let _counters = HOLD_COUNTS.lock().await;
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    const BIG: usize = 600;
+
+    let roles = |count: usize| -> Vec<SceneGroupRole> {
+        (0..count)
+            .map(|index| SceneGroupRole {
+                role_id: Uuid::from_u128(0x20_0000 + u128::from(index as u32)),
+                name: "n".repeat(254),
+                title: "t".repeat(254),
+                // Past `var1`'s 255 on purpose: the description is the one field
+                // whose width the pin's own helper does not reach, so the block
+                // this test builds is the widest the wire can hold.
+                description: "d".repeat(1000),
+                powers: 33554440,
+                members: index as i32,
+            })
+            .collect()
+    };
+
+    let mut probe = GroupRoleDataReply::default();
+    probe.agent_data.agent_id = expect.agent_id;
+    probe.group_data.group_id = group;
+    probe.group_data.request_id = request_id;
+    probe.group_data.role_count = BIG as i32;
+    for role in roles(BIG) {
+        probe.role_data.push(group_role_data_reply::RoleData {
+            role_id: role.role_id,
+            name: ferroan_protocol::string_to_bytes(&role.name, 255),
+            title: ferroan_protocol::string_to_bytes(&role.title, 255),
+            description: ferroan_protocol::string_to_bytes(&role.description, 1024),
+            powers: role.powers,
+            members: role.members as u32,
+        });
+    }
+    assert!(
+        matches!(
+            probe.split_datagrams(),
+            Err(ferroan_protocol::split::SplitError::TooManyDatagrams { max })
+                if max == ferroan_protocol::split::MAX_DATAGRAMS
+        ),
+        "the {BIG}-role list is past the whole window, and the packing refuses \
+         it at the budget rather than answering a 257th datagram"
+    );
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let before = limit_hits(UDP_SPLIT_DATAGRAMS, "refuse");
+    state
+        .send_group_role_data(&expect, group, request_id, roles(BIG))
+        .unwrap();
+    assert!(
+        state.pending_task.is_empty(),
+        "a refused (372) queues no datagram, so no part of it can go out"
+    );
+    assert_eq!(
+        limit_hits(UDP_SPLIT_DATAGRAMS, "refuse"),
+        before + 1,
+        "the refused reply reported udp.split-datagrams, and the door swallowed \
+         the refusal rather than returning it"
+    );
+}
+
+/// The (373)'s own bound and its own readout: the refusal branch of
+/// `send_group_role_members`, which is the only code that reports
+/// `udp.group-role-member-hold` under `refuse` and which nothing else in the
+/// item drives. `a_large_role_member_list_loses_no_block_to_the_task_outbox`
+/// drives the `delay` readout and the resume; this drives the refusal, the way
+/// Q762's `a_second_member_list_past_the_hold_is_refused_with_a_readout` does
+/// for the (367).
+///
+/// The three lists are built at the boundary and not past it, as the sibling's
+/// are, because the bound is the sum across the lists a circuit holds at once
+/// and not a count on one: the first is a lone list and is admitted whatever its
+/// length, the second lands the sum exactly on `MAX_MEMBER_HELD_ROWS` and is
+/// admitted — the bound is `<=` and not `<` — and the third row is the one
+/// refused. The outbox is filled first so neither list pays to encode the 1,024
+/// blocks this test is not about.
+///
+/// What makes this the (373)'s and not the (367)'s is the last assertion. The
+/// queue is shared and `HeldMembers` carries both row kinds, while the refusal
+/// id is chosen by the caller and not by what is already held: reporting
+/// `udp.group-member-hold` here, or dropping the refusal and pushing the list
+/// anyway, leaves the (367)'s own test green and this one red.
+#[tokio::test]
+async fn a_second_role_member_list_past_the_hold_is_refused_with_a_readout() {
+    let _counters = HOLD_COUNTS.lock().await;
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    let pairs = |count: usize| -> Vec<SceneGroupRoleMember> {
+        (0..count)
+            .map(|index| SceneGroupRoleMember {
+                role_id: Uuid::from_u128(0x20_0000 + u128::from((index % 5) as u32)),
+                member_id: Uuid::from_u128(0x30_0000 + u128::from(index as u32)),
+            })
+            .collect()
+    };
+    let held = |state: &State| {
+        state
+            .held_members
+            .iter()
+            .map(|hold| hold.rows.len())
+            .sum::<usize>()
+    };
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    while state.pending_task.len() < MAX_TASK_OUTBOX {
+        state.pending_task.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+
+    let refused = limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "refuse");
+    let sibling = limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse");
+    state
+        .send_group_role_members(&expect, group, request_id, pairs(30_000))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        30_000,
+        "a lone list is admitted whole, whatever its length"
+    );
+    state
+        .send_group_role_members(&expect, group, request_id, pairs(70_000))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        MAX_MEMBER_HELD_ROWS,
+        "the second list landed the sum exactly on the bound"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "refuse"),
+        refused,
+        "the boundary was refused; the bound is `<=` and not `<`"
+    );
+
+    state
+        .send_group_role_members(&expect, group, request_id, pairs(1))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        MAX_MEMBER_HELD_ROWS,
+        "the list one row past the bound joined the hold anyway"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "refuse"),
+        refused + 1,
+        "the refusal left no readout under the door's own id"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse"),
+        sibling,
+        "the shared queue reported the (367)'s id for the (373)'s refusal"
+    );
+}
+
 /// The resume the hold exists for, driven through the maintenance pass and not
 /// through [`State::take_member_blocks`] from the test's own loop.
 ///
