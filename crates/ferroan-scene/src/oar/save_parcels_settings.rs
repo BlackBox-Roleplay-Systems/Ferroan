@@ -1187,6 +1187,230 @@ mod tests {
         assert!(body.ends_with("</RegionSettings>"));
     }
 
+    /// The thirteen booleans [`settings_body`] writes that a case can move, in
+    /// its own order: ten in `<General>`, `UseEstateSun` in `<Terrain>` and the
+    /// estate's two in `<Estate>`, which the serializer reads off the estate
+    /// object at 352-353 and from nowhere else.
+    ///
+    /// `FixedSun` is the fourteenth boolean the writer emits and is absent here
+    /// on purpose. The pin's `RegionSettings.cs` 397-401 is `get { return false; }
+    /// set { }`, so the property is inert: no case can move it and the recorded
+    /// text reads `<FixedSun>False</FixedSun>` down all four. `SunPosition` at
+    /// 403-407 and `SunVector` at 377-381 are inert the same way. [`settings_body`]
+    /// writes all three from the struct it is given, so the four cases pass the
+    /// values the pin's own object answers — `false` and `0.0` — and the
+    /// divergence this leaves for a caller that hands over a loaded struct is
+    /// recorded in `docs/found/Q681.md`.
+    #[derive(Clone, Copy)]
+    struct DistinctFlags {
+        allow_damage: bool,
+        allow_land_resell: bool,
+        allow_land_join_divide: bool,
+        block_fly: bool,
+        block_land_show_in_search: bool,
+        block_terraform: bool,
+        disable_collisions: bool,
+        disable_physics: bool,
+        disable_scripts: bool,
+        restrict_pushing: bool,
+        use_estate_sun: bool,
+        allow_direct_teleport: bool,
+        allow_environment_override: bool,
+    }
+
+    /// The four `serialize-distinct-*` cases the oracle records, each with the
+    /// column of thirteen booleans it carries. The columns are `0001` through
+    /// `1101` — thirteen of the fourteen four-bit patterns that are not constant,
+    /// `1110` left over — read left to right one bit per case, so each boolean is
+    /// true in some case and false in some, which is what a writer putting a
+    /// constant in it loses, and no two share a column, which is what a writer
+    /// reading its neighbour's field loses. Two cases cannot do both: a column
+    /// would be two bits wide, there are four two-bit patterns and thirteen
+    /// booleans do not fit in four.
+    const DISTINCT_CASES: [(&str, DistinctFlags); 4] = [
+        (
+            "serialize-distinct-a",
+            DistinctFlags {
+                allow_damage: false,
+                allow_land_resell: false,
+                allow_land_join_divide: false,
+                block_fly: false,
+                block_land_show_in_search: false,
+                block_terraform: false,
+                disable_collisions: false,
+                disable_physics: true,
+                disable_scripts: true,
+                restrict_pushing: true,
+                use_estate_sun: true,
+                allow_direct_teleport: true,
+                allow_environment_override: true,
+            },
+        ),
+        (
+            "serialize-distinct-b",
+            DistinctFlags {
+                allow_damage: false,
+                allow_land_resell: false,
+                allow_land_join_divide: false,
+                block_fly: true,
+                block_land_show_in_search: true,
+                block_terraform: true,
+                disable_collisions: true,
+                disable_physics: false,
+                disable_scripts: false,
+                restrict_pushing: false,
+                use_estate_sun: false,
+                allow_direct_teleport: true,
+                allow_environment_override: true,
+            },
+        ),
+        (
+            "serialize-distinct-c",
+            DistinctFlags {
+                allow_damage: false,
+                allow_land_resell: true,
+                allow_land_join_divide: true,
+                block_fly: false,
+                block_land_show_in_search: false,
+                block_terraform: true,
+                disable_collisions: true,
+                disable_physics: false,
+                disable_scripts: false,
+                restrict_pushing: true,
+                use_estate_sun: true,
+                allow_direct_teleport: false,
+                allow_environment_override: false,
+            },
+        ),
+        (
+            "serialize-distinct-d",
+            DistinctFlags {
+                allow_damage: true,
+                allow_land_resell: false,
+                allow_land_join_divide: true,
+                block_fly: false,
+                block_land_show_in_search: true,
+                block_terraform: false,
+                disable_collisions: true,
+                disable_physics: false,
+                disable_scripts: true,
+                restrict_pushing: false,
+                use_estate_sun: true,
+                allow_direct_teleport: false,
+                allow_environment_override: true,
+            },
+        ),
+    ];
+
+    /// The `RegionSettings` the oracle's four `serialize-distinct-*` cases build:
+    /// `WithDistinctFields` for every field that is not one of the thirteen and
+    /// the case's own row for those. Every value here is one no constructor
+    /// default and no other recorded writer case holds, the eight ids being
+    /// eight and not four pairs, the eight corners eight and not four pairs, and
+    /// the two limits differing from each other and from the defaults.
+    fn distinct_settings(flags: &DistinctFlags, spawns: &[(f32, f32, f32)]) -> RegionSettings {
+        RegionSettings {
+            allow_damage: flags.allow_damage,
+            allow_land_resell: flags.allow_land_resell,
+            allow_land_join_divide: flags.allow_land_join_divide,
+            block_fly: flags.block_fly,
+            block_show_in_search: flags.block_land_show_in_search,
+            block_terraform: flags.block_terraform,
+            disable_collisions: flags.disable_collisions,
+            disable_physics: flags.disable_physics,
+            disable_scripts: flags.disable_scripts,
+            restrict_pushing: flags.restrict_pushing,
+            use_estate_sun: flags.use_estate_sun,
+            // The pin's `FixedSun` is inert (`RegionSettings.cs` 397-401) and
+            // `SunPosition` is inert at 403-407, so the object a case builds
+            // answers `false` and `0.0` whatever it was assigned and the
+            // serializer writes those two elements down all four cases. See
+            // `DistinctFlags` for what that leaves open for a caller.
+            fixed_sun: false,
+            sun_position: 0.0,
+            agent_limit: 77,
+            object_bonus: 3.5,
+            maturity: 2,
+            terrain_textures: [
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f01").unwrap(),
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f02").unwrap(),
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f03").unwrap(),
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f04").unwrap(),
+            ],
+            terrain_pbr: [
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f05").unwrap(),
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f06").unwrap(),
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f07").unwrap(),
+                Uuid::parse_str("00000000-0000-0000-0000-000000000f08").unwrap(),
+            ],
+            terrain_start_heights: [21.0, 22.0, 23.0, 24.0],
+            terrain_height_ranges: [71.0, 72.0, 73.0, 74.0],
+            water_height: 44.0,
+            terrain_raise_limit: 137.5,
+            terrain_lower_limit: -142.25,
+            sandbox: true,
+            ..default_settings(
+                Uuid::parse_str("abcdef01-2345-6789-abcd-ef0123456789").unwrap(),
+                spawns,
+            )
+        }
+    }
+
+    /// The pin's `RegionSettingsSerializer.Serialize` text for all four cases
+    /// above, each compared byte for byte with the member the oracle then loaded.
+    ///
+    /// [`a_settings_body_matches_the_text_the_pin_wrote`] compares one case, and
+    /// measured over the three cases recorded before these four, ten of the
+    /// thirteen movable booleans sit at one value throughout — `AllowLandResell`,
+    /// `AllowLandJoinDivide` and `UseEstateSun` true and the other seven false —
+    /// all eight ids are zero, the NW, SE and NE corners are 10 low and 60 high,
+    /// and `TerrainRaiseLimit` and `TerrainLowerLimit` are 100 and -100. A writer
+    /// that put a constant in any of them, wrote `BlockFly` from
+    /// `disable_physics`, wrote `Texture1`-`4` from the PBR ids in reverse,
+    /// swapped `ElevationLowNW` and `ElevationLowSE` or wrote `ElevationHighNE`
+    /// from the NW corner answered those cases as well as this one, and would
+    /// lose or swap an operator's region settings on save and reload with a green
+    /// build. `Sandbox` is set on all four and the serializer never writes it, so
+    /// the absence is asserted here too.
+    ///
+    /// `FixedSun` and `SunPosition` are not among the thirteen and their reading
+    /// one value down all four cases is not a gap in the design: both are inert
+    /// at the pin (`RegionSettings.cs` 397-401 and 403-407), so the serializer
+    /// writes the constant whatever a case assigns and a writer that puts `False`
+    /// and `0` in them answers all four and is right to.
+    #[test]
+    fn a_settings_body_matches_the_text_the_pin_wrote_for_every_distinct_case() {
+        let doc = fixture("oar-settings/load.json");
+        let cases = doc["cases"].as_array().unwrap();
+        let environment =
+            ViewerEnvironment::from_osd_string("<? llsd/notation ?>{'day_length':i14400}")
+                .expect("the pin's environment parses");
+        let mut checked = 0;
+        for (name, flags) in DISTINCT_CASES {
+            let case = cases
+                .iter()
+                .find(|case| case["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the fixture holds no {name} case"));
+            let expected = case["members"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: the case holds no member text"));
+
+            let settings = distinct_settings(&flags, &[(11.0, 12.0, 13.0), (14.0, 15.0, 16.0)]);
+            let mut estate = crate::estate_store::default_stored(1);
+            estate.allow_direct_teleport = flags.allow_direct_teleport;
+            estate.allow_environment_override = flags.allow_environment_override;
+
+            let body = settings_body(&settings, Some(&environment), &estate);
+            assert_same(name, &body, expected);
+            assert!(
+                !body.contains("Sandbox"),
+                "{name}: the pin never writes RegionSettings.Sandbox"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 4, "the fixture's distinct writer cases changed");
+    }
+
     // ------------------------------------------------------------- numbers
 
     /// The four spellings a body carries that this crate's own readers never
@@ -1240,8 +1464,10 @@ mod tests {
     /// The parcels `Writers()` in `tools/oar-parcels-oracle/Program.cs` builds,
     /// each with the console line whose dictionary it was written under. The two
     /// `publish` lines are the shapes `save oar --publish` and
-    /// `save oar --publish-` leave in the delegate dictionary, and the plain line
-    /// is the one every case in the `files` block ran under.
+    /// `save oar --publish-` leave in the delegate dictionary, the plain line is
+    /// the one every case in the `files` block ran under, and the three
+    /// `booleans-*` lines are that plain dictionary over three parcels differing
+    /// in nothing but the five booleans [`land_data_body`] writes.
     fn writer_cases() -> Vec<(&'static str, Vec<&'static str>, SaveParcel)> {
         let published_bitmap = bits(64, |x, y| x < 32 && y < 32);
         let mut published = land(
@@ -1294,6 +1520,33 @@ mod tests {
             bitmap: Arc::from(bitmap.into_boxed_slice()),
             land,
         };
+        // The five booleans `land_data_body` writes, the oracle's three
+        // `booleans-*` cases in the order and with the values its column table
+        // gives. Everything else in the three is the same and `media_auto_scale`
+        // is at `LandData`'s own default of 0 in all of them, so the only
+        // elements that move between them are these five.
+        let boolean_case = |tail: &str,
+                            name: &str,
+                            media_loop: bool,
+                            obscure_media: bool,
+                            see_avs: bool,
+                            any_av_sounds: bool,
+                            group_av_sounds: bool| {
+            let mut parcel = land(
+                tail,
+                name,
+                id("a1"),
+                id("f1"),
+                false,
+                bits(64, |_, y| y < 16),
+            );
+            parcel.media_loop = media_loop;
+            parcel.obscure_media = obscure_media;
+            parcel.see_avs = see_avs;
+            parcel.any_av_sounds = any_av_sounds;
+            parcel.group_av_sounds = group_av_sounds;
+            parcel
+        };
         vec![
             (
                 "wipe-owners-false",
@@ -1320,14 +1573,38 @@ mod tests {
                 vec!["save", "oar"],
                 parcel_of(bits(64, |_, y| y == 1), controlled),
             ),
+            (
+                "booleans-a",
+                vec!["save", "oar"],
+                parcel_of(
+                    bits(64, |_, y| y < 16),
+                    boolean_case("3e", "Booleans a", false, false, false, true, true),
+                ),
+            ),
+            (
+                "booleans-b",
+                vec!["save", "oar"],
+                parcel_of(
+                    bits(64, |_, y| y < 16),
+                    boolean_case("3f", "Booleans b", false, true, true, false, false),
+                ),
+            ),
+            (
+                "booleans-c",
+                vec!["save", "oar"],
+                parcel_of(
+                    bits(64, |_, y| y < 16),
+                    boolean_case("40", "Booleans c", true, false, true, false, true),
+                ),
+            ),
         ]
     }
 
-    /// The five writer cases the `files` block cannot reach, each compared with
+    /// The eight writer cases the `files` block cannot reach, each compared with
     /// the text the pin's `LandDataSerializer.Serialize` returned for the option
     /// dictionary recorded beside it.
     ///
-    /// Three things are witnessed here that the ten above are not. The two
+    /// Four things are witnessed here that the ten above are not. The two
     /// `publish` lines come out equal, because the serializer asks
     /// `ContainsKey("wipe-owners")` at 200, 203 and 225 and reads the value
     /// nowhere — a writer that branched on the value would still pass the ten.
@@ -1337,7 +1614,34 @@ mod tests {
     /// passes through raw. The control case carries the six ranges and the two
     /// non-characters written as `&#xNN;` beside the DEL, U+0085, U+00AD, U+2028,
     /// U+2029 and U+FEFF written raw, which is the rule
-    /// [`escape`] carries and this module reuses.
+    /// [`escape`] carries and this module reuses. The three `booleans-*` cases
+    /// are the fourth. `MediaLoop` and `ObscureMOAP` (`LandDataSerializer.cs`
+    /// 222-223) are `Boolean.ToString()`, `True` and `False`, and `SeeAVs`,
+    /// `AnyAVSnds` and `GrpAVSnds` (248-250) are `1` and `0`, and nothing
+    /// recorded before these three separates a pair.
+    /// Measured over the fixture as it stood before these three: in the sixteen
+    /// `files` entries the serializer wrote and in all five writer cases then
+    /// recorded, `MediaLoop` equals `ObscureMOAP` and `SeeAVs` equals
+    /// `AnyAVSnds`, `True` and `0` in the seven that carry the `local` parcel's
+    /// name and `GlobalID`, and `False` and `1` in the other nine. Those seven
+    /// are the oracle's own `local` parcel and the six entries that carry the
+    /// same `GlobalID`, and its `local.MediaLoop` with `local.ObscureMedia` at
+    /// `tools/oar-parcels-oracle/Program.cs` 93-94 set the first pair and its
+    /// `local.SeeAVs` with `local.AnyAVSounds` at 102-103 the second.
+    /// `GrpAVSnds` is `1` in all sixteen and in all five writer cases, because
+    /// the `LandData()` constructor at `LandData.cs` 746-755 sets it and no case
+    /// assigns it again. The two entries left out are not serializer output:
+    /// `not-landdata` is a `<Land>` and `hand` is written by hand at 111-117,
+    /// carrying `SeeAVs` as `true` and none of the other four.
+    /// So a writer that read `obscure_media` for `MediaLoop`, `any_av_sounds` for
+    /// `SeeAVs` or a constant `1` for `GrpAVSnds` answered all of them, which is
+    /// the three changes the review made to `land_data_body` and the suite stayed
+    /// green under. The three now carry columns of their own over the five —
+    /// `MediaLoop` `001`, `ObscureMOAP` `010`, `SeeAVs` `011`, `AnyAVSnds`
+    /// `100` and `GrpAVSnds` `101`, each named for the element 222-223 and
+    /// 248-250 write and not for the `LandData` property at 96-98, 135 and 167
+    /// it reads — so the first pair differs in two of the three cases, the
+    /// second in all three, and `GrpAVSnds` is `0` in one.
     #[test]
     fn a_writers_body_matches_the_text_the_pin_wrote_under_its_options() {
         let doc = fixture("oar-parcels/parcels.json");
@@ -1384,7 +1688,7 @@ mod tests {
             );
             checked += 1;
         }
-        assert_eq!(checked, 5, "the fixture's writer cases changed");
+        assert_eq!(checked, 8, "the fixture's writer cases changed");
 
         // The pin's own two texts, equal to each other: the value beside the key
         // is read nowhere. `--publish-` leaves the key present with `false` beside

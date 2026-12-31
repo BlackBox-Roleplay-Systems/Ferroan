@@ -192,8 +192,9 @@ static class Program
     }
 
     // The writer's own output for the option dictionaries the console can leave
-    // behind, and for the names its escaping has to carry (Q681). Each entry
-    // records the dictionary handed to `LandDataSerializer.Serialize` beside the
+    // behind, for the names its escaping has to carry, and for the five booleans
+    // it writes in two spellings (Q681). Each entry records the dictionary handed
+    // to `LandDataSerializer.Serialize` beside the
     // text it returned, so the comparison is of the writer's bytes and not of
     // what the reader later made of them. The `files` block above is the same
     // writer over one dictionary, the empty one `Xml` builds.
@@ -225,7 +226,7 @@ static class Program
             Bits(64, (_, y) => y == 1));
         controlled.Description = "\u007f\u0085\u00ad\u2028\u2029\ufeff\ufffe\uffffe9 done";
 
-        return new()
+        var writers = new Dictionary<string, object>
         {
             ["wipe-owners-false"] = Write(published, new Dictionary<string, object> { ["wipe-owners"] = false }),
             ["wipe-owners-true"] = Write(published, new Dictionary<string, object> { ["wipe-owners"] = true }),
@@ -233,6 +234,59 @@ static class Program
             ["non-ascii"] = Write(wide, []),
             ["controls"] = Write(controlled, []),
         };
+
+        // Q681's FIX, part 2: the five booleans `LandDataSerializer.Serialize`
+        // writes, each with a column over the three cases below that no other
+        // case has. `MediaLoop` (`LandDataSerializer.cs` 222) and `ObscureMOAP`
+        // (223) are written as `Boolean.ToString()`, `True` and `False`, and
+        // `SeeAVs`, `AnyAVSnds` and `GrpAVSnds` (248-250) as `1` and `0`, so the
+        // two spellings are witnessed by different elements and a writer that
+        // used one for the other reddens here.
+        //
+        //         field            column   a b c
+        //         MediaLoop          001    0 0 1
+        //         ObscureMedia       010    0 1 0
+        //         SeeAVs             011    0 1 1
+        //         AnyAVSounds        100    1 0 0
+        //         GroupAVSounds      101    1 0 1
+        //
+        // The name in the table is the `LandData` property the case assigns and
+        // not always the element it is written as: `ObscureMedia` goes out as
+        // `ObscureMOAP` (223), `AnyAVSounds` as `AnyAVSnds` (249) and
+        // `GroupAVSounds` as `GrpAVSnds` (250).
+        //
+        // `MediaLoop` differs from `ObscureMedia` in b and in c, `SeeAVs` from
+        // `AnyAVSounds` in a and in b, and `GroupAVSounds` is false in b — the
+        // three the review asked for. Every column differs from every other and
+        // none is constant down the three, so a writer reading a neighbour's
+        // field or writing a constant reddens on one of them. Two cases cannot
+        // do both for five booleans, a column being two bits wide and there only
+        // four two-bit patterns, so three is the minimum.
+        //
+        // Everything else in the three is the same, `MediaAutoScale` among it at
+        // its `LandData` default of 0, so the only elements that move between
+        // them are these five.
+        var booleanCases = new (string Letter, string Tail, bool MediaLoop, bool ObscureMedia,
+            bool SeeAVs, bool AnyAVSounds, bool GroupAVSounds)[]
+        {
+            ("a", "3e", false, false, false, true, true),
+            ("b", "3f", false, true, true, false, false),
+            ("c", "40", true, false, true, false, true),
+        };
+        foreach (var (letter, tail, mediaLoop, obscureMedia, seeAvs, anyAvSounds, groupAvSounds)
+                     in booleanCases)
+        {
+            var booleans = Land(tail, $"Booleans {letter}", Local1, Group1, false,
+                Bits(64, (_, y) => y < 16));
+            booleans.MediaLoop = mediaLoop;
+            booleans.ObscureMedia = obscureMedia;
+            booleans.SeeAVs = seeAvs;
+            booleans.AnyAVSounds = anyAvSounds;
+            booleans.GroupAVSounds = groupAvSounds;
+            writers[$"booleans-{letter}"] = Write(booleans, []);
+        }
+
+        return writers;
     }
 
     static object Write(LandData land, Dictionary<string, object> options) => new
