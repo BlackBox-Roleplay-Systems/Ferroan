@@ -889,11 +889,14 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
-/// One saved asset's bytes on the `UpdateScriptAgent` and
-/// `UpdateNotecardAgentInventory` uploaders (Q857): `SimpleBinaryHandler`'s
-/// `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131, the cap the pin sets
-/// on both savers and on neither `NewFileAgentInventory`'s. Charged under the
-/// route `save-asset`.
+/// One saved asset's bytes on a saver's uploader — the two Q857 built,
+/// `UpdateNotecardAgentInventory` and `UpdateScriptAgent`, and the three Q929
+/// adds, gesture, settings and material (253, 261, 273, 265 and 269):
+/// `SimpleBinaryHandler`'s `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131,
+/// the cap the pin sets on every saver whose delegate runs and on neither
+/// `NewFileAgentInventory`'s. The anim-set name (257) is the sixth the block
+/// registers and the one whose delegate never runs, so it adds no uploader and
+/// never charges this. Charged under the route `save-asset`.
 pub const REGION_SAVE_UPLOAD_BYTES: &str = "region.save-upload-bytes";
 /// Waiting savers one region may hold (Q857). The pin holds none: every offer
 /// adds an `ItemUpdater` that `ExpiringCapBase.Start(30000)` removes, so the
