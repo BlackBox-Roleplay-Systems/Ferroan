@@ -176,7 +176,7 @@ fn a_presence_with_mute_collisions_receives_nothing_before_the_distance_test() {
     let struck = scene.objects.groups[0].parts[0].local_id;
     let mut loud_heard = 0;
 
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]), None);
     assert_eq!(
         heard_total(&mut loud_heard, &loud_feed),
         1,
@@ -190,10 +190,10 @@ fn a_presence_with_mute_collisions_receives_nothing_before_the_distance_test() {
 
     // Clear the started state, unmute, and age past both windows: the next
     // terrain strike reaches the presence that now hears.
-    scene.collision_sound(&delivery(struck, Vec::new()));
+    scene.collision_sound(&delivery(struck, Vec::new()), None);
     set_mute(&mut scene, quiet, 0, 2);
     set_clock(&scene, T0_MS + 500);
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]), None);
     assert_eq!(
         heard_total(&mut loud_heard, &loud_feed),
         2,
@@ -231,7 +231,7 @@ fn the_first_collision_send_writes_max_distance_as_the_part_sound_radius() {
         "every loader leaves SoundRadius at zero"
     );
 
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]), None);
     let mut heard = 0;
     assert_eq!(heard_total(&mut heard, &loud_feed), 1, "the send played");
     assert_eq!(
@@ -286,7 +286,7 @@ fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
     scene.collision_sound(&delivery(
         struck,
         vec![(partner, contact(4.0, [4.0, 5.0, 6.0]))],
-    ));
+    ), None);
     assert_eq!(
         heard_total(&mut heard, &feed),
         1,
@@ -304,7 +304,7 @@ fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
     scene.collision_sound(&delivery(
         struck,
         vec![(partner, contact(4.0, [4.0, 5.0, 6.0]))],
-    ));
+    ), None);
     assert_eq!(
         heard_total(&mut heard, &feed),
         1,
@@ -316,7 +316,7 @@ fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
     );
 
     // The empty delivery clears the state (3007-3008) and sends nothing.
-    scene.collision_sound(&delivery(struck, Vec::new()));
+    scene.collision_sound(&delivery(struck, Vec::new()), None);
     let cleared = scene.objects.part_sound_state(struck);
     assert!(cleared.last_colliders.is_empty(), "the colliders cleared");
     assert!(!cleared.last_land_collide, "the land flag cleared");
@@ -327,7 +327,7 @@ fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
     scene.collision_sound(&delivery(
         struck,
         vec![(partner, contact(4.0, [4.0, 5.0, 6.0]))],
-    ));
+    ), None);
     assert_eq!(
         heard_total(&mut heard, &feed),
         2,
@@ -336,10 +336,10 @@ fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
 
     // The terrain reads its own flag: started once, then held.
     set_clock(&scene, T0_MS + 1_000);
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]), None);
     assert_eq!(heard_total(&mut heard, &feed), 3, "the land start plays");
     assert!(scene.objects.part_sound_state(struck).last_land_collide);
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]), None);
     assert_eq!(
         heard_total(&mut heard, &feed),
         3,
@@ -352,7 +352,7 @@ fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
 #[test]
 fn a_delivery_for_an_unknown_prim_is_dropped_without_a_sound() {
     let (scene, _loud, _quiet, loud_feed, quiet_feed) = watchers(false);
-    scene.collision_sound(&delivery(999, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    scene.collision_sound(&delivery(999, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]), None);
     assert!(sounds_in(&loud_feed).is_empty());
     assert!(sounds_in(&quiet_feed).is_empty());
     assert_eq!(
@@ -370,7 +370,7 @@ fn removing_a_group_retires_its_collision_sound_state() {
     let (scene, _loud, _quiet, loud_feed, _quiet_feed) = watchers(false);
     let struck = scene.objects.groups[0].parts[0].local_id;
     let mut heard = 0;
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]), None);
     assert_eq!(heard_total(&mut heard, &loud_feed), 1, "the strike played");
     assert!(
         scene.objects.group_collision_stamp(struck).is_some(),
@@ -398,7 +398,7 @@ fn removing_a_group_retires_its_collision_sound_state() {
     );
     assert!(scene.objects.parts_of(struck).is_none(), "the part is gone");
 
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]), None);
     assert_eq!(
         heard_total(&mut heard, &loud_feed),
         1,
@@ -422,7 +422,7 @@ fn an_attached_part_sends_no_collision_sound() {
         scene.add_attachment(agent, struck, 4).is_some(),
         "the group seats on the presence"
     );
-    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]), None);
     assert!(
         sounds_in(&loud_feed).is_empty(),
         "the attachment sends nothing"

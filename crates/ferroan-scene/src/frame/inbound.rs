@@ -662,10 +662,14 @@ pub(super) enum Inbound {
     /// both through the route `ferroan-scripting`'s `SendCollisionEvent` rule
     /// runs. One inbound slot, no answer, as the delivery above.
     ///
-    /// Nothing posts it yet: the row that does is Q932, which keeps
-    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
-    /// three calls per delivery with them. The production producer is
-    /// [`super::TerrainFrame::collision_events`], and the tests drive it
+    /// Q932's raise does not post it. `PhysicsCollision`'s five lists and its
+    /// three calls per delivery live in `super::scene_collision_raise`, which
+    /// runs on the frame thread beside the delivery and reaches
+    /// `Scene::send_collision_event` directly, in the pin's order, instead of
+    /// through a second inbound hop that would apply the three events on a
+    /// later drain and after the state commit. The production producer of this
+    /// variant is therefore still [`super::TerrainFrame::collision_events`],
+    /// the door a caller outside the frame asks through, and the tests drive it
     /// directly.
     CollisionEvents {
         event: ObjectEvent,
@@ -1345,21 +1349,23 @@ pub(super) fn apply(post: Inbound, scene: &mut Scene) {
 /// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
 /// posts do not, and [`apply`] is their two-argument entry.
 ///
-/// No worker rides this entry. The one post that reads one is
+/// No worker rides this entry. The two posts that read one are
 /// [`Inbound::CollisionEvents`], whose detect records take the colliders'
-/// actor values from the region's worker (Q928's first finding), and a post a
-/// test applies on its own has no region's worker to ask. The frame's own
-/// drain goes through [`apply_inbound_with_physics`], the entry that carries
-/// it; a test that wants the actor leg places a worker and asks through the
-/// door instead.
+/// actor values from the region's worker (Q928's first finding), and
+/// [`Inbound::CollisionSound`], whose prim door raises the three collision
+/// events through the same detect array since Q932; a post a test applies on
+/// its own has no region's worker to ask. The frame's own drain goes through
+/// [`apply_inbound_with_physics`], the entry that carries it; a test that wants
+/// the actor leg places a worker and asks through the door instead.
 #[cfg(test)]
 pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
     apply_inbound_with_physics(post, scene, map, None);
 }
 
 /// `apply_inbound` with the region's physics worker, which is what the
-/// frame's drain has and the tests' posts do not. The worker reaches exactly
-/// one arm, [`Inbound::CollisionEvents`], and one method with it. The plain
+/// frame's drain has and the tests' posts do not. The worker reaches two arms,
+/// [`Inbound::CollisionEvents`] and [`Inbound::CollisionSound`], and the one
+/// method the second reaches with it. The plain
 /// code span and not a link is deliberate: `apply_inbound` is a test entry and
 /// a doc build without `cfg(test)` would resolve no target for it.
 pub(super) fn apply_inbound_with_physics(
@@ -1751,7 +1757,9 @@ pub(super) fn apply_inbound_with_physics(
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
+        Inbound::CollisionSound(delivery) => {
+            scene.apply_collision_delivery(&delivery, physics)
+        }
         Inbound::CollisionEvents {
             event,
             prim,

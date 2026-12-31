@@ -1026,8 +1026,20 @@ mod scene_avatar_collision;
 // Q842b3's row gave above: the bodies are ports and this file is not. The
 // declaration, the public door `TerrainFrame::collision_events` below and the
 // `Inbound::CollisionEvents` arm are the whole of its edit here. What raises
-// the events from a physics update's contacts is Q932.
+// the events from a physics update's contacts is Q932, and its own module
+// below.
 mod scene_collision_detect;
+// Q932 (P4.20d3d): the three collision events a prim raises from one physics
+// update - `PhysicsCollision`'s empty-update end raise (3001-3002), its
+// `startedColliders` set (3050-3053, 3084-3086), its ended loop (3091-3096)
+// and its three `SendCollisionEvent` calls (3100-3111) - out of this file for
+// the reason Q842b3's and Q928's rows gave above: the bodies are ports and this
+// file is not. The declaration and the two call sites in `Scene::collision_sound`
+// below are the whole of its edit here, as is the `physics` argument those two
+// methods and `apply_collision_delivery` take, which is the worker handle
+// `SendCollisionEvent`'s detect array reads and the reason this row touches a
+// signature Q611 and Q842b2 left alone.
+mod scene_collision_raise;
 // Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
 // read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
 // `llSetContentType` and `osSetContentType` — with the mime table and the
@@ -10476,13 +10488,16 @@ impl TerrainFrame {
     /// script thread once every record has been built. `post_link_message`'s
     /// text bound is the same shape one door over.
     ///
-    /// Nothing calls it yet: the row that does is Q932, which keeps
+    /// Q932's raise does not come through here. It keeps
     /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
-    /// three calls per delivery with them, and this door exists for that caller
-    /// and for a test the frame does not own, in the shape
+    /// three calls per delivery from the frame thread, where a second inbound
+    /// hop would apply them on a later drain and after the state commit, so it
+    /// reaches `Scene::send_collision_event` directly. This door is left for a
+    /// caller the frame does not own, in the shape
     /// [`TerrainFrame::trigger_sound_limited`] and
-    /// [`TerrainFrame::collision_sound`] do. The avatar's own door —
-    /// `ScenePresence.RaiseCollisionScriptEvents` (7220-7368) — is Q932's too.
+    /// [`TerrainFrame::collision_sound`] do, and for a test of that shape. The
+    /// avatar's own door — `ScenePresence.RaiseCollisionScriptEvents`
+    /// (7220-7368) — is a later row.
     pub fn collision_events(
         &self,
         event: ObjectEvent,
@@ -18390,7 +18405,7 @@ fn drain_collision_deliveries(physics: &Physics, scene: &mut Scene) {
         return;
     }
     for delivery in &deliveries {
-        scene.apply_collision_delivery(delivery);
+        scene.apply_collision_delivery(delivery, Some(physics));
     }
 }
 
@@ -19460,28 +19475,40 @@ impl Scene {
     /// door was read as a part whose local id is the avatar's — which names no
     /// part, so it resolved to nothing and the avatar heard nothing at all, in
     /// silence and with no diagnostic.
-    fn apply_collision_delivery(&mut self, delivery: &ferroan_physics::Delivery) {
+    fn apply_collision_delivery(
+        &mut self,
+        delivery: &ferroan_physics::Delivery,
+        physics: Option<&Physics>,
+    ) {
         if delivery.avatar {
             self.avatar_collision_update(delivery);
         } else {
-            self.collision_sound(delivery);
+            self.collision_sound(delivery, physics);
         }
     }
 
     /// `SceneObjectPart.PhysicsCollision` (2982-3129) on one P3.18a delivery:
     /// the guard, the empty-update state clear, the started and land-start
-    /// reads that gate the sound list, and the state the next delivery reads.
-    /// The script events the method also fires — collision start/end, the
-    /// land events (3001-3005, 3088-3117) — belong to the rows that wire the
-    /// script side and are not built; the state they read is, because the
-    /// sound gate reads it too.
+    /// reads that gate the sound list, the three object events the method also
+    /// fires, and the state the next delivery reads. The raise itself is
+    /// [`scene_collision_raise`]'s (Q932) and this file carries its two call
+    /// sites; the land events (3004-3005, 3113-3124) belong to a later row and
+    /// are not built, and the state they read is, because the sound gate reads
+    /// it too.
     ///
     /// [`drain_collision_deliveries`] is its caller (Q842b1, P4.20d2a): the
     /// frame takes the deliveries the worker's dispatch left for the tick and
     /// runs this over each one, which is the leg the pin does not have because
     /// its `DispatchContacts` reaches this method synchronously on the heartbeat
-    /// thread.
-    fn collision_sound(&self, delivery: &ferroan_physics::Delivery) {
+    /// thread. `physics` is that worker, passed on because the detect array
+    /// [`Scene::send_collision_event`] builds reads the colliders' live pose and
+    /// velocity off it; a caller outside the frame posts `None` and every record
+    /// answers the stored pose instead.
+    fn collision_sound(
+        &self,
+        delivery: &ferroan_physics::Delivery,
+        physics: Option<&Physics>,
+    ) {
         // 2984-2986: the group must exist, be alive and not be crossing. A
         // removed or hidden part resolves to nothing, which is the pin's
         // `Scene == null || IsDeleted`.
@@ -19499,11 +19526,14 @@ impl Scene {
 
         if delivery.colliders.is_empty() {
             // 2993-3009: nothing to do when the state is already empty;
-            // otherwise the end events would fire here and the state clears
-            // (3007-3008).
+            // otherwise the end event fires here over the list the previous
+            // delivery committed and the state clears (3007-3008).
             if state.last_colliders.is_empty() && !state.last_land_collide {
                 return;
             }
+            // 3001-3002 (Q932), ahead of the clear it reads. 3004-3005's land
+            // end is a later row with the rest of the land halves.
+            self.raise_collision_end_on_empty_update(delivery.prim, &state.last_colliders, physics);
             state.last_colliders.clear();
             state.last_land_collide = false;
             self.objects.set_part_sound_state(delivery.prim, state);
@@ -19605,6 +19635,19 @@ impl Scene {
                 self.send_collision_sound(send);
             }
         }
+
+        // 3091-3111 (Q932): the started set, the ended loop and the three
+        // object raises, between the sound play and the commit. `collision`
+        // reads `m_lastColliders` at 3111 — the previous delivery's list, still
+        // in `state` here and not `this_hit_colliders` — so the call sits ahead
+        // of the write below and not after it.
+        self.raise_object_events(
+            delivery.prim,
+            &delivery.colliders,
+            &state.last_colliders,
+            &this_hit_colliders,
+            physics,
+        );
 
         // 3127-3128: the state the next delivery's started and land-start
         // reads. Both branches of the 3021 gate end here. The write re-reads
@@ -44035,6 +44078,7 @@ mod tests {
     mod changed_replay;
     mod character;
     mod collision_detect;
+    mod collision_raise_replay;
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;
