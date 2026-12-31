@@ -4728,11 +4728,19 @@ mod tests {
         let mut element = ferroan_llsd::Map::new();
         element.insert("ID".to_owned(), ferroan_llsd::Llsd::Uuid(legacy_id));
         element.insert("Material".to_owned(), ferroan_llsd::Llsd::Map(face.clone()));
-        let mut stores = ferroan_llsd::Map::new();
-        stores.insert(
+        // Four levels, the array last: the namespace map, then the store map
+        // `SetStore` writes (`DAMap.cs` 228-247), then that store's
+        // `"Materials"`, then the array. `legacy_entries` reads the same four and
+        // documents why; `dyn_attrs_from_llsd` is `pub(crate)` to
+        // `ferroan-scene`, so this crate spells the shape out. A three-level form
+        // was here until Q923's fix round.
+        let mut inner = ferroan_llsd::Map::new();
+        inner.insert(
             "Materials".to_owned(),
             ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Map(element)]),
         );
+        let mut stores = ferroan_llsd::Map::new();
+        stores.insert("Materials".to_owned(), ferroan_llsd::Llsd::Map(inner));
         let mut namespaces = ferroan_llsd::Map::new();
         namespaces.insert("OpenSim".to_owned(), ferroan_llsd::Llsd::Map(stores));
         let mut part = ferroan_scene::blank_part();

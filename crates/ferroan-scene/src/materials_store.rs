@@ -814,13 +814,25 @@ pub const MAX_LEGACY_ENTRIES_PER_PART: usize = 64;
 /// (269-334 at Pin10 `7dbaf74dd6`), which [`MaterialsStore::adopt_legacy`] then
 /// decodes.
 ///
-/// Three levels, and the shape is the one `dyn_attrs_from_llsd`
-/// (`crates/ferroan-scene/src/payloads.rs` 315-326) retains: the namespace map,
-/// then the store map, then the array. `ContainsStore` (280) and `GetStore`
-/// (282) reach it the same way `RecordMaterialsUuids` does
-/// (`crates/ferroan-scene/src/oar/save_assets.rs` 970-978), and a value of the
-/// wrong shape at any level is a missing key here rather than the pin's throw,
-/// so the part contributes nothing.
+/// **Four** gets, and the fourth is the one easy to miss. `ContainsStore` (280)
+/// and `GetStore` (282) take `m_map["OpenSim"]` as the namespace map and its
+/// `"Materials"` key as the *store*, which `SetStore` (`DAMap.cs` 228-247)
+/// writes as an `OSDMap`; 287 then reads the array out of **that** map. So the
+/// part is `namespaces["OpenSim"]` → the namespace map → its `"Materials"` → the
+/// store map → its `"Materials"` → the array, and reading the store map as the
+/// array instead finds nothing on every part a grid ever writes. That was this
+/// function's shape until Q923's fix round measured it against the recording:
+/// `dyn_attrs_from_llsd` (`crates/ferroan-scene/src/payloads.rs` 315-326) keeps a
+/// namespace that is a map and, inside it, a store that is a map, so the array is
+/// one level deeper than a reader that stops at the store can see, and every row
+/// of `fixtures/materials-cap/cases.json`'s `legacy` section — the oracle builds
+/// them with `AttributeStore` (`tools/materials-cap-oracle/Program.cs` 1054-1068)
+/// — is four levels. `RecordMaterialsUuids`
+/// (`crates/ferroan-scene/src/oar/save_assets.rs` 945-1000) already reads all
+/// four and says why in its own doc, which is the in-repo statement of the shape.
+///
+/// A value of the wrong shape at any level is a missing key here rather than the
+/// pin's throw, so the part contributes nothing.
 ///
 /// Each element is the pin's 301-304 pair of tests and nothing else: a map that
 /// holds an `ID` and a `Material` whose value is itself a map. Whether the `ID`
@@ -842,10 +854,10 @@ pub fn legacy_entries(dyn_attrs: Option<&DynAttrs>) -> Vec<(Uuid, Map)> {
     let Some(dyn_attrs) = dyn_attrs else {
         return entries;
     };
-    let Some(namespace) = dyn_attrs.namespaces.get("OpenSim") else {
+    let Some(Llsd::Map(namespace)) = dyn_attrs.namespaces.get("OpenSim") else {
         return entries;
     };
-    let Llsd::Map(store) = namespace else {
+    let Some(Llsd::Map(store)) = namespace.get("Materials") else {
         return entries;
     };
     let Some(Llsd::Array(materials)) = store.get("Materials") else {
@@ -1339,13 +1351,32 @@ mod tests {
     }
 
     /// A part's `OpenSim`/`Materials` attribute holding one array, the shape
-    /// 280-291 walks and `dyn_attrs_from_llsd` retains.
+    /// 280-291 walks: the namespace map, then the store map `SetStore` writes,
+    /// then the array inside it. Built **through** `dyn_attrs_from_llsd`, the
+    /// parser every load route uses, so this helper cannot hold a shape a
+    /// production part cannot have — which is exactly the mistake the three-level
+    /// form of it made, and [`legacy_entries`] documents.
     fn legacy_attribute(materials: Llsd) -> DynAttrs {
+        let mut inner = Map::new();
+        inner.insert("Materials".to_owned(), materials);
         let mut stores = Map::new();
-        stores.insert("Materials".to_owned(), materials);
+        stores.insert("Materials".to_owned(), Llsd::Map(inner));
         let mut namespaces = Map::new();
         namespaces.insert("OpenSim".to_owned(), Llsd::Map(stores));
-        DynAttrs { namespaces }
+        crate::payloads::dyn_attrs_from_llsd(Llsd::Map(namespaces))
+            .expect("the namespace, the store and the array the parser keeps")
+    }
+
+    /// The namespace holds the store and the store holds no `Materials` key at
+    /// all: 287's `TryGetValue` answers false, 291 answers the empty walk, and
+    /// the row the recording measures as `store-without-materials`.
+    /// [`legacy_attribute`] cannot build it, because it always writes the key.
+    fn legacy_store_without_materials() -> DynAttrs {
+        let stores = Map::new();
+        let mut namespaces = Map::new();
+        namespaces.insert("OpenSim".to_owned(), Llsd::Map(stores));
+        crate::payloads::dyn_attrs_from_llsd(Llsd::Map(namespaces))
+            .expect("the parser keeps an empty namespace map")
     }
 
     /// The ids a store holds, read back through the whole-store reply 762-770
@@ -1378,14 +1409,13 @@ mod tests {
             "no-store" => Some(DynAttrs {
                 namespaces: Map::new(),
             }),
-            // The store exists and holds no `Materials` key, and the one row
-            // that holds a `Materials` which is a map rather than an array
-            // reads the same here: 291's test and this one's both answer an
-            // empty walk, and the destructive 287-288 is the part this crate
-            // cannot do.
-            "store-without-materials" | "materials-is-a-map" => {
-                Some(legacy_attribute(Llsd::Map(Map::new())))
-            }
+            // The two rows differ in what the store holds and agree in what they
+            // answer: 287's `TryGetValue` finds no `Materials` key in the first
+            // and finds one that is a map rather than an array in the second, and
+            // 291's test sends both down the empty walk. The destructive
+            // 287-288 is the part this crate cannot do.
+            "store-without-materials" => Some(legacy_store_without_materials()),
+            "materials-is-a-map" => Some(legacy_attribute(Llsd::Map(Map::new()))),
             // 280 casts the namespace to an `OSDMap` and throws outside the
             // `try` at 306. `dyn_attrs_from_llsd` retains maps only, so the
             // namespace is gone before the walk and the part contributes nothing

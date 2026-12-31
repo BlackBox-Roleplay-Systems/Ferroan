@@ -2489,9 +2489,27 @@ struct PendingMaterials {
 /// exactly when there is a cursor. A walk that reaches its limit again leaves the
 /// cursor where it stopped; a walk that goes all the way round without reaching it
 /// clears it, and then no read walks again until some bound cuts once more.
+///
+/// [`Self::generation`] is what makes that clearing rule safe against a cut made
+/// *while* the walk runs (Q923's second finding). A walk reads the mark, scans the
+/// whole scene — one texture entry and one attribute decoded per part, and every
+/// runtime part's blob cloned to gather it — and only then writes its own result
+/// back. The frame thread admits on another thread inside that span, and an
+/// admission the queue refuses sets the mark; a walk that wrote unconditionally
+/// would then erase it, and the refused id is in neither the queue nor the walk,
+/// so nothing goes back for it. Every cut counts one, and a walk writes only while
+/// the count is the one it read, so the refusal's own mark survives. The count is
+/// never read by anyone but the walk and is not part of the mark's meaning: two
+/// writers agreeing on a cursor leave the same mark whether or not it moved.
 #[derive(Default)]
 struct MaterialCut {
     cursor: Option<Uuid>,
+    /// How many cuts have written this mark (Q923's second finding). Bumped by
+    /// every writer that sets a cursor and read by the one that may clear it, so a
+    /// walk that finds it moved leaves the mark alone. `wrapping_add` and not `+ 1`
+    /// because the workspace builds with overflow checks on in release and a panic
+    /// here would be a panic in a region that has cut `2^64` times.
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -11606,14 +11624,22 @@ impl StoredScene {
             // inside it: the walk takes the cut's lock and never the queue's, and
             // one order of acquisition between the two is worth more than one
             // fewer statement.
-            if let Some(cursor) = cut_cursor {
-                *self
-                    .materials_cut
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner()) = MaterialCut {
-                    cursor: Some(cursor),
-                };
+            //
+            // The generation counts this cut even when there is no cursor to write,
+            // so a walk already scanning the scene defers to it whatever the refusal
+            // left behind. `cut_cursor` is `Some` whenever `refused` is, because the
+            // bound is on `order` and a refusal is found at depth, so the two
+            // branches agree today; the bump is outside the `if` so a caller that
+            // ever cut with an empty queue still stops a walk erasing it.
+            let mut guard = self
+                .materials_cut
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if cut_cursor.is_some() {
+                guard.cursor = cut_cursor;
             }
+            guard.generation = guard.generation.wrapping_add(1);
+            drop(guard);
             ferroan_diag::drop_bound(
                 ferroan_diag::MATERIALS_PENDING_ADMISSIONS,
                 Kind::Hard,
@@ -11655,6 +11681,60 @@ impl StoredScene {
         taken
     }
 
+    /// Take the recorded references whose part carried the material with it, and
+    /// leave the bare ones queued (Q923's third finding).
+    ///
+    /// [`Self::take_material_ids`] empties the queue whole, which is right for a
+    /// region with an asset service: every reference it takes has somewhere to go,
+    /// and an id handed back would be handed out twice. A region with **no** asset
+    /// service cannot answer a bare reference at all — 392's get is the only path
+    /// to one — so taking it whole would either lose it or move it to a list that
+    /// cannot resolve it either. This takes only the references a part's own
+    /// `OpenSim`/`Materials` attribute carried (348 before 352, stored at 322
+    /// before 392 gets), which need no service, and leaves the bare ids where they
+    /// are: in the queue, still keyed by id, so a later part naming one with a
+    /// material still attaches it to the slot 311-312's skip would have kept.
+    ///
+    /// Destructive on the ids it takes and on nothing else. The queue's two fields
+    /// travel under this one lock and an id the order keeps keeps its map entry, or
+    /// the next admission of that id would push it a second time.
+    pub(crate) fn take_carried_material_ids(&self) -> Vec<MaterialRef> {
+        let mut pending = self
+            .materials_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.order.is_empty() {
+            return Vec::new();
+        }
+        let mut taken = Vec::new();
+        let mut kept: VecDeque<Uuid> = VecDeque::with_capacity(pending.order.len());
+        // The two fields are split out of the guard rather than reached through it,
+        // as `take_material_ids` does: a `drain` on the order holds `pending` mutably
+        // for the length of the loop, and the map is written inside that loop.
+        let PendingMaterials { order, held } = &mut *pending;
+        for id in order.drain(..) {
+            match held.remove(&id) {
+                Some(Some(embedded)) => {
+                    taken.push(MaterialRef {
+                        id,
+                        embedded: Some(embedded),
+                    });
+                }
+                Some(bare) => {
+                    held.insert(id, bare);
+                    kept.push_back(id);
+                }
+                // An id the order names and the map does not hold cannot happen:
+                // both are written and removed under this lock. The silence is the
+                // one `take_material_ids`'s `flatten` gives a pair that ever came
+                // apart.
+                None => {}
+            }
+        }
+        *order = kept;
+        taken
+    }
+
     /// Note that a bound cut the ids past a cursor, so the region's read path
     /// knows to walk the scene again (Q923's third finding).
     ///
@@ -11665,12 +11745,12 @@ impl StoredScene {
     /// took back here, because that walk runs over the groups the frame holds and
     /// not over this queue.
     pub(crate) fn note_material_cut(&self, cursor: Uuid) {
-        *self
+        let mut guard = self
             .materials_cut
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = MaterialCut {
-            cursor: Some(cursor),
-        };
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.cursor = Some(cursor);
+        guard.generation = guard.generation.wrapping_add(1);
     }
 
     /// The cursor a cut bound left behind, or `None` when nothing is outstanding
@@ -11693,6 +11773,14 @@ impl StoredScene {
     /// life of the region — the mark is set only by a bound cutting, and a scene
     /// naming fewer ids than `limit` can never be cut by a walk.
     ///
+    /// The write is conditional (Q923's second finding): it lands only while no cut
+    /// has been made since the walk read the mark, and a cut made during the scan
+    /// leaves the mark as that cut set it. The scan is as long as the scene and the
+    /// frame thread admits over it, so an unconditional write could erase a refusal
+    /// this very walk never saw — the refused id would then be on no list and behind
+    /// no mark. A cut after the write is not at risk, because the cut sets the mark
+    /// and the next read walks from it.
+    ///
     /// A region naming `limit` or more distinct ids is the case the mark cannot
     /// clear, and the cost is disclosed rather than bounded away: every read that
     /// finds nothing else to resolve walks again. What that walk costs divides in
@@ -11706,7 +11794,18 @@ impl StoredScene {
     /// and the scene is as long as `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`
     /// allow.
     pub(crate) fn next_material_ids(&self, limit: usize) -> Option<Vec<MaterialRef>> {
-        let start = self.materials_cut()?;
+        // The cursor and the count are read under one hold, because the guard at
+        // the end of this function compares the two: read apart, a cut landing
+        // between them would hand the walk a cursor older than the count it then
+        // tested, which is the one interleaving the guard exists to refuse.
+        let (start, generation) = {
+            let guard = self
+                .materials_cut
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (guard.cursor, guard.generation)
+        };
+        let start = start?;
         let refs = self.scene_material_ids();
         let count = refs.len();
         let begin = refs
@@ -11730,10 +11829,27 @@ impl StoredScene {
         } else {
             None
         };
-        *self
+        // The mark is written back only while no cut has been made since the read
+        // above (Q923's second finding). The scan between the two is the length of
+        // the scene, and the frame thread admits over it: an admission the queue
+        // refuses sets the mark, and an unconditional write here would replace that
+        // mark with this walk's own result. The refused id is then in neither the
+        // queue — the queue turned it away — nor the walk, which copied the runtime
+        // parts before the part that named it was admitted, and nothing goes back
+        // for it. Leaving the refusal's mark alone hands it to the next read, which
+        // walks from it and names the id again, because the scene is where a cut id
+        // is still readable from.
+        //
+        // This write does not count as a cut and does not move the generation: it is
+        // the mark's own progress, and only one walk runs at a time (the region's
+        // pass lock), so there is no second writer for it to disagree with.
+        let mut guard = self
             .materials_cut
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = MaterialCut { cursor };
+            .unwrap_or_else(|poison| poison.into_inner());
+        if guard.generation == generation {
+            guard.cursor = cursor;
+        }
         Some(taken)
     }
 
@@ -23710,16 +23826,24 @@ mod materials_pending_tests {
     }
 
     /// A part's `OpenSim`/`Materials` attribute holding one element, the store
-    /// 280-291 reads and `dyn_attrs_from_llsd` retains.
+    /// 280-291 reads: the namespace map, then the store map `SetStore` writes
+    /// (`DAMap.cs` 228-247), then the array inside **that** map. Built through
+    /// `dyn_attrs_from_llsd`, the parser every load route uses, so this helper
+    /// cannot hold a shape a production part cannot have — the three-level form of
+    /// it did, and [`legacy_entries`](crate::materials_store::legacy_entries)
+    /// documents what that cost.
     fn legacy_attribute(id: Uuid, marker: u32) -> DynAttrs {
-        let mut store = ferroan_llsd::Map::new();
-        store.insert(
+        let mut inner = ferroan_llsd::Map::new();
+        inner.insert(
             "Materials".to_owned(),
             ferroan_llsd::Llsd::Array(vec![legacy_element(id, marker)]),
         );
+        let mut store = ferroan_llsd::Map::new();
+        store.insert("Materials".to_owned(), ferroan_llsd::Llsd::Map(inner));
         let mut namespaces = ferroan_llsd::Map::new();
         namespaces.insert("OpenSim".to_owned(), ferroan_llsd::Llsd::Map(store));
-        DynAttrs { namespaces }
+        crate::payloads::dyn_attrs_from_llsd(ferroan_llsd::Llsd::Map(namespaces))
+            .expect("the namespace, the store and the array the parser keeps")
     }
 
     /// One rezzed part that names one material through its texture **and** carries
@@ -24153,5 +24277,126 @@ mod materials_pending_tests {
                  of 348 and 352 the other way round"
             );
         }
+    }
+
+    /// Q923's second finding: a cut made while the walk scans the scene.
+    ///
+    /// `next_material_ids` reads the mark, scans the whole scene and only
+    /// then writes its own result back, and the frame thread admits parts on another
+    /// thread inside that span. An admission the `MAX_PENDING_MATERIAL_IDS` queue
+    /// refuses sets a mark, and an unconditional write-back replaces it with the
+    /// walk's own result: the refused id is in neither the queue — the queue turned
+    /// it away — nor the walk, which copied the runtime parts before the part naming
+    /// it was admitted, and nothing goes back for it. The review measured 28 of 60
+    /// trials losing the last admitted id with the mark clear; on the unfixed tip of
+    /// this branch one trial of four lost 296 of 300.
+    ///
+    /// Two halves are asserted. A lost id implies a surviving mark — which holds
+    /// because a refusal happens only after the scan gathered the runtime parts, so
+    /// the generation the walk read has moved by the time it writes and the guard
+    /// refuses the write. And the surviving mark **names the ids back**, because a
+    /// cut is recoverable only if the scene still names what no list holds: a second
+    /// walk from the mark has to hand over every lost id.
+    ///
+    /// The loop runs until a trial loses an id and not for a fixed count, because
+    /// the race is timing and a fixed four could pass without ever forming it, and a
+    /// test that witnesses nothing is worse than no test. The bound is there so a
+    /// machine where the race never forms fails loudly rather than running forever.
+    #[test]
+    fn a_cut_made_while_the_walk_scans_is_not_erased_by_it() {
+        const PARTS: u32 = 4000;
+        const SHARED: u128 = 500;
+        const ADMISSIONS: u32 = 300;
+        const TRIALS: usize = 24;
+        const LIMIT: usize = 1024;
+        let started = std::time::Instant::now();
+        let mut trials_that_lost = 0usize;
+        let mut lost_total = 0usize;
+        for trial in 0..TRIALS {
+            let scene = Arc::new(empty_scene());
+            scene.set_materials_tracking(true);
+            for index in 0..PARTS {
+                let material = material_no(u128::from(index) % SHARED);
+                let (part, update) = rezzed(index + 1, material);
+                scene.insert_runtime(part, update, FULL_UPDATE, false);
+            }
+            assert_eq!(
+                scene.pending_material_ids().len(),
+                MAX_PENDING_MATERIAL_IDS,
+                "the setup did not fill the queue, so the admissions below would \
+                 be taken rather than refused and nothing would be cut"
+            );
+            let walker = {
+                let scene = Arc::clone(&scene);
+                std::thread::spawn(move || scene.next_material_ids(LIMIT))
+            };
+            let mut admitted = Vec::with_capacity(ADMISSIONS as usize);
+            for index in 0..ADMISSIONS {
+                let material = material_no(SHARED + u128::from(index));
+                let (part, update) = rezzed(PARTS + index + 1, material);
+                scene.insert_runtime(part, update, FULL_UPDATE, false);
+                admitted.push(material);
+            }
+            let taken = walker.join().expect("the walk panicked");
+            let seen: std::collections::HashSet<Uuid> = taken
+                .iter()
+                .flatten()
+                .map(|reference| reference.id)
+                .collect();
+            let queued: std::collections::HashSet<Uuid> = scene
+                .pending_material_ids()
+                .iter()
+                .map(|reference| reference.id)
+                .collect();
+            let lost: Vec<Uuid> = admitted
+                .iter()
+                .copied()
+                .filter(|id| !seen.contains(id) && !queued.contains(id))
+                .collect();
+            if lost.is_empty() {
+                continue;
+            }
+            trials_that_lost += 1;
+            lost_total += lost.len();
+            let cut = scene.materials_cut();
+            assert!(
+                cut.is_some(),
+                "trial {trial}: {} admitted ids are in neither the walk's list nor \
+                 the queue and the mark is clear, so nothing goes back for them",
+                lost.len()
+            );
+            let walked_again = scene.next_material_ids(LIMIT);
+            let named: std::collections::HashSet<Uuid> = walked_again
+                .iter()
+                .flatten()
+                .map(|reference| reference.id)
+                .collect();
+            let still_lost: Vec<Uuid> = lost
+                .iter()
+                .copied()
+                .filter(|id| !named.contains(id))
+                .collect();
+            assert!(
+                still_lost.is_empty(),
+                "trial {trial}: the mark survived but the walk from it did not name \
+                 {} of the {} lost ids back, the first of them {:?}",
+                still_lost.len(),
+                lost.len(),
+                &still_lost[..still_lost.len().min(4)]
+            );
+            break;
+        }
+        println!(
+            "a cut during the walk: {} of {TRIALS} trials lost ids, {lost_total} ids \
+             in all, {:?} for the trials that ran",
+            trials_that_lost,
+            started.elapsed()
+        );
+        assert!(
+            trials_that_lost > 0,
+            "no trial in {TRIALS} lost an id, so the race never formed and this \
+             witnesses nothing: the scan has to be long enough to still be running \
+             when the frame thread admits past the bound"
+        );
     }
 }

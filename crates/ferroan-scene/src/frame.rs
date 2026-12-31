@@ -8731,6 +8731,25 @@ impl TerrainFrame {
         self.objects.take_material_ids()
     }
 
+    /// Take the references whose admitted part carried the material with it, and
+    /// leave the bare ones queued (Q923).
+    ///
+    /// The other half of [`Self::pending_material_ids`], and the half a region
+    /// with no asset service needs: 348 runs before 352 and 322 stores the
+    /// embedded value twenty lines before 392's get, so the material a part's own
+    /// `OpenSim`/`Materials` attribute carried is in the collection whether or not
+    /// a service is there to answer anything. A bare reference names an asset only
+    /// the service can answer, so taking it whole would move it to a list that
+    /// cannot resolve it either; the bare ids stay in the queue, still keyed by id,
+    /// and the first-material-wins rule at 311-312 keeps working over them.
+    ///
+    /// Destructive on the references it takes and on nothing else. Empty until
+    /// [`Self::set_materials_tracking`] is on and something has been admitted since
+    /// the last take.
+    pub fn take_carried_material_ids(&self) -> Vec<MaterialRef> {
+        self.objects.take_carried_material_ids()
+    }
+
     /// Note that a bound cut material ids past a cursor (Q923's third finding).
     ///
     /// The store notes one itself when its admission queue refuses an id. This is

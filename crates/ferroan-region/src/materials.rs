@@ -273,8 +273,20 @@ pub struct MaterialsCaps {
 /// the store came to hold while the pass was in flight is dropped by the next
 /// pass's already-held filter, which reads the store and fetches nothing for it,
 /// so restoring costs one `BTreeMap` lookup per id and no asset get.
+///
+/// A put-back that cannot place every id is a bound cutting ids, and a cut leaves
+/// the mark, so the guard carries the frame as well as the queue (Q923's first
+/// finding). Without it the ids past the bound would be reported and then gone for
+/// good: the review's probe filled the carry list to its thousand and twenty four
+/// dead ids and admitted one part whose asset the service held, and the read
+/// answered nothing for it on any of ten further reads.
 struct Carry<'a> {
     outstanding: &'a Mutex<Vec<(Uuid, u8)>>,
+    /// The frame whose cut mark a cut here leaves, or `None` when the region has
+    /// no frame to leave one on. Taken under the queue's lock and used after it is
+    /// released, the same order [`MaterialsCaps::resolve_pending`] already uses
+    /// when its walk reads the mark with the queue held.
+    frame: Option<&'a Arc<ferroan_scene::TerrainFrame>>,
     held: Vec<(Uuid, u8)>,
     settled: bool,
 }
@@ -299,6 +311,7 @@ impl Drop for Carry<'_> {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let mut lost = 0usize;
+        let mut placed: Option<Uuid> = None;
         for entry in self.held.drain(..) {
             if guard.len() >= MAX_TRACKED_MATERIAL_IDS {
                 // Counted and not broken out of: every id past the bound is one
@@ -313,16 +326,31 @@ impl Drop for Carry<'_> {
             if guard.iter().any(|(held, _)| *held == entry.0) {
                 continue;
             }
+            placed = Some(entry.0);
             guard.push(entry);
         }
         if lost > 0 {
+            let readout = guard.len() + lost;
+            let cursor = placed;
+            drop(guard);
             ferroan_diag::drop_bound(
                 ferroan_diag::MATERIALS_TRACKED_IDS,
                 ferroan_diag::Kind::Hard,
                 MAX_TRACKED_MATERIAL_IDS as u64,
-                (guard.len() + lost) as u64,
+                readout as u64,
                 "RenderMaterials",
             );
+            // Q923's first finding. The ids past the bound are reported and then,
+            // without this, gone for good: nothing else in the region remembers
+            // them, and the read path walks the scene only while a mark stands.
+            // The cursor is the last id that *was* placed, the same rule the
+            // start's collection bound and the queue's refusal use, so a walk
+            // reads the scene from where this put-back stopped. It runs under the
+            // queue's lock released first, which is the order the walk in
+            // `resolve_pending` already takes the two in.
+            if let (Some(frame), Some(cursor)) = (self.frame, cursor) {
+                frame.note_material_cut(cursor);
+            }
         }
     }
 }
@@ -427,9 +455,6 @@ impl MaterialsCaps {
     /// read leaves its ids with a path into the next one instead of losing them.
     /// See [`Carry`].
     async fn resolve_pending(&self) {
-        let Some(assets) = self.assets.as_ref() else {
-            return;
-        };
         // One pass at a time, and the lock is held across the whole flight rather
         // than only across the take (Q923's fourth finding). The review suspended
         // a GET inside this pass and issued a POST naming the id it was fetching:
@@ -441,7 +466,34 @@ impl MaterialsCaps {
         // bounded by — [`MAX_CONTINUATION_FILL`] between fetches and
         // [`MAX_TRACKED_MATERIAL_ATTEMPTS`] per id — with one fetch's latency on
         // top of the last id a pass starts.
+        //
+        // The lock is taken before the asset service is looked for, and not after
+        // as it was in the first cut of this fix: the two legs below are one pass
+        // or the other, and a guard that reads the queue outside the lock would let
+        // an overlapping read take the same reference twice.
         let _pass = self.resolve.lock().await;
+        // Q923's third finding, third dress: **the embedded leg does not need the
+        // asset service**, and the pin's own order is the reason.
+        // `GetStoredMaterialsInPart` opens at 348 with the attribute migration and
+        // `GetLegacyStoredMaterialsInPart` stores what it finds at 322, twenty
+        // lines before 392's `GetAsset` — which is the line that needs a service
+        // and the line that throws on a null one. So a region with
+        // `enable_materials = true` and no `asset_server_uri` adopts an embedded
+        // material and fetches nothing, exactly as the start's fill does
+        // (`fill_stored_objects` returns at its own `let Some(assets) = assets
+        // else` for the same reason). Leaving this leg behind the client instead
+        // made the same object appear after a restart and not after a load, which
+        // is a difference no viewer can be told about and the pin does not have.
+        //
+        // The bare ids stay where they are. There is no service to resolve them
+        // with, ever, in a region that built none, so taking them would only move
+        // them: the queue is bounded by `materials.pending-admissions`, refuses at
+        // the bound, reports and leaves the mark, which is the same shape the
+        // region's start already discloses.
+        let Some(assets) = self.assets.as_ref() else {
+            self.adopt_carried();
+            return;
+        };
         let admitted: Vec<MaterialRef> = self
             .frame
             .as_ref()
@@ -527,6 +579,7 @@ impl MaterialsCaps {
         }
         let mut carry = Carry {
             outstanding: &self.outstanding,
+            frame: self.frame.as_ref(),
             held: taken,
             settled: false,
         };
@@ -565,6 +618,25 @@ impl MaterialsCaps {
                 (carried + overflow) as u64,
                 "RenderMaterials",
             );
+            // Q923's first finding: the ids past the bound are a cut, and a cut
+            // leaves the mark. Without this the report is the only thing they leave
+            // and the review's probe is the shape it makes — a carry list of one
+            // thousand and twenty four dead ids with one part admitted behind them,
+            // the part's asset held by the service the whole time, and nothing in
+            // any of ten further reads naming it, because the outstanding list ends
+            // empty, the queue is empty and no read walks the scene. The cursor is
+            // the last id that was placed, the rule the start's collection bound and
+            // the queue's refusal use, so the next quiet read walks the scene from
+            // there and names what this pass could not carry.
+            //
+            // `kept.last()` is `Some` whenever `overflow` is, because the bound is
+            // counted at `MAX_TRACKED_MATERIAL_IDS` placements; the `if let` is for
+            // the shape and not for a case the arithmetic reaches.
+            if let (Some(frame), Some(cursor)) =
+                (self.frame.as_ref(), kept.last().map(|(id, _)| *id))
+            {
+                frame.note_material_cut(cursor);
+            }
         }
 
         let started = (self.now)();
@@ -635,6 +707,12 @@ impl MaterialsCaps {
             carrying.push(entry);
         }
         let length = carrying.len();
+        // The most recently carried id, read under the same hold the loop above
+        // wrote under. `rest` runs in the order the pass took them and the write
+        // pushes at the back, so the list runs oldest first and its last entry is
+        // the newest id the bound left standing: a walk resuming from there
+        // resumes where this list ends and not from an id the bound dropped.
+        let cursor = carrying.iter().rev().map(|(held, _)| *held).next();
         drop(carrying);
         // The remainder is written, so the guard has nothing to put back. From
         // here to the end of the pass there is no await, which is what makes the
@@ -648,6 +726,23 @@ impl MaterialsCaps {
                 (length + dropped) as u64,
                 "RenderMaterials",
             );
+            // Q923's first finding at the third list the carrying bound cuts, and
+            // the one it did not name. **This branch does not reach today**, and
+            // the reason is worth writing down because it is three statements
+            // long and none of them is a bound: `carrying` starts drained empty by
+            // the take above, `rest` is a subset of `kept`, and `kept` is capped at
+            // `MAX_TRACKED_MATERIAL_IDS` by the filter above, so the loop can push
+            // no more entries than there are slots and the guard never fires.
+            //
+            // The mark is left anyway. The cap that makes this unreachable is not
+            // a property of this branch but of the filter, and a pass that ever
+            // handed the write-back more ids than the bound holds would otherwise
+            // count them, report them and lose them with no mark for a later read
+            // to walk from — which is the defect Q923's first finding is about, in
+            // the one place the review did not look.
+            if let (Some(frame), Some(cursor)) = (self.frame.as_ref(), cursor) {
+                frame.note_material_cut(cursor);
+            }
         }
         if changed {
             // The thirty-second cache at 756-779 holds the document the last GET
@@ -668,6 +763,42 @@ impl MaterialsCaps {
                 carried = length,
                 "the region resolved the material ids its admitted objects named"
             );
+        }
+    }
+
+    /// The leg of a pass that needs no asset service (Q923's third finding): take
+    /// the references whose admitted part carried the material with it and store
+    /// them, leaving the bare ids queued for a service this region never had.
+    ///
+    /// 348 runs before 352 and 322 stores before 392 gets, so the embedded value
+    /// is in the collection at the pin whether or not the asset service is there,
+    /// and [`MaterialsStore::adopt_embedded`] is the same 311-312 skip and the same
+    /// refcount 0 the start's fill uses. What this does **not** do is fetch: a bare
+    /// reference names an asset only the service can answer, and a region that
+    /// built no client has none for the life of the process. Those stay in the
+    /// frame's queue, bounded by `materials.pending-admissions`, which refuses them
+    /// at the bound, reports and leaves the cut mark — the same shape the start
+    /// discloses at [`fill_stored_objects`]'s own no-service return.
+    ///
+    /// The walk does not run here either. It exists to go back for ids a bound cut
+    /// that the scene still names, and every id it would name in this configuration
+    /// is either already adopted by the start's fill or unresolvable; running it
+    /// would spend a decode of the whole scene per read to find that out.
+    fn adopt_carried(&self) {
+        let Some(frame) = self.frame.as_ref() else {
+            return;
+        };
+        let carried = frame.take_carried_material_ids();
+        if carried.is_empty() {
+            return;
+        }
+        match self.store.lock() {
+            Ok(mut store) => {
+                store.adopt_embedded(&carried);
+            }
+            Err(poison) => {
+                poison.into_inner().adopt_embedded(&carried);
+            }
         }
     }
 
@@ -2287,6 +2418,16 @@ mod tests {
     /// and whose texture names a different one — the shape a backup written
     /// before the material store existed leaves behind, and the two legs 348 and
     /// 352-364 read.
+    ///
+    /// **Four levels**, and the array is the fourth: the namespace map, then the
+    /// store map `SetStore` writes (`DAMap.cs` 228-247), then that store's
+    /// `"Materials"`, then the array. `dyn_attrs_from_llsd` is `pub(crate)` to
+    /// `ferroan-scene` and this crate cannot reach the parser through it, so the
+    /// shape is spelled out here; `ferroan-scene`'s own two helpers route through
+    /// the parser and `oar/save_assets.rs` 2360-2384 spells the same four levels
+    /// out, which is the in-repo statement of it. A three-level form was here
+    /// until Q923's fix round, and it agreed with a reader that was one level
+    /// short of the pin, so neither side could see the other's mistake.
     fn part_with_legacy_attribute(
         legacy: Uuid,
         texture: Uuid,
@@ -2296,11 +2437,10 @@ mod tests {
         let mut element = Map::new();
         element.insert("ID".to_owned(), Llsd::Uuid(legacy));
         element.insert("Material".to_owned(), Llsd::Map(face));
+        let mut inner = Map::new();
+        inner.insert("Materials".to_owned(), Llsd::Array(vec![Llsd::Map(element)]));
         let mut stores = Map::new();
-        stores.insert(
-            "Materials".to_owned(),
-            Llsd::Array(vec![Llsd::Map(element)]),
-        );
+        stores.insert("Materials".to_owned(), Llsd::Map(inner));
         let mut namespaces = Map::new();
         namespaces.insert("OpenSim".to_owned(), Llsd::Map(stores));
         part.dyn_attrs = Some(ferroan_scene::DynAttrs { namespaces });
@@ -3096,7 +3236,8 @@ mod tests {
     }
 
     /// A put-back that cannot place every id reports the ones it could not place
-    /// (Q923's fourth finding, the self-review's fourth point).
+    /// and leaves the mark (Q923's fourth finding, the self-review's fourth point,
+    /// and the first finding's second place).
     ///
     /// [`Carry`] restores the whole take, and a take can be longer than the bound
     /// it restores into: the debt fills [`MAX_TRACKED_MATERIAL_IDS`] on its own and
@@ -3109,11 +3250,14 @@ mod tests {
     /// own cut reports.
     ///
     /// The guard is built here and not driven through
-    /// [`MaterialsCaps::resolve_pending`] because the over-long take needs ids in
-    /// the frame's admission queue, and the door that puts one there is
-    /// `pub(crate)` to `ferroan-scene`. So this witnesses the restore and its
-    /// readout and not the reachability of the figure; a region reaches it as a
-    /// full debt plus admissions, which is the shape built below.
+    /// [`MaterialsCaps::resolve_pending`] because arranging a take that is cancelled
+    /// mid-flight needs a pass suspended at the fetch loop's `await`, and the shape
+    /// below is the one such a pass would hold. Its reachability is witnessed
+    /// separately: `a_full_carry_list_leaves_the_mark_for_the_id_it_dropped` drives
+    /// the same bound through `resolve_pending` with a part admitted through
+    /// `TerrainFrame::admin_load_xml`, which is the door an admission uses and is
+    /// public — an earlier note here said it was `pub(crate)` to `ferroan-scene` and
+    /// that was wrong, and the test below was the only witness for this cut.
     #[tokio::test]
     async fn a_put_back_past_the_bound_reports_what_it_could_not_place() {
         let _turn = startup_bound_turn().await;
@@ -3126,9 +3270,15 @@ mod tests {
             .map(|index| (Uuid::from_u128(index as u128 + 1), 0))
             .collect();
         let outstanding: Mutex<Vec<(Uuid, u8)>> = Mutex::new(Vec::new());
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(Vec::new()), None)
+                .expect("an empty frame starts"),
+        );
+        frame.set_materials_tracking(true);
         let before = ferroan_diag::metrics();
         let carry = Carry {
             outstanding: &outstanding,
+            frame: Some(&frame),
             held,
             settled: false,
         };
@@ -3145,6 +3295,15 @@ mod tests {
             hit_count(&before, ferroan_diag::MATERIALS_TRACKED_IDS, "drop") + 1,
             "a put-back that could not place the {ADMITTED} ids past the bound \
              reported nothing"
+        );
+        // The first finding's second place. The cursor is the last id that *was*
+        // placed, which is the {MAX_TRACKED_MATERIAL_IDS}th of the take, and the
+        // ids past it are the ones no list remembers.
+        assert_eq!(
+            frame.materials_cut(),
+            Some(Uuid::from_u128(MAX_TRACKED_MATERIAL_IDS as u128)),
+            "a put-back that cut {} ids left no mark for a later read to walk from",
+            ADMITTED
         );
     }
 
@@ -3212,5 +3371,224 @@ mod tests {
             1,
             "the two passes resolved the same id twice"
         );
+    }
+
+    /// A frame holding one part admitted **after the start**, through the one door
+    /// this crate can reach.
+    ///
+    /// `insert_runtime` and `commit_solo` are `pub(crate)` to `ferroan-scene`, so
+    /// the admission has to come in as a document: `admin_load_xml` reads a `<scene>`
+    /// root, takes each of its children as a group and hands it to
+    /// `commit_new_group`, which reaches `commit_solo` for a single part and so
+    /// records the material ids the part names. `to_original_xml` on its own answers
+    /// a `<SceneObjectGroup>`, whose children the v1 reader cannot read as a group,
+    /// and the load refuses that with `NullNode`; the wrapper below is the form
+    /// `admin_save_xml` writes for the same format.
+    async fn frame_admitting_one_part(
+        part: ferroan_scene::ObjectPart,
+    ) -> Arc<ferroan_scene::TerrainFrame> {
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(Vec::new()), None)
+                .expect("an empty frame starts"),
+        );
+        frame.set_materials_tracking(true);
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let document = format!(
+            "<scene>\n\n{}\n</scene>\n\n",
+            ferroan_scene::to_original_xml(&group)
+        )
+        .into_bytes();
+        frame
+            .admin_load_xml(document, ferroan_scene::SceneXmlFormat::Original)
+            .expect("the frame answers the load")
+            .wait()
+            .await
+            .expect("the load settles")
+            .expect("the document loads");
+        frame
+    }
+
+    /// Q923's first finding, driven through `resolve_pending` as the finding asks
+    /// rather than through the guard the put-back builds.
+    ///
+    /// A region whose carry list is already at [`MAX_TRACKED_MATERIAL_IDS`] and one
+    /// part admitted behind it: the take is one id longer than the bound, so the
+    /// filter drops the admitted one. Before the fix that was the end of it — the
+    /// list ends empty, the queue is empty and no later read walks the scene, so the
+    /// face stays hidden for the life of the region. A region gets there with a slow
+    /// asset service at startup, whose time bound carries up to the bound's worth of
+    /// ids, or with several loads between slow reads.
+    ///
+    /// The four reads below are what leaving the mark costs and buys. Read 1
+    /// overflows and leaves it. Reads 2 and 3 carry the dead ids to
+    /// [`MAX_TRACKED_MATERIAL_ATTEMPTS`] and give up on them, emptying the list.
+    /// Read 4 finds the mark, walks the scene and names the part's material — the
+    /// same four reads `the_walk_finds_the_material_the_start_cut` measures for the
+    /// start's own cut.
+    ///
+    /// The dead ids name materials no part in the scene carries, so the cursor — the
+    /// last id the filter kept — is not a position in the scene and
+    /// `next_material_ids` starts its circle at the top. That is the conservative
+    /// end of it: nothing is skipped, and the walk costs one decode of the scene.
+    #[tokio::test]
+    async fn a_full_carry_list_leaves_the_mark_for_the_id_it_dropped() {
+        let _turn = startup_bound_turn().await;
+        let mut dead = Vec::with_capacity(MAX_TRACKED_MATERIAL_IDS);
+        for n in 0..u128::try_from(MAX_TRACKED_MATERIAL_IDS).expect("a bound fits a u128") {
+            dead.push(material_at(n).0);
+        }
+        let (good, bytes) = material_at(0xdead);
+        assert!(
+            !dead.contains(&good),
+            "the material the admitted part names is also one of the carried ids, \
+             so the bound has nothing to drop and this test witnesses nothing"
+        );
+        let mut part = part_naming(good);
+        part.uuid = Uuid::from_u128(0x5730_0000_0000_0000_0000_0000_0000_0923);
+        let frame = frame_admitting_one_part(part).await;
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let (assets, _release, _arrived, requests) =
+            gated_asset_client(vec![(good, bytes)], false).await;
+        let caps = MaterialsCaps::with_source(
+            Arc::clone(&store),
+            Some(Arc::clone(&frame)),
+            Some(assets),
+            dead,
+            still_clock(),
+        );
+
+        // Read 1: the carry list is at the bound and the admission names one id
+        // more, so the bound fires and the admitted id is the one past it.
+        caps.resolve_pending().await;
+        assert!(
+            store.lock().unwrap().get(good).is_none(),
+            "the first read resolved the id the bound was meant to drop, so the \
+             bound did not fire and there is no cut for a mark to leave"
+        );
+        assert!(
+            frame.materials_cut().is_some(),
+            "the full carry list dropped the admitted id and left no mark, so no \
+             later read walks the scene and the face stays hidden for the life of \
+             the region"
+        );
+
+        let mut reads = 1usize;
+        while reads < 10 && store.lock().unwrap().get(good).is_none() {
+            caps.resolve_pending().await;
+            reads += 1;
+        }
+        let asked = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            store.lock().unwrap().get(good).is_some(),
+            "the material the full carry list dropped is still not in the store \
+             after {reads} reads and {asked} requests; the mark reads {:?}",
+            frame.materials_cut()
+        );
+        assert_eq!(
+            reads, 4,
+            "the material came back after {reads} reads: read 1 overflows and \
+             leaves the mark, reads 2 and 3 carry the dead ids to the attempt bound \
+             and give up on them, and read 4 walks from the mark"
+        );
+        assert_eq!(
+            asked,
+            3 * MAX_TRACKED_MATERIAL_IDS + 1,
+            "the region asked the service for {asked} ids: three reads over the \
+             {MAX_TRACKED_MATERIAL_IDS} carried ids at one request each, and the \
+             walk's single one"
+        );
+    }
+
+    /// Q923's third finding, in the dress the review names: a part admitted **after
+    /// the start** carries its material in its own `OpenSim`/`Materials` attribute,
+    /// and the attribute is adopted with no asset service at all.
+    ///
+    /// The expectation is the pin's own line order and not a decoding of this input:
+    /// `GetLegacyStoredMaterialsInPart` stores what it found at 322, twenty lines
+    /// before 392's `GetAsset`, which is the line that needs a service. A region
+    /// with `enable_materials = true` and no `asset_server_uri` therefore adopts the
+    /// embedded material and fetches nothing, exactly as the start's fill does — and
+    /// leaving this leg behind the client made the same object appear after a
+    /// restart and not after a load, which is a difference no viewer can be told
+    /// about and the pin does not have.
+    ///
+    /// The face document is the **recorded** one: the `one-plain-element` row of
+    /// `fixtures/materials-cap/cases.json`, read through
+    /// [`recorded_legacy_element`], which is the row the oracle drove the pin's own
+    /// `GetLegacyStoredMaterialsInPart` with. The bare id beside it is the texture's,
+    /// and the second assertion is the review's "and keep the bare ids": a bare id
+    /// has no material to adopt, so with no service nothing can resolve it and it
+    /// stays in the queue. `a_read_with_no_asset_service_takes_nothing` covers that
+    /// half and no frame is wired into it, which is why this test needs its own.
+    ///
+    /// Both configurations are measured, because the finding is the difference
+    /// between them: a service that holds nothing adopted the material before the
+    /// fix and no service did not.
+    #[tokio::test]
+    async fn a_read_with_no_asset_service_adopts_what_a_part_carries() {
+        let _turn = startup_bound_turn().await;
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
+        };
+        let texture = Uuid::from_bytes([0x9a; 16]);
+        for (label, assets) in [
+            ("a service that holds nothing", Some(dead_asset_client())),
+            ("no service at all", None),
+        ] {
+            let mut part = part_with_legacy_attribute(legacy, texture, face.clone());
+            part.uuid = Uuid::from_u128(0x5730_0000_0000_0000_0000_0000_0000_0931);
+            // No peek at the queue here: `TerrainFrame::pending_material_ids`
+            // takes rather than reads, so a witness that asked what the admission
+            // recorded would have drained the only source `resolve_pending` has
+            // and the assertion below would fail on an empty queue whatever the
+            // attribute held.
+            let frame = frame_admitting_one_part(part).await;
+            let store = Arc::new(Mutex::new(MaterialsStore::new()));
+            let caps = MaterialsCaps::with_source(
+                Arc::clone(&store),
+                Some(Arc::clone(&frame)),
+                assets,
+                Vec::new(),
+                still_clock(),
+            );
+            caps.resolve_pending().await;
+            assert!(
+                store.lock().unwrap().get(legacy).is_some(),
+                "{label}: a part admitted after the start lost the material its own \
+                 attribute carried, on the first read and not after a retry"
+            );
+            assert_eq!(
+                store.lock().unwrap().refcount(legacy),
+                0,
+                "{label}: 322 stores an embedded material without a fetch, so a \
+                 refcount above zero means this pass asked the service for something \
+                 it was given"
+            );
+            assert!(
+                store.lock().unwrap().get(texture).is_none(),
+                "{label}: the bare id the part's texture names was stored, and a \
+                 bare id has no material to store"
+            );
+            // Two more reads, which is the review's three: the embedded leg is
+            // taken once and the bare id stays where it is, so neither read has
+            // anything to adopt and the figures above do not move.
+            for _ in 0..2 {
+                caps.resolve_pending().await;
+            }
+            let store = store.lock().unwrap();
+            assert_eq!(
+                store.refcount(legacy),
+                0,
+                "{label}: a later read re-adopted the material a part carried"
+            );
+            assert!(
+                store.get(texture).is_none(),
+                "{label}: a later read resolved the bare id with no service"
+            );
+        }
     }
 }
