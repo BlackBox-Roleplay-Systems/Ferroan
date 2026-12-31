@@ -215,6 +215,14 @@ const ITEM_ASSET_TYPE: i8 = 0;
 /// them in another slot reads wrong.
 const ITEM_ASSET: Uuid = Uuid::from_u128(0x907_0007);
 const ITEM_CREATOR: Uuid = Uuid::from_u128(0x907_0008);
+/// The row [`OfferStub`] answers a `GETITEM` with, and deliberately not
+/// [`OFFERED`], which is the id the bucket names and 443 and 455 read out of it.
+/// 461 hands this row to `SendBulkUpdateInventory` and 467 writes its own `ID` —
+/// 761's `BuildItem`, parsed out of the reply — into the rewritten bucket, so
+/// which of the two a port writes is the whole of what distinguishes it from one
+/// that copies the request's bytes. [`rewritten_item_bucket`] is what 465-467
+/// leaves behind.
+const ITEM_NODE: Uuid = Uuid::from_u128(0x907_0009);
 /// The `binary_bucket` member as [`call`] writes it: one byte, `[7]`, which 431
 /// refuses for `InventoryOffered` and 474 admits for `TaskInventoryOffered`.
 const ONE_BYTE_MEMBER: &str =
@@ -231,12 +239,23 @@ fn offer_bucket() -> Vec<u8> {
 
 /// The same seventeen bytes with [`ITEM_ASSET_TYPE`] in the type slot, which is
 /// the byte `off-item` carries and the one 441's `else` at 453 takes, so 457's
-/// read is the item's and not the folder's. This is also what 465-467 leaves the
-/// bucket holding: the type byte is copied back unchanged and the copy's id is
-/// the row 457 answered, whose own `ID` is [`OFFERED`].
+/// read is the item's and not the folder's. These are the bytes the wire carried
+/// and not what 469 posts: [`rewritten_item_bucket`] is what the rewrite leaves.
 fn item_offer_bucket() -> Vec<u8> {
     let mut bucket = vec![ITEM_ASSET_TYPE as u8];
     bucket.extend_from_slice(OFFERED.as_bytes());
+    bucket
+}
+
+/// What 465-467 leaves `im.binaryBucket` holding for [`item_offer_bucket`]: 466's
+/// type byte and 467's `copyID`, which is the row [`OfferStub`] answered and not
+/// the id the bucket named. The two differ in the sixteen bytes 467 writes and
+/// agree in length, so a port that copies the request's chunk instead of the row's
+/// passes a recorded line that carries only the length, which is why the stub
+/// answers a row of another id.
+fn rewritten_item_bucket() -> Vec<u8> {
+    let mut bucket = vec![ITEM_ASSET_TYPE as u8];
+    bucket.extend_from_slice(ITEM_NODE.as_bytes());
     bucket
 }
 
@@ -356,17 +375,24 @@ async fn offer_worker(
 /// parsed. Only 215-216's `CheckReturn` false answers null, and only that null
 /// makes `LLClientView.cs` 2738's read and 2739's `contents.Items` throw.
 ///
-/// `GETITEM` (`XInventoryServicesConnector.cs` 536-561) answers one row of the
-/// item, and its own `ID` is the id the body named: 543 posts
-/// `METHOD=GETITEM&ID={itemID}&PRINCIPAL={principalID}` and 547 parses the row
-/// that comes back, so a service answering a row of another id would answer a
-/// lookup it was never asked for. That is the id 467 writes into the rewritten
-/// bucket and the row 461 hands to `SendBulkUpdateInventory`, which is why the
-/// element's `ItemID` and the posted bucket can be asserted against one another
-/// and against [`OFFERED`]. The row's shape is `EncodeItem`
-/// (`XInventoryInConnector.cs` 736-770) as `ServerUtils.BuildXmlResponse`
-/// serialises it, the transcription `give_drive`'s and `iar_drive`'s own mocks
-/// write, and every field is one `build_item` reads.
+/// `GETITEM` (`XInventoryServicesConnector.cs` 536-561) answers one row, and the
+/// row's own `ID` cell — 761's `BuildItem` — is what 467 writes into the rewritten
+/// bucket and what 461 hands to `SendBulkUpdateInventory`. This stub answers a
+/// row whose `ID` is [`ITEM_NODE`] and not the id the body named. A conforming
+/// service cannot: 544 asks for one row by the id it is given. It does it anyway
+/// for the reason `fixtures/instant-message/cases.json`'s `off-item` case gives
+/// its node an id the bucket does not name — a recorded line carries only the
+/// bucket's length, so a differing id is the only way the two can be told apart,
+/// and a port that writes the id it read rather than the id the row answered
+/// passes every recorded case either way.
+///
+/// The row's shape is `EncodeItem` (`XInventoryInConnector.cs` 736-770) as
+/// `ServerUtils.BuildXmlResponse` serialises it, the transcription `give_drive`'s
+/// and `iar_drive`'s own mocks write, and every field is one `build_item` reads.
+///
+/// `GETFOLDER` still echoes the id it was asked for, because the two folder cases
+/// are about the walk and the block its first packet carries names the folder the
+/// read answered; 467's rewrite is witnessed on the item arm alone.
 ///
 /// The methods are recorded, because a stub that was never reached answers nothing
 /// and every assertion in the cases below would then pass on an offer that
@@ -406,24 +432,25 @@ impl OfferStub {
                         .lock()
                         .expect("the stub's own mutex, held across no await")
                         .push(method.clone());
-                    // The id the body names, echoed back as the row's own: the
-                    // walk reads the collection of the folder 445 or 483 answered
-                    // and 461's element carries the item 457 answered, so a stub
-                    // that answered a fixed id would name a node the read never
-                    // asked for.
-                    let id = Uuid::parse_str(&form_field(&body, "ID"))
-                        .unwrap_or(Uuid::nil())
-                        .to_string();
                     match method.as_str() {
-                        "GETFOLDER" => (
-                            axum::http::StatusCode::OK,
-                            format!(
-                                r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>{parent}</ParentID><Type>2</Type><Version>1</Version><Name>Offered</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"#,
-                                parent = Uuid::nil(),
-                                owner = RECIPIENT,
-                            ),
-                        ),
-                        "GETITEM" => (axum::http::StatusCode::OK, item_reply(&id)),
+                        "GETFOLDER" => {
+                            // The folder the body names, echoed back with its own
+                            // id: the walk reads the collection of the folder 445
+                            // or 483 answered, and a stub that answered a fixed id
+                            // would name a folder the read never asked for.
+                            let id = Uuid::parse_str(&form_field(&body, "ID"))
+                                .unwrap_or(Uuid::nil())
+                                .to_string();
+                            (
+                                axum::http::StatusCode::OK,
+                                format!(
+                                    r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>{parent}</ParentID><Type>2</Type><Version>1</Version><Name>Offered</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"#,
+                                    parent = Uuid::nil(),
+                                    owner = RECIPIENT,
+                                ),
+                            )
+                        }
+                        "GETITEM" => (axum::http::StatusCode::OK, item_reply()),
                         // Every other method is the contents read the walk makes,
                         // which is the failure the two folder cases are about.
                         _ => (
@@ -437,12 +464,12 @@ impl OfferStub {
     }
 }
 
-/// `GETITEM`'s answer: one row of the item the body named, `EncodeItem`
+/// `GETITEM`'s answer: one row of the item, `EncodeItem`
 /// (`XInventoryInConnector.cs` 736-770) as `ServerUtils.BuildXmlResponse`
 /// serialises it, with every field `build_item` reads. The type and inventory
 /// type are [`ITEM_ASSET_TYPE`]'s, so the row agrees with the bucket byte that
-/// sent it.
-fn item_reply(id: &str) -> String {
+/// sent it, and its `ID` is [`ITEM_NODE`] and not the one the body named.
+fn item_reply() -> String {
     format!(
         r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{ty}</AssetType><BasePermissions>0</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{creator}</CreatorId><CreatorData></CreatorData><CurrentPermissions>0</CurrentPermissions><Description>Offered Item</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{folder}</Folder><GroupID>{group}</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{id}</ID><InvType>{ty}</InvType><Name>Offered Item</Name><NextPermissions>0</NextPermissions><Owner>{owner}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType></item></ServerResponse>"#,
         asset = ITEM_ASSET,
@@ -450,6 +477,7 @@ fn item_reply(id: &str) -> String {
         creator = ITEM_CREATOR,
         folder = Uuid::nil(),
         group = Uuid::nil(),
+        id = ITEM_NODE,
         owner = RECIPIENT,
     )
 }
@@ -3056,6 +3084,15 @@ async fn the_bulk_update_precedes_the_offer_that_announces_it() {
 /// is the same read answering nothing, and that one is
 /// `an_offer_whose_copy_the_service_cannot_answer_is_posted_to_nobody`'s.
 ///
+/// The row the read answers is not the row the bucket named, and that is the
+/// point. [`OfferStub`] gives [`ITEM_NODE`] as the row's `ID` while the bucket
+/// names [`OFFERED`], which is what `off-item`'s `inventory` node does to its
+/// bucket's own bytes. 467 writes `copyID` — 461's row's `ID`, parsed out of the
+/// reply at `BuildItem` 761 and not the id 455 read out of the bucket — so the
+/// element's `ItemID` and the posted bucket are both [`ITEM_NODE`]. A port that
+/// copies the id it read rather than the id the row answered fails here and
+/// passes every recorded case, because a line carries only the bucket's length.
+///
 /// The order is read off the give sink and not off the viewer feed, and the two
 /// are drained in one pass in that order for a reason worth stating. 461's update
 /// and 469's message are both posted from the frame's own thread, one after the
@@ -3168,9 +3205,14 @@ async fn an_item_offer_sends_the_row_the_service_answered() {
          `SendBulkUpdateInventory` and not a collection: {element}"
     );
     assert!(
-        element.contains(&format!("<key>ItemID</key><uuid>{OFFERED}</uuid>")),
-        "the element carries the row's own id, which is the id 467 writes into the \
-         bucket: {element}"
+        element.contains(&format!("<key>ItemID</key><uuid>{ITEM_NODE}</uuid>")),
+        "461 hands the row 457 answered to `SendBulkUpdateInventory`, so the element \
+         carries that row's own id and not the id 455 read out of the bucket: \
+         {element}"
+    );
+    assert!(
+        !element.contains(&format!("<key>ItemID</key><uuid>{OFFERED}</uuid>")),
+        "and the bucket's id is nowhere in it: {element}"
     );
 
     let message = message.expect("469 posted and the drain read it");
@@ -3181,9 +3223,18 @@ async fn an_item_offer_sends_the_row_the_service_answered() {
     );
     assert_eq!(
         message.message_block.binary_bucket,
-        item_offer_bucket(),
-        "465-467 rewrote the bucket to the asset type 441 read and the copy's own \
-         id, which is the row 457 answered"
+        rewritten_item_bucket(),
+        "465-467 rewrote the bucket to the asset type 441 read and 467's `copyID`, \
+         which is the row 457 answered and not the id 455 read out of the bucket: \
+         the posted bytes are {:?} and the request's were {:?}",
+        message.message_block.binary_bucket,
+        item_offer_bucket()
+    );
+    assert_eq!(
+        message.message_block.binary_bucket.len(),
+        item_offer_bucket().len(),
+        "the rewrite is seventeen bytes either way, which is the only part of it a \
+         recorded line carries and why `off-item` cannot tell the two ids apart"
     );
     assert_eq!(
         message.message_block.timestamp, STAMP,

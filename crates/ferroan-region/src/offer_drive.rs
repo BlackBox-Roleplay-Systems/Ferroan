@@ -226,11 +226,12 @@ pub enum Plan {
         /// The node 445, 457, 483 or 491 reads, by the id 443, 455, 482 or 490
         /// names.
         target: Target,
-        /// The bucket 465-467 or 499-502 leaves `im.binaryBucket` holding, which
-        /// the read does not change: 465-467 writes the asset type byte and the
-        /// copy's own id, and the service answers the row the id names, so the id
-        /// written back is the id read; and 499-502 keeps the asset type byte
-        /// alone. A bucket longer than one chunk is cut to it.
+        /// The shape 465-467 or 499-502 leaves `im.binaryBucket` holding, and not
+        /// its final bytes on dialog 4: 465-467 writes the asset type byte and
+        /// then `copyID`, which is 450's and 462's — the id of the row the service
+        /// answered — and [`offer_job`] writes that over this bucket's own id
+        /// after the read. 499-502 keeps the asset type byte alone and this is
+        /// final for it. A bucket longer than one chunk is cut to it.
         bucket: Vec<u8>,
         /// Whether 504 posts when the read answered nothing. `TaskInventoryOffered`
         /// does — 485-486 and 493-495 skip the bulk update and fall through to 504
@@ -289,11 +290,14 @@ pub fn plan_grid_offer(dialog: u8, bucket: &[u8], session: Uuid) -> Plan {
             raw.copy_from_slice(&bucket[1..BUCKET_MIN]);
             let id = Uuid::from_bytes(raw);
             // 465-467: `im.binaryBucket = new byte[17]; [0] = (byte)assetType;
-            // copyID.ToBytes(im.binaryBucket, 1);`. The copy's id is the id the
-            // service answered the read with, and a service answers the row the id
-            // names, so this is the bucket's own first chunk cut to length — which
-            // is the whole of the rewrite when the bucket arrived at seventeen
-            // bytes and the truncation when it did not.
+            // copyID.ToBytes(im.binaryBucket, 1);`. What this holds is 466's type
+            // byte over the id 443 and 455 read — the shape of the rewrite and not
+            // its bytes, because `copyID` is 450's and 462's, the row's own id, and
+            // [`offer_job`] writes that over the second chunk once the read has
+            // answered. A recorded line carries only the length and the length is
+            // seventeen either way, so the case that tells the two ids apart is
+            // `fixtures/instant-message/cases.json`'s `off-item`, whose node is not
+            // the id its bucket names.
             let mut delivered = Vec::with_capacity(BUCKET_REWRITTEN);
             delivered.push(bucket[0]);
             delivered.extend_from_slice(id.as_bytes());
@@ -348,6 +352,25 @@ enum Read {
     /// own documentation is that a transport error is the same answer, as the
     /// pin's caught exception is.
     Missing,
+}
+
+impl Read {
+    /// 450's and 462's `copyID`, which 467 writes into the rewritten bucket: the
+    /// id of the row the service answered, and not the id 443 or 455 read out of
+    /// the bucket. The connector's two row builders both take it from the reply's
+    /// own `ID` cell — `BuildItem` 761, which `GetItem` reaches through `ReadItem`
+    /// 743-749, and `BuildFolder` 724, which `GetFolder` reaches at 640 — so a
+    /// service answering a row of another id answers the pin's bucket with that
+    /// id. The two agree in practice only because each read asks for one row by
+    /// the id it names (`GetItem` 544, `GetFolder` 634), and the pin does not rely
+    /// on that: it writes what came back.
+    fn copy_id(&self) -> Option<Uuid> {
+        match self {
+            Read::Item(item) => Some(item.id),
+            Read::Folder(folder) => Some(folder.id),
+            Read::Missing => None,
+        }
+    }
 }
 
 /// What one offer owes the recipient.
@@ -406,7 +429,12 @@ async fn offer_job(frame: &Arc<TerrainFrame>, inventory: &InventoryClient, job: 
         // message; `job.permit` drops with `job` and the slot goes back.
         return;
     };
-    let delivery = match read(inventory, job.message.to_agent_id, target).await {
+    let found = read(inventory, job.message.to_agent_id, target).await;
+    // 450's and 462's `copyID`, taken before the match below moves `found`. It is
+    // read on every dialog and used on one: 499-502 keeps the type byte alone and
+    // never reaches 467's `copyID.ToBytes`.
+    let copy_id = found.copy_id();
+    let delivery = match found {
         Read::Item(item) => {
             // 451 and 461's `SendBulkUpdateInventory(item)`, which `LLClientView.cs`
             // 2845-2846 hands to 2855-2859 and that to `EventQueueGetHandlers.cs`
@@ -444,9 +472,27 @@ async fn offer_job(frame: &Arc<TerrainFrame>, inventory: &InventoryClient, job: 
         return;
     };
     // 465-467 and 499-502's rewrite, applied to the arm's copy of the message so
-    // the post carries what 469 or 504 would have posted.
+    // the post carries what 469 or 504 would have posted. 499-502 keeps the type
+    // byte alone and the plan already holds that byte for this dialog; 465-467
+    // writes `copyID` and not the id the bucket named, so the row the service
+    // answered is what goes in after the type byte. The two ids agree whenever the
+    // service answers the row the read asked for, which is every row a conforming
+    // one has, and the pin does not rely on that: it writes what came back.
+    let dialog = job.message.dialog;
     let mut delivered = job.message;
-    delivered.binary_bucket = bucket;
+    delivered.binary_bucket = match (dialog, copy_id) {
+        (DIALOG_INVENTORY_OFFERED, Some(id)) => {
+            // The plan holds exactly [`BUCKET_REWRITTEN`] bytes for this dialog
+            // and its first is 466's type byte, which is why this indexes without
+            // a guard: 431's short bucket reached [`Plan::Return`] above and
+            // `plan_grid_offer` cannot produce another shape for the case.
+            let mut rewritten = Vec::with_capacity(BUCKET_REWRITTEN);
+            rewritten.push(bucket[0]);
+            rewritten.extend_from_slice(id.as_bytes());
+            rewritten
+        }
+        _ => bucket,
+    };
     // [`deliver_offer`] warned if the frame refused the post, and the request it
     // built went with the slot. The reply was written before this worker ran and is
     // the presence search's either way.
@@ -644,8 +690,9 @@ mod tests {
             }
         );
 
-        // The delivered bucket is seventeen bytes whatever arrived, and its second
-        // half is the node the read asked for.
+        // The plan's bucket is seventeen bytes whatever arrived, and its second
+        // half is the node the read asked for. It is not what 469 posts: 467 writes
+        // `copyID`, the row's own id, over it and that is [`offer_job`]'s.
         match folder_plan {
             Plan::Read { bucket, .. } => {
                 assert_eq!(bucket.len(), BUCKET_REWRITTEN);
@@ -727,18 +774,23 @@ mod tests {
         );
     }
 
-    /// 465-467's round trip through the service is the identity on the bucket's
-    /// first chunk, and that is the only reason `plan_grid_offer` can write the
-    /// bucket's own bytes back rather than a row it has not read yet: the pin
-    /// builds `folderID`/`itemID` from the bucket, reads the row that id names,
-    /// takes `copyID` from that row and writes it back, so the bytes that come out
-    /// are the bytes that went in at any byte order the two `UUID` helpers agree
-    /// on. The order itself is the one the local give path's port already fixed
-    /// against a recording (`crates/ferroan-scene/src/inventory_transfer.rs`
-    /// 2604-2618): `new UUID(im.binaryBucket, 1)` reads the hyphenated text's own
-    /// order, which is `Uuid::as_bytes`'s.
+    /// 465-467's shape, and the only part of it [`plan_grid_offer`] can hold. The
+    /// pin builds `folderID`/`itemID` from the bucket, reads the row that id names,
+    /// takes `copyID` from that row — `BuildItem` 761 and `BuildFolder` 724 both
+    /// parse it out of the reply — and writes it back, and the plan has not read
+    /// anything yet, so it holds 466's type byte over 443's and 455's id and
+    /// [`offer_job`] writes the row's over the second chunk once the read has
+    /// answered. What this fixes is the length and the byte order: seventeen bytes
+    /// whatever arrived, cut to the first chunk when more did, and
+    /// `new UUID(im.binaryBucket, 1)` reading the hyphenated text's own order,
+    /// which is `Uuid::as_bytes`'s — the order the local give path's port already
+    /// fixed against a recording
+    /// (`crates/ferroan-scene/src/inventory_transfer.rs` 2604-2618). The two ids
+    /// are the same for every row a conforming service answers, so the case that
+    /// tells them apart is `an_item_offer_sends_the_row_the_service_answered` in
+    /// `crates/ferroan-region/tests/grid_instant_message.rs`.
     #[test]
-    fn the_delivered_bucket_is_the_incoming_first_chunk_whatsoever_the_read_answers() {
+    fn the_plans_bucket_is_the_incoming_first_chunk_and_not_its_final_bytes() {
         let mut incoming = vec![ASSET_TYPE_FOLDER as u8];
         incoming.extend_from_slice(node().as_bytes());
         incoming.extend_from_slice(&[0xAB; 40]);
