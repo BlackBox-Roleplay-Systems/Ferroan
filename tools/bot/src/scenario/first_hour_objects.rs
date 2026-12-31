@@ -4,12 +4,16 @@
 //! The two object steps of the first-hour walk that take an object and rez it
 //! back: `take-object` and `rez-object` (Q935).
 //!
-//! Both live here and not in the walk beside them because both are read off the
-//! pin's own dispatch and neither answer is a packet the walk already knew how
-//! to bound. The walk keeps the two `knock` arms, the two [`answers`] entries
-//! and the wait that reads a take; the builder, the predicate and the message
-//! number the take answers with stay in this file, so the three that have to
-//! agree are in one place and a test can hold them together.
+//! Both doors are read off the pin's own dispatch, but only the take's answer is
+//! new to the walk. `UpdateCreateInventoryItem` (267) is in no answer list the
+//! walk had before this item and needs a predicate to read it, so the message
+//! number, the predicate and the request builder sit in this file, where the
+//! three that have to agree are in one place and a test can hold them together.
+//! The rez's answer is not new -- it is the `ObjectUpdate` the build and the copy
+//! are already answered with, asked by the same [`super::first_hour::Seek::NewPrim`]
+//! -- so the rez arm stays in the walk and only its request builder lives here,
+//! as the note under `rez-object` says. The walk keeps the two `knock` arms, the
+//! two [`answers`] entries and the wait that reads a take.
 //!
 //! # `take-object`
 //!
