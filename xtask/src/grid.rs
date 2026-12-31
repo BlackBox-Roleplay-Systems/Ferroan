@@ -2478,7 +2478,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{comparison}\n{proxy_report}", report.lines))
     } else if ferroan && compare == ferroan_bot::register::Compare::Avatars {
         let roots = login_capture::compare_two_roots(&root)?;
-        let comparison = avatars_capture::compare_avatars(&root)?;
+        let comparison = avatars_capture::compare_avatars(&root, spec.physics)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,
@@ -2500,7 +2500,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             report.lines
         ))
     } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
-        let comparison = parcel_hide_capture::compare(&root)?;
+        let comparison = parcel_hide_capture::compare(&root, spec.physics)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,

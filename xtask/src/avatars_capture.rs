@@ -29,10 +29,18 @@ use uuid::Uuid;
 const PCODE_AVATAR: u8 = 47;
 /// `ferroan_capture` file magic. The crate keeps the constant private.
 const CAPTURE_MAGIC: &[u8] = b"FERROCAP1";
-/// Collision plane and Z inside the 76-byte avatar block.
+/// The collision plane and the position inside the 76-byte avatar block.
+///
+/// The order is the pin's own writer, `LLClientView.cs` 7102-7128: the
+/// `HasCollisionPlane` byte, then the 16-byte `Vector4` at 7112, then `//
+/// Position` / `position.ToBytes` at 7119-7121. The whole `Vector3` is what a
+/// collision plane's distance is measured against, and [`masked_full`] folds
+/// both fields: neither is a byte the two engines share.
 const PLANE: std::ops::Range<usize> = 0..16;
-const Z: std::ops::Range<usize> = 24..28;
-/// `Vector4.UnitW`, as the stand-in leaves it.
+const POSITION: std::ops::Range<usize> = 16..28;
+/// `Vector4.UnitW`, as the stand-in leaves it and as
+/// `ScenePresence.PhysicsCollisionUpdate` writes while a character reports no
+/// feet contact (`ScenePresence.cs` 5718-5719, 5741-5742).
 const UNIT_W: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
 
 /// The pin's `MaxSlopeAngle`: the angle above which a contact is not a support.
@@ -126,15 +134,24 @@ impl Plane {
 /// plane: the sixteen bytes one recorded avatar block carried at [`PLANE`],
 /// decoded into the normal and the distance term that `Vector4` holds.
 ///
-/// [`compare_avatars`] keeps its refusal, and it stays the entry point for that
-/// module's own caller: the captures it compares were recorded against
-/// `fixtures/avatars/avatars.cap`, whose avatars never touched anything, so a
-/// plane there is a bug and not a measurement. Q830's course is the opposite.
-/// Its watching circuit writes the bytes the region actually sent into one column
-/// of one file per side, the run passes on one metre of travel whatever the
-/// geometry did, and Q834 judges those planes. Reading them through here keeps
-/// the layout, the [`UNIT_W`] sentinel and the slope verdict in the one place
-/// that already owns them, instead of a second copy beside the comparator.
+/// Q830's course is one caller: its watching circuit writes the bytes the
+/// region actually sent into one column of one file per side, the run passes on
+/// one metre of travel whatever the geometry did, and Q834 judges those planes.
+/// Reading them through here keeps the layout, the [`UNIT_W`] sentinel and the
+/// slope verdict in the one place that already owns them, instead of a second
+/// copy beside the comparator.
+///
+/// This doc used to say the other caller's fixture held avatars that never
+/// touched anything, so that a plane there was a bug. It does not. Q924 read
+/// `fixtures/avatars/avatars.cap` sixteen bytes at a time and it carries two
+/// measured planes, one per avatar: the second bot's `(-0, -0, 1, 26.300724)` at
+/// position Z 28.1318245 and the owner's `(0.00999922864, 0.00999922864,
+/// 0.999899983, 27.5573025)` at Z 26.016367. A fresh C# run at the pin under the
+/// shipped selection - no `--physics` flag, so `physics = ubODE` at
+/// `RegionServerDefaults.ini` 313 - sends the same two bytes for bytes, the local
+/// ids apart. [`compare_avatars`] refuses a measured plane under
+/// [`Physics::Basic`](crate::live_args::Physics::Basic) alone, which is all the
+/// fixture's silence about one ever supported.
 ///
 /// Every component is checked before it is returned: a block whose plane column
 /// decodes to a NaN or an infinity is refused by name rather than carried into a
@@ -164,6 +181,112 @@ pub(crate) fn recorded_plane(raw: [u8; 16]) -> Result<Plane, String> {
         normal,
         distance,
     })
+}
+
+/// The little-endian `f32` an avatar block carries at `from`, or `None` when the
+/// block is too short to hold one. A block is checked for its length before this
+/// is called, so `None` here means a block the wire did not carry whole.
+fn block_float(object_data: &[u8], from: usize) -> Option<f32> {
+    object_data
+        .get(from..from + 4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(f32::from_le_bytes)
+}
+
+/// One avatar block's collision plane judged against the pin's rule for a run
+/// whose physics selection is `physics`. `Ok(true)` is a measured plane,
+/// `Ok(false)` the pin's own [`UNIT_W`].
+///
+/// The rule is `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs`
+/// 5705-5743). It sends [`UNIT_W`] while the character reports no contact
+/// (5718-5719) and while its contacts carry no `CharacterFeet` one (5741-5742),
+/// and otherwise the lowest feet contact's own surface: the contact's
+/// `SurfaceNormal` negated, and the contact's position dotted with that negated
+/// normal (5726-5739). So a measured plane is a support under the avatar it
+/// travels with, and three things follow from the negation and are checked
+/// here, each of them a sign or a comparison and not a band:
+///
+/// * the pin's [`MAX_SLOPE_ANGLE`] admits the normal ([`Plane::walkable`]),
+///   which also puts it pointing up - a contact whose negated normal faces
+///   down is not a support;
+/// * the avatar's own position at [`POSITION`] sits on the plane's positive
+///   side ([`Plane::above`]), so the distance term is a projection of a point
+///   below the avatar and not of one above it;
+/// * every component is finite, which [`recorded_plane`] refuses by name
+///   before either is reached.
+///
+/// The selection decides which of the two shapes is a bug. Under
+/// [`Physics::Basic`](crate::live_args::Physics::Basic) the actor is
+/// `BasicPhysicsActor`, whose `IsColliding` and `Velocity` are auto-properties
+/// nothing writes during a flight (`BasicPhysicsActor.cs` 90, 170), so the
+/// contact list stays empty and the block keeps `ScenePresence.cs` 311's field
+/// initialiser: a measured plane there is the bug this row used to refuse
+/// outright. Under a selection that resolves to a character engine - the
+/// shipped one since Q924, whose `physics = ubODE`
+/// (`RegionServerDefaults.ini` 313) is among `COLLISION_ENGINES` - a measured
+/// plane is the answer, and a run that carries none has not run an engine.
+///
+/// What the two engines' planes *read* is not comparable and is not claimed:
+/// the shipped C# region reads ubODE and Ferroan reads Jolt, and a contact
+/// point and a normal estimate differ in their low digits between them. Q924
+/// measured both against this fixture - the owner's `0.00999922864,
+/// 0.00999922864` against Ferroan's `-0.00973794889, 0.0100527592`, each about
+/// a hundredth of a radian off vertical with the opposite X - which is why
+/// [`masked_full`] folds the plane and [`compare_avatars`] names the difference
+/// instead of asserting a byte.
+///
+/// [`parcel_hide_capture::compare`](super::parcel_hide_capture::compare) judges
+/// the same two shapes over the same two engines for the same reason, and its
+/// runs carry a measured plane on one avatar block apiece, so the rule lives
+/// here once.
+pub(super) fn judged_plane(
+    object_data: &[u8],
+    physics: crate::live_args::Physics,
+) -> Result<bool, String> {
+    let raw: [u8; 16] = object_data
+        .get(PLANE)
+        .and_then(|plane| <[u8; 16]>::try_from(plane).ok())
+        .ok_or("an avatar block carries no collision plane at its own offset")?;
+    let plane = recorded_plane(raw)?;
+    if physics.is_basic() {
+        return if plane.is_none() {
+            Ok(false)
+        } else {
+            Err(
+                "an avatar ObjectUpdate carries a collision plane under BasicPhysics, whose \
+                 actor is never told of a contact"
+                    .into(),
+            )
+        };
+    }
+    let Some((normal, _)) = plane.measured() else {
+        return Ok(false);
+    };
+    if plane.walkable() != Some(true) {
+        return Err(format!(
+            "an avatar ObjectUpdate carries a collision plane whose normal ({}, {}, {}) the \
+             pin's MaxSlopeAngle does not admit as a support",
+            normal[0], normal[1], normal[2]
+        ));
+    }
+    let missing = "an avatar block carries no position at its own offset";
+    let float_at = |from: usize| block_float(object_data, from).ok_or(missing);
+    let position = [
+        float_at(POSITION.start)?,
+        float_at(POSITION.start + 4)?,
+        float_at(POSITION.start + 8)?,
+    ];
+    let depth = plane
+        .above(position)
+        .ok_or("a measured collision plane has no normal to measure against")?;
+    if depth <= 0.0 {
+        return Err(format!(
+            "an avatar ObjectUpdate carries a collision plane whose support is {} from the \
+             avatar's own position, so it is not under the avatar",
+            depth
+        ));
+    }
+    Ok(true)
 }
 
 /// One avatar packet and its header flags.
@@ -633,12 +756,41 @@ pub(crate) fn complete_end(bytes: &[u8]) -> Result<usize, String> {
     Ok(index)
 }
 
-/// A redacted update with the local id, Z and the time dilation masked. Z
-/// differs for two reasons: the Ferroan home store has no terrain row, and
-/// C#'s landing ray cast stacks the second avatar on the first, which the
-/// stand-in does not. Ferroan's block must carry the unit-W plane; C#'s plane
-/// is masked with it, because physics sets one once the avatar lands. The
-/// region word is `Scene.TimeDilation`, the physics scene's: the Ferroan
+/// A redacted update with the local id, the collision plane, the avatar's whole
+/// position and the time dilation masked.
+///
+/// The collision plane is masked because the two sides do not read the same
+/// engine: the shipped C# region takes ubODE and Ferroan takes Jolt, so each
+/// writes its own character's lowest feet contact (`ScenePresence.cs`
+/// 5726-5739) and the two differ in their low digits - [`judged_plane`] states
+/// the rule each must satisfy instead of comparing bytes across it.
+///
+/// The position is masked beside it, and Q924 measured why rather than assuming
+/// it. `LLClientView.cs` 7049 writes `presence.OffsetPosition` into the block,
+/// so the field is wherever the engine in front of it left the character. The
+/// fixture and a fresh C# run at the pin under the shipped selection both carry
+/// X and Y **128.0 exactly** on all five of its blocks; Ferroan's Jolt characters
+/// do not. They settle to within a millimetre of the spawn on whichever side
+/// their own contact leaves them, and the settle does not repeat from run to run:
+/// across three shipped-selection runs the owner's contact normal was
+/// bit-identical in all three while its settled X and Y were 127.99950408935547
+/// in one and 128.00015258789062 in the other two, against the 26 mm
+/// [`parcel_hide_capture`](super::parcel_hide_capture) folds on a seven-degree
+/// one. No C# recording can witness that settle, so the field is folded and the
+/// difference named in the report line rather than fitted to. What witnesses the
+/// horizontal instead is this scenario's own minimap compare, which requires the
+/// owner's dot at X 127 or 128 and the walker's last cell at least two east of
+/// 128. Its row-128 requirement is the one field a settle can break: the spawn's
+/// Y is a cell edge and `LLClientView.cs` 4866 truncates the byte, so an avatar
+/// that settles below sends 127 where the pin's capsule sends 128. That
+/// requirement is exact and was not widened.
+///
+/// Z had been folded on its own before this, for two reasons that still hold:
+/// the Ferroan home store has no terrain row, and C#'s landing ray cast stacks
+/// the second avatar on the first, which the stand-in does not. Both are inside
+/// the vector now.
+///
+/// The region word is `Scene.TimeDilation`, the physics scene's: the Ferroan
 /// region writes the Jolt window (`JoltScene.NoteDilationSample`), which drops
 /// below 1 whenever a heartbeat runs late, so it is a timing value.
 fn masked_full(update: &ObjectUpdate) -> ObjectUpdate {
@@ -648,7 +800,7 @@ fn masked_full(update: &ObjectUpdate) -> ObjectUpdate {
     block.id = 0;
     if block.object_data.len() == 76 {
         block.object_data[PLANE].copy_from_slice(&UNIT_W);
-        block.object_data[Z].fill(0);
+        block.object_data[POSITION].fill(0);
     }
     update
 }
@@ -736,7 +888,15 @@ fn name_value(first: &str, last: &str) -> Vec<u8> {
 }
 
 /// Ferroan's packets about the owner and the second bot against C#'s.
-pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
+/// `physics` is the run's own selection, and it decides which collision-plane
+/// shape is a bug: [`judged_plane`]. A run whose log named the other owner is
+/// refused before this is reached, at
+/// [`require_pose_owner`](crate::live::require_pose_owner), so the selection and
+/// the engine that ran cannot disagree here.
+pub(super) fn compare_avatars(
+    directory: &Path,
+    physics: crate::live_args::Physics,
+) -> Result<String, String> {
     let live = super::login_capture::records(&directory.join("capture-udp.cap"))?;
     let redacted = redact_records(&live).map_err(|error| error.to_string())?;
     let fixture =
@@ -753,6 +913,7 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
         return Err("redaction changed which avatar updates the run holds".into());
     }
     let mut local_ids = Vec::new();
+    let mut measured_planes = 0usize;
     for (agent, names) in [(owner, ("Test", "User")), (chat, ("Chat", "Bot"))] {
         let reference = csharp
             .fulls
@@ -785,12 +946,10 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
             if block.name_value != name_value(names.0, names.1) {
                 return Err("an avatar ObjectUpdate does not name its harness account".into());
             }
-            if block.object_data.get(PLANE) != Some(&UNIT_W[..]) {
-                return Err("an avatar ObjectUpdate carries a collision plane".into());
-            }
+            measured_planes += usize::from(judged_plane(&block.object_data, physics)?);
             if body(&masked_full(&redacted.message)) != reference_body {
                 return Err(
-                    "an avatar ObjectUpdate differs from the C# capture past the local id, Z and the time dilation"
+                    "an avatar ObjectUpdate differs from the C# capture past the local id, the collision plane, the avatar's position and the time dilation"
                         .into(),
                 );
             }
@@ -821,6 +980,20 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
                 return Err("an AvatarAppearance differs from the C# capture".into());
             }
         }
+    }
+    // A run whose selection resolves to a character engine has to show one.
+    // Every plane in it may lawfully be the pin's `Vector4.UnitW` - the contact
+    // list is empty before an avatar lands, and a crossed avatar is put back to
+    // it - so no single block owes a measurement. The run does: the fixture this
+    // comparison is taken against carries one per avatar, and an engine that
+    // answered no contact for either of them over a whole login and a walk would
+    // be a region with no physics module wearing the characters' line.
+    if !physics.is_basic() && measured_planes == 0 {
+        return Err(format!(
+            "no avatar ObjectUpdate in this {} run carries a collision plane, so the engine \
+             the run's log named reported no contact for either avatar",
+            physics.label()
+        ));
     }
     if local_ids[0] == local_ids[1] {
         return Err("the two avatars share a local id".into());
@@ -882,11 +1055,18 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
         chat,
     )?;
     Ok(format!(
-        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; Z, the collision plane and the region's time dilation are folded (absolute Z: the home store has no terrain row; relative Z: C#'s landing ray cast stacks the newcomer on the other avatar and the stand-in has none; plane: the stand-in sets none; time dilation: the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture); AvatarAnimation is compared by the animations scenario",
+        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; the collision plane, the avatar's position and the region's time dilation are folded (plane: {} measured in this run, every one of them the pin's Vector4.UnitW or a support its MaxSlopeAngle admits with the avatar's own position on the positive side; position: the fixture and a fresh C# run at the pin both carry X and Y 128.0 exactly on all five blocks while this run's characters settle to within a millimetre of the spawn on whichever side their own contact leaves them, that settle not repeating from run to run, and absolute Z comes from the home store's missing terrain row and relative Z from C#'s landing ray cast stacking the newcomer on the other avatar; time dilation: the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture), and neither the collision plane's nor the settled position's own bytes are comparable - the shipped C# region reads ubODE (RegionServerDefaults.ini 313) and this {} run reads {}, so the two take a different engine's lowest CharacterFeet contact (ScenePresence.cs 5726-5739) and its own OffsetPosition (LLClientView.cs 7049), the digits and the last millimetre of the settle differing while the rule holds; AvatarAnimation is compared by the animations scenario",
         ferroan.fulls.len(),
         ferroan.appearances.len(),
         kills.len(),
+        measured_planes,
         csharp.kills.len(),
+        physics.label(),
+        if physics.is_basic() {
+            "the stand-in"
+        } else {
+            "the Jolt characters"
+        },
     ))
 }
 
@@ -987,6 +1167,72 @@ mod tests {
             .collect();
         assert_eq!(cells, [(127, 128, 6), (132, 128, 6)]);
         assert!(compare_coarse(&found.coarse, &found.coarse, &[], (&[], &[]), owner, chat).is_ok());
+    }
+
+    /// Q924: the fixture the shipped selection answers carries measured collision
+    /// planes, so [`judged_plane`] has to admit them and the selection that
+    /// refuses them has to be BasicPhysics alone.
+    ///
+    /// The bytes are the pin's `PhysicsCollisionUpdate` output (`ScenePresence.cs`
+    /// 5705-5743) twice over: three of the five full blocks carry
+    /// `Vector4.UnitW` because the character reported no feet contact yet, and
+    /// two carry the lowest one's own surface. A fresh C# run at the pin with no
+    /// `--physics` flag sends the same two, so this is the answer the shipped
+    /// selection gives and not an artefact of how the fixture was recorded.
+    #[test]
+    fn the_fixture_plans_are_supports_and_only_basicphysics_refuses_them() {
+        let records = super::super::login_capture::records(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+        )
+        .unwrap();
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let found = avatar_packets(&records, &[owner, chat]).unwrap();
+        let mut measured = 0;
+        for seen in &found.fulls {
+            let block = &seen.message.object_data[0];
+            assert_eq!(block.object_data.len(), 76, "the full avatar block");
+            let shipped = judged_plane(&block.object_data, crate::live_args::Physics::Shipped);
+            let basic = judged_plane(&block.object_data, crate::live_args::Physics::Basic);
+            if shipped.unwrap() {
+                measured += 1;
+                // The stand-in is never told of a contact, so the same block is
+                // the bug under that selection.
+                assert!(basic.is_err(), "BasicPhysics admitted a measured plane");
+            } else {
+                assert!(basic.is_ok(), "BasicPhysics refused Vector4.UnitW");
+            }
+        }
+        // One measured plane per harness avatar, and the two the fixture holds.
+        let planes: Vec<[u8; 16]> = found
+            .fulls
+            .iter()
+            .map(|seen| {
+                seen.message.object_data[0].object_data[PLANE]
+                    .try_into()
+                    .unwrap()
+            })
+            .filter(|raw| *raw != UNIT_W)
+            .collect();
+        assert_eq!(measured, planes.len());
+        assert_eq!(
+            planes,
+            [
+                // (-0, -0, 1, 26.300724) at position Z 28.1318245: the second
+                // bot's feet, stacked 2.0 m above the owner's.
+                [
+                    0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x80, 0x3f, 0xe2,
+                    0x67, 0xd2, 0x41,
+                ],
+                // (0.00999922864, 0.00999922864, 0.999899983, 27.5573025) at
+                // position Z 26.016367: the owner's own ground.
+                [
+                    0xce, 0xd3, 0x23, 0x3c, 0xce, 0xd3, 0x23, 0x3c, 0x72, 0xf9, 0x7f, 0x3f, 0x5b,
+                    0x75, 0xdc, 0x41,
+                ],
+            ],
+            "the fixture's measured collision planes, in recording order"
+        );
     }
 
     /// Q910 FIX 4: the bystander's full block reads a cache, and the recording
