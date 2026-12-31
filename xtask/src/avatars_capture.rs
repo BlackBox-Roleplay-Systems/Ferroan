@@ -535,11 +535,7 @@ fn csharp_byte(value: f32) -> u8 {
 fn dot_cell(position: [f32; 3], region_metres: [f32; 2]) -> [u8; 2] {
     let scale = |size: f32| {
         let ratio = size / REGION_SIZE;
-        if ratio == 0.0 {
-            1.0
-        } else {
-            1.0 / ratio
-        }
+        if ratio == 0.0 { 1.0 } else { 1.0 / ratio }
     };
     [
         csharp_byte(position[0] * scale(region_metres[0])),
@@ -717,9 +713,9 @@ fn judge_settle(side: &str, object_data: &[u8]) -> Result<(), String> {
 /// bot never walked would pass [`judge_minimap`] on the strength of two dots
 /// agreeing with two positions that never moved.
 fn judge_walk(side: &str, rows: &Rows) -> Result<(), String> {
-    let last = rows
-        .last_pair
-        .ok_or(format!("{side} sent no judged minimap list carrying both avatars"))?;
+    let last = rows.last_pair.ok_or(format!(
+        "{side} sent no judged minimap list carrying both avatars"
+    ))?;
     let spawn = SPAWN[0] as u8;
     if last[0] < spawn + 2 {
         return Err(format!(
@@ -786,11 +782,7 @@ fn rows_clause(side: &str, rows: &Rows) -> String {
 /// arrival and removal at 745 and 780), which holds the avatars in the order
 /// they arrived. A terse block names a local id and no uuid, so an avatar whose
 /// full block a capture never carried is not matched at all.
-fn judge_minimap(
-    records: &[Record],
-    side: &str,
-    agents: &[Uuid],
-) -> Result<Rows, String> {
+fn judge_minimap(records: &[Record], side: &str, agents: &[Uuid]) -> Result<Rows, String> {
     let mut found: Vec<Report> = Vec::new();
     let mut rows = Rows::default();
     for packet in outgoing(records) {
