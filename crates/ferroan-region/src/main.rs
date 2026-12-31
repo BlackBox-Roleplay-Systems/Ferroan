@@ -19977,8 +19977,11 @@ mod tests {
     /// the witness that a count still standing when the bound expires changes what
     /// the login does. Nothing finishes it here, so the five seconds run out on
     /// their own, the retained lookup finds no entry for an agent that never
-    /// arrived, and the admission reads the row a second time — the leg's cost,
-    /// and the reason `stale` rather than the crossing is the subject.
+    /// arrived, and the admission reads the row a second time. That second read
+    /// is the leg's cost and the reason `stale` rather than the crossing is the
+    /// subject, and it is counted below rather than left to this comment: the
+    /// stub answers the same row every time, so without the count an admission
+    /// that dropped the re-read would pass every other assertion in the walk.
     ///
     /// Two things keep the assertion from passing for the wrong reason. The stub
     /// answers the capture's own stored row, which carries two `Wearable` keys
@@ -20012,22 +20015,40 @@ mod tests {
         // The endpoint the login reads, answering `getavatar` with the capture's
         // row. `setavatar` is never reached: this walk queues no save, and a write
         // that could land would end the wait it is here to outlast.
+        //
+        // Every read is counted, and the count is this leg's only witness. The
+        // stub answers the same row every time, so an admission that read it once
+        // and an admission that read it twice are indistinguishable in every
+        // assertion below, and the second read is the one the re-read at
+        // `circuit_dispatch.rs` 1114-1124 exists to make. The held-read walk
+        // counts its reads the same way and asserts one for the branch where the
+        // retained entry was in hand.
+        let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let app = {
-            let stored = stored_reply.clone();
+            let (stored, reads) = (stored_reply.clone(), Arc::clone(&reads));
             axum::Router::new().route(
                 "/avatar",
                 axum::routing::post(move |body: String| {
-                    let stored = stored.clone();
+                    let (stored, reads) = (stored.clone(), Arc::clone(&reads));
                     async move {
                         let method = body
                             .split('&')
                             .find_map(|pair| pair.strip_prefix("METHOD="))
                             .unwrap_or_default()
                             .to_owned();
-                        match method.as_str() {
-                            "getavatar" => stored,
-                            _ => String::new(),
+                        if method != "getavatar" {
+                            return String::new();
                         }
+                        reads
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(
+                                body.split('&')
+                                    .find_map(|pair| pair.strip_prefix("UserID="))
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                        stored
                     }
                 }),
             )
@@ -20074,6 +20095,22 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+
+        // The re-read, counted. Two and not one because the entry the lay-over
+        // needs is not standing for an agent that never arrived, so the row the
+        // first read answered is not the row this admission can use; two and not
+        // three because the re-read runs once and not until it agrees. Without
+        // the count the stub, which answers the same row every time, cannot tell
+        // the two admissions apart, and the leg's cost is witnessed by this
+        // file's own comment rather than by a run.
+        assert_eq!(
+            reads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![agent.to_string(), agent.to_string()],
+            "a stale admission with no retained entry reads the row twice — once before it knows the wait ran out, and once after, because the outfit the lay-over needs is not standing to lay over; the held-read walk asserts one read for the branch where the entry was in hand"
+        );
 
         let outfit = frame
             .outfit_window()
