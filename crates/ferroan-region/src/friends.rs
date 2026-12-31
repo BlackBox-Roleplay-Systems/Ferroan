@@ -828,14 +828,23 @@ pub struct Friendships {
     /// the door that reads it.
     ///
     /// Nothing here is a new bound. The lock queues one waiter per fill, refresh
-    /// or duplicate test asked for and not yet answered, and its holders are
-    /// [`crate::circuit_dispatch`]'s arrival fill — one per admission, awaited
-    /// before `serve_agent` attaches the viewer — [`Self::cache_friends`] and
-    /// [`Self::recache`], which 748 and 987 reach through the accept, and the
-    /// duplicate test at 678-687, which `GetFriendsFromCache` (1081) takes on the
-    /// pin's own lock. `client.generic-requests` already caps their concurrency on
-    /// the one engine the pin's three handlers share. The pin's monitor queues its
-    /// threads the same way and publishes nothing for it.
+    /// or duplicate test asked for and not yet answered, and its three sites are
+    /// reached from two kinds of caller, and each kind has its own published
+    /// bound. [`Self::recache`], which 748 and 987 reach through the accept, and
+    /// the duplicate test in [`Self::offer`] at 678-687, which
+    /// `GetFriendsFromCache` (1081) takes on the pin's own lock, are jobs on one
+    /// viewer's circuit, and `client.generic-requests` caps those at eight
+    /// admitted per circuit. [`Self::cache_friends`] is not one of them: its
+    /// caller is [`crate::circuit_dispatch`]'s arrival fill, awaited at
+    /// `circuit_dispatch.rs` 1307 before `serve_agent` attaches the viewer, and
+    /// `serve_agent` is a task `dispatch` spawns behind the admission gate at 998,
+    /// which holds `running.len()` under the `DISPATCH_CAPACITY` 908 hands it.
+    /// That capacity is `ADMISSION_QUEUE * 2` (`simulation.rs` 142) on 40 root
+    /// agents and 21 bypass roots (`:137-139`), and those two are
+    /// `region.root-agents` and `region.root-bypass`. A fill is therefore bounded
+    /// by the region's admission and a door by its circuit, neither of them new
+    /// and neither owed an id here. The pin's monitor queues its threads the same
+    /// way and publishes nothing for it.
     fill_order: Arc<tokio::sync::Mutex<()>>,
     accounts: crate::grid::LaneAccountNames,
     region_id: Uuid,
