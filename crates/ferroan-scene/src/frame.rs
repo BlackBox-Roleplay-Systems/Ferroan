@@ -610,9 +610,13 @@ mod scene_detach;
 mod scene_attachment_save;
 // Q887's (P2.13g1) own module, and not a banner group: the row adds no method
 // to this file, so the explicit attachment change record, its bound and its
-// refusal live here from the start, beside the four call sites that record a
-// wear or a take-off. This file carries the declaration and the one read
-// `queue_save` makes of the presence's record. `pub` because the job shape in
+// refusal live here from the start, beside the three call sites that record a
+// wear or a take-off — the wear in `scene_attachments.rs` and the two take-offs
+// that can lift a record, the ground detach in `scene_detach.rs` and the
+// inventory form in `scene_attachment_save.rs`. This file carries the
+// declaration and the two places the record is read or ended from here:
+// `queue_save` snapshots the list onto the job, and the arrival's read leg ends
+// the stretch with `AttachmentChanges::clear`. `pub` because the job shape in
 // `set_appearance.rs` names the change and the region's save worker reads it.
 pub mod attachment_changes;
 // Q478's (P4.G9.4) own module, not a Q795 move: the row adds no banner group
