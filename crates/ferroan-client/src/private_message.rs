@@ -6,14 +6,20 @@
 //! P5.119).
 //!
 //! A private message is not a separate packet. The viewer packs it as
-//! `ImprovedInstantMessage` (254 on the low channel, 139 on the wire) exactly as
-//! it packs an inventory offer or a group chat session line, and
-//! `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149 at Pin10
-//! `7dbaf74dd6`) reads it off the same `MessageBlock` and raises the same
-//! `OnInstantMessage`. What differs is the dialog byte, and the module that
-//! subscribes: `InstantMessageModule` (`Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs`)
+//! `ImprovedInstantMessage` exactly as it packs an inventory offer or a group
+//! chat session line, and `HandlerImprovedInstantMessage` (`LLClientView.cs`
+//! 9126-9149 at Pin10 `7dbaf74dd6`) reads it off the same `MessageBlock` and
+//! raises the same `OnInstantMessage`. What differs is the dialog byte, and the
+//! module that subscribes: `InstantMessageModule` (`Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs`)
 //! for these five, `InventoryTransferModule` for the offer and its four answers
 //! and `GroupsMessagingModule` for the session's four.
+//!
+//! The id is 254 on the low channel, and 254 is what the wire carries:
+//! `LLClientView.cs` 1160-1165 writes `ff ff 00 fe` after the flags and the
+//! sequence, the comment on that line names the id 139 and the bytes beside it
+//! do not, and every one of the thirteen datagrams
+//! `fixtures/private-message/receipts.json` recorded whole at Pin10 decodes to
+//! `header.id` 254.
 //!
 //! The values are `InstantMessageDialog`, an OpenMetaverse enumeration the pin's
 //! own tree does not carry as source, so they are taken from the deployed
