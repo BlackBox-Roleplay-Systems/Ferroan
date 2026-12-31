@@ -209,8 +209,12 @@ fn folder_base(folder: FolderView) -> FolderBase {
 /// `InventoryItemBase` as the connector's `BuildItem` builds it: the view's
 /// twenty-two fields moved as they are. The reply's gesture section reads
 /// `ID` and `AssetID` and nothing else, but the row travels whole the way
-/// the pin's list does.
-fn item_base(item: ItemView) -> ItemBase {
+/// the pin's list does. Public for Q929's two recorded-toggle legs, which drive
+/// the real row mapping into the login list instead of restating it:
+/// `crates/ferroan-services/src/inventory/tests.rs` over rows it seeds itself,
+/// and `crates/ferroan-region/src/gesture_save.rs` over the rows the recorded
+/// packets wrote into a real store.
+pub fn item_base(item: ItemView) -> ItemBase {
     ItemBase {
         asset_id: item.asset_id,
         asset_type: item.asset_type,

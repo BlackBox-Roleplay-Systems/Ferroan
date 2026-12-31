@@ -248,6 +248,29 @@ impl ControlState {
         Some(removed.event_controls)
     }
 
+    /// `TakeAllScriptControls` (6623-6634): the state half of the two callers
+    /// that drop every registration at once — `HandleForceReleaseControls`
+    /// (6560, the viewer's Release Keys) and `ClearControls` (6600, a crossing
+    /// or a stand-up). `None` when the dictionary is empty, which is the pin's
+    /// `null` at 6629-6630 and what makes both callers raise nothing; otherwise
+    /// the item ids in the dictionary's enumeration order, copied out before
+    /// the `Clear()` at 6634.
+    ///
+    /// It sends no packet and raises no event. The two `SendTakeControls` legs
+    /// and the `TriggerScriptControlsReleased` belong to
+    /// `UnRegisterControlEventsToScript` (6662-6674), which this does not run,
+    /// and `IgnoredControls = CONTROL_ZERO` is written by the caller before it,
+    /// as both call sites do (6559-6560 and 6599-6600) — the pin's own method touches
+    /// only the dictionary.
+    pub(crate) fn take_all(&mut self) -> Option<Vec<Uuid>> {
+        if self.registrations.is_empty() {
+            return None;
+        }
+        let released: Vec<Uuid> = self.registrations.iter().map(|(item, _)| *item).collect();
+        self.registrations.clear();
+        Some(released)
+    }
+
     /// `SendControlsToScripts`'s whole body (6679-6741) except the posts:
     /// the early return over an empty dictionary, the control words, the
     /// pin's skip condition, the per-registration held and change words and

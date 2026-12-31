@@ -291,6 +291,23 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The two string fields one (59) notice block carries
+/// (`client.group-notice-text-bytes`, Q767). `GroupNoticesListReply`'s `Data`
+/// block is `Variable 2` over both strings, and the pin writes each through
+/// `Util.StringToBytes256` (`LLClientView.cs` 12159-12160 at Pin10
+/// `7dbaf74dd6`), the one-line wrapper `Util.cs` 2880-2882 defines over
+/// `Utils.StringToBytes(str, 255)`: the first U+0000 ends the text, 254 bytes of
+/// it fit, and the terminator is the 255th. Both fields are stored rows, and
+/// `os_groups_notices.FromName` and `Subject` are `varchar(255)` at
+/// `os_groups_Store.migrations` 68-69 — characters and not bytes, so a 128-character
+/// three-byte subject is 384 UTF-8 bytes — with SQLite enforcing no length at all.
+/// The cap is the pin's and Ferroan's bytes are the pin's; what was missing was the
+/// readout, because `string_to_bytes` clipped silently. A text the stored row's own
+/// NUL ended is the pin's rule and not a bound of Ferroan's and is not reported,
+/// and neither is a text at or under the bound; only a cut the length bound took is,
+/// with the action `truncate`. The configured count is the bound and the observed
+/// count is the stored text's length in bytes before the cut.
+pub const CLIENT_GROUP_NOTICE_TEXT_BYTES: &str = "client.group-notice-text-bytes";
 /// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
 /// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
 /// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
@@ -639,6 +656,16 @@ pub const REGION_ENVIRONMENT_TRACK_ENTRIES: &str = "region.environment-track-ent
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 /// The entries in one of the two frame dictionaries, counted as they are stored.
 pub const REGION_ENVIRONMENT_FRAME_ENTRIES: &str = "region.environment-frame-entries";
+/// The parts one "Release Keys" press walks for the hosts of its released script
+/// items (Q930's review FIX). The pin's engine resolves a released item by its id
+/// out of its own map of loaded instances and reads no group
+/// (`PhloxExecutionScheduler.cs` 2661 at Pin10), so a part that has left the group
+/// its registration recorded is still the host of its own script; Ferroan keeps no
+/// item-to-part index and walks the region for the ids the recorded group cannot
+/// answer. The cap is the region's own object bound, which every creation path
+/// enforces, so the refusal is unreachable in a region that admits no more parts
+/// than the cap and the readout carries the population past it.
+pub const REGION_RELEASE_HOST_WALKS: &str = "region.release-host-walks";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 /// Root presences one scene may hold before an NPC create is refused:
@@ -839,11 +866,14 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
-/// One saved asset's bytes on the `UpdateScriptAgent` and
-/// `UpdateNotecardAgentInventory` uploaders (Q857): `SimpleBinaryHandler`'s
-/// `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131, the cap the pin sets
-/// on both savers and on neither `NewFileAgentInventory`'s. Charged under the
-/// route `save-asset`.
+/// One saved asset's bytes on a saver's uploader — the two Q857 built,
+/// `UpdateNotecardAgentInventory` and `UpdateScriptAgent`, and the three Q929
+/// adds, gesture, settings and material (253, 261, 273, 265 and 269):
+/// `SimpleBinaryHandler`'s `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131,
+/// the cap the pin sets on every saver whose delegate runs and on neither
+/// `NewFileAgentInventory`'s. The anim-set name (257) is the sixth the block
+/// registers and the one whose delegate never runs, so it adds no uploader and
+/// never charges this. Charged under the route `save-asset`.
 pub const REGION_SAVE_UPLOAD_BYTES: &str = "region.save-upload-bytes";
 /// Waiting savers one region may hold (Q857). The pin holds none: every offer
 /// adds an `ItemUpdater` that `ExpiringCapBase.Start(30000)` removes, so the
@@ -1039,6 +1069,17 @@ pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 /// its cap is not a refusal but a readout beside a list of the newest notices,
 /// and one id carries one kind and one action.
 pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
+/// The stored attachment name a group notice's message bucket carries (Q767).
+/// `GroupsModule.CreateGroupNoticeIM` (Pin10 `7dbaf74dd6`, `GroupsModule.cs`
+/// 1179-1180) writes `Encoding.UTF8.GetBytes(info.noticeData.AttachmentName)`
+/// whole into a `19 + name.Length` array, so the name the notice was stored with
+/// decides the size of the instant message every recipient of that notice gets,
+/// and no cap stands between the stored row and the wire. Ferroan cuts the name
+/// at the 255 bytes `Util.StringToBytes256` gives the same message's two strings
+/// and answers the cut notice with a readout under this id rather than a message
+/// too large to queue; the bound is soft, because a name past it still describes
+/// a notice and a viewer is better served the truncated name than none.
+pub const GROUPS_NOTICE_ATTACHMENT_NAME: &str = "groups.notice-attachment-name";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
