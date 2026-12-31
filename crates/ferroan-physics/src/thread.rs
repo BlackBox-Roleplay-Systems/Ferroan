@@ -2120,6 +2120,34 @@ impl Physics {
         })
     }
 
+    /// `JoltPrim.SubscribeEvents` and `UnSubscribeEvents` (`JoltPrim.cs`
+    /// 2286–2296 at Pin9 `41f18f983b`) for a batch of placed parts: each
+    /// entry's contact-event gate flips where the part stands and the body is
+    /// **not** recreated, so a part keeps its pose, its velocity and its place
+    /// in a compound across the flip. Q932 (P4.20d3d) is the route — the frame
+    /// re-derives every part it has placed from the running scripts' handlers
+    /// and the part's own flags and pushes the ones whose gate moved — and
+    /// before it the gate was carried at placement alone. Returns how many
+    /// entries had a body; an entry whose flag already stood at the value asked
+    /// for counts as found and changes nothing. A batch past
+    /// `physics.contact-batch`, the scene's box slots, is refused before any
+    /// setter runs, as the five setter batches' are.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_materials`].
+    pub fn set_scene_prim_contact_events(
+        &self,
+        events: Vec<(u32, bool)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_contact_batch(events.len())?;
+            Ok(events
+                .iter()
+                .filter(|(local, wants)| scene.set_prim_contact_events(*local, *wants).found())
+                .count())
+        })
+    }
+
     /// `PhysicsActor.MovedByKeyframedMotion` (`JoltPrim.Kinematic.cs`
     /// 101–126): the hint that keyframed motion is moving a part now. Core
     /// plays llSetKeyframedMotion: the hint goes on before the motion and off

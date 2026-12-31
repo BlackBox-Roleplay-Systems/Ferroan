@@ -2272,6 +2272,12 @@ pub const PHYSICS_COLLIDER_LIST: &str = "physics.collider-list";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
+/// Entries one contact-subscription batch may carry (Q932): the scene's box
+/// slots, the same cap and for the same reason as
+/// [`PHYSICS_MATERIAL_BATCH`] — a batch larger than the body table could never
+/// have all of its entries find their prim. The configured value is the cap
+/// and the observed value is the batch's length.
+pub const PHYSICS_CONTACT_BATCH: &str = "physics.contact-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 /// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
 /// before the update is refused (Q660).

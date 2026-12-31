@@ -1738,11 +1738,17 @@ pub struct ScenePrim {
     /// 5415–5449, Pin9) subscribes a part when `hassound || CombinedEvents != 0`
     /// and unsubscribes it otherwise, `hassound` being
     /// `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
-    /// PrimFlags.Physics) != 0`. Ferroan carries the `hassound` half and none of
-    /// the `CombinedEvents` half: it has no per-group aggregated event mask this
-    /// turn, so the scene cannot ask whether a script holds a collision handler,
-    /// and the flag a placed part carries is the sound's alone. Q842b (P4.20d2)
-    /// owns the mask, because that is the row whose delivery a script reads.
+    /// PrimFlags.Physics) != 0`. Both disjuncts are carried, and they are
+    /// carried in two places that meet in one: the store derives the `hassound`
+    /// half in `stored_scene.rs`'s `scene_prim`, and
+    /// `ferroan-scene`'s `frame/scene_contact_subscription.rs` derives the
+    /// `CombinedEvents` half — the part's own aggregated script mask merged with
+    /// its root's and cut by the part's kind — from the script thread's published
+    /// subscription words, ORing it into this field before the descriptor reaches
+    /// `Scene::physics_placed` (Q932, P4.20d3d, and that item's review FIX 1:
+    /// until it landed only the sound half was carried, so a scripted part with
+    /// no collision sound was never told of a contact). [`Self::set_prim_contact_events`]
+    /// is the door that moves the flag after placement.
     ///
     /// The flag is the part's own, and a welded linkset's child carries its own:
     /// the pin subscribes per part (`SceneObjectPart` of the child) and the
@@ -4420,10 +4426,24 @@ impl RegionScene {
     /// never have all of its entries find their prim, so the scene's own
     /// capacity is the admission bound. `physics.material-batch`.
     pub(crate) fn admit_batch(&self, entries: usize) -> Result<(), NativeError> {
+        self.admit_batch_under(ferroan_diag::PHYSICS_MATERIAL_BATCH, entries)
+    }
+
+    /// The same admission for the contact-subscription batch (Q932), under its
+    /// own id. The cap and the reasoning are [`Self::admit_batch`]'s and the
+    /// batch is the frame's own walk over the parts it has placed, but the
+    /// readout names the route that tripped it: a region whose subscription
+    /// refresh is refused has to say so under an id that does not read as a
+    /// material edit. `physics.contact-batch`.
+    pub(crate) fn admit_contact_batch(&self, entries: usize) -> Result<(), NativeError> {
+        self.admit_batch_under(ferroan_diag::PHYSICS_CONTACT_BATCH, entries)
+    }
+
+    fn admit_batch_under(&self, id: &'static str, entries: usize) -> Result<(), NativeError> {
         let slots = self.settings.box_slots();
         if entries > slots as usize {
             ferroan_diag::refuse(
-                ferroan_diag::PHYSICS_MATERIAL_BATCH,
+                id,
                 ferroan_diag::Kind::Hard,
                 u64::from(slots),
                 entries as u64,
@@ -6413,6 +6433,81 @@ impl RegionScene {
                 JPH_BodyInterface_ActivateBody(self.bodies, id);
             }
         }
+        PrimSet::Applied
+    }
+
+    /// `JoltPrim.SubscribeEvents` and `UnSubscribeEvents` (`JoltPrim.cs`
+    /// 2286–2296 at Pin9 `41f18f983b`) for one placed part: the contact-event
+    /// gate flips where the part stands and **no body is recreated**, which is
+    /// the whole of the pin's shape. `_subscribedMs` is the part's own figure
+    /// and `SubscribeEvents` writes the live body's record through
+    /// `SetBodyWantsContactEvents` (880), so a part that gains or loses a
+    /// subscription keeps its pose, its velocity and its place in a compound.
+    /// Q932 (P4.20d3d) is the first route to call it: before that the gate was
+    /// carried at placement alone, from [`ScenePrim::wants_contact_events`]
+    /// through [`Self::carry_wants`], which is why a part whose scripts changed
+    /// under it kept the subscription it was placed with.
+    ///
+    /// Two things move, and which of them moves depends on whether the part
+    /// owns a body:
+    ///
+    /// - the descriptor's own flag, which [`Self::frame_prims`] reads as the
+    ///   struck actor's `subscribed` and which `RecreateBody` reads back, so a
+    ///   body the part later recreates is created with the gate it stands at;
+    /// - the body record's gate, for a part that **owns a body** — a solo part
+    ///   or a linkset root. That record is the figure the contact callback's
+    ///   Persist gate reads here at 14621 and in C# at
+    ///   `JoltPhysicsBackend.cs` 1633–1635 (Pin9). `Begin` is never gated, so a
+    ///   part that gains the gate is told of the first contact it makes and a
+    ///   part that loses it is told of no continuing pair after the flip.
+    ///
+    /// A welded child moves the first and not the second. A child left `prims`
+    /// when it was welded and has no body of its own, so the record its pair is
+    /// gated on is its root's and one child's subscription cannot open or close
+    /// that gate; writing it would subscribe the whole linkset because of one
+    /// member. The pin has the same shape — the child subscribes its own actor
+    /// and the pair it is named in belongs to the linkset — and
+    /// [`Self::frame_prims`] still reads the child's own descriptor for the
+    /// struck part, so the child's subscription decides whether it is *told*.
+    ///
+    /// Nothing wakes and no pair is dropped. The pin's `SubscribeEvents` does
+    /// neither, and a gate is read by the callback of a pair the engine is
+    /// already reporting.
+    ///
+    /// Returns [`PrimSet::Missing`] for a local the scene does not hold,
+    /// [`PrimSet::Unchanged`] where the flag already stood at the value asked
+    /// for — which is most of a refresh pass, the frame's own diff having run
+    /// first — and [`PrimSet::Applied`] otherwise.
+    pub(crate) fn set_prim_contact_events(&mut self, local: u32, wants: bool) -> PrimSet {
+        // A solo part or a linkset root: its own entry and its own body.
+        if let Some(held) = self.prims.get_mut(&local) {
+            if held.prim.wants_contact_events == wants {
+                return PrimSet::Unchanged;
+            }
+            held.prim.wants_contact_events = wants;
+            let id = held.id;
+            // The record's flag and nothing else: `carry_wants` carries the
+            // contact stamp beside it and this is not a create, so the pair a
+            // body was already touching keeps the stamp `BodyHadContact` reads.
+            if let Some(law) = self.sink.law() {
+                law.set_wants(id, wants);
+            }
+            return PrimSet::Applied;
+        }
+        // A welded child: its root's entry holds it.
+        let Some(root) = self.linked_to.get(&local).copied() else {
+            return PrimSet::Missing;
+        };
+        let Some(held) = self.prims.get_mut(&root) else {
+            return PrimSet::Missing;
+        };
+        let Some(child) = held.children.get_mut(local) else {
+            return PrimSet::Missing;
+        };
+        if child.prim.wants_contact_events == wants {
+            return PrimSet::Unchanged;
+        }
+        child.prim.wants_contact_events = wants;
         PrimSet::Applied
     }
 
