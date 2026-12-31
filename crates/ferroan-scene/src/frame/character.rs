@@ -962,15 +962,28 @@ pub(crate) fn work_for(
         // centre the frame never told the region about, over a terrain read the
         // packet did not take.
         let centre = arrival_centre_for(map, position);
+        let desc = marker_descriptor(MarkerRequest {
+            position: centre,
+            orientation: rotation,
+            size: DEFAULT_AVATAR_SIZE,
+            jump_speed: tuning.jump_speed,
+            subscribed_ms: SUBSCRIBED_MS,
+            user_data: local_id,
+        });
+        // Q909's spawn half: the arrival centre and the step height the
+        // descriptor actually carries, which is the witness Q153d's finding 5
+        // could not read off either side's log. Off unless the region's ini asks.
+        if scene.physics_step_log {
+            log_spawn(
+                scene.physics_steps,
+                local_id,
+                centre,
+                desc.step_height,
+                desired,
+            );
+        }
         work.create.push(CharacterCreate {
-            desc: marker_descriptor(MarkerRequest {
-                position: centre,
-                orientation: rotation,
-                size: DEFAULT_AVATAR_SIZE,
-                jump_speed: tuning.jump_speed,
-                subscribed_ms: SUBSCRIBED_MS,
-                user_data: local_id,
-            }),
+            desc,
             desired,
             jump,
             flying,
@@ -1062,6 +1075,18 @@ pub(crate) fn work_for(
             flying,
         });
     }
+    // Q909's second FIX: the record's per-step capture rides this post, so the
+    // worker captures the steps of a heartbeat that carries characters and not
+    // the steps of one that does not. The key is the region's own
+    // `[Startup] PhysicsStepLog` and the same one [`apply`] writes the lines
+    // under, so a region that writes no line captures nothing.
+    //
+    // [`work_is_idle`] does not read this field, and must not: it decides which
+    // door a frame posts through, and a frame with no characters to carry has no
+    // job, no drain and no line whatever the record asks for. The push above is
+    // what keeps the course's frames off that door, because every placed stepping
+    // seat is pushed on every post.
+    work.record = scene.physics_step_log;
     work
 }
 
@@ -1086,6 +1111,169 @@ fn push_of(tuning: &AvatarTuning, avatar: &Avatar, latched: bool) -> ([f32; 3], 
         movement_sends_latch(latched),
         flying,
     )
+}
+
+/// The key Q909's fourth item puts the per-step physics record behind
+/// (`[Startup] PhysicsStepLog`), and the one reading of it.
+///
+/// The live harness writes it into both regions' ini for the physics course and
+/// into no other run's, so the record exists on exactly the runs that compare
+/// the two servers, and the C# side of the same record is the capture patch's
+/// own `[PHYSICS STEP]` line, which reads the same key from the same section.
+/// Only the exact value `true` turns it on. Anything else leaves it off and says
+/// so once, which is D110's rule for a key this codebase reads and not a
+/// refusal: a region still runs, and a typo'd switch is a typo the operator can
+/// see rather than one that leaves a measurement empty for want of a line.
+pub(crate) const STEP_LOG_KEY: &str = "PhysicsStepLog";
+
+/// Whether this region writes the record, from the region's own ini alone.
+///
+/// The `region_ini` gate is [`super::physics_selection::select`]'s and for the same reason:
+/// every rig in the workspace opens a frame through a door that passes `false`,
+/// so a config a test built cannot put a region's readout on, and the record is
+/// written on a real region's log and on no test's.
+#[must_use]
+pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
+    if !region_ini {
+        return false;
+    }
+    match config.get("Startup", STEP_LOG_KEY).map(str::trim) {
+        None | Some("") => false,
+        Some("true") => true,
+        Some(other) => {
+            tracing::warn!(
+                "ferroan-scene: [Startup] {STEP_LOG_KEY} is '{other}', which is not 'true'; \
+                 the per-step physics record stays off"
+            );
+            false
+        }
+    }
+}
+
+/// One physics step of one avatar, as [`apply`] writes it.
+///
+/// A diagnostic and not a behaviour: every number here is one the frame was
+/// going to use anyway, read in the order it uses them, and nothing reads any of
+/// them back. The line goes out on the region's own log through the same
+/// `tracing` registry [`PoseOwner::log_resolved`] writes to, so it lands where
+/// the harness reads a Ferroan region's evidence and nowhere else.
+///
+/// `step` is this region's count of backend physics steps and not a clock:
+/// [`apply`] advances it by the steps a heartbeat ran, so on a region that
+/// substeps the number rises at the step rate and not at the frame rate. The C#
+/// side counts the same quantity in `JoltScene.m_stepLogSteps`, one per
+/// `backend.Step` on both paths that step, and numbers every line it writes from
+/// it - the drain's and the mid-step ones alike - while `JoltScene._stepCount`,
+/// which counts heartbeats, is left to the diagnostics that read it as such.
+/// Neither count starts at the other's start, so a reader pairs the two logs by
+/// the order of the lines within a run and not by equality of the numbers.
+/// `pos` is the pose the wire carries — clamped by `KeepInRegion` exactly as
+/// [`apply`] clamps it — and not the worker's raw drained position, because the
+/// raw one is never what a viewer sees and the comparator reads the clamped one.
+/// A line for a step that is not the last of its heartbeat is the one exception
+/// and carries the raw pose, because `KeepInRegion` runs inside the drain on both
+/// servers and a mid-step read never reaches it; `ferroan_physics::StepRecord`
+/// records the split and why it is symmetric.
+/// `want` is the held command, the counterpart of `rec.DesiredVelocity`
+/// (`JoltPhysicsBackend.cs` 5565 at Pin10, stored by `SetCharacterMovement`
+/// 3935 from `JoltCharacter.DesiredVelocity()`), which is the same quantity the
+/// C# side logs as its own `want`. It is **not** the solved velocity: that is
+/// `SceneCharacterState::asked_velocity` (`rec.StepVelocity`), which gravity,
+/// the ground's velocity, the jump, the pushes and the carry have already been
+/// applied to, and which the two differ on exactly then — a fall leaves the
+/// command's vertical term at zero while the solved one carries the gravity the
+/// step gained, and a push moves the solved one and not the command. A record
+/// that logged the solved one here reported `-0.1090` of vertical `want` on a
+/// forward-only walk (Ferroan leg 2 of the first measurement, `region.log` 181),
+/// which is what made the two servers' `want` columns unreadable against each
+/// other. `moved` is `rec.MovedVelocity`, how far the step really moved it.
+///
+/// `ground` is the record's own `JPH_GroundState` and the one field the C# line
+/// does not carry: the managed `CharacterState` (`IPhysicsBackend.cs` 375-391)
+/// has no ground-state enum, so the two sides' shared support class is `sup`,
+/// `slide` and `terr`, and `ground` is Ferroan's extra reading of the same fact.
+/// It goes last for that reason. The two servers' lines then carry the same
+/// fields from `step=` through `normal=` in the same order and at the same
+/// numeric widths, and the one field only one side has is the tail, so a reader
+/// holding the two logs side by side can diff them column by column and read the
+/// difference off the field that changed rather than off a column that shifted.
+/// The span is not byte-identical and is not claimed to be: the three support
+/// flags render as C#'s `True`/`False` and Rust's `true`/`false`, so a byte diff
+/// lights on three columns and a column diff does not. Neither side is restyled
+/// to the other's, because each is its own language's spelling of a bool and a
+/// diagnostic that changes how a region writes is not one that only writes.
+fn log_step(step: u64, local_id: u32, position: [f32; 3], state: &SceneCharacterState) {
+    tracing::info!(
+        target: "ferroan::physics-step",
+        "[PHYSICS STEP] ferroan step={step} id={local_id} \
+         pos={:.4} {:.4} {:.4} moved={:.4} {:.4} {:.4} want={:.4} {:.4} {:.4} \
+         sup={} slide={} terr={} normal={:.6} {:.6} {:.6} ground={}",
+        position[0],
+        position[1],
+        position[2],
+        state.linear_velocity[0],
+        state.linear_velocity[1],
+        state.linear_velocity[2],
+        state.desired_velocity[0],
+        state.desired_velocity[1],
+        state.desired_velocity[2],
+        state.supported,
+        state.sliding,
+        state.ground_is_terrain,
+        state.ground_normal[0],
+        state.ground_normal[1],
+        state.ground_normal[2],
+        ground_state_name(state.ground_state),
+    );
+}
+
+/// `JPH_GroundState`'s four values by name, so a reader does not have to hold
+/// the enum's ordering (`crates/ferroan-physics/src/native/avatar.rs` 1146-1148
+/// carries it: 0 OnGround, 1 OnSteepGround, 2 NotSupported, 3 InAir). A value
+/// outside those four is named by its number rather than guessed at, because the
+/// record is evidence and a wrong name in it is worse than an odd one; the
+/// worker writes this field from Jolt's own enum, so a fifth value would mean
+/// the enum grew and this table is behind. The four known names are borrowed and
+/// only the unknown one allocates, which keeps the record's own cost at nothing
+/// on every run that is not reading it.
+#[must_use]
+fn ground_state_name(state: u8) -> std::borrow::Cow<'static, str> {
+    match state {
+        0 => std::borrow::Cow::Borrowed("on-ground"),
+        1 => std::borrow::Cow::Borrowed("steep"),
+        2 => std::borrow::Cow::Borrowed("unsupported"),
+        3 => std::borrow::Cow::Borrowed("in-air"),
+        // Never panics: a diagnostic that stops the frame is not a diagnostic.
+        _ => std::borrow::Cow::Owned(format!("unlisted-{state}")),
+    }
+}
+
+/// One avatar's spawn, as [`work_for`] writes it when it asks for the create.
+///
+/// Q153d's witness gap, in as many words: "Neither side logs the step height its
+/// character was given" (`docs/found/Q153d.md` 74), and finding 5's two accounts
+/// of the step — a controller that refused a rise and an input that ran out —
+/// could not be told apart because neither side recorded the height it declared.
+/// `centre` is the arrival centre the descriptor carries, the one
+/// [`arrival_centre_for`] computed over the terrain read this frame, and
+/// `step_height` is the descriptor's own field rather than a constant read back
+/// out of this crate, so the line says what the character was given and not what
+/// the source says the default is. `want` is the create's own push, which the
+/// pin makes in `CreateCharacterInternal` straight after `CreateCharacter`
+/// (`JoltCharacter.cs` 155-174) and which is why frame 1 already has an intent.
+fn log_spawn(step: u64, local_id: u32, centre: [f32; 3], step_height: f32, wanted: [f32; 3]) {
+    tracing::info!(
+        target: "ferroan::physics-step",
+        "[PHYSICS STEP] ferroan spawn step={step} id={local_id} \
+         centre={:.4} {:.4} {:.4} step_height={step_height:.4} \
+         want={:.4} {:.4} {:.4}",
+        centre[0],
+        centre[1],
+        centre[2],
+        wanted[0],
+        wanted[1],
+        wanted[2],
+    );
 }
 
 /// The answer to one heartbeat's character work, written back onto the
@@ -1126,6 +1314,7 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         && answer.refused.is_empty()
         && answer.states.is_empty()
         && answer.planes.is_empty()
+        && answer.step_records.is_empty()
     {
         return;
     }
@@ -1183,6 +1372,44 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         }
     }
     let (extent_x, extent_y) = scene.character_extent;
+    // Q909's per-step record, read before the two disjoint borrows below take
+    // `scene`. The count advances by the backend steps this heartbeat ran and not
+    // by the one drain, because the record writes a line per step and a line per
+    // step carries a number per step; a frame whose answer is only a collision
+    // plane still spends nothing, because such a frame carries no states and so
+    // no steps were asked of the worker. It does not pair the two servers' logs:
+    // [`log_step`] gives the reason the two counts do not start at the same
+    // number, and a reader pairs them by the order of the lines within a run and
+    // not by equality of the numbers.
+    let step_log = scene.physics_step_log;
+    if !answer.states.is_empty() {
+        scene.physics_steps = scene
+            .physics_steps
+            .wrapping_add(answer.steps_run.max(0) as u64);
+    }
+    let step = scene.physics_steps;
+    // The steps before this heartbeat's last one, written before the drain's own
+    // lines so the log reads in the order the steps ran. `step` is the number the
+    // drain's lines carry and it is the last step of this heartbeat, so the
+    // captured ones are the `steps_run - 1` before it.
+    //
+    // Written as the worker captured them and with no seat lookup: a line here is
+    // evidence of what the physics did to a character, and filtering it through
+    // the presence map below would hide exactly the anomaly the record is read
+    // for — including a pose that is not finite, which the drain refuses to write
+    // onto a presence and which a record has to show.
+    if step_log {
+        let spent = answer.steps_run.max(0) as u64;
+        let first = step.saturating_add(1).saturating_sub(spent);
+        for record in &answer.step_records {
+            log_step(
+                first.saturating_add(record.step.max(0) as u64),
+                record.state.user_data,
+                record.state.position,
+                &record.state,
+            );
+        }
+    }
     // Two disjoint fields of one scene, borrowed at once so the loop below can
     // read a seat and write its presence. `character_extent` is copied out
     // before either.
@@ -1227,6 +1454,30 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         // and a pose the clamp moved is a position set the next post carries.
         seat.held = state.position;
         avatar.body.finish_step(&mut avatar.pose, now_ms);
+        // Q909's per-step record, last: every number on the line is the one this
+        // loop has just written, so the record cannot show a pose the frame did
+        // not take. `avatar.pose.position` and not `state.position`, because the
+        // clamped pose is what the wire carries and what the course comparator
+        // reads, and `finish_step` has had its say by now.
+        //
+        // Gated on a positive count, because the pin reports nothing at all on a
+        // heartbeat that ran no step: `SimulateSubsteps` returns at
+        // `JoltScene.cs` 3262 at Pin10 (`if (n == 0) return 1f;`) before
+        // `ReportStep` and its drain. This worker answers such a heartbeat by
+        // draining the characters anyway - the count is the answer's and the
+        // drain rides it (`crates/ferroan-physics/src/thread.rs` 3799-3818) -
+        // and the counter above adds `steps_run.max(0)`, which is zero here, so
+        // an ungated line repeats the number the last stepping heartbeat spent:
+        // the re-review's probe after step 1 read a second
+        // `[PHYSICS STEP] ferroan step=1` for the zero-step answer. The loop's
+        // writes above are the frame's own treatment of a drained state and
+        // stay; the re-review gates the line and not them. The captured-lines
+        // block needs no gate of its own: a heartbeat that ran no step captured
+        // nothing, so `step_records` arrives empty, and the worker's regression
+        // beside the four-step case holds that shape.
+        if step_log && answer.steps_run > 0 {
+            log_step(step, state.user_data, avatar.pose.position, state);
+        }
     }
     // The collision planes, after the states, which is the order the pin runs the
     // two in: `ReportStep` drains the characters (`JoltScene.cs` 3203-3215) and
