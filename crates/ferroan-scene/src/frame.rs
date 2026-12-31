@@ -77,9 +77,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
-    REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    PHYSICS_COLLIDER_LIST, PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS,
+    REGION_APPEARANCE_SAVES, REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
@@ -109,6 +109,7 @@ use ferroan_scripting::{
     LinkMessagePost,
     ListValue,
     NoWorld,
+    ObjectEvent,
     OsslError,
     OsslGate,
     POST_DATASERVER_BYTES,
@@ -1018,6 +1019,15 @@ mod scene_temp_objects;
 // declaration and the caller `apply_collision_delivery` below are the whole
 // of its edit here, in the shape Q837's and Q758's rows set.
 mod scene_avatar_collision;
+// Q928 (P4.20d3d): the detect array one collision event carries and the route
+// it travels - `CreateColliderArgs`, the two `CreateDetObject` builders,
+// `DetectParams.Populate`, `PhloxEngine.FilteredColliders` and
+// `SendCollisionEvent`'s two arrays - out of this file for the reason
+// Q842b3's row gave above: the bodies are ports and this file is not. The
+// declaration, the public door `TerrainFrame::collision_events` below and the
+// `Inbound::CollisionEvents` arm are the whole of its edit here. What raises
+// the events from a physics update's contacts is Q932.
+mod scene_collision_detect;
 // Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
 // read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
 // `llSetContentType` and `osSetContentType` — with the mime table and the
@@ -1052,10 +1062,12 @@ use inbound::Avatar;
 use inbound::Inbound;
 #[cfg(test)]
 use inbound::apply;
+#[cfg(test)]
+use inbound::apply_inbound;
 // Q809's open-question record: `scene_state.rs`'s `Scene` field names it and
 // the child module below reads and writes it, so the declaration lives here
 // and the body in `scene_permissions`.
-use inbound::apply_inbound;
+use inbound::apply_inbound_with_physics;
 #[cfg(test)]
 use run::hand_to_physics;
 use run::may_wait_for;
@@ -10435,6 +10447,68 @@ impl TerrainFrame {
         self.push(Inbound::CollisionSound(delivery))
     }
 
+    /// `SceneObjectPart.SendCollisionEvent` (`SceneObjectPart.cs` 2937-2961)
+    /// on the frame's side (Q928, P4.20d3d): one of the three collision events
+    /// for one struck part and the collider set it struck, through the detect
+    /// array `CreateColliderArgs` builds for each of the two parts the method
+    /// names.
+    ///
+    /// One inbound slot, no answer: the pin's method replies to nothing, so a
+    /// refused post is lost. `colliders` is the local-id list the caller keeps
+    /// between frames — the pin's `startedColliders`, `endedColliders` and
+    /// `m_lastColliders` — in the order it was built, with terrain's 0 already
+    /// removed or not as the caller leaves it (2908 skips it).
+    ///
+    /// A list longer than `COLLIDER_LIST_CAP`, the contact ring's own ceiling
+    /// in `scene_collision_detect`, is refused here with
+    /// [`TerrainError::ColliderList`] and reported on `physics.collider-list`,
+    /// before anything is built. The pin caps no list,
+    /// so the bound is Ferroan's and it is the contact ring's own ceiling,
+    /// which is compile-time and no `[Jolt] ContactBufferMax` raises. One frame's
+    /// admitted reports cannot pass it; a delivered set can also carry held-over
+    /// asleep contacts, `hold_all` and `hold_asleep` (`collision.rs` 568-601)
+    /// cloning a previous frame's in, so the ceiling is not proved to bound that
+    /// union and no reachable case past it was constructed. It is charged at the
+    /// door and not inside the walk because the
+    /// walk runs twice on one list — once for the struck part and once for its
+    /// root — and reserves the array to the list's full length, while the only
+    /// cap the path has downstream, `script.object-post-detect`, refuses at the
+    /// script thread once every record has been built. `post_link_message`'s
+    /// text bound is the same shape one door over.
+    ///
+    /// Nothing calls it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them, and this door exists for that caller
+    /// and for a test the frame does not own, in the shape
+    /// [`TerrainFrame::trigger_sound_limited`] and
+    /// [`TerrainFrame::collision_sound`] do. The avatar's own door —
+    /// `ScenePresence.RaiseCollisionScriptEvents` (7220-7368) — is Q932's too.
+    pub fn collision_events(
+        &self,
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        let configured =
+            u64::try_from(scene_collision_detect::COLLIDER_LIST_CAP).unwrap_or(u64::MAX);
+        let observed = u64::try_from(colliders.len()).unwrap_or(u64::MAX);
+        if observed > configured {
+            refuse(
+                PHYSICS_COLLIDER_LIST,
+                Kind::Hard,
+                configured,
+                observed,
+                "collision-events",
+            );
+            return Err(TerrainError::ColliderList);
+        }
+        self.push(Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        })
+    }
+
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
     /// inbound slot, no answer: the method writes the part and sends a full
     /// update, so a refused post is lost. Nothing calls it yet — the rows that
@@ -13658,18 +13732,25 @@ fn frame_wait() -> Duration {
     Duration::from_secs_f32(FRAME_TIME)
 }
 
+/// One drain of the inbound queue. `physics` is the region's worker, which
+/// this drain hands to [`apply_inbound_with_physics`] because the collision
+/// event post reads the colliders' actor values from it (Q928's first
+/// finding); every other post ignores it. The worker is idle here by
+/// construction — the loop drives it and waits for each heartbeat — so the
+/// read is one round trip and not a wait behind a step.
 fn drain_inbound(
     rx: &Receiver<Inbound>,
     wake: &AtomicBool,
     scene: &mut Scene,
     mut map: Option<&mut Heightmap>,
+    physics: &Physics,
 ) {
     scene.note_occupancy();
     // Clear before draining. A post that still finds the flag set relies on
     // a wake already sent, and every request drains again on receipt.
     wake.swap(false, Ordering::AcqRel);
     while let Ok(post) = rx.try_recv() {
-        apply_inbound(post, scene, map.as_deref_mut());
+        apply_inbound_with_physics(post, scene, map.as_deref_mut(), Some(physics));
         // C# sends the pack from the packet handler that changed the set.
         scene.send_animation_packs();
     }
@@ -39064,8 +39145,10 @@ impl Scene {
     /// [`crate::omv_uuid_parsed`] is the pin's grammar split from its nil
     /// collapse (Q452's stance), so the nil filter answers it separately here.
     /// The packed pair lands on the calling part through
-    /// [`crate::collision_filter::pack`]; the door that consults it and the
-    /// seam the recording drives it through are recorded in
+    /// [`crate::collision_filter::pack`]; the door that consults it in
+    /// production is Q928's detect array
+    /// ([`crate::frame::scene_collision_detect`]), and the test-only seam the
+    /// Q469 recording drives it through is recorded in
     /// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md),
     /// and the comparison the consult runs is
     /// [D-Q469-the-collision-filter-compares-folded-lower-case](../../../docs/decisions/D-Q469-the-collision-filter-compares-folded-lower-case.md).
@@ -43951,6 +44034,7 @@ mod tests {
     mod changed_flags;
     mod changed_replay;
     mod character;
+    mod collision_detect;
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;
