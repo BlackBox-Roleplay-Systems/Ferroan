@@ -313,6 +313,13 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+// Q919's build-window cost model: the six getters one part answers and the two
+// the group answers over its parts, which the region's three cost caps turn
+// into bytes.
+mod scene_build_costs;
+pub use scene_build_costs::{
+    BuildGroupCosts, BuildPartPhysics, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList,
+};
 mod scene_buy_parcel_pass;
 mod scene_os_terrain_height;
 // Q737's terrain download's frame half, in its own file per the row's
@@ -1026,6 +1033,16 @@ mod scene_url_response;
 // leaves the scene, `StoredScene::remove_group`, and the second place, a
 // script item leaving a prim's contents, record the ends in `stored_scene`.
 mod script_ends;
+
+// Q929's own module: the two gesture packets' doors onto the frame and the job
+// each posts, the pin's `GesturesModule` upper half (`ActivateGesture` 82-95 and
+// `DeactivateGesture` 97-110) split the way every other inventory write is
+// split — the circuit decodes and posts, the frame admits one job onto the
+// bounded queue, and the region's inventory worker makes the service calls (D39:
+// the frame thread does no I/O). The lower half is
+// `ferroan_region::gesture_save::perform_gesture`, which `inventory_ops_drive`'s
+// `gesture_job` runs.
+mod scene_gestures;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3001,6 +3018,23 @@ pub struct MovedAway {
     pub known_by: Vec<Uuid>,
 }
 
+/// A presence read's answer and the slot it was posted with (Q868).
+///
+/// The two travel together because the slot stands for this round trip and not
+/// for the caller waiting on it: a caller that stops waiting before the frame
+/// answers drops this value and frees the slot once the frame has done the read,
+/// and a caller that goes on holds the slot until it hands the value to whatever
+/// the read earned — the grid instant message handler hands it to the delivery
+/// its presence search finds, and the frame then frees it when it consumes that.
+#[derive(Debug)]
+pub struct PresenceRead {
+    /// Every presence the frame held, as [`PresenceRow`].
+    pub rows: Vec<PresenceRow>,
+    /// The slot the question was posted with, which is [`None`] for a caller
+    /// that posted no bound.
+    pub slot: Option<FramePermit>,
+}
+
 /// One answer from the frame thread. The call was already made.
 #[derive(Debug)]
 pub struct Pending<T>(oneshot::Receiver<T>);
@@ -3018,6 +3052,39 @@ impl<T> Pending<T> {
         self.0.blocking_recv().map_err(|_| TerrainError::Stopped)
     }
 }
+
+/// One slot in a caller's bound on the frame round trips it has outstanding
+/// (Q868). The caller's bound counted the slot up before handing this over; the
+/// slot goes back when this is dropped, whether the frame consumed the request
+/// it was posted with, dropped a queued one without answering it, or refused the
+/// post outright, so no slot outlives the work it stands for.
+#[derive(Debug)]
+pub struct FramePermit(Arc<AtomicUsize>);
+
+impl FramePermit {
+    /// Hold one slot on `counter`, which the caller's bound has counted up.
+    pub fn new(counter: Arc<AtomicUsize>) -> Self {
+        Self(counter)
+    }
+}
+
+impl Drop for FramePermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// One of the build window's three cost doors' answer (Q919).
+///
+/// The inner [`Result`] is the read's own: [`TerrainError::Physics`] when the
+/// engine's thread declined it, which the capability answers with its own
+/// exception path and not with the null actor's cost. The outer one is the
+/// request that never reached the frame thread at all, and
+/// [`Pending::wait`]'s [`TerrainError::Stopped`] a frame that stopped before
+/// answering. Spelled as an alias because the nesting is past what
+/// `clippy::type_complexity` reads, and because all three doors say the same
+/// thing about a read the engine declined.
+type CostDoor<T> = Result<Pending<Result<T, TerrainError>>, TerrainError>;
 
 fn backup_channel() -> (
     tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -4208,14 +4275,21 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
     /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
     ///
-    /// `guard` is opaque to this crate (Q754) and is dropped at the end of the
-    /// arm, after `scene.send` has handed the packet on and not before. The
-    /// region's group chat fan-out puts one delivery permit in it, because
-    /// [`TerrainFrame::request`] writes to a channel that never refuses while
-    /// the receiver lives (12918-12920) and a request with no reply has nothing
-    /// else that could give a place back. Every exit drops it: the channel's own
-    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
-    /// still queued when the loop stops.
+    /// `guard` is opaque to this crate and is dropped at the end of the arm,
+    /// after `scene.send` has handed the packet on and not before. Two callers
+    /// put one place in it, for the same reason: [`TerrainFrame::request`]
+    /// writes to a channel that never refuses while the receiver lives
+    /// (12918-12920), so a request with no reply has nothing else that could
+    /// give a place back. The region's group chat fan-out puts one delivery
+    /// permit in it (Q754). An inbound grid instant message puts the
+    /// [`FramePermit`] its own bound holds for the whole message, which then
+    /// travels on to the delivery that follows the presence read; the bound
+    /// counts the post until this request is consumed, because
+    /// [`FramePermit`] gives its slot back when it is dropped — here when the
+    /// frame applies the packet, and here too when [`Self::Stop`] or
+    /// [`TerrainFrame::stop`] drops this queued request without answering (Q868).
+    /// Every exit drops it: the channel's own `Err` consumes the request, and
+    /// `frame/run.rs` 764 drops the requests still queued when the loop stops.
     InstantMessageSend {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
@@ -4588,6 +4662,18 @@ pub(crate) enum Request {
         message: String,
         reply: Sender<Option<ScriptChat>>,
     },
+    /// `GetObjectCost`'s list (Q919): the four cost numbers of every requested
+    /// id whose part has a group. The ids arrive already cut to
+    /// `region.build-cost-ids` by the capability that reads them.
+    ///
+    /// The answer is a `Result` and not a bare list because the read reaches the
+    /// physics thread and that thread can decline: an `Err` is
+    /// [`TerrainError::Physics`], and the capability answers its own exception
+    /// path rather than a cost invented from the null actor's default (Q919).
+    ObjectCosts {
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<Result<Vec<(Uuid, BuildGroupCosts)>, TerrainError>>,
+    },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
         prim: Uuid,
@@ -4602,6 +4688,13 @@ pub(crate) enum Request {
         prim: Uuid,
         op: crate::media_write::MediaWrite,
         reply: oneshot::Sender<Result<(), crate::media_write::MediaError>>,
+    },
+    /// `GetObjectPhysicsData`'s list (Q919): one row per requested id, in the
+    /// request's own order, carrying the five stored physics fields of the part
+    /// the scene holds for it and `None` for an id it does not.
+    ObjectPhysicsData {
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<BuildPartPhysicsRows>,
     },
     /// The stored prim for one object say. The caller blocks on `reply`.
     ObjectSay {
@@ -4887,8 +4980,16 @@ pub(crate) enum Request {
     /// pin walks, root and child together. The frame answers the whole list and
     /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
     /// the one a recording compares against.
+    ///
+    /// `slot` is the caller's bound on its own outstanding round trips (Q868),
+    /// posted with the question and answered with it. The frame holds it for
+    /// the length of the read: a caller that stops waiting drops the answer and
+    /// the slot with it, and a frame that stops drops the queued question and
+    /// the slot with it, so the bound counts the reads the frame has taken up
+    /// and not the callers still watching for them.
     PresenceRows {
-        reply: oneshot::Sender<Vec<PresenceRow>>,
+        reply: oneshot::Sender<PresenceRead>,
+        slot: Option<FramePermit>,
     },
     /// The resolved `permissionmodules` key, installed before logins (Q851):
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68) reads it and
@@ -5306,6 +5407,15 @@ pub(crate) enum Request {
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
+    },
+    /// `ResourceCostSelected`'s three sums (Q919): the costs of one of the two
+    /// lists the request named, over the ids the capability already cut. The
+    /// `Err` is [`TerrainError::Physics`], for the reason
+    /// [`Request::ObjectCosts`] carries one.
+    SelectedCosts {
+        list: SelectedList,
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<Result<BuildSelectedCosts, TerrainError>>,
     },
     /// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207, Q636) behind
     /// `BotManager`'s gate: the bot's own instant message, built with the bot's
@@ -7089,9 +7199,20 @@ impl TerrainFrame {
     /// lookup both read this one answer, so the filter and the name match stay
     /// in the ported body beside the C# they follow. A stopped frame refuses
     /// the question.
-    pub fn presence_rows(&self) -> Result<Pending<Vec<PresenceRow>>, TerrainError> {
+    ///
+    /// `slot` is a caller's bound on the frame round trips it has outstanding
+    /// (Q868), and it travels inside the question rather than beside it: the
+    /// frame hands it back in [`PresenceRead::slot`] with the answer, so a
+    /// caller that stops waiting before the answer arrives does not free the
+    /// slot while the frame is still doing the work it stands for. A caller
+    /// with no bound passes `None`, which is every caller but the grid
+    /// instant message handler.
+    pub fn presence_rows(
+        &self,
+        slot: Option<FramePermit>,
+    ) -> Result<Pending<PresenceRead>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::PresenceRows { reply })?;
+        self.request(Request::PresenceRows { reply, slot })?;
         Ok(answer)
     }
 
@@ -7460,6 +7581,31 @@ impl TerrainFrame {
         guard: Option<Box<dyn Send>>,
     ) -> Result<(), TerrainError> {
         self.request(Request::InstantMessageSend { to, message, guard })
+    }
+
+    /// The same post for a delivery an inbound grid instant message owes a
+    /// recipient, carrying the [`FramePermit`] the caller's bound holds for it
+    /// (Q868) as the request's `guard`.
+    ///
+    /// The permit gives its slot back where it is dropped, and the frame drops it
+    /// when it consumes the request, so the caller counts work this frame has not
+    /// done and not posts sitting in the channel. A post this frame refuses is
+    /// never carried anywhere: `request` builds the variant and drops it on a
+    /// stopped channel, which gives the slot back on that path too. So does a
+    /// frame that stops with the post still queued, dropping it without an answer
+    /// as [`Self::stop`] says of every queued request. No path leaves a slot
+    /// held by a post the frame will never apply.
+    pub fn send_instant_message_inbound(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        permit: FramePermit,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InstantMessageSend {
+            to,
+            message,
+            guard: Some(Box::new(permit)),
+        })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -8483,6 +8629,57 @@ impl TerrainFrame {
     pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
+    }
+
+    /// What `GetObjectPhysicsData` (`BunchOfCaps.cs` 1467-1510 at Pin10) reads
+    /// of one list of object ids (Q919): one row per requested id, in the
+    /// request's own order, so the caller can tell an id the scene holds none of
+    /// from one it does not — the two write different bytes
+    /// ([`BuildPartPhysicsRows`]). The read runs on the frame thread, so it sees
+    /// a runtime prim and every edit the frame has applied (D6), as
+    /// [`Self::object_media`]'s does.
+    pub fn object_physics_data(
+        &self,
+        ids: Vec<Uuid>,
+    ) -> Result<Pending<BuildPartPhysicsRows>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectPhysicsData { ids, reply })?;
+        Ok(answer)
+    }
+
+    /// What `GetObjectCost` (`BunchOfCaps.cs` 1512-1573 at Pin10) reads of one
+    /// list of object ids (Q919): the four cost numbers of every part's group,
+    /// the requested part's own two of them beside them. The engine's actor
+    /// count is read on the frame thread beside the parts, because
+    /// [`Physics::scene_prim_hull_count`] is the door to it and that read is a
+    /// hop to the physics thread.
+    ///
+    /// The inner `Result` is that hop's answer: [`TerrainError::Physics`] when
+    /// the engine's thread declined, which the capability turns into its own
+    /// exception path and not into the null actor's cost. A **simple** group
+    /// reads no actor and so cannot decline (`SceneObjectGroup.cs` 2709-2717).
+    pub fn object_costs(&self, ids: Vec<Uuid>) -> CostDoor<Vec<(Uuid, BuildGroupCosts)>> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectCosts { ids, reply })?;
+        Ok(answer)
+    }
+
+    /// What `ResourceCostSelected` (`BunchOfCaps.cs` 1864-1930 at Pin10) sums
+    /// over one of its two lists (Q919). A list naming two parts of one
+    /// linkset names one group twice and sums it twice, as the pin does.
+    ///
+    /// The inner `Result` is [`TerrainError::Physics`] for the reason
+    /// [`Self::object_costs`]'s is, and it is likelier here: `GetSelectedCosts`
+    /// (2757-2774) has no complex-cost test above its loop, so both lists read an
+    /// actor for every part they name whatever the group's shapes.
+    pub fn selected_costs(
+        &self,
+        list: SelectedList,
+        ids: Vec<Uuid>,
+    ) -> CostDoor<BuildSelectedCosts> {
+        let (reply, answer) = pending();
+        self.request(Request::SelectedCosts { list, ids, reply })?;
         Ok(answer)
     }
 
@@ -13221,6 +13418,14 @@ fn send_inventory_op(
             (copy_job.actor, "copies", copy_job.items.len())
         }
         crate::inventory_ops::OpJob::Link(link_job) => (link_job.actor, "links", 1),
+        // Q929's two. The count is the packet's blocks, as a move's is: the job
+        // carries every `Data.ItemID` the packet named and the walk makes two
+        // service calls per id inside it.
+        crate::inventory_ops::OpJob::Gesture(gesture_job) => (
+            gesture_job.actor,
+            "gesture toggles",
+            gesture_job.items.len(),
+        ),
     };
     match tx.try_send(job) {
         Ok(()) => {}
@@ -14967,9 +15172,13 @@ fn answer(
         }
         Request::InstantMessageSend { to, message, guard } => {
             scene.send(&to, AvatarPacket::InstantMessage(message));
-            // Given back here and not before: the packet is on the recipient's
-            // feed, so the place the region took for this delivery is spent
-            // (Q754). `None` is the instant-message door's and costs nothing.
+            // Given back here and not before. The frame has consumed the post
+            // whether or not the recipient had a viewer to seat it on, so the
+            // place the region took for this delivery is spent (Q754) and the
+            // slot an inbound grid message's bound holds for the whole message
+            // goes with it (Q868). It is named and dropped by hand so the drop
+            // happens after the send and not before it; `None` is the
+            // instant-message door's and costs nothing.
             drop(guard);
         }
         Request::Interest { settings, reply } => {
@@ -15265,6 +15474,13 @@ fn answer(
             }
             let _ = reply.send(chat);
         }
+        Request::ObjectCosts { ids, reply } => {
+            // Q919: `GetObjectCost`'s four numbers per requested id, the
+            // engine's actor count read beside the parts because the physics
+            // thread is the only holder of it. A read that thread declined goes
+            // out as the `Err` and not as the null actor's cost.
+            let _ = reply.send(scene.build_costs(physics, &ids));
+        }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
         }
@@ -15276,6 +15492,12 @@ fn answer(
         } => {
             let outcome = scene.object_media_write(agent, prim, op);
             let _ = reply.send(outcome);
+        }
+        Request::ObjectPhysicsData { ids, reply } => {
+            // Q919: the five stored fields per requested id. No actor is read —
+            // the pin's handler reads none either (1489-1495).
+            let data = scene.build_physics_data(&ids);
+            let _ = reply.send(data);
         }
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
@@ -15611,8 +15833,11 @@ fn answer(
             };
             let _ = reply.send(offered);
         }
-        Request::PresenceRows { reply } => {
-            let _ = reply.send(scene.presence_rows());
+        Request::PresenceRows { reply, slot } => {
+            let _ = reply.send(PresenceRead {
+                rows: scene.presence_rows(),
+                slot,
+            });
         }
         Request::PrimLimitsModule { enabled, reply } => {
             scene.prim_limits_module = enabled;
@@ -16100,6 +16325,15 @@ fn answer(
                 camera: avatar.body.view().camera_center,
             });
             let _ = reply.send(seat);
+        }
+        Request::SelectedCosts { list, ids, reply } => {
+            // Q919: `ResourceCostSelected`'s two lists, the pin's else-if at
+            // 1870 and 1894 keeping them apart.
+            let costs = match list {
+                SelectedList::Roots => scene.selected_root_costs(physics, &ids),
+                SelectedList::Prims => scene.selected_part_costs(physics, &ids),
+            };
+            let _ = reply.send(costs);
         }
         Request::SendInstantMessageForBot {
             bot,
@@ -43466,6 +43700,10 @@ mod tests {
     mod bot_create_remove_identity_replay;
     mod bot_give_anim_profile_replay;
     mod bot_outfits_tags_replay;
+    // Q919's build-window costs on a welded linkset: the two selection lists
+    // over a child the worker has taken out of the part table, whose figures
+    // `fixtures/jolt-record/resize-cells.txt` records off the pin's own harness.
+    mod build_costs_worker;
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
