@@ -160,6 +160,19 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // this row's, and Q645's block worker is ungated for the same reason.
     // docs/found/Q646.md records the divergence.
     grants.grant(crate::world_map::MAP_LAYER_CAP, CapTarget::Local);
+    // SimulatorFeaturesModule.RegisterCaps (232-246) registers SimulatorFeatures
+    // on every agent's cap set at a random path, on the region's own event and
+    // with no configuration test: the `[ClientStack.LindenCaps]` key
+    // `Cap_SimulatorFeatures` the shipped defaults carry (`RegionServerDefaults.ini`
+    // 965, set to the empty string) has no reader anywhere in the pin's source,
+    // and the module's own `Initialise` (78-89) reads `[SimulatorFeatures]` for
+    // two booleans that reach the feature map and not the grant. So the name is
+    // unconditional here too, in the same group as MapLayer, and the seed omits
+    // it unless the client lists it.
+    grants.grant(
+        crate::simulator_features::SIMULATOR_FEATURES_CAP,
+        CapTarget::Local,
+    );
     // MoapModule registers both names on the region's own event, not through
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
@@ -350,6 +363,50 @@ mod tests {
         assert!(grants.contains(crate::group_member_data::CAP_NAME));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
+    }
+
+    /// `SimulatorFeaturesModule.RegisterCaps` (232–246) registers the name on
+    /// every agent's cap set at a path minted from `UUID.Random()`, on the
+    /// region's own `OnRegisterCaps` event and with no configuration test, so
+    /// the grant is unconditional and sits above the `[ClientStack.LindenCaps]`
+    /// section check like `MapLayer`'s.
+    ///
+    /// The shipped defaults carry a `[ClientStack.LindenCaps]` key
+    /// `Cap_SimulatorFeatures` (`RegionServerDefaults.ini` 965, set to the empty
+    /// string) and it is **not** the switch: no reader of that key exists
+    /// anywhere in the pin's own `Source` or `Tests`, and the module's own
+    /// `Initialise` (78–89) reads `[SimulatorFeatures]`, a different section,
+    /// for two booleans that reach the feature map and not the grant. This is
+    /// the wiring test for that: dropping the grant call, or moving it below
+    /// the section check, fails here rather than passing every other test.
+    #[test]
+    fn the_simulator_features_name_is_unconditional() {
+        let name = crate::simulator_features::SIMULATOR_FEATURES_CAP;
+        for text in [
+            "[Startup]\n",
+            "[Startup]\n[ClientStack.LindenCaps]\n",
+            "[Startup]\n[ClientStack.LindenCaps]\nCap_SimulatorFeatures = \n",
+            "[SimulatorFeatures]\nExportSupported = true\n",
+        ] {
+            let granted = grants(text);
+            assert!(
+                granted.contains(name),
+                "{name} missing from {text:?}, and the pin registers it with no \
+                 configuration test"
+            );
+        }
+        // And it is granted as a local name, so the seed mints a path for it
+        // when the client lists it and the request comes back to this region
+        // rather than to a URL the configuration chose.
+        let grants = grants("[Startup]\n");
+        assert_eq!(
+            grants
+                .iter()
+                .find(|(found, _)| *found == name)
+                .map(|(_, target)| target),
+            Some(&CapTarget::Local),
+            "{name} must be a local grant"
+        );
     }
 
     /// `BunchOfCaps.RegisterInventoryServiceHandlers` 250-275 registers seven

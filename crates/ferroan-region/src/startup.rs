@@ -158,6 +158,7 @@ pub(super) async fn serve(
         media,
         experience_caps,
         environment_caps,
+        simulator_features_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -208,6 +209,11 @@ pub(super) async fn serve(
     // does not serve until after. The registry is the same one the chain above
     // was built from and the module the same `Arc` the frame holds.
     environment_caps.bind(caps.clone(), simulation.environment());
+    // Q918: the same two handles for the `SimulatorFeatures` cap, on the same
+    // precedent — the feature store the stage above built the simulation around
+    // and the registry the chain was built from. Until this runs the cap answers
+    // 501, and the listener does not serve until after.
+    simulator_features_caps.bind(simulation.features(), caps.clone());
     // Q569f: the two handles the setters read that the gets and the delete do
     // not. The estate gate is the region's own and the same one the estate row's
     // cap binds in `stage_estate`, because both setters ask
@@ -1219,6 +1225,7 @@ async fn stage_caps(
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
         Arc<ferroan_region::environment_caps::EnvironmentCaps>,
+        Arc<ferroan_region::simulator_features::SimulatorFeaturesCaps>,
     ),
     RunError,
 > {
@@ -1311,8 +1318,9 @@ async fn stage_caps(
         config.object_store.clone(),
         config.name.clone(),
     ));
-    // The media capability reads the scene, so it is tried last: its two names
-    // are disjoint from the inventory, asset and upload names above.
+    // The media capability reads the scene, so it is tried before the two names
+    // below it: its two names are disjoint from the inventory, asset and upload
+    // names above and from `SimulatorFeatures`.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
     // The build window's three capabilities and the mesh upload flag (Q919).
     // The three cost caps ask the frame for the parts one request names, so
@@ -1338,6 +1346,12 @@ async fn stage_caps(
             terrain.clone(),
             config.groups.clone(),
         ));
+    // SimulatorFeaturesModule.RegisterCaps (232-246) registers the name on the
+    // region's own event. Its handler reads the feature store and the agent's
+    // TPBR flag, and neither exists when the chain is built, so it is created
+    // empty here and bound once `stage_workers` has the simulation state.
+    let simulator_features_caps =
+        Arc::new(ferroan_region::simulator_features::SimulatorFeaturesCaps::new());
     // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
     // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
     // names, so the service holds no state and no scene; its name is disjoint
@@ -1379,8 +1393,11 @@ async fn stage_caps(
                         ),
                     ),
                     ferroan_region::viewer_bakes::compose(
-                        environment_caps.service(),
-                        media.service(),
+                        ferroan_region::viewer_bakes::compose(
+                            environment_caps.service(),
+                            media.service(),
+                        ),
+                        simulator_features_caps.service(),
                     ),
                 ),
             ),
@@ -1409,6 +1426,7 @@ async fn stage_caps(
         media,
         experience_caps,
         environment_caps,
+        simulator_features_caps,
     ))
 }
 
@@ -4025,11 +4043,14 @@ mod tests {
         EmailStartup, RegionConfig, end_of_stop, stage_caps, stage_environment, start_email,
         wait_for_an_end, warn_url_module_off,
     };
+    use ferroan_llsd::{Llsd, from_xml};
     use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
+    use ferroan_region::simulator_features::SIMULATOR_FEATURES_CAP;
+    use ferroan_scene::features::{SimulatorFeatures, SimulatorFeaturesConfig};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::watch;
     use uuid::Uuid;
@@ -4804,6 +4825,143 @@ mod tests {
         ferroan_region::config::settle_email_host(&mut config.email, &config.server, &LoopbackDns)
             .await;
         config
+    }
+
+    /// A region config whose `server_uri` is the loopback port `port`.
+    ///
+    /// The port has to be one this process is already listening on, because
+    /// `RegionConfig` builds `server_uri` from `ExternalHostName` and
+    /// `http_listener_port` (config.rs 1102) and the cap registry mints every
+    /// granted URL from that string: a config naming a port nothing serves would
+    /// assemble a chain whose answers could not be fetched.
+    fn loopback_region_config(port: u16) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port={port}\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:{port}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{port}\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:{port}\n\
+             [Map]\nGenerateMaptiles=false\n"
+        ))
+        .expect("the fixture ini parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort={port}\n\
+             ExternalHostName=127.0.0.1\n"
+        ))
+        .expect("the fixture regions parse");
+        RegionConfig::from_configs(&server, &regions).expect("the region config builds")
+    }
+
+    /// Q918's review FIX 5: the cap chain the region's own startup assembles,
+    /// driven end to end rather than read as text.
+    ///
+    /// Two checks already name this stage and neither sees what it composes.
+    /// `main.rs`'s source assertion reads `stage_caps`'s text for the service
+    /// inside the `with_grants` call, and
+    /// `crates/ferroan-region/tests/simulator_features.rs` builds its own chain
+    /// over its own service and its own registry. The stage returns **two**
+    /// values that have to be the same one: the registry it hands back dispatches
+    /// through the service composed into it, and the handle it hands back is what
+    /// the driver binds. Returning a fresh, unbound service for the bind leaves
+    /// the composed one unbound forever, so every feature GET answers 501 while
+    /// both of those checks stay green — the reviewer measured exactly that.
+    ///
+    /// This drives the two values the stage returns and nothing else builds:
+    /// binds the handle it hands back to the registry it hands back, serves that
+    /// registry on a loopback port the config names, registers an agent against
+    /// it, seeds the name and GETs the URL the seed answers. It reddens on the
+    /// swap above, on a service dropped out of the composed chain, and on a
+    /// registry built over a different grant set.
+    #[tokio::test]
+    async fn the_assembled_cap_chain_answers_a_seeded_simulator_features_get() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let config = loopback_region_config(port);
+
+        let (
+            _fetch,
+            caps,
+            _region_info_jobs,
+            _region_info_inbox,
+            _region_info_gate,
+            _estate_access_context,
+            _estate_change_info_caps,
+            _media,
+            _experience_caps,
+            _environment_caps,
+            simulator_features_caps,
+        ) = stage_caps(&config, &None)
+            .await
+            .expect("the cap chain assembles");
+
+        let mut features = SimulatorFeatures::new();
+        features.add_default_features(&SimulatorFeaturesConfig::default());
+        simulator_features_caps.bind(Arc::new(Mutex::new(features)), caps.clone());
+
+        let agent =
+            Uuid::parse_str("00000000-0000-0000-0000-000000000918").expect("the recording's agent");
+        let seed_path = "/CAPS/q918staged0000000000000000/";
+        caps.register_agent(seed_path, agent)
+            .expect("the agent registers");
+
+        let serving = caps.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, serving.router())
+                .await
+                .expect("serve");
+        });
+
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        let base = config.server_uri.trim_end_matches('/').to_owned();
+        let seed = http
+            .post(format!("{base}{seed_path}"))
+            .header("content-type", "application/llsd+xml")
+            .body("<llsd><array><string>SimulatorFeatures</string></array></llsd>")
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(seed.status(), 200, "the assembled chain refused the seed");
+        let parsed =
+            from_xml(&seed.bytes().await.expect("the seed's body")).expect("the seed answers LLSD");
+        let Llsd::Map(entries) = parsed else {
+            panic!("the seed answers a map");
+        };
+        let url = entries
+            .get(SIMULATOR_FEATURES_CAP)
+            .unwrap_or_else(|| panic!("the seed answers no {SIMULATOR_FEATURES_CAP} URL"))
+            .to_osd_string()
+            .to_owned();
+        assert!(
+            url.starts_with(&format!("{base}/")),
+            "the granted URL {url} is not on the registry's own base {base}, so the \
+             registry that minted it is not the one being served"
+        );
+
+        let reply = http.get(&url).send().await.expect("the GET");
+        let status = reply.status();
+        let body = reply.bytes().await.expect("the GET's body");
+        assert_eq!(
+            status.as_u16(),
+            200,
+            "the assembled chain answered {status}: the handle this stage returns and \
+             the service its registry dispatches through are not the same one"
+        );
+        let parsed = from_xml(&body).expect("the reply is LLSD");
+        let Llsd::Map(map) = parsed else {
+            panic!("the reply is not a map");
+        };
+        assert!(
+            map.contains_key("MaxAgentGroups"),
+            "the reply holds no key the default set states, so it is not the store the \
+             region filled and not the handler that answered"
+        );
+
+        server.abort();
     }
 
     /// Q370b: the `[SMTP]` read builds the region's email module and its one

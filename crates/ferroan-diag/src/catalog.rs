@@ -1035,6 +1035,15 @@ pub const CAP_JSON_BYTES: &str = "region.cap-json-bytes";
 /// over-deep body rather than the depth that body reached.
 pub const CAP_JSON_DEPTH: &str = "region.cap-json-depth";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
+/// The serialised document one `SimulatorFeatures` GET answers
+/// (`MAX_REPLY_BYTES`, `crates/ferroan-region/src/simulator_features.rs`), 2
+/// MiB and charged under the route `SimulatorFeatures` (Q918). The pin bounds
+/// nothing on that path and the feature map itself carries no bound, which is
+/// the pin's shape (D235); what this bounds is the copy one request serialises,
+/// and only region code grows it. `region.experience-llsd` and
+/// `region.object-media-llsd` are the same guard on the two other caps that
+/// answer a whole LLSD document.
+pub const REGION_SIMULATOR_FEATURES_BYTES: &str = "region.simulator-features-bytes";
 /// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
 /// filled at connect by `OnNewClient` (113-116) and read by the permission
 /// cache's consumers (Q644). The pin caps nothing and never removes an agent

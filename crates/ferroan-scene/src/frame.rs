@@ -1285,10 +1285,13 @@ fn readable_override_key(key: &str) -> &str {
     }
 }
 
-/// `Constants.MinSimulationHeight`.
-const MIN_HEIGHT: f32 = -100.0;
-/// `Constants.MaxSimulationHeight`.
-const MAX_HEIGHT: f32 = 50_000.0;
+/// `Constants.MinSimulationHeight`. Crate-visible because
+/// [`SimulatorFeatures::add_default_features`](crate::features::SimulatorFeatures::add_default_features)
+/// publishes it as the `MinSimHeight` extra feature and the two must not drift.
+pub(crate) const MIN_HEIGHT: f32 = -100.0;
+/// `Constants.MaxSimulationHeight`. Crate-visible for the same reason as
+/// [`MIN_HEIGHT`], published as `MaxSimHeight`.
+pub(crate) const MAX_HEIGHT: f32 = 50_000.0;
 /// Substituted when a local teleport offset is outside the region.
 const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 /// The region size the minimap scales to. `ferroan-region` refuses any

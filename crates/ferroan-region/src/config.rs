@@ -699,6 +699,21 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `[SimulatorFeatures]`: the two booleans
+    /// `SimulatorFeaturesModule.Initialise` reads at Pin10 `7dbaf74dd6`
+    /// (`SimulatorFeaturesModule.cs` 78–89, Q918). The default is the shipped
+    /// region — `RegionServerDefaults.ini` carries no `[SimulatorFeatures]`
+    /// section — so both keep the pin's field initialisers (67 and 69) and the
+    /// document the capability answers carries no `ExportSupported` key. A
+    /// value that is not `true` or `false` stops startup, as the pin's
+    /// `GetBoolean` throwing `ArgumentException` out of `Initialise` does, and
+    /// nothing catches that throw before the region's load ends.
+    ///
+    /// Only `ExportSupported` is read. The section's other key, `ScriptSyntax`
+    /// (84), belongs to the script-syntax leg — `ReadScriptSyntax` (450–493)
+    /// and the `LSLSyntax` cap (241–245) — which is the phase 6 plan's question
+    /// 11, so a region that sets it gets the same answer as one that does not.
+    pub simulator_features: ferroan_scene::features::SimulatorFeaturesConfig,
     /// `[Estates]`: the estate handler's registration (Q663). The default is
     /// the shipped region — `RegionServerDefaults.ini` carries no `[Estates]`
     /// section — so the module is on with the port and token the absent
@@ -1434,6 +1449,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            simulator_features: simulator_features_config(server)?,
             estates: estates_config(server)?,
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
@@ -2089,6 +2105,26 @@ fn money_config(
     config.price_group_create = economy_int(server, "PriceGroupCreate", -1)?;
     config.sell_enabled = boolean_or(server, "Economy", "SellEnabled", true)?;
     Ok(config)
+}
+
+/// `[SimulatorFeatures]`, as `SimulatorFeaturesModule.Initialise` reads it at
+/// Pin10 `7dbaf74dd6` (`SimulatorFeaturesModule.cs` 78–89, Q918). The section
+/// absent leaves both fields on the pin's initialisers (67 and 69), which is
+/// what the shipped region does: the only `SimulatorFeatures` the resolved
+/// shipped config carries is the `[ClientStack.LindenCaps]` key
+/// `Cap_SimulatorFeatures`, set to the empty string, and that key has no reader
+/// anywhere in the pin's source (Q918).
+///
+/// The pin's own guard is `if (config != null)`, so a section that is present
+/// but empty answers the field initialisers too, and [`boolean_or`] gives the
+/// same answer for a key that is not there. `ScriptSyntax` (84) is not read;
+/// the field's own doc says why.
+fn simulator_features_config(
+    server: &Config,
+) -> Result<ferroan_scene::features::SimulatorFeaturesConfig, RegionConfigError> {
+    Ok(ferroan_scene::features::SimulatorFeaturesConfig {
+        export_supported: boolean_or(server, "SimulatorFeatures", "ExportSupported", false)?,
+    })
 }
 
 /// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
@@ -6043,6 +6079,32 @@ mod tests {
         server.set("Startup", "LegacySitOffsets", "True");
         assert!(read(&server).unwrap().legacy_sit_offsets);
         server.set("Startup", "LegacySitOffsets", "maybe");
+        assert!(read(&server).is_err());
+    }
+
+    /// `[SimulatorFeatures] ExportSupported` reads false unless the ini says
+    /// true — the field initialiser at `SimulatorFeaturesModule.cs` 68, read at
+    /// 83 — and the section's other key `ScriptSyntax` (84) moves nothing,
+    /// because the leg it belongs to is not here. The shipped ini's
+    /// `[ClientStack.LindenCaps]` key `Cap_SimulatorFeatures` also moves
+    /// nothing: the pin's module reads no such key, and the oracle's
+    /// `script-syntax-false` row records the same 1301 bytes as its
+    /// no-section row. A value Nini's `GetBoolean` refuses stops startup as the
+    /// pin's `ArgumentException` out of `Initialise` does.
+    #[test]
+    fn export_supported_reads_its_own_section_and_no_cap_key() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ScriptSyntax", "True");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "True");
+        assert!(read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "false");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("ClientStack.LindenCaps", "Cap_SimulatorFeatures", "");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "maybe");
         assert!(read(&server).is_err());
     }
 
