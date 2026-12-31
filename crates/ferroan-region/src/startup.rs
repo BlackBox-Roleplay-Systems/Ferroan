@@ -3083,6 +3083,19 @@ async fn stage_http(
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
+    // `MessageTransferModule.PostInitialise` 103-109 at Pin10 `7dbaf74dd6` puts
+    // `grid_instant_message` on the region's own server while the module is
+    // enabled, and the mount — including the `[Messaging] MessageTransferModule`
+    // 77-80 gate in front of it — is `grid_instant_message::attach`, whose own
+    // doc names the two shapes and the fault a disabled module leaves.
+    let app = ferroan_region::grid_instant_message::attach(
+        app,
+        &config.messaging,
+        terrain,
+        &config.control_plane,
+        remote_admin_shared.as_ref(),
+    )
+    .await;
     let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let http = tokio::spawn(async move {

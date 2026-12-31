@@ -61,11 +61,11 @@
 //! `fixtures/instant-message/digest.json` records — and that probe answers the
 //! fixture's own three dialogs as well, so the hand that gave 0, 19 and 25 gave
 //! 22. What is missing is a committed line for it: `tools/instant-message-oracle`'s
-//! dialog list (`Program.cs` 28-33) names three and not `RequestTeleport`, and a
+//! dialog list (`Program.cs` 82-87) names three and not `RequestTeleport`, and a
 //! fourth moves `digest.json`'s `dialogs` field and the digest over the
 //! canonical lines, which the region's instant-message fixture test asserts —
 //! Q847's fixture to extend and not this row's. That oracle does run here: its
-//! gate at `Program.cs` 18-23 refuses any runtime whose description lacks
+//! gate at `Program.cs` 50-55 refuses any runtime whose description lacks
 //! 10.0.14, the host's default roll-forward picks 10.0.15 and it exits 1, and
 //! pinning the built `runtimeconfig.json` to 10.0.14 with `rollForward: disable`
 //! gets past it and reproduces the committed `digest.json` byte for byte. It
