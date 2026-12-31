@@ -20,7 +20,7 @@
 //! [`crate::first_hour::judge`]'s job, on the xtask side, where the two servers'
 //! recordings meet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use ferroan_protocol::msgs::{
@@ -214,17 +214,24 @@ impl Draws {
 
     /// One place for an object step to ask for.
     ///
-    /// `reported` is every prim place the region has reported so far, and a
-    /// candidate is refused for sitting within [`CLEAR`] of it or of any place
-    /// drawn before. `None` is [`DRAW_ATTEMPTS`] refusals, which is the walk's own
-    /// fault and not the region's: the step then records a [`Knock::Unready`] FAIL
-    /// and sends nothing, because a request with no place to ask for is a request
-    /// whose answer could not be told from any other prim's.
-    fn draw(&mut self, reported: &[Vec3]) -> Option<Vec3> {
+    /// `reported` is every prim place the region has reported so far, keyed by the
+    /// prim that carries it, and a candidate is refused for sitting within
+    /// [`CLEAR`] of one or of any place drawn before. `None` is [`DRAW_ATTEMPTS`]
+    /// refusals, which is the walk's own fault and not the region's: the step then
+    /// records a [`Knock::Unready`] FAIL and sends nothing, because a request with
+    /// no place to ask for is a request whose answer could not be told from any
+    /// other prim's.
+    ///
+    /// The keys are read for their values and not for themselves: what refuses a
+    /// candidate is where a prim is, and which prim it is says nothing about the
+    /// place. The map is what [`Built::places`] holds, and it is keyed so that a
+    /// prim the region reports twice carries the place of its later report and not
+    /// of its first -- see [`fill_known`].
+    fn draw(&mut self, reported: &BTreeMap<Uuid, Vec3>) -> Option<Vec3> {
         for _ in 0..DRAW_ATTEMPTS {
             let at = self.candidate();
             let clear = reported
-                .iter()
+                .values()
                 .chain(self.drawn.iter())
                 .all(|place| (place - at).length_squared() > CLEAR_SQUARED);
             if clear {
@@ -550,18 +557,27 @@ struct Built {
     /// The prim the build step rezzed, which the link and copy steps act on.
     first: Option<Rezzed>,
     known: BTreeSet<Uuid>,
-    /// Every prim place the region has reported and the walk has noted, one entry
-    /// per entry [`Built::known`] gained.
+    /// Every prim place the region has reported and the walk has noted, keyed by
+    /// the prim's id and holding the place of its **latest** report.
     ///
     /// This is what [`Draws::draw`] refuses a candidate against, and it is bounded
     /// by the same bound and through the same call: [`fill_known`] is the one way
-    /// either list grows, it pushes a place only for a prim
-    /// [`super::edit_transform::note_objects`] is about to accept, and it takes the
-    /// places back if that call refuses. So `places` never holds more entries than
-    /// `known` does and never goes past
-    /// [`super::edit_transform::KNOWN_PRIMS`], and the draw needs no limit of its
-    /// own.
-    places: Vec<Vec3>,
+    /// either list grows, and every key it holds is a key [`Built::known`] holds
+    /// too, because a call that refuses takes back the places of the prims the
+    /// bound turned away. So `places` never holds more entries than `known` does
+    /// and never goes past [`super::edit_transform::KNOWN_PRIMS`], and the draw
+    /// needs no limit of its own.
+    ///
+    /// Latest and not every sighting, because the question a draw asks is *where
+    /// is a prim now* and not *where has a prim ever been*. A prim the region
+    /// reports twice carries the second place, and holding both would refuse
+    /// places that are in fact free -- and would need a bound of its own, since
+    /// nothing caps how many times a region may report a prim it has already
+    /// reported. The review's replay sent two full updates per prim, the first
+    /// outside the placement area and the second at each point of a covering grid;
+    /// a first-sighting-only list held the outside place, drew onto the grid, and
+    /// reported the drawn place as a free one.
+    places: BTreeMap<Uuid, Vec3>,
     /// The bound was reached and a prim was refused for it.
     ///
     /// Once this is set the walk cannot tell a *new* prim from an old one by id
@@ -631,12 +647,34 @@ fn note_known(built: &mut Built, packet: &IncomingPacket) {
 /// and the claim that the set cannot grow past it would be false, in a file whose
 /// own limit row says the set is checked before each insert.
 ///
-/// The places are collected with the same two conditions [`note_objects`] applies
-/// -- a prim, and an id the set does not already hold -- and only written down if
-/// that call accepts them, so a place is never held for a prim the bound refused
-/// and the two lists cannot come apart. The truncate is what makes that true when
-/// the bound bites halfway through a packet: the places this call pushed go back
-/// and [`Built::exhausted`] says the set is full.
+/// The two lists are read from the same `objects` slice under the same pcode
+/// test, and **not** under the same admission test, and the difference is the
+/// point of two of this item's three findings:
+///
+/// * [`Built::known`] takes a prim the set does not already hold, and takes it
+///   once. [`Built::places`] takes **every** prim in the packet and overwrites the
+///   place it holds for that id, so a prim the region reports again at another
+///   place leaves its first place behind and its second one stands. A draw held
+///   against first sightings only would build onto a prim that has since moved,
+///   because the place it now occupies was never written down.
+/// * A coordinate the decode left non-finite is not a place and is not held. It is
+///   not refused either, and refusing it is the worse of the two: `NaN` compares
+///   false against every candidate, so one unusable number in one packet would
+///   refuse all [`DRAW_ATTEMPTS`] candidates of every draw after it and turn the
+///   whole region into an occupied one -- three object steps recording
+///   [`Knock::Unready`] over a region that reported one bad coordinate. The prim's
+///   id still goes into [`Built::known`], because that bound counts prims and not
+///   coordinates, and a finite place held for it earlier stands.
+///
+/// The `retain` is what keeps the two lists from coming apart when the bound bites
+/// halfway through a packet. [`super::edit_transform::note_objects`] admits prims
+/// in order and stops at the first refusal, so every id this call offered is in
+/// the set or after the refusal, and each place whose id the set does not hold
+/// goes back with the identity that was refused for it. The prim **before** the
+/// refusal keeps both halves -- its id in the set and its place here -- because it
+/// is a prim the region reported and where it is sits, and taking its place back
+/// with the refused ones is how the next draw came to be allowed to land on it.
+/// [`Built::exhausted`] says the set is full.
 ///
 /// The `exhausted` guard is what keeps the refusal reported once. Without it a
 /// region that keeps sending prims past the bound would report a bound hit per
@@ -646,15 +684,18 @@ fn fill_known(built: &mut Built, objects: &[world::SeenObject]) {
     if built.exhausted {
         return;
     }
-    let held = built.places.len();
     for object in objects {
-        if object.pcode == world::PCODE_PRIM && !built.known.contains(&object.full_id) {
-            built.places.push(Vec3::from(object.position));
+        if object.pcode != world::PCODE_PRIM {
+            continue;
+        }
+        let at = Vec3::from(object.position);
+        if at.is_finite() {
+            built.places.insert(object.full_id, at);
         }
     }
     if super::edit_transform::note_objects(&mut built.known, objects).is_err() {
         built.exhausted = true;
-        built.places.truncate(held);
+        built.places.retain(|id, _| built.known.contains(id));
     }
 }
 
@@ -1897,8 +1938,31 @@ mod tests {
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer};
     use glam::Vec3;
+    use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    /// The one place [`Draws::draw`] is measured against, keyed by an id the draw
+    /// never reads: what refuses a candidate is where a prim is, and which prim it
+    /// is says nothing about the place.
+    fn reported(at: Vec3) -> BTreeMap<Uuid, Vec3> {
+        keyed(&[at])
+    }
+
+    /// Places keyed by distinct prim ids, which is the shape [`Built::places`] holds
+    /// and what a set of reported prims looks like to a draw.
+    fn keyed(places: &[Vec3]) -> BTreeMap<Uuid, Vec3> {
+        places
+            .iter()
+            .enumerate()
+            .map(|(index, at)| {
+                (
+                    Uuid::from_u128(u128::try_from(index).expect("a grid index fits a u128") + 1),
+                    *at,
+                )
+            })
+            .collect()
+    }
 
     /// The place the copy step used to ask for on every run of every walk: the box
     /// the build step rezzed, offset by the fixed offset it used to send. Written
@@ -1924,7 +1988,7 @@ mod tests {
         (0u64..)
             .find(|seed| {
                 let at = Draws::new(*seed)
-                    .draw(&[])
+                    .draw(&BTreeMap::new())
                     .expect("an empty list of reported places leaves the area free");
                 (at - old).length_squared() > CLEAR_SQUARED
             })
@@ -2431,13 +2495,13 @@ mod tests {
         // each stands [`CLEAR`] from the others exactly as the walk's own three do.
         let mut draws = Draws::new(0x922);
         let first = draws
-            .draw(&[])
+            .draw(&BTreeMap::new())
             .expect("an empty list of reported places leaves the whole area free");
         let second = draws
-            .draw(&[])
+            .draw(&BTreeMap::new())
             .expect("the first draw is in the list to refuse a candidate against");
         let copied = draws
-            .draw(&[])
+            .draw(&BTreeMap::new())
             .expect("the second draw is in the list to refuse a candidate against");
         let root = Uuid::from_u128(0x21);
         let child = Uuid::from_u128(0x22);
@@ -3589,7 +3653,7 @@ mod tests {
         let (mut chat, _observer) = loopback().await;
         let peer = owner.local_addr().unwrap();
         let mut draws = Draws::new(0x922);
-        let copied = draws.draw(&[]).expect("the area is free");
+        let copied = draws.draw(&BTreeMap::new()).expect("the area is free");
         let mut built = Built::default();
 
         send_prim(&region, peer, 5, copied, 1).await;
@@ -4154,6 +4218,229 @@ mod tests {
         );
     }
 
+    /// A prim the region reports again at another place moves the obstacle with it,
+    /// and a grid of prims reported outside and then onto the area refuses every
+    /// draw.
+    ///
+    /// The review's first finding, replayed. It sent two full object updates per
+    /// prim -- the first outside the placement area, the second at each point of
+    /// [`dense_grid`] -- and seed 42 drew (131.86504, 124.55856, 24), a point the
+    /// grid stands on. A list keeping only the first sighting of each id holds 289
+    /// places forty metres out, the whole area reads as free, and the draw lands on
+    /// a prim the region has reported. One place per prim, the latest, is what makes
+    /// the second update count; the figure the review read is cited here and not
+    /// copied into an assertion, because a drawn coordinate is the stream's and not
+    /// the region's.
+    #[test]
+    fn a_prim_reported_again_at_another_place_moves_the_obstacle() {
+        /// How many blocks one update carries. [`dense_grid`] is 289 places and a
+        /// first try of this test put all of them into one update, which came back
+        /// carrying 255 of them -- measured, not read off the codec -- so the
+        /// packets are sized under that and not at the grid.
+        const PER_UPDATE: usize = 200;
+
+        let grid = dense_grid();
+        let prims: Vec<(u32, Uuid, Vec3)> = keyed(&grid)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, at))| {
+                (
+                    u32::try_from(index).expect("a grid index fits a u32") + 1,
+                    id,
+                    at,
+                )
+            })
+            .collect();
+        let outside = HERE + Vec3::X * 40.0;
+        let mut built = Built::default();
+
+        // Every prim outside the area the draws ask in, so the area reads as free
+        // and a draw does succeed before anything moves into it.
+        for chunk in prims.chunks(PER_UPDATE) {
+            let mut update = ObjectUpdate::default();
+            for (local, id, _) in chunk {
+                update
+                    .object_data
+                    .push(block(world::PCODE_PRIM, *local, *id, 0, outside));
+            }
+            note_known(&mut built, &packet_of(ObjectUpdate::ID, &update));
+        }
+        assert_eq!(
+            built.known.len(),
+            grid.len(),
+            "the first report of each prim was not recorded"
+        );
+        assert_eq!(
+            built.places.len(),
+            grid.len(),
+            "the first report of each prim left no place for a draw to keep clear of"
+        );
+        let mut draws = Draws::new(42);
+        assert!(
+            draws.draw(&built.places).is_some(),
+            "an area with nothing in it refused a draw, so the refusal below proves nothing"
+        );
+
+        // Every prim again, one per point of the covering grid.
+        for chunk in prims.chunks(PER_UPDATE) {
+            let mut update = ObjectUpdate::default();
+            for (local, id, at) in chunk {
+                update
+                    .object_data
+                    .push(block(world::PCODE_PRIM, *local, *id, 0, *at));
+            }
+            note_known(&mut built, &packet_of(ObjectUpdate::ID, &update));
+        }
+
+        assert_eq!(
+            built.known.len(),
+            grid.len(),
+            "the second report of a prim the walk already knew added an identity"
+        );
+        assert_eq!(
+            built.places.len(),
+            grid.len(),
+            "the second report of a prim the walk already knew added a place beside the first"
+        );
+        for (_, id, at) in &prims {
+            assert_eq!(
+                built.places.get(id),
+                Some(at),
+                "the prim the region last reported at {at:?} is not held there"
+            );
+        }
+        assert!(draws.draw(&built.places).is_none(), "{}", NO_PLACE_DRAWN);
+    }
+
+    /// Crossing the prim bound with two new prims and one free slot keeps the place
+    /// of the prim the set admitted and drops the place of the one it refused.
+    ///
+    /// The review's second finding. [`super::edit_transform::note_objects`] admits
+    /// prims in order and stops at the first refusal, so an update carrying two new
+    /// prims with one slot free admits the first and refuses the second; taking
+    /// every place that call pushed back with the refusal lost the admitted prim's
+    /// place with it, and the next draw was free to land on the prim the walk had
+    /// just accepted and was still waiting on.
+    #[test]
+    fn crossing_the_prim_bound_keeps_the_accepted_prims_place() {
+        let bound =
+            usize::try_from(crate::scenario::edit_transform::KNOWN_PRIMS).expect("it fits a usize");
+        let mut built = Built {
+            known: (1..bound as u128).map(Uuid::from_u128).collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            built.known.len(),
+            bound - 1,
+            "the set was not one identity short of the bound"
+        );
+
+        // The last free identity takes the first prim and the bound refuses the
+        // second, which is the half-way case the finding names.
+        let accepted = Uuid::from_u128(bound as u128);
+        let refused = Uuid::from_u128(bound as u128 + 1);
+        let at_accepted = HERE + Vec3::X * APART;
+        let at_refused = HERE - Vec3::X * APART;
+        let mut update = ObjectUpdate::default();
+        update
+            .object_data
+            .push(block(world::PCODE_PRIM, 21, accepted, 0, at_accepted));
+        update
+            .object_data
+            .push(block(world::PCODE_PRIM, 22, refused, 0, at_refused));
+        note_known(&mut built, &packet_of(ObjectUpdate::ID, &update));
+
+        assert!(
+            built.exhausted,
+            "the bound bit and the walk went on recording as if it had not"
+        );
+        assert_eq!(
+            built.known.len(),
+            bound,
+            "the prim the bound refused was added anyway"
+        );
+        assert!(
+            built.known.contains(&accepted),
+            "the prim the bound admitted was not added"
+        );
+        assert!(
+            !built.places.contains_key(&refused),
+            "a place was held for a prim the bound refused"
+        );
+        assert_eq!(
+            built.places.get(&accepted),
+            Some(&at_accepted),
+            "the prim the bound admitted lost its place with the one it refused, so the next draw may land on it"
+        );
+
+        // And the place it kept is a place a draw keeps clear of, which is the
+        // whole of what keeping it is for.
+        let mut draws = Draws::new(42);
+        let drawn = draws
+            .draw(&built.places)
+            .expect("one reported place leaves the area free");
+        assert!(
+            (drawn - at_accepted).length_squared() > CLEAR_SQUARED,
+            "the walk drew {drawn:?} onto the prim it had already accepted at {at_accepted:?}"
+        );
+    }
+
+    /// A coordinate the decode left non-finite is neither a place nor an obstacle,
+    /// and the three object steps still draw.
+    ///
+    /// The review's third finding. One unusable number in one packet was held as a
+    /// place, and every comparison a draw makes against it is false, so all
+    /// [`DRAW_ATTEMPTS`] candidates of every draw after it were refused and the
+    /// build, link-box and copy arms each recorded [`Knock::Unready`] over a region
+    /// that had reported one bad coordinate and nothing else. The prim's identity is
+    /// still charged to the bound, because that bound counts prims and not
+    /// coordinates.
+    #[test]
+    fn a_non_finite_reported_coordinate_is_neither_a_place_nor_an_obstacle() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let id = Uuid::from_u128(0x9221);
+            let mut built = Built::default();
+            let mut update = ObjectUpdate::default();
+            update.object_data.push(block(
+                world::PCODE_PRIM,
+                31,
+                id,
+                0,
+                Vec3::new(bad, HERE.y, HERE.z),
+            ));
+            note_known(&mut built, &packet_of(ObjectUpdate::ID, &update));
+
+            assert!(
+                built.places.is_empty(),
+                "{bad} was held as a place, which refuses every candidate"
+            );
+            assert_eq!(
+                built.known.len(),
+                1,
+                "{bad} was a prim the region reported and was not charged to the bound"
+            );
+
+            let mut draws = Draws::new(42);
+            let drawn = draws
+                .draw(&built.places)
+                .expect("a region that reported one unusable coordinate is not an occupied region");
+            assert!(drawn.is_finite(), "the draw answered {drawn:?}");
+
+            // A finite report for the same prim afterwards is the place it holds,
+            // and the unusable one did not stand between the prim and it.
+            let mut update = ObjectUpdate::default();
+            update
+                .object_data
+                .push(block(world::PCODE_PRIM, 31, id, 0, HERE));
+            note_known(&mut built, &packet_of(ObjectUpdate::ID, &update));
+            assert_eq!(
+                built.places.get(&id),
+                Some(&HERE),
+                "{bad} stood between the prim and the place the region then reported"
+            );
+        }
+    }
+
     /// A grid of places spaced [`DRAW_SPACING`] apart that covers the whole area a
     /// draw asks in, so that no candidate can stand [`CLEAR`] from all of them.
     ///
@@ -4228,12 +4515,12 @@ mod tests {
         for _ in 0..DRAWS {
             first_run.push(
                 replayed
-                    .draw(&[REPORTED])
+                    .draw(&reported(REPORTED))
                     .expect("a free area holds three places"),
             );
             second_run.push(
                 again
-                    .draw(&[REPORTED])
+                    .draw(&reported(REPORTED))
                     .expect("a free area holds three places"),
             );
         }
@@ -4291,13 +4578,13 @@ mod tests {
             let mut draws = Draws::new(seed);
             let drawn = [
                 draws
-                    .draw(&[REPORTED])
+                    .draw(&reported(REPORTED))
                     .expect("a free area holds three places"),
                 draws
-                    .draw(&[REPORTED])
+                    .draw(&reported(REPORTED))
                     .expect("a free area holds three places"),
                 draws
-                    .draw(&[REPORTED])
+                    .draw(&reported(REPORTED))
                     .expect("a free area holds three places"),
             ];
             for (first, second) in [(0, 1), (0, 2), (1, 2)] {
@@ -4351,7 +4638,7 @@ mod tests {
             // The places `fill_known` would have collected from a region whose prims
             // cover the whole area. The arm reads this list and nothing else, so the
             // state here is the state a walk arrives in.
-            places: grid.clone(),
+            places: keyed(&grid),
             ..Default::default()
         };
 
