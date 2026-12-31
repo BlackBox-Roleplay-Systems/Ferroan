@@ -117,7 +117,7 @@ pub(crate) const PATH_STRAIGHT: u8 = 16;
 pub(crate) const PATH_CURVE1: u8 = 32;
 pub(crate) const PATH_CURVE2: u8 = 48;
 pub(crate) const PATH_FLEXIBLE: u8 = 128;
-const SCULPT_MESH: u8 = 5;
+pub(crate) const SCULPT_MESH: u8 = 5;
 const MAX_MATERIAL: u8 = 7;
 
 /// Friction and bounce from `SOPMaterialData`, stone through the old light value.
