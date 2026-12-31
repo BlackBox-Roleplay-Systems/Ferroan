@@ -52,7 +52,15 @@ fn is_url_safe(byte: u8) -> bool {
     )
 }
 
-fn url_encode(text: &str) -> String {
+/// `HttpUtility.UrlEncode`: a url-safe byte passes through, a space becomes
+/// `+` and every other byte becomes lowercase `%HH`. `+` itself is not in the
+/// safe set, so a `+` in the text encodes to `%2b` — the one byte that
+/// separates this from a form encoder that leaves it alone. This is the
+/// encoder [`build_query_string`] charges and writes terms with; it is
+/// exported for the connector verbs the pin writes by string interpolation,
+/// where a single field of the query takes the encoding and the rest ride
+/// raw (Q911's `UPDATEFOLDER`, `XInventoryServicesConnector.cs` 363).
+pub fn url_encode(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(text.len());
     for &byte in text.as_bytes() {

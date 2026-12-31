@@ -1,0 +1,4599 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "registration": [
+    {
+      "name": "initialised-no-syntax-file",
+      "initialised": true,
+      "syntax_file_present": false,
+      "syntax_id_before": "00000000-0000-0000-0000-000000000000",
+      "syntax_xml_before": "null",
+      "caps": [
+        "SimulatorFeatures"
+      ],
+      "paths": {
+        "SimulatorFeatures": "/\u003Cuuid\u003E"
+      },
+      "path_is_uuid_shape": true,
+      "path_length": 37,
+      "listener_has_every_path": true
+    },
+    {
+      "name": "uninitialised",
+      "initialised": false,
+      "syntax_file_present": false,
+      "syntax_id_before": "00000000-0000-0000-0000-000000000000",
+      "syntax_xml_before": "null",
+      "caps": [
+        "SimulatorFeatures"
+      ],
+      "paths": {
+        "SimulatorFeatures": "/\u003Cuuid\u003E"
+      },
+      "path_is_uuid_shape": true,
+      "path_length": 37,
+      "listener_has_every_path": true
+    }
+  ],
+  "requests": [
+    {
+      "name": "get-no-tpbr",
+      "method": "GET",
+      "tpbr": false,
+      "destination_guide": null,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1301,
+      "body_sha256": "701b1987de9d48fc905bea48a81a3dad2584f4ffca70aeaedc661f8560366ecf",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ]
+    },
+    {
+      "name": "get-tpbr",
+      "method": "GET",
+      "tpbr": true,
+      "destination_guide": null,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003Ckey\u003EPBRMaterialSwatchEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPBRTerrainEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1404,
+      "body_sha256": "f09131321f61b65bccb451f535541da11d8d473e926c03ad3b4253848c1cfaad",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras",
+        "PBRMaterialSwatchEnabled",
+        "PBRTerrainEnabled"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "PBRMaterialSwatchEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PBRTerrainEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ]
+    },
+    {
+      "name": "post-is-404",
+      "method": "POST",
+      "tpbr": false,
+      "destination_guide": null,
+      "status": 404,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "",
+      "body_bytes": 0,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "keys": [],
+      "entries": [],
+      "extras_keys": [],
+      "extras_entries": []
+    },
+    {
+      "name": "destination-guide",
+      "method": "GET",
+      "tpbr": false,
+      "destination_guide": "http://guide.example/map?uuid=[USERID]\u0026x=1",
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003Ckey\u003Edestination-guide-url\u003C/key\u003E\u003Cstring\u003Ehttp://guide.example/map?uuid=00000000-0000-0000-0000-000000000918\u0026amp;x=1\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1424,
+      "body_sha256": "838919c6e66b085edca0298c511b336c9bfe673177cb7c9ba48da26f067fc4a1",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "destination-guide-url",
+                "value": {
+                  "type": "OSDString"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap",
+        "destination-guide-url"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "destination-guide-url",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ]
+    },
+    {
+      "name": "destination-guide-no-placeholder",
+      "method": "GET",
+      "tpbr": false,
+      "destination_guide": "http://guide.example/map",
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003Ckey\u003Edestination-guide-url\u003C/key\u003E\u003Cstring\u003Ehttp://guide.example/map\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1374,
+      "body_sha256": "13c23f6319198e209833ebba69872ba3db4d7164ddc2beaa361badf2f7ea178a",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "destination-guide-url",
+                "value": {
+                  "type": "OSDString"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap",
+        "destination-guide-url"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "destination-guide-url",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ]
+    },
+    {
+      "name": "destination-guide-empty",
+      "method": "GET",
+      "tpbr": false,
+      "destination_guide": "",
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003Ckey\u003Edestination-guide-url\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1350,
+      "body_sha256": "18746e30f0b84e3d5343b26eb012df74cb35fef8ef931ca62a40630c5a69b6a8",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "destination-guide-url",
+                "value": {
+                  "type": "OSDString"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap",
+        "destination-guide-url"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "destination-guide-url",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ]
+    },
+    {
+      "name": "get-over-an-uninitialised-store",
+      "method": "GET",
+      "tpbr": false,
+      "destination_guide": null,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 24,
+      "body_sha256": "8c8341c0838bf2143a94ccbac2f94416bdbec6a09e176b386e8b76f0e3719c8c",
+      "keys": [],
+      "entries": [],
+      "extras_keys": [],
+      "extras_entries": []
+    },
+    {
+      "name": "get-tpbr-over-an-uninitialised-store",
+      "method": "GET",
+      "tpbr": true,
+      "destination_guide": null,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EPBRMaterialSwatchEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPBRTerrainEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 127,
+      "body_sha256": "d033889161db4722f6dc644f6292ffd6b237318040e25c698686b7f8d41e4177",
+      "keys": [
+        "PBRMaterialSwatchEnabled",
+        "PBRTerrainEnabled"
+      ],
+      "entries": [
+        {
+          "key": "PBRMaterialSwatchEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PBRTerrainEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        }
+      ],
+      "extras_keys": [],
+      "extras_entries": []
+    },
+    {
+      "name": "get-with-extras-that-are-not-a-map",
+      "method": "GET",
+      "tpbr": false,
+      "destination_guide": null,
+      "status": 500,
+      "content_type": "text/html;charset=UTF-8",
+      "headers": {},
+      "body": "",
+      "body_bytes": 0,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "keys": [],
+      "entries": [],
+      "extras_keys": [],
+      "extras_entries": []
+    }
+  ],
+  "store": [
+    {
+      "name": "add-feature-on-an-empty-store",
+      "filled": false,
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "null"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "null"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": false,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "probe-feature"
+      ],
+      "entries": [
+        {
+          "key": "probe-feature",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "extras_keys": [],
+      "extras_entries": [],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eprobe-feature\u003C/key\u003E\u003Cstring\u003Estored\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 71,
+      "body_sha256": "210f30773160e0622385b146243a621d018b2ca44322e5112a37d66b2d95d9fd"
+    },
+    {
+      "name": "add-extra-on-an-empty-store",
+      "filled": false,
+      "published_extra": "published",
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "null"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "null"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": false,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "probe-extra",
+                "value": {
+                  "type": "OSDString"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "probe-extra"
+      ],
+      "extras_entries": [
+        {
+          "key": "probe-extra",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Eprobe-extra\u003C/key\u003E\u003Cstring\u003Epublished\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 107,
+      "body_sha256": "f5c15a0753e752a246a55b3f145ca65703b9bcd800e8835a339aa3d2ff56ef24"
+    },
+    {
+      "name": "add-feature-over-a-filled-store",
+      "filled": true,
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "OSDInteger"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "OSDReal"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": true,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras",
+        "probe-feature"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "probe-feature",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003Ckey\u003Eprobe-feature\u003C/key\u003E\u003Cstring\u003Estored\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1348,
+      "body_sha256": "d9e3db8fc8f7b63b2a43c3b032ab53a9357cc3cebe345846f53d9c7e10ae2264"
+    },
+    {
+      "name": "add-extra-over-a-filled-store",
+      "filled": true,
+      "published_extra": "published",
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "OSDInteger"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "OSDReal"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": true,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "probe-extra",
+                "value": {
+                  "type": "OSDString"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap",
+        "probe-extra"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "probe-extra",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003Ckey\u003Eprobe-extra\u003C/key\u003E\u003Cstring\u003Epublished\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1349,
+      "body_sha256": "f05f5564385fea2b99a31291933b9698a7a28699c971430afeff7e3ee8e6164e"
+    },
+    {
+      "name": "extras-that-are-not-a-map",
+      "filled": true,
+      "published_extra": "threw System.NullReferenceException",
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "OSDInteger"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "null"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": false,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDArray",
+            "items": [
+              {
+                "type": "OSDInteger"
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [],
+      "extras_entries": [],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Carray\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1076,
+      "body_sha256": "6810ce84a8de82a8ad5afca0d301c437252c99023936d9fcf5fbc6caad43ad54"
+    },
+    {
+      "name": "rewrite-keeps-the-position",
+      "filled": true,
+      "rewritten_extra": "published",
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "OSDInteger"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "OSDReal"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": true,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras",
+        "probe-feature"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "probe-feature",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E61\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50001\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003Ckey\u003Eprobe-feature\u003C/key\u003E\u003Cstring\u003Estored\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1348,
+      "body_sha256": "9cecfdf94e9b04ed1f4c0d2ec5134591cb3669be7e692ffd8a19e2b85156cbf4"
+    },
+    {
+      "name": "remove-and-miss",
+      "filled": true,
+      "removed_present": true,
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "null"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "OSDReal"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": true,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras",
+        "probe-feature"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "probe-feature",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003Ckey\u003Eprobe-feature\u003C/key\u003E\u003Cstring\u003Estored\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1302,
+      "body_sha256": "903b404e340e4c1d9b48b366eb847f8c5a48f995b654f201fb1a69b5d796c740"
+    },
+    {
+      "name": "deep-copy-is-independent",
+      "filled": true,
+      "removed_absent": false,
+      "try_get_present": {
+        "type": "OSDInteger"
+      },
+      "try_get_absent": {
+        "type": "null"
+      },
+      "try_get_absent_left_the_out_null": true,
+      "try_get_extra_present": {
+        "type": "OSDReal"
+      },
+      "try_get_extra_absent": false,
+      "contains_present": true,
+      "contains_absent": false,
+      "contains_a_top_level_key": false,
+      "copy_keys": 19,
+      "copy_took_the_key": true,
+      "copy_took_the_extra": true,
+      "store_took_the_key": false,
+      "store_took_the_extra": false,
+      "store_still_holds_the_original": true,
+      "get_features_keys": 0,
+      "get_features_took_the_key": false,
+      "get_features_holds_the_original": false,
+      "m_features_holds_the_original": true,
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras",
+        "probe-feature"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "probe-feature",
+          "value": {
+            "type": "OSDString"
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003Ckey\u003Eprobe-feature\u003C/key\u003E\u003Cstring\u003Estored\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1348,
+      "body_sha256": "d9e3db8fc8f7b63b2a43c3b032ab53a9357cc3cebe345846f53d9c7e10ae2264"
+    }
+  ],
+  "defaults": [
+    {
+      "name": "no-section",
+      "config": "[Startup]\n",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1301,
+      "body_sha256": "701b1987de9d48fc905bea48a81a3dad2584f4ffca70aeaedc661f8560366ecf"
+    },
+    {
+      "name": "section-without-the-key",
+      "config": "[SimulatorFeatures]\nOther = true\n",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1301,
+      "body_sha256": "701b1987de9d48fc905bea48a81a3dad2584f4ffca70aeaedc661f8560366ecf"
+    },
+    {
+      "name": "export-supported-true",
+      "config": "[SimulatorFeatures]\nExportSupported = true\n",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "ExportSupported",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap",
+        "ExportSupported"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "ExportSupported",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003Ckey\u003EExportSupported\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1347,
+      "body_sha256": "670d6cb87e924ad62438dc8e11da9279eeafd6eec3642336d6551ea7cef5ade8"
+    },
+    {
+      "name": "export-supported-false",
+      "config": "[SimulatorFeatures]\nExportSupported = false\n",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1301,
+      "body_sha256": "701b1987de9d48fc905bea48a81a3dad2584f4ffca70aeaedc661f8560366ecf"
+    },
+    {
+      "name": "script-syntax-false",
+      "config": "[SimulatorFeatures]\nScriptSyntax = false\n",
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1301,
+      "body_sha256": "701b1987de9d48fc905bea48a81a3dad2584f4ffca70aeaedc661f8560366ecf"
+    },
+    {
+      "name": "export-supported-not-a-boolean",
+      "config": "[SimulatorFeatures]\nExportSupported = maybe\n",
+      "initialised": false,
+      "exception": "System.ArgumentException"
+    },
+    {
+      "name": "script-syntax-file-present",
+      "config": "[Startup]\n",
+      "syntax_file_sha256": "8ef0ff810da5820dcd86eff49cbe3b28a8f5ed32636c17cdfaf67ba4accaa9cf",
+      "syntax_id_after": "3c5411df-387f-39c3-345f-4e1b7c7e7c45",
+      "syntax_xml_bytes": 60,
+      "caps": [
+        "LSLSyntax",
+        "SimulatorFeatures"
+      ],
+      "keys": [
+        "AnimatedObjects",
+        "BakesOnMeshEnabled",
+        "LSLSyntaxId",
+        "MaxAgentAttachments",
+        "MaxAgentGroups",
+        "MaxAgentGroupsBasic",
+        "MaxAgentGroupsPremium",
+        "MaxEstateAccessIds",
+        "MaxEstateManagers",
+        "MaxTextureResolution",
+        "MaxProfilePicks",
+        "MeshRezEnabled",
+        "MeshUploadEnabled",
+        "MeshXferEnabled",
+        "MirrorsEnabled",
+        "PhysicsMaterialsEnabled",
+        "PhysicsShapeTypes",
+        "OpenSimExtras"
+      ],
+      "entries": [
+        {
+          "key": "AnimatedObjects",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AnimatedObjectMaxTris",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              },
+              {
+                "key": "MaxAgentAnimatedObjectAttachments",
+                "value": {
+                  "type": "OSDInteger"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "BakesOnMeshEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "LSLSyntaxId",
+          "value": {
+            "type": "OSDUUID"
+          }
+        },
+        {
+          "key": "MaxAgentAttachments",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroups",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsBasic",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxAgentGroupsPremium",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateAccessIds",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxEstateManagers",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxTextureResolution",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MaxProfilePicks",
+          "value": {
+            "type": "OSDInteger"
+          }
+        },
+        {
+          "key": "MeshRezEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshUploadEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MeshXferEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MirrorsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsMaterialsEnabled",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "PhysicsShapeTypes",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "convex",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "none",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "prim",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": "OpenSimExtras",
+          "value": {
+            "type": "OSDMap",
+            "entries": [
+              {
+                "key": "AvatarSkeleton",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "AnimationSet",
+                "value": {
+                  "type": "OSDBoolean"
+                }
+              },
+              {
+                "key": "MinSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxSimHeight",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MinHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              },
+              {
+                "key": "MaxHeightmap",
+                "value": {
+                  "type": "OSDReal"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extras_keys": [
+        "AvatarSkeleton",
+        "AnimationSet",
+        "MinSimHeight",
+        "MaxSimHeight",
+        "MinHeightmap",
+        "MaxHeightmap"
+      ],
+      "extras_entries": [
+        {
+          "key": "AvatarSkeleton",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "AnimationSet",
+          "value": {
+            "type": "OSDBoolean"
+          }
+        },
+        {
+          "key": "MinSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxSimHeight",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MinHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        },
+        {
+          "key": "MaxHeightmap",
+          "value": {
+            "type": "OSDReal"
+          }
+        }
+      ],
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjects\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAnimatedObjectMaxTris\u003C/key\u003E\u003Cinteger\u003E150000\u003C/integer\u003E\u003Ckey\u003EMaxAgentAnimatedObjectAttachments\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003EBakesOnMeshEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003ELSLSyntaxId\u003C/key\u003E\u003Cuuid\u003E3c5411df-387f-39c3-345f-4e1b7c7e7c45\u003C/uuid\u003E\u003Ckey\u003EMaxAgentAttachments\u003C/key\u003E\u003Cinteger\u003E38\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroups\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsBasic\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxAgentGroupsPremium\u003C/key\u003E\u003Cinteger\u003E60\u003C/integer\u003E\u003Ckey\u003EMaxEstateAccessIds\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003Ckey\u003EMaxEstateManagers\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMaxTextureResolution\u003C/key\u003E\u003Cinteger\u003E2048\u003C/integer\u003E\u003Ckey\u003EMaxProfilePicks\u003C/key\u003E\u003Cinteger\u003E20\u003C/integer\u003E\u003Ckey\u003EMeshRezEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshUploadEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMeshXferEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMirrorsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsMaterialsEnabled\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EPhysicsShapeTypes\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Econvex\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Enone\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eprim\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/map\u003E\u003Ckey\u003EOpenSimExtras\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAvatarSkeleton\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EAnimationSet\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003EMinSimHeight\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxSimHeight\u003C/key\u003E\u003Creal\u003E50000\u003C/real\u003E\u003Ckey\u003EMinHeightmap\u003C/key\u003E\u003Creal\u003E-100\u003C/real\u003E\u003Ckey\u003EMaxHeightmap\u003C/key\u003E\u003Creal\u003E4000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": 1372,
+      "body_sha256": "ef612319fc2f1766856270de49662ef9f9875755ee16c275d7b182b7e11dc652"
+    }
+  ]
+}

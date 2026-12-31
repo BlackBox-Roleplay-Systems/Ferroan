@@ -1094,6 +1094,7 @@ mod tests {
             running,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
 
