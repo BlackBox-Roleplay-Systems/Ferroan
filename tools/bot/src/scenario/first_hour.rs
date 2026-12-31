@@ -1295,34 +1295,50 @@ fn no_builder(step: &Step) -> &'static str {
             "the appearance blob belongs to the set-appearance row, which owns its fixture"
         }
         "wear-attachment" | "take-off-attachment" => {
-            "the attachment answer is not bounded from the pin yet"
+            "the attachment doors are bounded already, in `scenario/attach.rs`, and this walk has not carried them over"
         }
-        "create-folder" | "create-notecard" | "create-script" | "rename-item" | "copy-item"
-        | "move-item" | "delete-item" => {
-            "an inventory write answers by a later inventory fetch, which this crate does not do"
+        // Not one reason, and the one this block used to carry -- that an inventory
+        // write answers only by a later fetch, which this crate does not do -- is
+        // false twice over: the pin answers three of the seven on the circuit, and
+        // `fetch_folder` is in this crate (`tools/bot/src/scenario.rs` 2852, used by
+        // `attach.rs` and `perm_deny.rs`). The pin's own answer per step, each with
+        // its citation, is in `fixtures/first-hour/untried.txt`.
+        "create-notecard" | "create-script" | "copy-item" => {
+            "the pin answers these on the circuit with the `UpdateCreateInventoryItem` (267) the take reads, so no fetch is owed"
         }
+        "create-folder" | "delete-item" => {
+            "the pin sends nothing on the circuit for these, and the witness is a caps fetch this crate already makes"
+        }
+        "rename-item" => {
+            "the pin answers a rename only where it sets `sendUpdate`, which an ordinary one does not"
+        }
+        "move-item" => "the pin answers a move with a bulk update the walk does not read yet",
         "teleport-map" | "teleport-landmark" | "teleport-home" | "teleport-offer" => {
             "a teleport leaves the region the rest of the walk needs"
         }
         "make-friendship" | "end-friendship" | "find-person" | "create-group" | "join-group"
         | "leave-group" => "the door's answer is not bounded from the pin yet",
-        "script-into-object" | "script-out-of-object" | "open-object-contents" => {
-            "the door's answer is not bounded yet"
+        "script-into-object" | "script-out-of-object" => "the door's answer is not bounded yet",
+        "open-object-contents" => {
+            "the pin always answers this with `ReplyTaskInventory`, and Ferroan handles the request"
         }
-        // Not a reason the walk could outgrow by bounding an answer: the pin's own
-        // dispatch answers this one only for the parcel's owner.
-        // `HandleParcelSelectObjects` (`LLClientView.cs` 10935 at Pin10
-        // `7dbaf74dd6`) invokes the event `LandManagementModule.ClientOnParcelSelectObjects`
-        // (1705) answers by calling `LandChannel.SendForceObjectSelect` (1708), which
-        // opens with `CanEditParcelProperties(remote_client.AgentId, this,
-        // GroupPowers.LandOptions, true)` (`LandObject.cs` 1745) and closes at 1781
-        // with no else, so
-        // an agent who holds no land power on the parcel is sent nothing and the row
-        // would be a MISSING against the reference region -- which no gaps line
-        // excuses. The item that closes the door is a land grant to the first-hour
-        // account, and until then the step stays untried on both servers.
+        // Not a reason the walk could outgrow by bounding an answer, and not the
+        // reason this arm used to carry either. The walking account owns the
+        // parcel: the sim-wide default parcel goes to the estate owner
+        // (`LandManagementModule.cs` 321 at Pin10 `7dbaf74dd6`), both grid regions
+        // are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs` 375, 1805, 1907), and
+        // the stored land tables of this lane's own live run hold that uuid as
+        // parcel 1's `OwnerUUID` and not group owned. `CanEditParcelProperties`
+        // therefore passes on its first test (`PermissionsModule.cs` 1140), so the
+        // gate at `LandObject.cs` 1745 opens and the send at 1780 runs. What a select
+        // on its own may find is an empty `primsOverMe`, and an empty list sends
+        // nothing (`LLClientView.cs` 6928); `ParcelObjectOwnersRequest` (56)
+        // triggers the recount that refills it (`LandManagementModule.cs`
+        // 1722-1726), and Ferroan handles both packets already
+        // (`crates/ferroan-client/src/circuit.rs` 5974, 6032). So this is bot work
+        // and not a land grant, and Q967 carries it.
         "select-land" => {
-            "the region answers this only for the parcel's owner, and the walking account owns no parcel"
+            "the parcel's owner is the walking account, and a select on its own may find an empty selection list"
         }
         "upload-texture" | "upload-mesh" => {
             "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
@@ -3524,7 +3540,7 @@ mod tests {
         }];
         let taught = vec![crate::first_hour::Untried {
             step: "link-objects".to_owned(),
-            teaches: "Q935".to_owned(),
+            teaches: "Q967".to_owned(),
             why: "the walk does not link".to_owned(),
         }];
 
@@ -3597,7 +3613,7 @@ mod tests {
             &taught,
         );
         assert_eq!(untried.verdict, Verdict::Untried, "{}", untried.note);
-        assert!(untried.note.contains("Q935 teaches it"), "{}", untried.note);
+        assert!(untried.note.contains("Q967 teaches it"), "{}", untried.note);
         assert!(!untried.note.contains("closes it"), "{}", untried.note);
     }
 
