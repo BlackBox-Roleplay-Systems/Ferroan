@@ -54,6 +54,12 @@
 //     OtherRuntime, TotalRuntime), 403 (Reset) and 565-569 (ResetRuntime)
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs 134-138 (the
 //     `m_PendingEnable` comment `publish_pending_running` quotes)
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs 2291-2328 (GetTopObjectStats) and
+//     Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs 2066-2100
+//     (GetTopObjectStats), the two engine halves of
+//     Source/OpenSim.Region.Framework/Interfaces/IScriptModule.cs 135 over
+//     ScriptTopStatsData 36-41, which `object_script_stats` ports as the
+//     report's per-root figures
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -326,11 +332,11 @@ pub struct ScriptTotals {
 /// (`Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs`
 /// 2072 at Pin10) and the engine's figure is already milliseconds —
 /// `PhloxEngine.GetTopObjectStats` casts `st.ExecMs`
-/// (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2304, over 2291-2327) and
+/// (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2304, over 2291-2328) and
 /// `XMREngine.GetTopObjectStats` casts `instance.m_CPUTime`
 /// (`Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs` 2076, over
 /// 2066-2100), which the same file's own doc calls "a representative execution
-/// time in milliseconds of all scripts in the link set" (2102-2106).
+/// time in milliseconds of all scripts in the link set" (2102-2107).
 ///
 /// So one held session reads as seconds to the object-detail codes and as
 /// milliseconds to this report, and [`Self::time_ms`] is the second. The two
@@ -340,7 +346,7 @@ pub struct ScriptTotals {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectScriptStats {
     /// The group's root local id, the pin's `ScriptTopStatsData.localID`, which
-    /// `ResolveRootLocalId` (`PhloxEngine.cs` 2331-2339) reads off a script's
+    /// `ResolveRootLocalId` (`PhloxEngine.cs` 2331-2338) reads off a script's
     /// host part and which answers zero for a missing or deleted group.
     /// Ferroan's caller walks roots and offers no entry for one it does not
     /// hold, so no zero id is ever produced here.
@@ -2024,7 +2030,7 @@ impl SharedRuntime {
     /// The land-stat report's script section, one entry per root (Q742, P5.21):
     /// the pin's `IScriptModule.GetTopObjectStats(mintime, minmemory, out _,
     /// out _)`, whose Phlox half is `PhloxEngine.GetTopObjectStats`
-    /// (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2291-2327 at Pin10
+    /// (`Source/Phlox.ScriptEngine/PhloxEngine.cs` 2291-2328 at Pin10
     /// `7dbaf74dd6`) and whose XMR half is `XMREngine.GetTopObjectStats`
     /// (`Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs` 2066-2100).
     /// Ferroan runs one engine, so this is the shape the TASKS.md row means by
