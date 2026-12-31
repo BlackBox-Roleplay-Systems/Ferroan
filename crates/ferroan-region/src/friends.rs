@@ -752,13 +752,15 @@ pub struct Friendships {
     /// and read a list still empty, and the offer's duplicate test (678-687) is
     /// the door that reads it.
     ///
-    /// Nothing here is a new bound. The lock queues one waiter per fill or
-    /// refresh asked for and not yet answered, and its callers are
+    /// Nothing here is a new bound. The lock queues one waiter per fill, refresh
+    /// or duplicate test asked for and not yet answered, and its holders are
     /// [`crate::circuit_dispatch`]'s arrival fill — one per admission, awaited
-    /// before `serve_agent` attaches the viewer — and the three doors, whose
-    /// concurrency `client.generic-requests` already caps on the one engine the
-    /// pin's three handlers share. The pin's monitor queues its threads the same
-    /// way and publishes nothing for it.
+    /// before `serve_agent` attaches the viewer — [`Self::cache_friends`] and
+    /// [`Self::recache`], which 748 and 987 reach through the accept, and the
+    /// duplicate test at 678-687, which `GetFriendsFromCache` (1081) takes on the
+    /// pin's own lock. `client.generic-requests` already caps their concurrency on
+    /// the one engine the pin's three handlers share. The pin's monitor queues its
+    /// threads the same way and publishes nothing for it.
     fill_order: Arc<tokio::sync::Mutex<()>>,
     accounts: crate::grid::LaneAccountNames,
     region_id: Uuid,
@@ -887,11 +889,16 @@ impl Friendships {
     /// The order is the pin's and every step of it is observable:
     ///
     /// 1. 678-687 — the offerer's own list is read and a row for `to` ends it
-    ///    with an alert. `GetFriendsFromCache` answers the empty array for an
-    ///    agent the cache does not hold (1087), so an offer from a viewer whose
-    ///    list was never cached is not stopped here; that is the pin's shape
-    ///    too, and [`Friendships::cache_friends`] at login is what keeps it
-    ///    rare.
+    ///    with an alert. The read is taken on [`Self::fill_order`], because
+    ///    `GetFriendsFromCache` takes the pin's dictionary lock at 1081 and
+    ///    `RecacheFriends` holds that lock across its service call at 1120: an
+    ///    offer raised while a fill or a refresh of that list is outstanding
+    ///    waits for the list that was published and not for the one the entry
+    ///    was published with. `GetFriendsFromCache` answers the empty array for
+    ///    an agent the cache does not hold (1087), so an offer from a viewer
+    ///    whose list was never cached is not stopped here; that is the pin's
+    ///    shape too, and [`Friendships::cache_friends`] at login is what keeps
+    ///    it rare.
     /// 2. 691 — `StoreBackwards(friendID, principalID)`, which is
     ///    `StoreFriend(friendID, principalID, 0)` (1139-1142): the relation is
     ///    written backwards first, with no rights, "in case the other is not
@@ -912,13 +919,24 @@ impl Friendships {
             return Outcome::NoService;
         }
         let stamp = self.stamp(frame).await;
-        // 678-687.
-        if self
-            .cache
-            .lock_for_read()
-            .get_friend(offer.from_agent, offer.to_agent)
-            .is_some()
-        {
+        // 678-687, and 1081's `lock (m_Friends)` around the read it makes.
+        // `GetFriendsFromCache` (1079-1088) takes the dictionary lock that
+        // `RecacheFriends` (1120) holds across `GetFriendsFromService`, so an
+        // offer raised while a fill or a refresh of the offerer's own list is
+        // outstanding waits for it and then reads the list that was published.
+        // Read outside the ordering the offer reads the list the entry was
+        // published with, misses the pair an accept wrote at 742, and stores zero
+        // rights over that row at 691 — a store the pin never reaches, because
+        // 682-686 has already returned. The alert below is outside the lock, as
+        // the pin's is: 1086 answers and releases before 682 reads the array.
+        let already_a_friend = {
+            let _order = self.fill_order.lock().await;
+            self.cache
+                .lock_for_read()
+                .get_friend(offer.from_agent, offer.to_agent)
+                .is_some()
+        };
+        if already_a_friend {
             // `SendAgentAlertMessage(text, false)`: non-modal, and the frame's
             // `ViewerAlert::Dialog` is that send (`LLClientView.cs`
             // 3232-3244), which stamps the receiving viewer's own agent id and
@@ -2011,6 +2029,358 @@ mod tests {
         );
 
         slow.stop().await;
+    }
+
+    /// A friends endpoint that is a **store**, and holds one principal's read.
+    ///
+    /// The stubs above answer a fixed reply and count or record the calls. This
+    /// one keeps the rows the module writes and answers a read from them, which
+    /// is what an offer's duplicate test (678-687) needs to see: the row an
+    /// accept wrote through `StoreFriendships` (742), and the zero-rights row
+    /// `StoreBackwards` (691) would put over it. The reply is `PackageFriends`'
+    /// own shape (`crates/ferroan-services/src/friends/http.rs` 208-221) — one
+    /// `friend<i>` map per row over [`ferroan_http::build_xml_response`], and
+    /// `result` = `null` when there are none — with each row's keys the ones
+    /// `FriendInfo.ToKeyValuePairs` (254-262) writes and its `TheirFlags` read
+    /// from the reverse row, `-1` when there is none, which is the store's own
+    /// join (`crates/ferroan-services/src/friends/store.rs` 134).
+    ///
+    /// The read of one principal waits on a semaphore the case gives a permit to,
+    /// so "the refresh is inside its fetch and holding [`Friendships::fill_order`]"
+    /// is a state the case reaches and holds rather than a delay it guesses at.
+    /// The read is counted **before** it waits, as [`SlowFriends`] counts before
+    /// it sleeps, and that count is the whole of what the case below turns on.
+    struct HeldFriends {
+        state: HeldState,
+        uri: String,
+        serving: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    /// The store's state, cloned into the listener's handler.
+    #[derive(Clone)]
+    struct HeldState {
+        /// Empty until the case opens it, and the held read takes the one permit.
+        gate: Arc<tokio::sync::Semaphore>,
+        /// The principal whose read is held, in the text the form carries.
+        gated: String,
+        /// Every read that arrived, held or not, counted before it waits.
+        reads: Arc<AtomicUsize>,
+        /// Every call that arrived, by its `METHOD`, in the order they arrived.
+        calls: Arc<Mutex<Vec<String>>>,
+        /// The rows stored so far, as `(PrincipalID, Friend, MyFlags)`.
+        rows: Arc<Mutex<Vec<(String, String, i32)>>>,
+    }
+
+    /// The reply the module's own friends service gives a write
+    /// (`crates/ferroan-services/src/friends/http.rs` 59-60). `Boolean.TryParse`
+    /// (184) reads nothing in `Success` and every caller in the module discards
+    /// the boolean, so no door turns on it and the case is not about it.
+    const STORED: &str =
+        "<?xml version=\"1.0\"?><ServerResponse><Result>Success</Result></ServerResponse>";
+
+    impl HeldFriends {
+        /// A listener on a loopback port holding the read of `gated`.
+        async fn start(gated: Uuid) -> Self {
+            let state = HeldState {
+                gate: Arc::new(tokio::sync::Semaphore::new(0)),
+                gated: gated.to_string(),
+                reads: Arc::new(AtomicUsize::new(0)),
+                calls: Arc::new(Mutex::new(Vec::new())),
+                rows: Arc::new(Mutex::new(Vec::new())),
+            };
+            let listener =
+                tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .await
+                    .expect("a loopback port");
+            let uri = format!(
+                "http://{}",
+                listener.local_addr().expect("the bound address")
+            );
+            let listening = state.clone();
+            let router = axum::Router::new().route(
+                "/friends",
+                axum::routing::post(move |body: String| {
+                    let state = listening.clone();
+                    async move { held_reply(state, body).await }
+                }),
+            );
+            let serving = tokio::spawn(async move {
+                axum::serve(listener, router)
+                    .await
+                    .expect("the held friends service served")
+            });
+            Self {
+                state,
+                uri,
+                serving: Some(serving),
+            }
+        }
+
+        /// The URI the connector is pointed at.
+        fn uri(&self) -> &str {
+            &self.uri
+        }
+
+        /// Lets the held read through, by giving it the permit it is waiting on.
+        fn release(&self) {
+            self.state.gate.add_permits(1);
+        }
+
+        /// Waits until a read has arrived, or fails after twenty seconds.
+        async fn wait_for_read(&self) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while self.state.reads.load(Ordering::SeqCst) < 1 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no read arrived, so nothing is holding the ordering lock"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        /// The `METHOD` of every call received, in the order they arrived.
+        fn calls(&self) -> Vec<String> {
+            self.state
+                .calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        }
+
+        /// The rights of the row for one pair, and `None` when no call ever
+        /// stored it. The **last** write wins, which is what a store replacing a
+        /// row does: `store.rs`'s upsert on the pair, and the pin's
+        /// `StoreFriend` behind it.
+        fn flags_of(&self, principal: Uuid, friend: Uuid) -> Option<i32> {
+            let (want_principal, want_friend) = (principal.to_string(), friend.to_string());
+            self.state
+                .rows
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .iter()
+                .rev()
+                .find(|(owner, other, _)| *owner == want_principal && *other == want_friend)
+                .map(|(_, _, flags)| *flags)
+        }
+
+        /// Aborts the listener and joins it, so nothing is still answering while
+        /// the case unwinds.
+        async fn stop(mut self) {
+            if let Some(handle) = self.serving.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// One call against [`HeldState`]: a read answers from the rows and waits on
+    /// the gate for one principal, and a store writes a row.
+    async fn held_reply(state: HeldState, body: String) -> String {
+        let fields = ferroan_http::parse_query_string(&body)
+            .unwrap_or_else(|error| panic!("the form did not parse: {error}"));
+        let method = form_text(&fields, "METHOD");
+        state
+            .calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(method.clone());
+        if method == "getfriends" {
+            let principal = form_text(&fields, "PRINCIPALID");
+            state.reads.fetch_add(1, Ordering::SeqCst);
+            if principal == state.gated {
+                let _held = state
+                    .gate
+                    .acquire()
+                    .await
+                    .expect("the permit the case gave");
+            }
+            held_package(&state.rows, &principal)
+        } else if method == "storefriend" {
+            let row = (
+                form_text(&fields, "PrincipalID"),
+                form_text(&fields, "Friend"),
+                form_text(&fields, "MyFlags").parse().unwrap_or(0),
+            );
+            state
+                .rows
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(row);
+            STORED.to_owned()
+        } else {
+            panic!("the module sent a method this store does not answer: {method}");
+        }
+    }
+
+    /// A form field as C#'s `.ToString()` gives it, and the empty string for one
+    /// that is absent — the dictionary miss `ServerUtils.ParseQueryString`'s
+    /// callers read, and the same default
+    /// `crates/ferroan-services/src/friends/http.rs` 226-239 takes.
+    fn form_text(fields: &FieldMap, key: &str) -> String {
+        match fields.get(key) {
+            Some(Field::Str(text)) => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// `PackageFriends`' reply for one principal's rows: the rows the store holds
+    /// for them and no others, one `friend<i>` map each, or `result` = `null`
+    /// for none (`http.rs` 208-221).
+    fn held_package(rows: &Mutex<Vec<(String, String, i32)>>, principal: &str) -> String {
+        let rows = rows
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let mine: Vec<&(String, String, i32)> = rows
+            .iter()
+            .filter(|(owner, _, _)| owner == principal)
+            .collect();
+        let mut map = FieldMap::new();
+        if mine.is_empty() {
+            map.insert("result".to_owned(), Field::Str("null".to_owned()));
+        } else {
+            for (index, (owner, friend, flags)) in mine.iter().enumerate() {
+                let mut row = FieldMap::new();
+                row.insert("PrincipalID".to_owned(), Field::Str(owner.clone()));
+                row.insert("Friend".to_owned(), Field::Str(friend.clone()));
+                row.insert("MyFlags".to_owned(), Field::Str(flags.to_string()));
+                // `store.rs` 134's join: the reverse row's flags, `-1` when the
+                // reverse row is missing, which is what marks an offer that has
+                // not been answered.
+                let theirs = rows
+                    .iter()
+                    .find(|(other_owner, other_friend, _)| {
+                        other_owner == friend && other_friend == owner
+                    })
+                    .map(|(_, _, theirs)| *theirs)
+                    .unwrap_or(-1);
+                row.insert("TheirFlags".to_owned(), Field::Str(theirs.to_string()));
+                map.insert(format!("friend{index}"), Field::Map(row));
+            }
+        }
+        ferroan_http::build_xml_response(&map)
+            .unwrap_or_else(|error| panic!("the stub's reply did not build: {error}"))
+    }
+
+    /// **An offer from the other viewer waits for the refresh of its list.**
+    ///
+    /// `RecacheFriends` (1116-1125) holds the pin's `lock (m_Friends)` across
+    /// `GetFriendsFromService` (1120-1122), and `GetFriendsFromCache` (1079-1088)
+    /// waits on that same lock at 1081 — so an offer raised while a refresh of
+    /// the offerer's own list is outstanding cannot read the list the entry was
+    /// published with. It waits, then reads the one the accept wrote, finds the
+    /// pair, and 682-686 alerts the offerer and returns. `StoreBackwards` (691)
+    /// is never reached.
+    ///
+    /// Without that ordering the offer reads the empty list, stores
+    /// `(acceptor, offerer, 0)` over the row 742 had just written at
+    /// `CanSeeOnline` — zero rights where the acceptor granted one — and then
+    /// finds no presence to forward to, answering `NotHere` for an offer the pin
+    /// refuses as already friends. The review saw two service calls and
+    /// `NotHere`; this sees three stores and a row at 0.
+    ///
+    /// The refresh is held with a gate and not a delay, so the offer is raised
+    /// while the refresh is **inside** its fetch every time and code with the
+    /// ordering waits every time. [`Friendships::recache`] is called directly for
+    /// the same reason the refresh case above publishes its entry directly: 987
+    /// is its call site, and reaching that would need a seated viewer, which is
+    /// `tests/friendships.rs`'s and not this file's witness.
+    #[tokio::test]
+    async fn an_offer_from_the_other_viewer_waits_for_the_refresh_of_its_list() {
+        let acceptor = Uuid::from_u128(0x914_0701);
+        let offerer = Uuid::from_u128(0x914_0702);
+        let store = HeldFriends::start(offerer).await;
+        let (module, cache) = module_over(store.uri());
+        let frame = frame_with(LIVE_PARENT).await;
+        // The entry `CacheFriends` publishes and whose fetch has not answered, as
+        // in the refresh case above: the guard at 1121-1124 is open on it and its
+        // list is empty, so the refresh below is the only thing that fills it.
+        assert!(
+            cache.lock().expect("the cache lock").begin(offerer),
+            "the entry is new, so the refresh below is the module's first read of it"
+        );
+
+        // 742: the accept writes both halves, each with CanSeeOnline. The offerer
+        // holds no presence, so this is the pin's `!delivered` arm and 987 does
+        // not run — which is why the refresh below is raised by the case.
+        let (accepted, _) = module.accept(&frame, acceptor, offerer).await;
+        assert_eq!(
+            accepted,
+            Outcome::NotHere,
+            "no presence for the offerer, so the acceptor hears nothing"
+        );
+        assert_eq!(
+            store.flags_of(acceptor, offerer),
+            Some(FRIEND_RIGHTS_CAN_SEE_ONLINE),
+            "742 wrote the acceptor's half of the pair"
+        );
+        assert_eq!(
+            store.state.reads.load(Ordering::SeqCst),
+            0,
+            "748 refreshes the acceptor, who is not cached, so it leaves at the \
+             guard at 1121-1124 and reads nothing"
+        );
+
+        // 987: the offerer's list, re-read, and held inside its fetch.
+        let refresh = tokio::spawn({
+            let module = module.clone();
+            async move { module.recache(offerer).await }
+        });
+        store.wait_for_read().await;
+
+        // 678-687, raised by the offerer while that read is outstanding.
+        let packet = Packet {
+            from_agent: offerer,
+            to_agent: acceptor,
+            message: "hello".to_owned(),
+            from_group: false,
+            offline: 0,
+            position: [0.0; 3],
+            bucket: Vec::new(),
+        };
+        let mut offered = tokio::spawn({
+            let module = module.clone();
+            async move { module.offer(&frame, &packet).await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut offered)
+                .await
+                .is_err(),
+            "the offer answered while the refresh of {}'s list was still inside its \
+             fetch, so it read the list the entry was published with and not the \
+             one 742 wrote",
+            offerer
+        );
+
+        store.release();
+        let outcome = tokio::time::timeout(Duration::from_secs(20), &mut offered)
+            .await
+            .expect("the offer answered once the refresh published the list")
+            .expect("the offer did not panic");
+        refresh.await.expect("the refresh did not panic");
+        assert_eq!(
+            outcome,
+            Outcome::AlreadyFriends,
+            "682-686: the pair is on the offerer's list once the refresh lands, so \
+             the alert goes out and the offer is not stored or forwarded"
+        );
+        assert_eq!(
+            store.flags_of(acceptor, offerer),
+            Some(FRIEND_RIGHTS_CAN_SEE_ONLINE),
+            "691 was never reached, so nothing stored zero rights over 742's row"
+        );
+        assert_eq!(
+            store.calls(),
+            vec![
+                "storefriend".to_owned(),
+                "storefriend".to_owned(),
+                "getfriends".to_owned(),
+            ],
+            "the accept's two writes and the refresh's one read, and no store \
+             behind the offer"
+        );
+
+        store.stop().await;
     }
 
     /// A connector registered against `uri`, over the same three keys
