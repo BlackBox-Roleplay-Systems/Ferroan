@@ -94,9 +94,10 @@
 //! overlapping. The second call is not made until the first has answered, so an
 //! older service response cannot land after a newer one and leave the region's
 //! cache holding the stale list for every viewer after it. That is the pin's own
-//! order and not a Ferroan invention — its engine runs one job at a time — and
-//! [`super::GroupRequests`] still diverges from it, spawning a task per request as
-//! Q758 wrote them.
+//! order and not a Ferroan invention — its engine runs one job at a time.
+//! [`super::GroupRequests`] diverged from it until Q759's first FIX, which moved
+//! the seven group requests onto one worker per circuit as well, in the order the
+//! viewer posted them.
 //!
 //! That engine is **shared with Q862's presence method**, and not merely shared in
 //! the pin's sense of the two being registered on one queue: `client.generic-requests`

@@ -98,10 +98,12 @@ use ferroan_protocol::string_to_bytes_uncapped;
 
 impl State {
     /// `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) posted to the
-    /// frame, on the [`Self::request_group`] shape: a spawned task that never
-    /// touches this circuit's loop, the in-flight count against
-    /// [`MAX_AVATAR_PROPERTIES`], and the finished answer back on the bounded
-    /// channel the serve loop reads.
+    /// frame: a spawned task that never touches this circuit's loop, the
+    /// in-flight count against [`MAX_AVATAR_PROPERTIES`], and the finished answer
+    /// back on the bounded channel the serve loop reads. [`Self::request_group`]
+    /// carried this same shape until Q759's first FIX gave the seven group
+    /// requests one worker per circuit instead of one task per request, so the
+    /// two agree on the channel and no longer on the task.
     ///
     /// The handler reads the packet's `AgentData.AvatarID` and nothing else, so
     /// that id is the whole of the post and the `AgentID` beside it is left to

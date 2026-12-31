@@ -113,8 +113,8 @@ use ferroan_protocol::msgs::{
     AgentWearablesRequest, AvatarInterestsReply, AvatarNotesUpdate, AvatarPickerReply,
     AvatarPickerRequest, AvatarPropertiesReply, AvatarPropertiesRequest, AvatarPropertiesUpdate,
     ChatFromViewer, ClassifiedDelete, ClassifiedInfoRequest, CompleteAgentMovement,
-    CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, CreateInventoryFolder,
-    CreateInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship,
+    CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, CreateGroupReply, CreateGroupRequest,
+    CreateInventoryFolder, CreateInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
     FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
@@ -139,11 +139,11 @@ use ferroan_protocol::msgs::{
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
     RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezScript, RezSingleAttachmentFromInv,
     ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
-    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
     TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest,
-    UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, UserInfoReply,
-    UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
+    UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
+    UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
     avatar_properties_reply, force_object_select, group_members_reply, group_notices_list_reply,
     group_profile_reply, group_titles_reply, logout_reply, offline_notification,
     online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
@@ -161,7 +161,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -374,7 +374,27 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// is much tighter, and it counts a different queue from
 /// [`MAX_GROUP_UPDATES`]: the 386's bound and its `client.group-updates` readout
 /// are Q745's and stay as they are, so this is its own bound under its own id.
+///
+/// Q759's first FIX changed what the bound counts and not how many: the eight
+/// requests are now taken by **one** worker per circuit in the order they came
+/// in, as the pin's `m_asyncPacketProcess` engine does with its concurrency of
+/// one (`JobEngine.cs` 71, 75-81, 246), and the figure is the depth of that
+/// worker's queue as well as the count of requests admitted and not finished.
 const MAX_GROUP_REQUESTS: usize = 8;
+/// The parts one group request's answer may leave with (Q759 FIX 2). A create
+/// that took answers at the three points `GroupsModule.CreateGroup` reaches:
+/// the (340) at 1013, the 387 and the title at 1640-1649, and the membership
+/// rows at 1552. Every other group request answers once.
+///
+/// The number is a property of the pin's method and not of anything a viewer
+/// sends, so it bounds the channel the region's driver pushes its parts onto and
+/// no packet. It gets no limit id and no readout of its own, and the region's
+/// entry for this row says so: three is the most parts one create raises, so the
+/// driver cannot find the channel full, the bound can never be hit, and a
+/// readout that can never fire reports nothing. What can be hit is the queue in
+/// front of it — `MAX_GROUP_REQUESTS` under `client.group-requests`, recorded at
+/// `docs/limits/client.group-requests.md` — and that bound is reported.
+pub const GROUP_ANSWER_PARTS: usize = 3;
 /// The viewer's (169) bridges one circuit may have in flight (Q885, row P5.47d).
 /// C# registers `PacketType.AvatarPropertiesRequest` async
 /// (`LLClientView.cs` 8542, `new(HandleAvatarPropertiesRequest, true)`) and runs
@@ -546,6 +566,12 @@ const GROUP_PROFILE_QUIET: Duration = Duration::from_millis(10_000);
 /// goes back seven seconds, so what is left of the window runs three seconds
 /// from the reply rather than ten from the request.
 const GROUP_PROFILE_REWIND: Duration = Duration::from_millis(7_000);
+/// The (340) `ReplyData.Message` width: a `Variable 1` field's one-byte length
+/// over 254 text bytes and the NUL. `LLClientView.SendCreateGroupReply` (4469)
+/// writes the message through the one-argument `Utils.StringToBytes`, which caps
+/// nothing, so Ferroan cuts to the width the template gives and reports it under
+/// `client.group-reply-bytes`.
+const GROUP_REPLY_TEXT_MAX: usize = 255;
 /// The members one `GroupMembersReply` (367) carries, `LLClientView.cs`
 /// 11954-11956: `blockCount = memberCount - indx`, cut to 25 when it is longer.
 /// This is the pin's own number and not a bound of Ferroan's, so it carries no
@@ -1604,6 +1630,37 @@ pub enum SceneCall {
     /// echoes the packet's own `GroupID` and `RequestID`, which the circuit
     /// keeps, so neither rides here.
     GroupTitles(Uuid),
+    /// `CreateGroupRequest` (339): the name
+    /// `HandleCreateGroupRequest` (`LLClientView.cs` 12070-12086) reads and
+    /// the seven settings both `GroupData` blocks carry.
+    /// `GroupsModule.CreateGroup` (968-1022) checks the duplicate name and
+    /// then the create level, calls the service, and answers with the (340)
+    /// `SendCreateGroupReply` (4469-4481) builds — and, on a create that took,
+    /// with the group data `SendAgentGroupDataUpdate` (1529-1556) sends next.
+    /// The packet's `AgentData.AgentID` is the circuit's own agent and does
+    /// not ride here, as `valid_packet_ids` already checked it.
+    CreateGroup {
+        name: String,
+        settings: SceneGroupSettings,
+    },
+    /// `UpdateGroupInfo` (341): the group
+    /// `HandleUpdateGroupInfo` (12088-12103) reads and the seven settings.
+    /// `GroupsModule.UpdateGroupInfo` (949-958) calls the service and alerts
+    /// only on a false return.
+    UpdateGroupInfo {
+        group: Uuid,
+        settings: SceneGroupSettings,
+    },
+    /// `SetGroupAcceptNotices` (370): the group and the two flags
+    /// `HandleSetGroupAcceptNotices` (12105-12115) reads.
+    /// `GroupsModule.SetGroupAcceptNotices` (960-966) stores both through
+    /// `UpdateMembership` and sends no packet, so the answer is the pin's own
+    /// silence and the circuit queues nothing for it.
+    SetGroupAcceptNotices {
+        group: Uuid,
+        accept_notices: bool,
+        list_in_profile: bool,
+    },
     /// `GroupNoticesListRequest` (58): the group whose notices the packet asks
     /// for. `HandleGroupNoticesListRequest` (`LLClientView.cs` 12135-12167)
     /// reads `Data.GroupID` alone and invokes the module's
@@ -2513,6 +2570,59 @@ pub struct SceneGroupUpdate {
     pub memberships: Vec<SceneGroupMembership>,
 }
 
+/// The seven fields past the one each `GroupData` block has alone: the (339)
+/// carries `Name` and the (341) carries `GroupID`, and
+/// `Charter`, `ShowInList`, `InsigniaID`, `MembershipFee`, `OpenEnrollment`,
+/// `AllowPublish` and `MaturePublish` ride both in the same order, declared
+/// once in `message_template.msg` under each packet.
+///
+/// The charter is `Utils.BytesToString`'s read of the `Variable 2` field
+/// (libopenmetaverse `OpenMetaverse.Types/UtilsConversions.cs` 1894-1902 at
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`) — one trailing NUL dropped,
+/// everything before it kept, an embedded NUL and the bytes after it kept —
+/// which is `ferroan_protocol::bytes_to_string`, not
+/// `ferroan_protocol::field_str`, which cuts at the first NUL. The two differ
+/// on `"a\0bc"`: the first reads `a\0bc` and the second reads `a`, and the
+/// pin's handlers read the first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupSettings {
+    pub charter: String,
+    pub show_in_list: bool,
+    pub insignia_id: Uuid,
+    pub membership_fee: i32,
+    pub open_enrollment: bool,
+    pub allow_publish: bool,
+    pub mature_publish: bool,
+}
+
+/// `GroupsModule.CreateGroup` (968-1022 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answered: the (340)
+/// `SendCreateGroupReply` (`LLClientView.cs` 4469-4481) builds, and **only**
+/// the (340).
+///
+/// `group_id` is the id the service returned, which the pin passes to
+/// `SendCreateGroupReply` unchanged: zero on every refusal, because the
+/// module's duplicate-name and create-level checks (972-990) answer before the
+/// service is called and the service's own failure answers `UUID.Zero` with its
+/// reason.
+///
+/// The founder's group data is **not** here. Q759's second FIX found this
+/// variant carrying the whole [`SceneGroupUpdate`] beside the reply, which made
+/// one answer wait for three reads the pin does not wait for: 1013 sends the
+/// (340), then 1016's `SendAgentGroupDataUpdate` reaches 1640-1649 for the 387
+/// and the title and only then 1552 for the membership rows. A viewer therefore
+/// got its group id only after an account lookup that has nothing to do with
+/// the create, and a failure of the last of the three reads threw away the
+/// other two. The data now leaves as the two later parts of
+/// [`SceneAnswer::Parts`], each sent when it is there, and a read that fails
+/// loses its own part and no other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupReply {
+    pub group_id: Uuid,
+    pub success: bool,
+    pub message: String,
+}
+
 /// `PresenceModule.OnRequestOnlineNotification` (116-146 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answered: the two lists the
 /// handler builds and hands to `SendAgentOnline` (3446-3462) and
@@ -2730,6 +2840,30 @@ pub enum SceneReply {
     /// `GroupsModule.ActivateGroup` (788-799) answered: the 387 for the viewer
     /// and the membership rows that follow it (Q758).
     GroupUpdate(SceneGroupUpdate),
+    /// `GroupsModule.CreateGroup` (968-1022) answered: the (340) for the
+    /// viewer, and nothing else (Q759). The founder's group data is the two
+    /// parts below, which one request answers with through
+    /// [`SceneAnswer::Parts`].
+    CreateGroup(SceneGroupReply),
+    /// The second of a create that took's three points, `SendDataUpdate`
+    /// (1608-1650) at 1640-1649: the (387) and the title the circuit posts to
+    /// the frame between the 387 and the rows. It is a part of its own because
+    /// the pin reaches it before it reads the membership list, so a failure of
+    /// that read loses the rows and not this (Q759).
+    CreateGroupAgentData(SceneAgentData, String),
+    /// The third of a create that took's three points: the membership rows
+    /// `SendAgentGroupDataUpdate` (1552-1555) answers from
+    /// `GetProfileListedGroupMemberships`. The pin reaches them last, and a
+    /// read that fails sends nothing here rather than an empty list, which is
+    /// why this is a part of its own and not a field of
+    /// [`SceneReply::CreateGroupAgentData`]'s payload (Q759).
+    CreateGroupMemberships(Vec<SceneGroupMembership>),
+    /// `GroupsModule.UpdateGroupInfo` (949-958) answered on a false return:
+    /// the text `SendAgentAlertMessage` raises, which is empty because neither
+    /// connector ever assigns the out `reason`
+    /// (`GroupsServiceRemoteConnectorModule.cs` 171-179). An update that took
+    /// answers [`SceneReply::Applied`] and sends nothing.
+    UpdateGroup(String),
     /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340) answered: one name
     /// per id the request asked for, in the packet's own order, a group with no
     /// row answering `Unknown` as the pin's does.
@@ -2926,12 +3060,309 @@ pub struct SceneRefused;
 
 pub type SceneResult = Result<SceneReply, SceneRefused>;
 
+/// Where a marked driver stands with the durable write (Q759 FIX 7).
+///
+/// The fifth FIX marked a local create's whole driver and the sixth narrowed the
+/// mark to the write, but both left the mark **on from the moment the driver was
+/// built**, which is wider than the write in the other direction: a create's
+/// driver opens with the duplicate-name read (`GroupsModule.cs` 972-976) and the
+/// level gate (981-988), and either can stall on the store. A circuit that went
+/// away during one of them was waited out across a read that had written nothing,
+/// retaining a worker and an admitted request for a write that never came.
+///
+/// The phase is what tells the two apart. A driver is `WritePhase::Pending`
+/// until it has taken one of the region's shared [`CreateWriteSlots`] places and
+/// entered `GroupsService.CreateGroup`, and it is `WritePhase::Writing` only
+/// while it holds that place. Pending is cancellable: the preliminary reads and
+/// the wait for a place have written nothing, so a circuit that goes away takes
+/// the driver with it. Writing is waited out, because dropping it between two of
+/// the store's six statements leaves the name taken with no founder in it
+/// (`GroupsService.cs` 197-212). Done is cancellable again — the write is in the
+/// store and the rest only prepares a reply for a viewer who is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WritePhase {
+    /// Before the durable write: a preliminary read, the level gate, or the wait
+    /// for a shared place. A circuit that goes away cancels the driver.
+    Pending,
+    /// Inside the durable write, holding one shared place. A circuit that goes
+    /// away waits it out.
+    Writing,
+    /// The write returned and its place is given back. Cancellable again.
+    Done,
+}
+
+/// A marked driver's hold on its circuit's worker (Q759 FIX 6, narrowed by FIX 7).
+///
+/// The sixth FIX's problem was the reply-only reads: `create_parts` answers the
+/// (340) at `GroupsModule.cs` 1013 and then reads the founder's group data and
+/// the membership rows behind it (`SendAgentGroupDataUpdate` 1529-1556), and the
+/// account read inside the first of those carries a 30-second timeout on the
+/// configured account service (`names.rs`'s `account`, through `grid.rs`'s
+/// `account_name`). A circuit that went away therefore retained its worker — one
+/// worker and one admitted request per departed circuit, and every circuit gets a
+/// fresh worker and counter (`spawn_group_requests`), so `client.group-requests`'
+/// eight bound nothing aggregate — solely to build a reply no viewer would read.
+///
+/// The hold is the durable write and nothing around it: not the reads in front of
+/// it and not the reply behind it. The driver holds the releasing half
+/// ([`WriteHoldRelease`]), marks itself `WritePhase::Writing` the moment it
+/// takes one of the region's shared [`CreateWriteSlots`] places, and gives the
+/// hold up when `GroupsService.CreateGroup`'s last statement returns
+/// (`GroupsService.cs` 197-212). A circuit that goes away cancels the driver
+/// while it is `WritePhase::Pending`, waits it out only while it is
+/// `WritePhase::Writing`, and cancels it again once it is
+/// `WritePhase::Done`.
+///
+/// What bounds the retention across circuits is therefore not this hold — one per
+/// driver, and one driver per circuit — but the shared places it must take before
+/// it may write: a worker is retained only while its driver holds one, and there
+/// are [`CreateWriteSlots::total`] of them for the whole region. See that type
+/// and `groups.create-write-slots`.
+///
+/// A `watch` and not a bare flag or a `Notify`, so a worker already waiting wakes
+/// the moment the write ends and one that arrives after it reads the settled
+/// value instead of missing a notification.
+pub struct WriteHold {
+    /// Where the driver stands. The driver's half sends `WritePhase::Writing`
+    /// when it takes a place and `WritePhase::Done` when the write returns, and
+    /// dropping that half — a driver refused before its write, which never marks
+    /// itself — resolves a waiting [`WriteHold::wait`] the same way.
+    state: watch::Receiver<WritePhase>,
+}
+
+impl WriteHold {
+    /// The pair a marked driver and its circuit's worker share. The driver starts
+    /// `WritePhase::Pending`: it has written nothing yet, and a circuit that
+    /// goes away before it does cancels it (Q759 FIX 7).
+    pub fn channel() -> (WriteHoldRelease, Self) {
+        let (state, receiver) = watch::channel(WritePhase::Pending);
+        (WriteHoldRelease { state }, Self { state: receiver })
+    }
+
+    /// Whether the driver holds one of the region's shared write places and is
+    /// inside the durable write — the only phase a circuit that goes away is
+    /// waited out across.
+    pub fn holding(&self) -> bool {
+        matches!(*self.state.borrow(), WritePhase::Writing)
+    }
+
+    /// Resolve when the hold is given up, or when the driver ends without giving
+    /// it up: a driver refused before its write — a duplicate name, a level gate
+    /// — drops the releasing half and a wait ends with it rather than hanging on
+    /// a write that never ran. `None`, an unmarked driver, resolves at once; its
+    /// circuit's gone branch drops it before this is read, so the immediate
+    /// answer costs nothing.
+    pub async fn wait(hold: &mut Option<Self>) {
+        let Some(hold) = hold.as_mut() else { return };
+        loop {
+            if matches!(*hold.state.borrow_and_update(), WritePhase::Done) {
+                return;
+            }
+            // A send wakes this, and a dropped releasing half ends it; either
+            // way the write is over or never coming, so the wait returns.
+            if hold.state.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// The driver's half of a [`WriteHold`]: it marks the driver as writing when it
+/// takes a shared place, gives the hold up when the durable write finishes, and
+/// resolving a waiting [`WriteHold::wait`] when it is dropped — a driver that
+/// ends before it ever writes — so the worker is never held on a write that will
+/// not come.
+pub struct WriteHoldRelease {
+    state: watch::Sender<WritePhase>,
+}
+
+impl WriteHoldRelease {
+    /// The driver has taken one of the region's shared [`CreateWriteSlots`]
+    /// places and is inside `GroupsService.CreateGroup`. From here a circuit that
+    /// goes away is waited out across the write.
+    ///
+    /// Takes the half by reference and not by value: the same half gives the hold
+    /// up when the write returns, and a driver that is refused before it writes
+    /// drops it instead, which resolves a waiting [`WriteHold::wait`] the same
+    /// way. The circuit may already be gone, which is not an error — nothing is
+    /// left reading a phase no circuit reads.
+    pub fn begin(&self) {
+        let _ = self.state.send(WritePhase::Writing);
+    }
+
+    /// The durable write has finished and the place is given back. The circuit
+    /// may already be gone, which is not an error: nothing is left waiting on a
+    /// hold no circuit reads, and the send's own receiver may be dropped with it.
+    pub fn release(self) {
+        let _ = self.state.send(WritePhase::Done);
+    }
+}
+
+/// How many durable group creates one region's store runs at once (Q759 FIX 7).
+///
+/// Four, against the store pool's eight connections (`db.pool`,
+/// `crates/ferroan-db/src/limits.rs`): enough that a create behind a busy store
+/// still makes progress while three others run, and few enough that the workers a
+/// region retains for circuits that have gone away are bounded at four and not at
+/// one per circuit. The figure is Ferroan's own under AGENTS.md section 6 — the
+/// pin bounds none of this path, its `JobEngine` running one job per client
+/// (`JobEngine.cs` 71, 75-81) over a 5000-job collection whose overflow is dropped
+/// with a warning (182-215) while its SQLite store serialises writers itself.
+pub const MAX_CREATE_WRITE_SLOTS: usize = 4;
+
+/// One region's shared places for the durable group creates it has begun
+/// (Q759 FIX 7).
+///
+/// A create against the local connector writes the group and then its three roles
+/// and its founder's membership as six separate statements with no transaction
+/// around them (`GroupsService.cs` 197-212), so a driver cancelled between two of
+/// them leaves the name taken with no founder in it and every later create of
+/// that name refused as a duplicate. A circuit that goes away is therefore waited
+/// out across the write — but waiting one out per departed circuit retains one
+/// worker and one admitted request each, and every circuit gets a fresh worker
+/// and a fresh counter (`spawn_group_requests`, `client.group-requests`), so the
+/// eight-request figure never sees their combined total.
+///
+/// The places are that combined total. A driver takes one **before** it begins
+/// the durable write and gives it back when the write returns, so a worker is
+/// retained only while its driver holds a place and at most [`total`](Self::total)
+/// workers can be retained across every circuit of the region. Everything in
+/// front of the place — the duplicate-name read, the level gate, and the wait for
+/// the place itself — stays cancellable, so a circuit that goes away during any of
+/// them costs nothing and writes nothing.
+///
+/// The budget is shared by cloning the `Arc` around it and not by building a
+/// second one: the region holds that `Arc` inside its local groups source, so
+/// every clone of the client — one per circuit — spends from the same figure and
+/// not from one each.
+///
+/// A create past the figure **waits and is not refused**: the pin admits every
+/// create its gates allow, and refusing one here would refuse what the reference
+/// accepts. The wait is reported under `groups.create-write-slots` when it
+/// happens, which is what makes a busy store visible rather than silent.
+pub struct CreateWriteSlots {
+    slots: Arc<Semaphore>,
+    /// The configured figure, which a semaphore does not answer with: the report
+    /// names the bound it was given and the places held when it was crossed.
+    total: usize,
+}
+
+impl CreateWriteSlots {
+    /// The region's budget: [`MAX_CREATE_WRITE_SLOTS`] places.
+    pub fn new() -> Self {
+        Self::with_total(MAX_CREATE_WRITE_SLOTS)
+    }
+
+    /// A budget of `total` places. The test door, and the only reason `total` is
+    /// a field and not read off the semaphore.
+    pub fn with_total(total: usize) -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(total)),
+            total,
+        }
+    }
+
+    /// The configured figure.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    /// How many places are held now, which is the observed figure the report
+    /// names beside the configured one.
+    pub fn held(&self) -> usize {
+        self.total.saturating_sub(self.slots.available_permits())
+    }
+
+    /// One place, waiting for one when every place is held and reporting that
+    /// wait under `groups.create-write-slots`.
+    ///
+    /// `None` only when the semaphore has been closed, which nothing in this
+    /// process does: the region's budget is built when the local store opens and
+    /// lives as long as the `Arc` the client holds. This crate has no logger of
+    /// its own, so the caller logs the fact where a logger is wired and answers
+    /// the create as an unmarked one — cancelled with its circuit rather than
+    /// retained without a place, the figure not bounding a retention it did not
+    /// authorise.
+    ///
+    /// The wait is cancel-safe: a driver dropped while it waits for a place, its
+    /// circuit having gone, gives up its claim and leaks none. That is what makes
+    /// the wait cancellable at all, and it is the whole of Q759's seventh FIX
+    /// taken here — everything in front of the durable write costs nothing when
+    /// the circuit leaves.
+    pub async fn take(&self) -> Option<OwnedSemaphorePermit> {
+        if let Ok(permit) = self.slots.clone().try_acquire_owned() {
+            return Some(permit);
+        }
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::GROUPS_CREATE_WRITE_SLOTS,
+            kind: ferroan_diag::Kind::Soft,
+            configured: self.total as u64,
+            observed: self.held() as u64,
+            action: ferroan_diag::Action::Delay,
+            route: "group-create",
+            agent_id: None,
+        });
+        self.slots.clone().acquire_owned().await.ok()
+    }
+}
+
+impl Default for CreateWriteSlots {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A scene post that has already been made. The circuit awaits the answer
 /// on its own task, so a tokio worker never blocks on the frame thread (D6,
 /// D39). A post with no answer, or one the frame refused, is `Ready`.
 pub enum SceneAnswer {
     Ready(SceneResult),
     Waiting(std::pin::Pin<Box<dyn std::future::Future<Output = SceneResult> + Send>>),
+    /// A post whose answer leaves in more than one part (Q759 FIX 2): the
+    /// driver runs the region's work and pushes each part onto the receiver as
+    /// it becomes available, ending after the last, and the receiver gives
+    /// `None` once every part has been read.
+    ///
+    /// One create reaches this shape and no other. `GroupsModule.CreateGroup`
+    /// sends the (340) at 1013, then `SendAgentGroupDataUpdate` reaches
+    /// 1640-1649 for the 387 and the title and only then 1552 for the
+    /// membership rows, and each of the three is available at a different
+    /// moment behind a different read. Carrying all three in one
+    /// [`SceneResult`] made the viewer wait for an account lookup that has
+    /// nothing to do with its create, and made a failure of the last read throw
+    /// away the other two.
+    ///
+    /// The caller drives the driver and reads the parts together, sending each
+    /// part the moment it arrives; [`SceneAnswer::reply`] has no single answer
+    /// for this shape and refuses it, so a caller that cannot express the parts
+    /// sends no packet rather than one part of three.
+    ///
+    /// The third field says what a circuit that goes away costs the driver
+    /// (Q759's fifth FIX, narrowed by its sixth and seventh). `None` cancels it
+    /// with the worker, which is what [`spawn_group_requests`] has done since its
+    /// first FIX and what a driver reaching another grid over HTTP must keep
+    /// being: such a driver can hang for as long as that grid takes, and a task
+    /// retained per disconnected circuit is the leak the one queue was built to
+    /// end. `Some` carries a [`WriteHold`] marking a driver whose writes belong to
+    /// the store this process owns, so cancelling it between two of them leaves
+    /// the store holding what no viewer asked for.
+    ///
+    /// The mark is not a claim that the write has begun (Q759's seventh FIX). It
+    /// says the driver *may* begin one here, and the hold carries the phase that
+    /// says when it has: [`spawn_group_requests`] releases the queue either way
+    /// and then waits the driver out only while the phase is the write itself —
+    /// not during the duplicate-name read or the level gate in front of it, and
+    /// not during the reply-only reads behind it — dropping it at either end. The
+    /// pin's engine lets a running action finish because it has no other choice
+    /// (`JobEngine.cs` 225, 246); the hold is how much of that finish Ferroan owes
+    /// a disconnected circuit, and the shared [`CreateWriteSlots`] places the
+    /// driver must take before it may write are what bound that debt across every
+    /// circuit of the region.
+    Parts(
+        std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+        mpsc::Receiver<SceneResult>,
+        Option<WriteHold>,
+    ),
 }
 
 impl SceneAnswer {
@@ -2939,15 +3370,93 @@ impl SceneAnswer {
         Self::Waiting(Box::pin(future))
     }
 
+    /// Build a [`SceneAnswer::Parts`] from a driver and the channel its parts
+    /// arrive on. The bound is the region's, which owns the sending half.
+    ///
+    /// The driver is cancelled when its circuit goes. That is right for a driver
+    /// that has written nothing of the region's own yet — a duplicate name is
+    /// refused before the service is asked, a level gate refuses before the
+    /// store is touched — and for one whose writes belong to another grid, which
+    /// this process cannot finish and must not wait for. A driver that has begun
+    /// writing here is built by [`Self::parts_holding_writes`].
+    pub fn parts(
+        driver: impl std::future::Future<Output = ()> + Send + 'static,
+        parts: mpsc::Receiver<SceneResult>,
+    ) -> Self {
+        Self::Parts(Box::pin(driver), parts, None)
+    }
+
+    /// Build a [`SceneAnswer::Parts`] whose driver writes into the store this
+    /// process owns and which a circuit that goes away must therefore be allowed
+    /// to finish that write before it is dropped (Q759's fifth FIX, narrowed by
+    /// its sixth and seventh).
+    ///
+    /// The pin's stopped engine has no branch of its own here: `Stop()` cancels
+    /// the token its worker waits on and disposes the collection the jobs are on
+    /// (`JobEngine.cs` 110-124), and `ProcessRequests` runs `currentJob.Action()`
+    /// to completion with no cancellation point inside it (225, 246). For
+    /// `GroupsService.CreateGroup` that action is the group row and then the
+    /// three roles and the founder's membership as separate statements
+    /// (`GroupsService.cs` 197-212), so an engine that cancelled mid-action — or
+    /// a driver cancelled between two of those statements — leaves the name
+    /// taken with no founder in it, and the next create of that name is refused
+    /// as a duplicate forever after.
+    ///
+    /// The hold the worker waits on spans the write and nothing around it. The
+    /// driver is built `WritePhase::Pending` and marks itself writing only when
+    /// it takes one of the region's shared [`CreateWriteSlots`] places, so a
+    /// circuit that goes away during the duplicate-name read or the level gate in
+    /// front of the write — or while waiting for a place — cancels the driver
+    /// instead of retaining it across a read that wrote nothing. The hold is given
+    /// up the moment that last statement returns, and not when the driver ends:
+    /// what follows the write is the reply-only reads — the founder's group data
+    /// and the membership rows — and a circuit that has gone away has no viewer to
+    /// read them. The worker drops the driver there, cancelling the account read
+    /// behind them with it.
+    ///
+    /// What the wait costs across circuits is the places, and not the drivers:
+    /// the worker releases the queue behind the request the moment the circuit
+    /// goes, marked or not, and a driver is retained only while it holds one of
+    /// them, so at most [`CreateWriteSlots::total`] workers are retained for the
+    /// whole region and not one per departed circuit.
+    pub fn parts_holding_writes(
+        driver: impl std::future::Future<Output = ()> + Send + 'static,
+        parts: mpsc::Receiver<SceneResult>,
+        hold: WriteHold,
+    ) -> Self {
+        Self::Parts(Box::pin(driver), parts, Some(hold))
+    }
+
     /// The frame did not take the post (a full queue or a stopped frame).
     pub fn refused(&self) -> bool {
-        matches!(self, Self::Ready(Err(SceneRefused)))
+        match self {
+            Self::Ready(Err(SceneRefused)) => true,
+            // A parts answer is not a refusal the frame made; it is a shape
+            // [`Self::reply`] cannot answer. Reported as one so a caller that
+            // asks either way is told the post produced no answer it can use.
+            Self::Parts(_, _, _) => true,
+            Self::Ready(_) | Self::Waiting(_) => false,
+        }
     }
 
     pub async fn reply(self) -> SceneResult {
         match self {
             Self::Ready(result) => result,
             Self::Waiting(future) => future.await,
+            Self::Parts(mut driver, mut parts, _) => {
+                // Unreachable from the one caller that raises a parts answer:
+                // the circuit's group worker takes the two pieces apart and
+                // sends every part. Reached anyway, the driver still runs, so
+                // the region's work is not lost unstarted, and every part is
+                // read and dropped so the driver is never left blocked on a
+                // receiver nobody holds. The answer is then the refusal, which
+                // sends no packet: a caller that cannot express three parts is
+                // told the post produced no answer rather than handed one of
+                // the three and left to guess at the other two.
+                driver.as_mut().await;
+                while parts.recv().await.is_some() {}
+                Err(SceneRefused)
+            }
         }
     }
 }
@@ -2963,6 +3472,10 @@ impl std::fmt::Debug for SceneAnswer {
         match self {
             Self::Ready(result) => formatter.debug_tuple("Ready").field(result).finish(),
             Self::Waiting(_) => formatter.write_str("Waiting"),
+            Self::Parts(_, parts, _) => formatter
+                .debug_tuple("Parts")
+                .field(&format_args!("{} part(s) queued", parts.len()))
+                .finish(),
         }
     }
 }
@@ -2980,13 +3493,53 @@ struct GroupUpdates {
     inflight: Arc<AtomicUsize>,
 }
 
-/// One circuit's group request bridges (Q758, and the 366 Q762 added): the 368,
-/// 237, 366, 375 and 351, on the same slot-and-task shape as [`GroupUpdates`]
-/// and counting against [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
+/// One circuit's group request bridges (Q758, and the 366 Q762 added): the
+/// 368, 237, 366, 375 and 351, and Q759's 339, 341 and 370, which are
+/// registered async at `LLClientView.cs` 8683 and 8686-8688 on the pin's same
+/// engine.
+///
+/// Q759's first FIX replaced the shape Q758 gave them. Each request used to get
+/// its own task, so a viewer's later edit could finish before an earlier one and
+/// overwrite it; the pin registers all eight on one client queue
+/// (`LLClientView.cs` 555) whose concurrency is 1 (`JobEngine.cs` 71, 75-81) and
+/// which runs one action to completion (246) before it takes the next. `jobs` is
+/// that queue, sized to [`MAX_GROUP_REQUESTS`], and the channel its finished
+/// answers arrive on is the worker's own. [`Self::inflight`] counts what the
+/// queue has admitted and not finished, exactly as before, so the bound and its
+/// `client.group-requests` readout are unchanged.
 #[derive(Clone)]
 struct GroupRequests {
-    tx: mpsc::Sender<GroupRequest>,
+    /// The one queue, bounded by [`MAX_GROUP_REQUESTS`]. The serve loop holds
+    /// the only sender, inside [`State`], which is what ends the worker when the
+    /// circuit does; [`spawn_group_requests`] holds the other copy it drops when
+    /// it returns. The answers channel's sender stays with the worker and not
+    /// with this: a second sender here would keep the answers channel open after
+    /// the serve loop had gone, and the worker's check for that is the channel
+    /// being closed — which since Q759 FIX 1 it selects on instead of only
+    /// noticing between jobs, so a circuit that goes while a reply is outstanding
+    /// ends the worker at once.
+    jobs: mpsc::Sender<GroupJob>,
     inflight: Arc<AtomicUsize>,
+}
+
+/// One group request on the circuit's one queue (Q759 FIX 1): the post to make,
+/// whose agent it is for, and the mapping from its answer to the packets the
+/// serve loop queues.
+///
+/// The agent rides the job and not the worker, as the pin's action captures the
+/// `LLClientView` that submitted it (`JobEngine.cs` 182-215, `LLClientView.cs`
+/// 786) rather than the worker being told whose it is. One circuit is one agent,
+/// so the two figures are the same; carrying it here keeps
+/// [`State::request_group`]'s arguments as they were.
+///
+/// `answer` is [`Fn`] and not [`FnOnce`] because a create that took answers in
+/// parts (Q759 FIX 2) and the worker calls it once per part. Every group caller
+/// writes a closure over copied captures, so the stronger bound costs none of
+/// them a change.
+struct GroupJob {
+    agent: Uuid,
+    call: SceneCall,
+    answer: Box<dyn Fn(SceneResult) -> Option<GroupRequest> + Send>,
 }
 
 /// One finished group request's answer, on the channel the serve loop reads.
@@ -3025,6 +3578,22 @@ enum GroupRequest {
         group: Uuid,
         profile: SceneGroupProfile,
     },
+    /// `CreateGroupRequest` (339), the first of a create's three points: the
+    /// (340)'s three fields, sent at `GroupsModule.cs` 1013 before the founder's
+    /// data is read at all (Q759 FIX 2).
+    Create(SceneGroupReply),
+    /// The second of a create's three points (Q759 FIX 2): the (387) and the
+    /// title, which `SendDataUpdate` reaches at 1640-1649 and the circuit posts
+    /// between the 387 and the rows.
+    CreateAgentData(SceneAgentData, String),
+    /// The third of a create's three points (Q759 FIX 2): the membership rows
+    /// `SendAgentGroupDataUpdate` reads at 1552. A create whose rows cannot be
+    /// read sends no message of this shape at all, which is the pin's — the
+    /// exception leaves 1554-1555 unsent and the 387 and the title are already
+    /// out by then.
+    CreateMemberships(Vec<SceneGroupMembership>),
+    /// `UpdateGroupInfo` (341): the alert text a false return raises (Q759).
+    Update(String),
     /// `GroupNoticesListRequest` (58): the group the (59) echoes and the rows it
     /// carries. The id rides the answer because the serve loop holds no
     /// per-request state, as the profile's does — but not because the pin tests
@@ -3037,8 +3606,9 @@ enum GroupRequest {
 }
 
 /// One circuit's avatar-properties bridges (Q885, row P5.47d): the viewer's
-/// (169) for a bot, on the slot-and-task shape of [`GroupRequests`] and counting
-/// against [`MAX_AVATAR_PROPERTIES`] rather than [`MAX_GROUP_REQUESTS`].
+/// (169) for a bot, on a slot-and-task shape of its own — [`GroupRequests`]
+/// became slot-and-worker with Q759's first FIX — and counting against
+/// [`MAX_AVATAR_PROPERTIES`] rather than [`MAX_GROUP_REQUESTS`].
 ///
 /// It is its own queue and not the [`AsyncEngine`] below, and the difference is
 /// where the answer comes from. `AsyncEngine` exists because the pin runs the
@@ -3105,11 +3675,14 @@ enum AvatarPropertiesAnswer {
 ///
 /// Each row keeps its own count and its own readout, and the queue is sized to
 /// hold the three caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue
-/// is one bound and Ferroan publishes three. The four group requests are registered
-/// `true` on the pin's same engine (8534 and 8680-8682) and [`GroupRequests`]
-/// still spawns a task per request as Q758 wrote them, which is not this row's to
-/// change; a flood of generic messages therefore cannot starve group handling for
-/// a client here and can starve it there.
+/// is one bound and Ferroan publishes three. The seven group requests are registered
+/// `true` on the pin's same engine (8534 and 8680-8688), and Q759's first FIX
+/// gave them their own one-worker queue ([`spawn_group_requests`]) rather than
+/// folding them into this one: the two carry different bounds and different
+/// readouts, and a flood of generic messages therefore cannot starve group
+/// handling for a client here. What the two share is the shape — one task
+/// draining one bounded queue in the order the viewer posted, and answers coming
+/// back on one channel so the serve loop queues their packets in that order.
 #[derive(Clone)]
 struct AsyncEngine {
     /// The one queue, bounded by [`ASYNC_QUEUE`]. One sender and not one per
@@ -3421,6 +3994,328 @@ enum Row {
     Presence,
     Profile,
     Picker,
+}
+
+/// Start one circuit's group request queue and hand back its sender side and
+/// the channel its finished answers arrive on, for the serve loop's select arm.
+///
+/// One worker and not a task per request (Q759 FIX 1). The pin registers all
+/// seven group handlers on the client's one `m_asyncPacketProcess` engine
+/// (`LLClientView.cs` 555, 8534, 8680-8688), whose concurrency is 1
+/// (`JobEngine.cs` 71, 75-81) and which runs one action to completion (246)
+/// before it takes the next, so a viewer's "accept notices on" followed by
+/// "accept notices off" stores off and then on and never the reverse. A task per
+/// request let the second finish first and leave the viewer's last choice
+/// unstored. This is the shape [`spawn_async_engine`] already runs for the
+/// generic-message queue and the profile rows, and the bound, its limit id and
+/// what it counts are [`MAX_GROUP_REQUESTS`]'s and unchanged.
+///
+/// A request whose answer leaves in parts (Q759 FIX 2) is driven here as well:
+/// the worker polls the region's driver and reads the parts together, queues
+/// each one the moment it arrives, and takes the next request only after the
+/// last part has been queued. The serve loop never waits on the worker: the
+/// answers channel is the other way round, and a part that finds it full waits
+/// for room rather than being dropped, because a dropped part is a packet the
+/// viewer never sees.
+///
+/// Ending with the circuit is what this worker does when the circuit goes
+/// (Q759 FIX 1), and it does so from every place it can be — standing between
+/// requests, with a single reply outstanding, and between the parts of one. A
+/// disconnected viewer whose service call has stalled would otherwise retain
+/// this task and every request queued behind it. The pin's stopped engine
+/// releases what it holds the same way: it cancels the token its worker waits on
+/// (`JobEngine.cs` 110-111) and then disposes the collection the jobs are still
+/// on (121-124). The requests left on this queue are lowered out of the bound's
+/// count as they go, so the figure ends where it started.
+///
+/// The queue is released before the driver, not with it (Q759 FIX 5). A parts
+/// answer marked as holding writes this region has already begun — one create
+/// against the local connector, which stores the group and then writes its
+/// three roles and its founder's membership as separate statements
+/// (`GroupsService.cs` 197-212) — is waited out rather than dropped, because
+/// dropping it between two of those statements leaves the name taken with no
+/// founder in it and every later create of that name refused as a duplicate
+/// (`group_bridge.rs`'s own duplicate read). The pin's engine has no branch
+/// here: `Stop()` returns while `currentJob.Action()` runs and the action has no
+/// cancellation point inside it (225, 246), so it always lets the running action
+/// finish. An unmarked driver is still dropped, and so is a single-reply call:
+/// one reaching another grid over HTTP can hang for as long as that grid takes,
+/// and that grid's own engine finishes its own create whatever this region does
+/// with the request.
+///
+/// The wait ends at the durable write's end, not at the driver's (Q759 FIX 6).
+/// The mark the fifth FIX put on a driver was wider than the writes it protected:
+/// `create_parts` answers the (340) and then reads the founder's group data and
+/// the membership rows behind it, and the account read inside the first of those
+/// can wait 30 seconds on the configured account service. A marked driver is now
+/// waited out only until it gives its [`WriteHold`] up — the moment
+/// `GroupsService.CreateGroup`'s last statement returns — and dropped there, so
+/// the reply-only reads after the write are cancelled with it and not retained
+/// for a viewer who is gone. Waiting out a marked driver therefore retains this
+/// task for the store's own write and nothing after it; the queue behind it is
+/// already gone and no new request is admitted, so across circuits the retention
+/// is bounded by the durable write and not by an account service's patience.
+/// `docs/found/Q759.md` records the change.
+///
+/// The wait begins at the durable write's beginning and not at the driver's
+/// either (Q759 FIX 7). The sixth FIX's mark still ran from the moment the driver
+/// was built, and a create's driver opens with the duplicate-name read
+/// (`GroupsModule.cs` 972-976) and the level gate (981-988) before it writes
+/// anything, either of which can stall on the store; a circuit that went away
+/// during one was waited out across a read that had written nothing. It now waits
+/// out only a driver that is *inside* the write, which is a phase the driver
+/// reports and not a property of the answer — and a driver cannot be inside the
+/// write without holding one of the region's shared [`CreateWriteSlots`] places,
+/// so the workers retained across every departing circuit are bounded by that
+/// figure (`groups.create-write-slots`) and not by the count of circuits that
+/// left. The preliminary reads and the wait for a place are cancellable with the
+/// driver.
+fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<GroupRequest>) {
+    let (answers, answers_rx) = mpsc::channel(MAX_GROUP_REQUESTS);
+    let (jobs, mut queue) = mpsc::channel::<GroupJob>(MAX_GROUP_REQUESTS);
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let engine = GroupRequests {
+        jobs: jobs.clone(),
+        inflight: Arc::clone(&inflight),
+    };
+    tokio::spawn(async move {
+        // `queue_group_answer` waits for room, which needs the sender mutably,
+        // and a capture is not a binding that can be declared mutable where it
+        // stands, so it is re-bound mutably here. The same sender, not another
+        // one's: this is the only copy the worker holds.
+        let mut answers = answers;
+        // The circuit's end, made wakeable (Q759 FIX 1's open point). The serve
+        // loop holds the answers channel's other half, so this resolves the
+        // moment that loop returns and with it the circuit. It is the same fact
+        // `answers.is_closed()` reads, and the reason a clone of the sender
+        // rides here and nowhere else: `closed()` takes the sender by reference
+        // and the worker's own is borrowed mutably by `queue_group_answer`, and
+        // a clone is not a second party to the channel — closure is a property
+        // of the receiver, and this copy never sends.
+        let gone_sender = answers.clone();
+        let mut gone = Box::pin(gone_sender.closed());
+        // The body holds the receiver and not `jobs`, so the sender riding in
+        // `State` is the queue's last: when the serve loop returns, that goes,
+        // this `recv` ends and the task ends with the circuit. The circuit's end
+        // is selected beside that `recv` and not only through it, because a
+        // request held in the scene's answer keeps the worker off the `recv`
+        // altogether and nothing else would tell it the circuit had gone.
+        loop {
+            let job = tokio::select! {
+                biased;
+                // The circuit went while the worker stood between requests:
+                // nothing more is asked, and the queue behind it is released
+                // below, as the pin's stopped engine releases the jobs still on
+                // its collection when it disposes it (`JobEngine.cs` 121-124).
+                _ = gone.as_mut() => break,
+                taken = queue.recv() => match taken {
+                    Some(job) => job,
+                    // The queue's own senders have gone with the serve loop.
+                    None => break,
+                },
+            };
+            // A closed answer channel means the serve loop has gone and with it
+            // the circuit, so nothing is asked and nothing is answered; the
+            // count is still lowered, as it is for every admitted request. The
+            // signal above is what makes that fact actionable while the worker
+            // is inside a request; this is the read of it between requests.
+            if answers.is_closed() {
+                inflight.fetch_sub(1, Ordering::AcqRel);
+                continue;
+            }
+            let GroupJob {
+                agent,
+                call,
+                answer,
+            } = job;
+            // Set when the circuit goes inside this request, so the loop ends
+            // and the count below is lowered once for the request it cancelled.
+            let mut cancelled = false;
+            match scene(agent, call) {
+                SceneAnswer::Parts(mut driver, mut parts, mut hold) => {
+                    // Set the moment the circuit goes, so the queue is released
+                    // once and the branch below knows whether an answer still
+                    // has anywhere to leave to.
+                    let mut went = false;
+                    // Two selects and not one. Waiting a driver out borrows the
+                    // hold mutably and the branch that decides whether to wait
+                    // for it reads the same hold, and one select cannot hold both
+                    // borrows at once; splitting them by what the circuit has done
+                    // costs nothing, and it is what makes the read fresh. A figure
+                    // taken *above* a select is the driver's state before that
+                    // select polled it, which is not the state a circuit going away
+                    // finds: the select parks with the driver inside its write and
+                    // is re-polled when the circuit goes, and nothing between the
+                    // two polls recomputes a figure declared above it. Read inside
+                    // the arm the figure is taken when the arm is selected —
+                    // `biased` polls the gone arm first, so the driver has not been
+                    // polled since, and it is the driver's own last state.
+                    loop {
+                        if went {
+                            tokio::select! {
+                                biased;
+                                // Q759's sixth FIX: the durable write finished
+                                // after the circuit went — or had already finished
+                                // when it went. The group row and the three roles
+                                // and the founder's membership are in the store
+                                // (`GroupsService.cs` 197-212) and readable;
+                                // everything the driver does next only prepares a
+                                // reply for a viewer who is no longer there, behind
+                                // an account read that can wait 30 seconds. The
+                                // driver is dropped here and that read cancelled
+                                // with it. A hold already given up resolves at once
+                                // rather than stalling.
+                                _ = WriteHold::wait(&mut hold) => break,
+                                part = parts.recv() => {
+                                    // A part behind a circuit that has gone has
+                                    // nowhere to leave to, and `None` is the region
+                                    // closing the channel behind a driver that has
+                                    // ended.
+                                    if part.is_none() {
+                                        break;
+                                    }
+                                }
+                                // The driver ran to its end, which ends the wait
+                                // with it: it owns the half that sends, so ending it
+                                // closed the channel, and what it left buffered is
+                                // read out here rather than left behind.
+                                _ = &mut driver => {
+                                    while parts.recv().await.is_some() {}
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        tokio::select! {
+                            biased;
+                            // The circuit went while the region was still working.
+                            // The queue behind this request is released at once and
+                            // not with the driver, which is the order the pin's
+                            // engine has: `Stop()` cancels the token and disposes
+                            // the collection the jobs are on (`JobEngine.cs`
+                            // 110-124) while `currentJob.Action()` runs on to its
+                            // end (225, 246). What the driver then costs depends on
+                            // what it has written. A driver that has not begun the
+                            // durable write is dropped with the worker that holds
+                            // it: the shape this worker's first FIX bought for an
+                            // unmarked one reaching another grid, whose own engine
+                            // finishes its own `CreateGroup` whatever this region
+                            // does with the request, and the one Q759's seventh FIX
+                            // widens to every driver — a local create's
+                            // duplicate-name read (`GroupsModule.cs` 972-976), its
+                            // level gate (981-988) and its wait for one of the
+                            // region's shared `CreateWriteSlots` places have all
+                            // written nothing, and retaining a worker per departed
+                            // circuit across any of them is the aggregate figure
+                            // `client.group-requests` never sees. Only a driver
+                            // inside the write is waited out, and it is waited out
+                            // only until the hold is given up.
+                            _ = gone.as_mut() => {
+                                went = true;
+                                release_queued(&mut queue, &inflight);
+                                if !hold.as_ref().is_some_and(WriteHold::holding) {
+                                    cancelled = true;
+                                    break;
+                                }
+                            }
+                            part = parts.recv() => match part {
+                                Some(result) => {
+                                    queue_group_answer(&mut answers, answer(result)).await;
+                                }
+                                // The region closed the parts channel and every
+                                // part behind it has been read, which is the last
+                                // one.
+                                None => break,
+                            },
+                            // The driver ran to its end. It owns the half that
+                            // sends, so ending it closed the channel, and what it
+                            // left buffered is read out here rather than left
+                            // behind. This branch is taken at most once — it ends
+                            // the loop — so a finished driver, which stays ready, is
+                            // never selected over a part again.
+                            _ = &mut driver => {
+                                while let Some(result) = parts.recv().await {
+                                    queue_group_answer(&mut answers, answer(result)).await;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    // A driver waited out has finished the writes it began, so this
+                    // request is over either way and the worker ends with the
+                    // circuit that asked for it.
+                    if went {
+                        cancelled = true;
+                    }
+                }
+                // The reply is read before the call and not inside it, so
+                // the borrow of `answer` — which is `Sync`-free, being a
+                // boxed closure — never lives across an await.
+                other => {
+                    tokio::select! {
+                        biased;
+                        // The circuit went while the call was outstanding. The
+                        // call is cancelled rather than waited out, and the
+                        // worker is the only holder of the future: one held by a
+                        // stalled service call would retain a task per
+                        // disconnected viewer and every request queued behind
+                        // it.
+                        _ = gone.as_mut() => {
+                            cancelled = true;
+                        }
+                        result = other.reply() => {
+                            queue_group_answer(&mut answers, answer(result)).await;
+                        }
+                    }
+                }
+            }
+            inflight.fetch_sub(1, Ordering::AcqRel);
+            if cancelled {
+                break;
+            }
+        }
+        // The circuit has gone. The requests still on the queue are released
+        // rather than retained, each one lowering the count it raised, so the
+        // figure ends where it began and no request's answer closure outlives
+        // the circuit that asked for it.
+        release_queued(&mut queue, &inflight);
+    });
+    (engine, answers_rx)
+}
+
+/// Release every request still on the circuit's queue, lowering the count each
+/// one raised as it goes, so the figure ends where it began and no request's
+/// answer closure outlives the circuit that asked for it.
+///
+/// This is the pin's stopped engine disposing the collection its jobs are still
+/// on (`JobEngine.cs` 121-124) after cancelling the token its worker waits on
+/// (110-111). Q759's fifth FIX moved the first half of it ahead of the driver:
+/// a create whose writes must be waited out releases what is behind it first,
+/// and not when the write finishes, because the requests behind it belong to a
+/// viewer who is no longer connected and the bound their admissions raised is
+/// this circuit's, not the write's.
+fn release_queued(queue: &mut mpsc::Receiver<GroupJob>, inflight: &AtomicUsize) {
+    while queue.try_recv().is_ok() {
+        inflight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Queue one finished part for the serve loop, waiting for room when the
+/// channel is full and stopping when it is gone.
+///
+/// Waiting and not dropping: every part of a request is a packet the pin sends,
+/// and the pin's one worker runs nothing else while its client's queue is full
+/// (`JobEngine.cs` 66, 182-215 drops only past 5000). A `None` — the region
+/// answered something this request does not queue, a missing groups module
+/// above all — queues nothing and is not a refusal.
+async fn queue_group_answer(
+    answers: &mut mpsc::Sender<GroupRequest>,
+    request: Option<GroupRequest>,
+) {
+    let Some(request) = request else { return };
+    // `Closed` is the serve loop having gone, which the check above the driver
+    // already caught for the next request; this one part has nowhere to go.
+    let _ = answers.send(request).await;
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -8833,6 +9728,37 @@ impl State {
             if let Ok(request) = packet.decode::<UUIDGroupNameRequest>() {
                 self.request_group_names(expect, &request)?;
             }
+        } else if packet.id == CreateGroupRequest::ID {
+            // `HandleCreateGroupRequest` (LLClientView.cs 12070-12086): the
+            // module's null test is the region's, which answers no packet when
+            // no connector is registered, and the handler reads the eight
+            // `GroupData` fields and hands the requester's own agent id from
+            // the circuit. `AgentData` carries both ids, so `valid_packet_ids`
+            // ran above as it does for every message C# `Packet.ValidIDs`
+            // covers. Registered async at 8686, so the bridge runs off this
+            // loop. The name is a `Variable 1` field and the charter a
+            // `Variable 2` one, so each is bounded by the packet that carries
+            // it and no bound of this circuit's own is needed — as the (261)
+            // arm below records for its own `Variable` list.
+            if let Ok(request) = packet.decode::<CreateGroupRequest>() {
+                self.request_group_create(expect, &request)?;
+            }
+        } else if packet.id == UpdateGroupInfo::ID {
+            // `HandleUpdateGroupInfo` (12088-12103): the same shape with the
+            // `GroupID` in place of the `Name`, registered async at 8687. The
+            // charter is a `Variable 2` field, bounded by the packet as above.
+            if let Ok(request) = packet.decode::<UpdateGroupInfo>() {
+                self.request_group_update(expect, &request)?;
+            }
+        } else if packet.id == SetGroupAcceptNotices::ID {
+            // `HandleSetGroupAcceptNotices` (12105-12115): the three fields
+            // the module stores, registered async at 8688. The packet is
+            // `Unencoded` and carries no variable field, and the module sends
+            // no packet for it, so the bridge's answer is the pin's own
+            // silence and the serve loop queues nothing.
+            if let Ok(request) = packet.decode::<SetGroupAcceptNotices>() {
+                self.request_group_accept_notices(expect, &request)?;
+            }
         } else if packet.id == GroupAccountDetailsRequest::ID {
             // `HandleGroupAccountDetailsRequest` (LLClientView.cs
             // 11827-11831): the handler reads `AgentData.GroupID` and
@@ -13671,14 +14597,13 @@ async fn serve_socket_reporting(
     // Q758's four group requests bridge the same way, on their own channel and
     // their own in-flight count: the 386's bound and its `client.group-updates`
     // readout are Q745's and stay as they are, so these count against
-    // `client.group-requests` instead.
+    // `client.group-requests` instead. Q759's first FIX gave them their own
+    // worker as well, which this used to lack — see `spawn_group_requests` and
+    // there for why the pin's three handlers do not share the engine below.
     let mut group_request_rx = None;
-    if state.login_scene.is_some() {
-        let (tx, rx) = mpsc::channel(MAX_GROUP_REQUESTS);
-        state.group_requests = Some(GroupRequests {
-            tx,
-            inflight: Arc::new(AtomicUsize::new(0)),
-        });
+    if let Some(scene) = state.login_scene.clone() {
+        let (engine, rx) = spawn_group_requests(scene);
+        state.group_requests = Some(engine);
         group_request_rx = Some(rx);
     }
     // Q885's (169) bridges the same way and on its own channel and its own
@@ -13877,23 +14802,45 @@ async fn serve_socket_reporting(
             }, if group_request_rx.is_some() => {
                 match group_request_answer {
                     Some(GroupRequest::Activate(update)) => {
-                        let SceneGroupUpdate {
-                            agent_data,
-                            title,
-                            memberships,
-                        } = update;
-                        // `GroupsModule.SendAgentGroupDataUpdate` (1537-1556)
-                        // runs `SendDataUpdate` — the 387 and, inside it at
-                        // 1644, `SendScenePresenceUpdate` — and then the
-                        // membership packet, so the title lands between the two.
-                        // The frame post is queued rather than run on this loop
-                        // (D6), so its broadcast can reach a viewer after the
-                        // 389; what the order does guarantee, and the pin's
-                        // gives too, is that the actor's own 387 never follows
-                        // the broadcast of its own title.
-                        state.send_agent_data_update(&expect, agent_data)?;
-                        state.post_scene(expect.agent_id, SceneCall::GroupTitle(title));
+                        state.send_group_data_update(&expect, update)?;
+                    }
+                    Some(GroupRequest::Create(reply)) => {
+                        // `GroupsModule.CreateGroup` (1013-1016) sends the reply
+                        // and then the group data, and sends the data only inside
+                        // the `!groupID.IsZero()` branch. Q759's second FIX split
+                        // that data off: the founder's (387) and the title leave
+                        // as [`GroupRequest::CreateAgentData`], the rows as
+                        // [`GroupRequest::CreateMemberships`], and each arrives
+                        // here as its own part of this request, so this arm queues
+                        // the (340) and nothing else, on a refusal and on a
+                        // success alike.
+                        state.send_create_group_reply(&expect, reply)?;
+                    }
+                    Some(GroupRequest::CreateAgentData(agent_data, title)) => {
+                        // The second of the create's three points (Q759 FIX 2):
+                        // `SendDataUpdate`'s own two sends at `GroupsModule.cs`
+                        // 1640-1649, the 387 and the title post between it and
+                        // the rows, which is the order
+                        // [`Self::send_group_data_update`] runs the three in for a
+                        // (368) and leaves the rows to the third part.
+                        state.send_group_agent_data(&expect, agent_data, title)?;
+                    }
+                    Some(GroupRequest::CreateMemberships(memberships)) => {
+                        // The third of the create's three points (Q759 FIX 2):
+                        // `SendAgentGroupDataUpdate` reads the rows at
+                        // `GroupsModule.cs` 1552 and sends them at 1554-1555. A
+                        // read that fails sends nothing here and does not take the
+                        // two parts already out with it.
                         state.send_group_memberships(&expect, memberships)?;
+                    }
+                    Some(GroupRequest::Update(alert)) => {
+                        // `GroupsModule.UpdateGroupInfo` (955-958) alerts only on
+                        // a false return, with `modal` false at 957, and both
+                        // connectors leave the out `reason` empty, so the text is
+                        // empty and `SendAgentAlertMessage`'s slash rule
+                        // (3232-3243) turns it into "/". A successful update
+                        // queues nothing.
+                        state.send_agent_alert(&expect, &alert, false)?;
                     }
                     Some(GroupRequest::Names(names)) => state.send_group_names(names)?,
                     Some(GroupRequest::Members {
@@ -14528,7 +15475,7 @@ impl ChatIo {
 mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -15040,6 +15987,12 @@ mod tests {
                 // 278-279, `LLClientView.cs` 3106-3112 at Pin10
                 // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
                 SceneCall::AvatarPicker { .. } => Ok(SceneReply::AvatarPicker(Vec::new())),
+                // Q759's three group writes. No packet this stub's circuits post
+                // reaches them; the arm answers what the region's own fall-through
+                // answers a group call it does not route.
+                SceneCall::CreateGroup { .. }
+                | SceneCall::UpdateGroupInfo { .. }
+                | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
                 // Q930's Release Keys is one post and no answer, as the region's
                 // own `queued` gives a post that took, and this stub holds no
                 // presence for the frame to act on either way.
@@ -16053,9 +17006,9 @@ mod tests {
     }
 
     /// The in-flight bound `docs/limits/client.group-requests.md` names: eight
-    /// bridges per circuit, and a ninth request posted while all eight are
-    /// running is refused before its bridge is spawned, answers nothing, and
-    /// reports the bound once.
+    /// requests per circuit, and a ninth posted while all eight are admitted is
+    /// refused before it reaches the queue, answers nothing, and reports the
+    /// bound once.
     ///
     /// The bound is Ferroan's and not the pin's. `HandleActivateGroup`
     /// (`LLClientView.cs` 11806-11813) is a null-module test and one call, and
@@ -16064,13 +17017,17 @@ mod tests {
     /// here instead, and `a_uuid_group_name_request_past_the_bound_is_refused_whole`
     /// above is the same readout for the 64-block bound beside it.
     ///
-    /// The cap is only reachable while bridges run together, so the scene holds
-    /// every activate answer on a gate the test opens afterwards: a scene that
-    /// answered at once would let each bridge finish before the next request
-    /// arrived and the count would never climb past one. Nine packets carry
-    /// nine different group ids, and the 351 is not the request used here
-    /// because its ten-second quiet window would suppress eight of the nine and
-    /// the test would witness that bound instead of this one.
+    /// Q759's first FIX changed what the eight are. They used to be eight tasks
+    /// running together, so the scene was asked eight times over while the gate
+    /// held; now one worker takes the requests in the order they came in and
+    /// finishes each before the next, as the pin's single `m_asyncPacketProcess`
+    /// worker does (`JobEngine.cs` 71, 75-81 and 246). The gate therefore holds
+    /// the *first* request at the scene and the seven admitted behind it wait on
+    /// the queue, and the count the bound reads is what that queue has admitted
+    /// and not finished. Nine packets carry nine different group ids, and the
+    /// 351 is not the request used here because its ten-second quiet window
+    /// would suppress eight of the nine and the test would witness that bound
+    /// instead of this one.
     #[tokio::test]
     async fn a_ninth_group_request_is_refused_while_eight_bridges_hold() {
         use ferroan_protocol::msgs::{ActivateGroup, AgentDataUpdate};
@@ -16148,10 +17105,16 @@ mod tests {
             }
         }
         let asked = asked.lock().unwrap().clone();
+        // One worker and not eight tasks: the gate holds the first request at the
+        // scene and the seven admitted behind it wait on the queue, so exactly one
+        // group has been asked and it is the first one posted. A scene asked eight
+        // times over here would be the old shape, and one asked in another order
+        // would be a worker that does not keep it.
         assert_eq!(
-            asked.len(),
-            super::MAX_GROUP_REQUESTS,
-            "the cap admits eight bridges for the nine requests posted"
+            asked,
+            [groups[0]],
+            "the worker asked the first posted request and no other while the gate \
+             held"
         );
         assert!(
             !asked.contains(&ninth),
@@ -16163,19 +17126,25 @@ mod tests {
             "the refusal reports `client.group-requests` once"
         );
 
-        // Open the gate. The answer channel holds eight, so eight answers fit
-        // and the send arm's own bound is not what fires here.
+        // Open the gate. Eight permits for the eight admitted requests, which the
+        // worker now takes one at a time in the order they were posted, and the
+        // answer channel holds eight, so eight answers fit and the send arm's own
+        // bound is not what fires here.
         for _ in 0..super::MAX_GROUP_REQUESTS {
             gate.add_permits(1);
         }
         let answered = drain(&sock, &mut buf, Duration::from_secs(2), |packet| {
-            (packet.id == AgentDataUpdate::ID).then_some(())
+            (packet.id == AgentDataUpdate::ID)
+                .then(|| packet.decode::<AgentDataUpdate>().ok())
+                .flatten()
+                .map(|update| update.agent_data.active_group_id)
         })
         .await;
         assert_eq!(
-            answered.len(),
-            super::MAX_GROUP_REQUESTS,
-            "the eight admitted bridges answer with their 387 and the ninth sends nothing"
+            answered,
+            groups[..super::MAX_GROUP_REQUESTS].to_vec(),
+            "the eight admitted requests answer in the order they were posted and \
+             the ninth sends nothing"
         );
 
         let mut logout = LogoutRequest::default();
@@ -16184,6 +17153,446 @@ mod tests {
         send(&sock, addr, seq, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
+    }
+
+    /// Polls `condition` every 20 ms for `window` and returns whether it held.
+    ///
+    /// Every ordering witness below is a race against a task the test does not
+    /// own, so each waits for the state it is about to assert rather than sleeping
+    /// a fixed span. A sleep tuned to be quick is also quick enough to pass on the
+    /// shape the test means to fail, and one tuned to be safe makes the suite slow
+    /// for a state that arrives in under a millisecond.
+    async fn waits_for(condition: impl Fn() -> bool + Send, window: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < window {
+            if condition() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        condition()
+    }
+
+    /// How long a negative witness stays quiet before the test reads it as one.
+    /// The shape these tests are red on answers inside a millisecond of the gate
+    /// opening, so half a second excludes a task that was merely scheduled late
+    /// and still costs less than the suite notices.
+    const QUIET_WINDOW: Duration = Duration::from_millis(500);
+
+    /// Q759 FIX 1's first named case: two writes with the first held open.
+    ///
+    /// `LLClientView.m_asyncPacketProcess` is one `JobEngine` whose concurrency is
+    /// left at its default of 1 (`LLClientView.cs` 555, `JobEngine.cs` 71, 75-81)
+    /// and whose worker runs one action to completion before it takes the next
+    /// (`JobEngine.cs` 246); `HandleSetGroupAcceptNotices` (12105-12115) is
+    /// registered on it at 8688. Two (370) packets therefore reach the region one
+    /// at a time and in the order they were posted, so what the viewer has stored
+    /// at the end is the second one written — `GroupsModule.SetGroupAcceptNotices`
+    /// (960-966) storing through `UpdateMembership`.
+    ///
+    /// A task per request gets it the other way round: both writes reach the scene
+    /// at once, the second finishes while the first is held, and the delayed first
+    /// write then overwrites the viewer's newer choice. The gate holds the first
+    /// open for exactly that reason, and the second is released before it so the
+    /// wrong shape has its window to show itself.
+    #[tokio::test]
+    async fn two_accept_notices_writes_finish_in_the_order_they_came_in() {
+        use ferroan_protocol::msgs::SetGroupAcceptNotices;
+        let group = Uuid::from_u128(0x41);
+        let server = CircuitServer::bind().await.unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        let finished: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let done = Arc::clone(&finished);
+        // What the viewer has stored: the pin's `UpdateMembership` row, and the
+        // one thing a delayed write gets wrong.
+        let stored: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&stored);
+        // One gate per write. The two packets carry the same group and differ in
+        // nothing but the flag, so the flag is the only thing that can tell them
+        // apart — and it is also the choice being stored.
+        let gate_on = Arc::new(tokio::sync::Semaphore::new(0));
+        let held_on = Arc::clone(&gate_on);
+        let gate_off = Arc::new(tokio::sync::Semaphore::new(0));
+        let held_off = Arc::clone(&gate_off);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            // The flag is copied out of the call before the future takes it, as
+            // above, so nothing the answer holds borrows the call.
+            let asked_for = match &call {
+                SceneCall::SetGroupAcceptNotices {
+                    group: posted,
+                    accept_notices,
+                    ..
+                } if *posted == group => Some(*accept_notices),
+                _ => None,
+            };
+            let Some(accept_notices) = asked_for else {
+                let result: super::SceneResult = Ok(SceneReply::Missing);
+                return result.into();
+            };
+            let label = if accept_notices { "on" } else { "off" };
+            recorded.lock().unwrap().push(format!("write:{label}"));
+            let gate = if accept_notices {
+                Arc::clone(&held_on)
+            } else {
+                Arc::clone(&held_off)
+            };
+            let sink = Arc::clone(&done);
+            let kept = Arc::clone(&kept);
+            super::SceneAnswer::wait(async move {
+                let _permit = gate.acquire().await;
+                // The store runs at completion and not at the ask: this is where
+                // the pin's worker reaches once the service call has returned.
+                *kept.lock().unwrap() = Some(accept_notices);
+                sink.lock().unwrap().push(format!("done:{label}"));
+                Ok(SceneReply::Missing)
+            })
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(60)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut seq = 2u32;
+        for accept_notices in [true, false] {
+            let mut request = SetGroupAcceptNotices::default();
+            request.agent_data.agent_id = agent.agent_id;
+            request.agent_data.session_id = agent.session_id;
+            request.data.group_id = group;
+            request.data.accept_notices = accept_notices;
+            request.new_data.list_in_profile = true;
+            send(&sock, addr, seq, &request, true).await;
+            seq += 1;
+        }
+
+        // The first write is asked and held there; the second is on the queue
+        // behind it.
+        assert!(
+            waits_for(|| !asked.lock().unwrap().is_empty(), Duration::from_secs(5)).await,
+            "a write reached the scene"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["write:on".to_owned()],
+            "the write the scene holds is the one posted first"
+        );
+
+        // Release the second and give the wrong shape its window: a task per
+        // request finishes it now and leaves the viewer holding "off" until the
+        // first write lands on top of it.
+        gate_off.add_permits(1);
+        assert!(
+            !waits_for(|| !finished.lock().unwrap().is_empty(), QUIET_WINDOW).await,
+            "the second write waits on the queue while the first is held"
+        );
+        assert_eq!(
+            *stored.lock().unwrap(),
+            None,
+            "nothing is stored while the first write is held"
+        );
+
+        gate_on.add_permits(1);
+        assert!(
+            waits_for(
+                || finished.lock().unwrap().len() == 2,
+                Duration::from_secs(5)
+            )
+            .await,
+            "both writes finished"
+        );
+        assert_eq!(
+            finished.lock().unwrap().as_slice(),
+            ["done:on".to_owned(), "done:off".to_owned()],
+            "the write that came first finishes first, as the pin's one worker does"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["write:on".to_owned(), "write:off".to_owned()],
+            "the scene is asked in the order the viewer posted"
+        );
+        assert_eq!(
+            *stored.lock().unwrap(),
+            Some(false),
+            "the delayed first write leaves the viewer's last choice stored"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, seq, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// Q759 FIX 1's second named case: a write and the read after it.
+    ///
+    /// One queue carries all seven group handlers (8680-8688), so a (368) activate
+    /// posted behind a held (370) write is not asked until that write has finished,
+    /// and the 387 its answer raises cannot overtake the write the viewer made
+    /// first. `GroupsModule.ActivateGroup` (788-799) reads the membership through
+    /// the same service the write goes to, so an activate that ran ahead of a held
+    /// write would answer the viewer from state the write had not reached.
+    #[tokio::test]
+    async fn a_write_holds_the_read_that_follows_it() {
+        use ferroan_protocol::msgs::{ActivateGroup, AgentDataUpdate, SetGroupAcceptNotices};
+        let group = Uuid::from_u128(0x42);
+        let server = CircuitServer::bind().await.unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        let finished: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let done = Arc::clone(&finished);
+        let scene_done = Arc::clone(&finished);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            if matches!(call, SceneCall::SetGroupAcceptNotices { .. }) {
+                recorded.lock().unwrap().push("write".to_owned());
+                let gate = Arc::clone(&held);
+                let sink = Arc::clone(&scene_done);
+                return super::SceneAnswer::wait(async move {
+                    let _permit = gate.acquire().await;
+                    sink.lock().unwrap().push("done:write".to_owned());
+                    Ok(SceneReply::Missing)
+                });
+            }
+            let result: super::SceneResult = match call {
+                SceneCall::ActivateGroup(read) => {
+                    recorded.lock().unwrap().push(format!("read:{read}"));
+                    Ok(SceneReply::GroupUpdate(activate_answer(read)))
+                }
+                // The title post the circuit makes between the two sends.
+                SceneCall::GroupTitle(title) => {
+                    recorded.lock().unwrap().push(format!("title:{title}"));
+                    Ok(SceneReply::Applied)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(60)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut write = SetGroupAcceptNotices::default();
+        write.agent_data.agent_id = agent.agent_id;
+        write.agent_data.session_id = agent.session_id;
+        write.data.group_id = group;
+        write.data.accept_notices = false;
+        write.new_data.list_in_profile = true;
+        send(&sock, addr, 2, &write, true).await;
+        let mut read = ActivateGroup::default();
+        read.agent_data.agent_id = agent.agent_id;
+        read.agent_data.session_id = agent.session_id;
+        read.agent_data.group_id = group;
+        send(&sock, addr, 3, &read, true).await;
+
+        assert!(
+            waits_for(|| !asked.lock().unwrap().is_empty(), Duration::from_secs(5)).await,
+            "a write reached the scene"
+        );
+        assert!(
+            !waits_for(|| asked.lock().unwrap().len() > 1, QUIET_WINDOW).await,
+            "the read posted behind the write is not asked while the write is held"
+        );
+
+        gate.add_permits(1);
+        assert!(
+            waits_for(|| done.lock().unwrap().len() == 1, Duration::from_secs(5)).await,
+            "the write finished once its gate opened"
+        );
+        let answered = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == AgentDataUpdate::ID)
+                .then(|| packet.decode::<AgentDataUpdate>().ok())
+                .flatten()
+                .map(|update| update.agent_data.active_group_id)
+        })
+        .await;
+        assert_eq!(
+            answered,
+            [group],
+            "the read's 387 goes out once the write in front of it is through"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [
+                "write".to_owned(),
+                format!("read:{group}"),
+                "title:Member".to_owned(),
+            ],
+            "the write is asked first, then the read, and the title post the read raises"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 4, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// Q759 FIX 1's fourth named case: a circuit that goes away while one request
+    /// is held, driven all the way through a logout.
+    ///
+    /// The worker ends with its circuit and the serve loop never waits on it
+    /// ([`super::spawn_group_requests`]), so a logout with a write held open
+    /// returns at once instead of behind the region's service call. What is left
+    /// is the held call itself, and the review's open point is what becomes of
+    /// it: the worker is the only holder of the future, so ending the worker
+    /// cancels the call rather than waiting it out. The pin arrives at the same
+    /// place from the other side — its stopped engine disposes the collection it
+    /// still holds jobs on (`JobEngine.cs` 121-124) — and neither leaves a
+    /// disconnected viewer's worker, its backlog, or a stalled service call behind.
+    /// The request queued behind the held write is never asked and is released
+    /// with the queue, and nothing group-shaped leaves a circuit that has gone.
+    ///
+    /// The witness is a drop and not a counter, for the reason the two
+    /// `circuit_groups` tests give: "the write completed nothing" is also true of
+    /// a worker that is merely stuck, which is the shape this FIX removes. The
+    /// gate is opened afterwards anyway, and the write is then shown to have
+    /// completed nothing still, because there is no worker left to run its rest.
+    #[tokio::test]
+    async fn a_circuit_that_goes_away_while_one_request_is_held_releases_it_and_asks_no_more() {
+        use ferroan_protocol::msgs::{
+            ActivateGroup, AgentDataUpdate, AgentGroupDataUpdate, SetGroupAcceptNotices,
+        };
+        let group = Uuid::from_u128(0x43);
+        let server = CircuitServer::bind().await.unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        let finished: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let done = Arc::clone(&finished);
+        let scene_done = Arc::clone(&finished);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        // What the FIX turns on, witnessed by a going-away rather than by a count:
+        // a worker that is merely stuck also completes nothing, and that is the
+        // shape this item removes. The guard is local because the one in
+        // `circuit_groups`'s test module is private to it, and this crate has no
+        // shared `#[cfg(test)]` support module to widen for a single struct.
+        let cancelled = Arc::new(AtomicBool::new(false));
+        struct Cancelled(Arc<AtomicBool>);
+        impl Drop for Cancelled {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let witness = Arc::clone(&cancelled);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            if matches!(call, SceneCall::SetGroupAcceptNotices { .. }) {
+                recorded.lock().unwrap().push("write".to_owned());
+                let gate = Arc::clone(&held);
+                let sink = Arc::clone(&scene_done);
+                let flag = Arc::clone(&witness);
+                return super::SceneAnswer::wait(async move {
+                    // The worker holds this future and nothing else does, so the
+                    // circuit going ends the call with it.
+                    let _cancelled = Cancelled(flag);
+                    let _permit = gate.acquire().await;
+                    sink.lock().unwrap().push("done:write".to_owned());
+                    Ok(SceneReply::Missing)
+                });
+            }
+            let result: super::SceneResult = match call {
+                SceneCall::ActivateGroup(read) => {
+                    recorded.lock().unwrap().push(format!("read:{read}"));
+                    Ok(SceneReply::GroupUpdate(activate_answer(read)))
+                }
+                SceneCall::GroupTitle(title) => {
+                    recorded.lock().unwrap().push(format!("title:{title}"));
+                    Ok(SceneReply::Applied)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(60)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut write = SetGroupAcceptNotices::default();
+        write.agent_data.agent_id = agent.agent_id;
+        write.agent_data.session_id = agent.session_id;
+        write.data.group_id = group;
+        write.data.accept_notices = false;
+        write.new_data.list_in_profile = true;
+        send(&sock, addr, 2, &write, true).await;
+        let mut read = ActivateGroup::default();
+        read.agent_data.agent_id = agent.agent_id;
+        read.agent_data.session_id = agent.session_id;
+        read.agent_data.group_id = group;
+        send(&sock, addr, 3, &read, true).await;
+        assert!(
+            waits_for(|| !asked.lock().unwrap().is_empty(), Duration::from_secs(5)).await,
+            "a write reached the scene before the logout arrived"
+        );
+
+        // The logout answer does not wait on the held call, and neither does the
+        // circuit's own end.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 4, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+
+        // Nothing group-shaped went out with the circuit, and the read queued
+        // behind the held write was never asked.
+        let left = drain(&sock, &mut buf, QUIET_WINDOW, |packet| {
+            (packet.id == AgentDataUpdate::ID || packet.id == AgentGroupDataUpdate::ID)
+                .then_some(())
+        })
+        .await;
+        assert!(
+            left.is_empty(),
+            "a circuit that has gone sends no group packet: {left:?}"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["write".to_owned()],
+            "the read behind the held write is never asked of a circuit that has gone"
+        );
+
+        // The held call ends with its worker instead of being left pending on a
+        // queue nobody will drain: a disconnected viewer's stalled service call
+        // would otherwise retain the task and every request behind it. The pin
+        // reaches the same end from the other side — its stopped engine disposes
+        // the collection it still holds jobs on (`JobEngine.cs` 121-124) — and the
+        // gate is opened here anyway, to show that nothing runs afterwards.
+        assert!(
+            waits_for(|| cancelled.load(Ordering::SeqCst), Duration::from_secs(5)).await,
+            "the held call is cancelled when the circuit goes, its gate never opened"
+        );
+        assert!(
+            done.lock().unwrap().is_empty(),
+            "a call cancelled with its worker reaches no completion"
+        );
+        gate.add_permits(1);
+        assert!(
+            !waits_for(|| !done.lock().unwrap().is_empty(), QUIET_WINDOW).await,
+            "opening the gate after the circuit went completes nothing: the worker is gone"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["write".to_owned()],
+            "ending the held call asks nothing further"
+        );
     }
 
     /// `GroupTitlesRequest` (375) answers one 376 carrying every title, the

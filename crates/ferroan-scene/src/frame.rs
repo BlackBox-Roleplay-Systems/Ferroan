@@ -2998,6 +2998,15 @@ pub struct ViewerLink {
 /// override. The pin reads `sp.IsGod` and `sp.IsViewerUIGod` from the attached
 /// presence at the time of the check, not from the initial settings, so the
 /// region needs a window into the frame's live controller state.
+///
+/// The presence's account level is **not** mirrored here, although Q759's third
+/// FIX first added it as a third element of this map. It already has one door,
+/// [`TerrainFrame::viewer_level`] (Q912 FIX 7), which reads the
+/// [`GodController`] on the viewer's link live and answers `None` for an agent
+/// no presence carries. A pushed copy beside it would be a second source for
+/// the same number, and the note on [`DeleteRights`] below is what a second
+/// source costs. The group-create gate (`GroupsModule.cs` 981-985) reads it
+/// through that door.
 #[derive(Clone, Debug, Default)]
 pub struct LiveGodFlags {
     flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool)>>>,

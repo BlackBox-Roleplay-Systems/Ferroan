@@ -362,6 +362,24 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The text one `CreateGroupReply` (340) message field carries (Q759, row
+/// P5.24c). `LLClientView.SendCreateGroupReply` (4469-4481 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the message through the
+/// one-argument `Utils.StringToBytes` overload, which has no cap of its own, and
+/// the field is `Variable 1` in the template, so the pin writes a one-byte
+/// length over text that can be longer and the reader takes the rest of the
+/// packet for the next field — the shape `client.profile-text-bytes` records for
+/// the (42) and the (184), which TB354 captured. Five call sites feed it in
+/// `GroupsModule.CreateGroup` (968-1022): four are its own literals or one of
+/// them with the configured `LevelGroupCreate` appended (974, 987, 999 and
+/// 1013), all far under the width, and the fifth (1019) is the groups service's
+/// own refusal reason, which on a remote connector is text from the grid.
+/// Ferroan cuts the field to the width the template gives — 254 text bytes and
+/// the NUL, on a character boundary — and reports the cut, the same decision
+/// `client.profile-text-bytes` records for the same library behaviour. The
+/// configured count is the bound and the observed count is the text's length in
+/// bytes before the cut.
+pub const CLIENT_GROUP_REPLY_BYTES: &str = "client.group-reply-bytes";
 /// The two string fields one (59) notice block carries
 /// (`client.group-notice-text-bytes`, Q767). `GroupNoticesListReply`'s `Data`
 /// block is `Variable 2` over both strings, and the pin writes each through
@@ -1302,6 +1320,32 @@ pub const GROUPS_FIND_QUERY_BYTES: &str = "groups.find-query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
+/// The durable group creates one region's store runs at once, shared by every
+/// circuit (Q759 FIX 7, row P5.24c). `GroupsService.CreateGroup` stores the group
+/// row and then its three roles and its founder's membership as six separate
+/// statements with no transaction around them (`GroupsService.cs` 197-212 at
+/// Pin10 `7dbaf74dd6`; the pin's `SQLiteGroupsData` has none either), so a create
+/// whose circuit has gone away is waited out across the write and not cancelled
+/// inside it: dropping it between two statements leaves the name taken with no
+/// founder in it and every later create of that name refused as a duplicate.
+/// Every circuit gets its own worker and its own in-flight count
+/// (`spawn_group_requests`, bounded per circuit by `client.group-requests`), so
+/// waiting one out per departed circuit retains one worker and one admitted
+/// request each with no aggregate figure over them. The shared place is that
+/// figure: a driver takes one before the write begins and gives it back when the
+/// write returns, so a worker is retained only while its driver holds one and at
+/// most `MAX_CREATE_WRITE_SLOTS` workers can be retained for the whole region.
+/// Everything in front of the place — the duplicate-name read, the level gate and
+/// the wait for the place itself — is cancelled with the driver, so a circuit that
+/// leaves during any of them writes nothing and retains nothing. The pin bounds
+/// none of this path: its `JobEngine` runs one job per client (`JobEngine.cs` 71,
+/// 75-81) over a 5000-job collection whose overflow is dropped with a warning
+/// (182-215), and its SQLite store serialises writers itself, so this is Ferroan's
+/// own bound under AGENTS.md section 6. A create past the figure **waits and is
+/// not refused** — the pin admits every create its gates allow, and refusing one
+/// here would refuse what the reference accepts — so the kind is soft and the
+/// action a delay: the configured figure and the places held when the wait began.
+pub const GROUPS_CREATE_WRITE_SLOTS: &str = "groups.create-write-slots";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";

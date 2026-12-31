@@ -1436,6 +1436,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // 278-279, `LLClientView.cs` 3106-3112 at Pin10
             // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
             SceneCall::AvatarPicker { .. } => Ok(SceneReply::AvatarPicker(Vec::new())),
+            // Q759's three group writes, answered as the region's own
+            // fall-through answers a group call it does not route.
+            SceneCall::CreateGroup { .. }
+            | SceneCall::UpdateGroupInfo { .. }
+            | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
             // Q930's Release Keys is one post and no answer, as the region's own
             // `queued` gives a post that took, and this stub holds no presence for
             // the frame to act on either way.
@@ -8809,11 +8814,12 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
     state.peer = Some(peer());
     let rows = Arc::new(members.clone());
     // The stub records what it was asked for and refuses anything else rather
-    // than panicking. `request_group` spawns the bridge (`circuit_groups.rs`
-    // 131), so a panic lands on that task and not here, and the task's `tx` is
-    // a clone of the one `state.group_requests` still holds: the channel stays
-    // open with nothing on it and a bare `recv` waits for ever. Recording leaves
-    // every assertion below this test's own thread, and the wait is bounded.
+    // than panicking. `request_group` posts the job to the queue the worker runs
+    // (`circuit_groups.rs` 131), so a panic lands on that worker and not here,
+    // and the worker holds the only sender of the channel this test reads: it
+    // goes with the task, the receiver ends and the `recv` below answers `None`
+    // rather than waiting. Recording leaves every assertion below this test's
+    // own thread, and the wait is bounded.
     let posted_group = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&posted_group);
     state.login_scene = Some(Arc::new(move |_agent, call| {
@@ -8825,11 +8831,12 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
         let result: crate::circuit::SceneResult = Ok(SceneReply::GroupMembers((*rows).clone()));
         result.into()
     }));
-    let (tx, mut rx) = mpsc::channel(MAX_GROUP_REQUESTS);
-    state.group_requests = Some(GroupRequests {
-        tx,
-        inflight: Arc::new(AtomicUsize::new(0)),
-    });
+    let scene = state
+        .login_scene
+        .clone()
+        .expect("the stub installed above is the scene the worker asks");
+    let (engine, mut rx) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
 
     let io = FakeIo::default();
     handle_packet(&mut state, &io, &expect, &bytes).await;
