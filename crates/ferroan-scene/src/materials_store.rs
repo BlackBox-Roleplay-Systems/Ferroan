@@ -632,16 +632,16 @@ pub fn request_ids_within_bound(count: usize) -> bool {
 /// guessed for both would have to know which it was serving.
 pub fn texture_material_ids(entry: &TextureEntry) -> Vec<Uuid> {
     let mut ids = Vec::with_capacity(ferroan_types::MAX_FACES + 1);
-    if let Some(view) = entry.default_view() {
-        if !view.material_id.is_nil() {
-            ids.push(view.material_id);
-        }
+    if let Some(view) = entry.default_view()
+        && !view.material_id.is_nil()
+    {
+        ids.push(view.material_id);
     }
     for index in 0..ferroan_types::MAX_FACES {
-        if let Some(view) = entry.face_view(index) {
-            if !view.material_id.is_nil() {
-                ids.push(view.material_id);
-            }
+        if let Some(view) = entry.face_view(index)
+            && !view.material_id.is_nil()
+        {
+            ids.push(view.material_id);
         }
     }
     ids
@@ -1237,14 +1237,10 @@ mod tests {
                         .collect(),
                 )))
             }
-            other => {
-                assert!(
-                    false,
-                    "the recording gained a `legacy` row named {other} and this \
-                     file builds no document for it"
-                );
-                None
-            }
+            other => unreachable!(
+                "the recording gained a `legacy` row named {other} and this \
+                 file builds no document for it"
+            ),
         }
     }
 

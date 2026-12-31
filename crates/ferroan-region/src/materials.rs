@@ -1041,13 +1041,17 @@ pub async fn fill_stored_objects_with_clock(
     }
 
     fill.named = ids.len();
-    let mut fetched = 0usize;
     for (index, id) in ids.iter().copied().enumerate() {
         // One pass, bounded twice over: the count and the clock. What the pass
         // leaves is carried on [`MaterialsFill::outstanding`] and not dropped,
         // which is the difference between this loop ending and the region losing
         // every reference past it (Q923's second finding).
-        let counted = fetched >= MAX_STARTUP_MATERIAL_ASSETS;
+        //
+        // The count is the index and not a second figure: nothing between here and
+        // the fetch is skipped, so the id at `index` is the `index`th the pass has
+        // started fetching and a counter beside it would only be a name for the
+        // same number.
+        let counted = index >= MAX_STARTUP_MATERIAL_ASSETS;
         let timed = now() - started >= MAX_STARTUP_FILL.as_secs_f64();
         if counted || timed {
             if fill.stopped.is_none() {
@@ -1067,7 +1071,6 @@ pub async fn fill_stored_objects_with_clock(
             );
             break;
         }
-        fetched += 1;
         // 392-397: a null answer, an asset whose data is null or empty and a
         // transport or decode failure all leave the face's id alone and store
         // nothing. `get_asset` collapses the last two into `Err` and answers
@@ -2003,11 +2006,7 @@ mod tests {
     #[tokio::test]
     async fn the_startup_fill_adopts_what_a_part_attribute_carries() {
         let Some((legacy, face)) = recorded_legacy_element() else {
-            assert!(
-                false,
-                "the recording holds no `one-plain-element` legacy row to read"
-            );
-            return;
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
         };
         let texture = Uuid::from_bytes([0x9a; 16]);
         let groups = vec![ferroan_scene::ObjectGroup {
