@@ -775,6 +775,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
        cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]   (build alone with `build`; Q810, Q853)
+       cargo xtask url-listener generate|verify   (the inbound script address listener over a real socket; Q925)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
        cargo xtask email-config-oracle generate|verify
@@ -927,6 +928,16 @@ fn main() -> ExitCode {
         // the sets are one `partial class Program` and a member name two sets
         // claim stops the tool compiling without any merge conflict saying so.
         ["script-oracle", "build"] => access_oracle::build_only("script", "ScriptOracle"),
+        // Q925 (P4.33e): the inbound script address listener, recorded from a
+        // started listener at the pin over a loopback socket. Two ports because
+        // the recording covers the pin's plain and TLS listeners alike, and the
+        // fixture carries a token for each rather than either number.
+        ["url-listener", "generate"] => {
+            access_oracle::run_url_listener("url-listener", "UrlListenerOracle", "url-listener", true)
+        }
+        ["url-listener", "verify"] => {
+            access_oracle::run_url_listener("url-listener", "UrlListenerOracle", "url-listener", false)
+        }
         ["ossl-gate-oracle", "generate"] => {
             access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", true)
         }
