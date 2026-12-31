@@ -1136,6 +1136,13 @@ mod tests {
     /// runs: `GroupsModule.Initialise`'s gates all pass and `CreateGroup` (968)
     /// reaches `GroupsServiceLocalConnectorModule`. `level` sets
     /// `[Groups] LevelGroupCreate`, absent leaving the shipped zero.
+    ///
+    /// The client comes back beside the folder, and the test closes it before the
+    /// guard drops: the service holds a pool on both database files and the
+    /// retention pass holds the store open behind them, so a client left open
+    /// keeps both files open past the test body and the folder cannot be removed
+    /// (docs/TESTING.md). Every clone is the same service, so closing any one of
+    /// them closes the pools.
     async fn seeded(level: Option<&str>) -> (Scratch, GroupsClient) {
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
@@ -1234,7 +1241,7 @@ mod tests {
     async fn a_name_that_is_taken_is_refused_before_the_service_is_asked() {
         let (scratch, groups) = seeded(None).await;
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             frame(),
             OWNER,
@@ -1262,6 +1269,7 @@ mod tests {
             ),
             "974: a taken name answered something other than the module's refusal"
         );
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
@@ -1285,14 +1293,15 @@ mod tests {
     /// holds — and refused it at any positive gate.
     #[tokio::test]
     async fn a_level_below_the_configured_gate_is_refused_with_the_gate_in_the_text() {
-        // The first store stays open behind the second: the client holds a
-        // pool on the file, and a `TempDir` dropped mid-test takes it away.
-        let (_scratch, groups) = seeded(Some("5")).await;
+        // Three stores in one test, and each phase closes its client before the
+        // next one opens: the client holds a pool on both files, and a pool left
+        // open keeps the folder its guard has to remove (docs/TESTING.md).
+        let (first, groups) = seeded(Some("5")).await;
         assert_eq!(groups.level_group_create(), 5);
         let resident = frame();
         attach(&resident, OWNER, 1).await;
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             resident,
             OWNER,
@@ -1317,15 +1326,16 @@ mod tests {
             ),
             "985-987: a level below the gate answered something other than the refusal"
         );
+        groups.close().await;
 
         // An eligible resident is admitted, and the level is the one the
         // presence was built with: five against a gate of five, which is the
         // boundary `GroupsModule.cs` 985's `<` draws.
-        let (_scratch, groups) = seeded(Some("5")).await;
+        let (second, groups) = seeded(Some("5")).await;
         let resident = frame();
         attach(&resident, OWNER, 5).await;
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             resident,
             OWNER,
@@ -1340,15 +1350,16 @@ mod tests {
             ),
             "985: a resident at the gate was refused, which is the gate's own `<` read as `<=`"
         );
+        groups.close().await;
 
         // The gate is the shipped zero, and with it every level passes: the
         // same request reaches the service and creates the group.
-        let (scratch, groups) = seeded(None).await;
+        let (third, groups) = seeded(None).await;
         assert_eq!(groups.level_group_create(), 0);
         let resident = frame();
         attach(&resident, OWNER, 0).await;
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             resident,
             OWNER,
@@ -1363,7 +1374,10 @@ mod tests {
             ),
             "the shipped gate of zero refused a create it should have allowed"
         );
-        scratch.dir.assert_removed();
+        groups.close().await;
+        first.dir.assert_removed();
+        second.dir.assert_removed();
+        third.dir.assert_removed();
     }
 
     /// 981-983: `TryGetScenePresence` answers whether to look at all, and the
@@ -1378,7 +1392,7 @@ mod tests {
     /// skipped with it. `docs/found/Q759.md` records the change.
     #[tokio::test]
     async fn the_gate_is_skipped_for_an_agent_the_region_holds_no_presence() {
-        let (scratch, groups) = seeded(Some("5")).await;
+        let (first, groups) = seeded(Some("5")).await;
         assert_eq!(groups.level_group_create(), 5);
         // A frame the region has attached nobody to, and an agent it has never
         // heard of: the level door answers `None` for both.
@@ -1388,7 +1402,7 @@ mod tests {
             None
         );
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             resident,
             OWNER,
@@ -1403,13 +1417,15 @@ mod tests {
             ),
             "981-983: an agent with no presence was put through a gate the pin skips"
         );
+        groups.close().await;
+
         // And the same request from an agent seated at a level below it is
         // refused, so the skip is the presence and not the frame.
-        let (_scratch, groups) = seeded(Some("5")).await;
+        let (second, groups) = seeded(Some("5")).await;
         let resident = frame();
         attach(&resident, OWNER, 1).await;
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             resident,
             OWNER,
@@ -1424,7 +1440,9 @@ mod tests {
             ),
             "985: seating a presence below the gate did not put the create through it"
         );
-        scratch.dir.assert_removed();
+        groups.close().await;
+        first.dir.assert_removed();
+        second.dir.assert_removed();
     }
 
     /// 1013-1016: the success reply, and then the founder's group data — the
@@ -1441,7 +1459,7 @@ mod tests {
     async fn a_create_that_takes_replies_success_and_carries_the_founder_update() {
         let (scratch, groups) = seeded(None).await;
         let parts = parts_of(group_create(
-            groups,
+            groups.clone(),
             names(),
             frame(),
             MEMBER,
@@ -1495,6 +1513,7 @@ mod tests {
             .collect();
         rows.sort_unstable();
         assert_eq!(rows, ["East", "New Group", "West"]);
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
@@ -1622,6 +1641,7 @@ mod tests {
             "209-212: TB331 — the dead second membership call leaves the founder \
              holding Everyone and Owners and not Officers"
         );
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
@@ -1749,6 +1769,7 @@ mod tests {
             0,
             "and gave its place back when the write returned"
         );
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
@@ -1894,6 +1915,7 @@ mod tests {
             "209-212: the founder holds Everyone and Owners, readable after the \
              driver was dropped in the lookup"
         );
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
@@ -2139,6 +2161,7 @@ mod tests {
             "244-245: the enrollment half a member may change did not store, so \
              `may_change_group`'s two halves are not the pin's split"
         );
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
@@ -2230,6 +2253,7 @@ mod tests {
             .expect("the seeded membership was not read back");
         assert!(!east.accept_notices);
         assert!(!east.list_in_profile);
+        groups.close().await;
         scratch.dir.assert_removed();
     }
 
