@@ -561,21 +561,29 @@ impl MaterialsCaps {
         // two references for it are one material read twice.
         //
         // The count `adopt_embedded` answers is what the store took and not the
-        // length of this list, and it is not checked here: an id the collection
-        // already holds is 311-312's own answer rather than a defect, so a read
-        // path has nothing to do with the figure either way.
+        // length of this list, and a zero from it is not a defect: an id the
+        // collection already holds is 311-312's own answer. It is kept anyway
+        // because the store's thirty-second GET cache holds the document the last
+        // read computed, and a material adopted here is in the store and not in
+        // that document. The pin has no such cache to stale — it fills the
+        // collection before the first request reaches it — so this is Ferroan's
+        // own bookkeeping and `docs/found/Q923.md` records it. The figure is what
+        // tells the two apart: a list of references that adopted nothing leaves
+        // the cache where it is, and a viewer inside the window is not answered a
+        // document rebuilt for no reason.
         let embedded: Vec<MaterialRef> = admitted
             .iter()
             .chain(walked.iter())
             .filter(|reference| reference.embedded.is_some())
             .cloned()
             .collect();
+        let mut embedded_stored = 0usize;
         if !embedded.is_empty() {
             let mut store = self
                 .store
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            store.adopt_embedded(&embedded);
+            embedded_stored = store.adopt_embedded(&embedded);
         }
         let mut carry = Carry {
             outstanding: &self.outstanding,
@@ -640,7 +648,14 @@ impl MaterialsCaps {
         }
 
         let started = (self.now)();
-        let mut changed = false;
+        // An adoption changed the store as much as a fetch did, and the cache the
+        // end of this pass drops holds the document the last read computed. Naming
+        // only the fetch leg left a pass whose whole work was an adoption — which
+        // is the no-service leg and every part whose material came from its own
+        // attribute — storing a material and leaving a viewer inside the window
+        // answered the document built before the part was rezzed, the very reply
+        // the third finding is about.
+        let mut changed = embedded_stored > 0;
         let mut rest: Vec<(Uuid, u8)> = Vec::new();
         let mut resolved = 0usize;
         let mut given_up = 0usize;
@@ -792,13 +807,19 @@ impl MaterialsCaps {
         if carried.is_empty() {
             return;
         }
-        match self.store.lock() {
-            Ok(mut store) => {
-                store.adopt_embedded(&carried);
-            }
-            Err(poison) => {
-                poison.into_inner().adopt_embedded(&carried);
-            }
+        // One hold for both steps, because the second is about the first's answer:
+        // the store's thirty-second GET cache holds the document the last read
+        // computed, and a material adopted here is in the store and not in it.
+        // This leg cannot borrow the pass's own invalidation, which sits below the
+        // service this region never had, so it carries its own — and only when the
+        // adoption stored something, so a queue holding bare ids alone, which 311's
+        // skip leaves alone, does not have a document rebuilt for nothing.
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if store.adopt_embedded(&carried) > 0 {
+            store.invalidate_get_cache();
         }
     }
 
@@ -1501,7 +1522,7 @@ mod tests {
         EMPTY_MATERIALS_RESPONSE, FaceMaterial, z_compress_osd, z_decompress_to_osd,
     };
     use ferroan_scene::materials_store::{
-        DecodedAsset, MAX_REQUEST_IDS, MAX_ZIPPED_BYTES, MaterialsStore,
+        DecodedAsset, GET_CACHE_SECONDS, MAX_REQUEST_IDS, MAX_ZIPPED_BYTES, MaterialsStore,
     };
 
     use super::*;
@@ -3591,6 +3612,109 @@ mod tests {
             assert!(
                 store.get(texture).is_none(),
                 "{label}: a later read resolved the bare id with no service"
+            );
+        }
+    }
+
+    /// Q923's self-review finding: an adoption stores a material, and the store's
+    /// thirty-second GET cache holds the document the last read computed.
+    ///
+    /// `resolve_pending` dropped that cache only when a fetch resolved an id, and
+    /// `adopt_carried` — the leg a region with no asset service URI takes, and the
+    /// one the third finding added — never reached the drop at all. A material
+    /// adopted either way was therefore in the store and not in the document a
+    /// viewer inside the window was answered: the part was rezzed and the viewer
+    /// was told its material was absent, which is the reply the third finding is
+    /// about. `MaterialsStore::invalidate_get_cache`'s own doc claimed the
+    /// continuation dropped it whenever a resolved id changed the store, which this
+    /// path contradicted, and the doc now names both legs and neither a line.
+    ///
+    /// **No pin figure witnesses this and there cannot be one.** The pin holds no
+    /// GET cache: it fills the collection before the first request reaches it
+    /// (756-779), so at the pin there is no cached absence to go stale and nothing
+    /// to match. `docs/found/Q923.md` records the invalidation as Ferroan's own
+    /// bookkeeping. What the test does take from the recording is the material — the
+    /// `one-plain-element` row of `fixtures/materials-cap/cases.json`, the row the
+    /// oracle drove the pin's own `GetLegacyStoredMaterialsInPart` with, read
+    /// through [`recorded_legacy_element`] — and the window is the pin's own
+    /// `GET_CACHE_SECONDS`, which the integration test
+    /// `a_get_over_the_door_carries_a_material_and_honours_the_cache_window` in
+    /// `crates/ferroan-region/tests/materials_cap.rs` already pins against a
+    /// recorded row.
+    ///
+    /// Both legs are measured, because they drop the cache at two different places
+    /// and the second is the one the third finding added.
+    #[tokio::test]
+    async fn an_adoption_drops_the_get_cache_so_the_next_read_carries_the_material() {
+        let _turn = startup_bound_turn().await;
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
+        };
+        let texture = Uuid::from_bytes([0x9a; 16]);
+        for (label, assets) in [
+            ("a service that holds nothing", Some(dead_asset_client())),
+            ("no service at all", None),
+        ] {
+            let mut part = part_with_legacy_attribute(legacy, texture, face.clone());
+            part.uuid = Uuid::from_u128(0x5730_0000_0000_0000_0000_0000_0000_0924);
+            let frame = frame_admitting_one_part(part).await;
+            let store = Arc::new(Mutex::new(MaterialsStore::new()));
+
+            // The document the last read computed, over an empty store: this is
+            // what a viewer who reads again inside the window is answered unless
+            // the adoption drops it.
+            let before = {
+                let mut held = store.lock().unwrap();
+                held.get_cap_reply(0.0)
+            };
+            assert!(
+                store.lock().unwrap().is_empty(),
+                "{label}: the store already held a material when the first document \
+                 was built, so there is no cached absence for the adoption to \
+                 displace and this test witnesses nothing"
+            );
+
+            let caps = MaterialsCaps::with_source(
+                Arc::clone(&store),
+                Some(Arc::clone(&frame)),
+                assets,
+                Vec::new(),
+                still_clock(),
+            );
+            caps.resolve_pending().await;
+
+            assert!(
+                store.lock().unwrap().get(legacy).is_some(),
+                "{label}: the part admitted after the start lost the material its own \
+                 attribute carried, so there is nothing for a rebuilt document to \
+                 carry either"
+            );
+
+            // Halfway into the pin's own window. A cache the adoption left standing
+            // is not stale yet and answers `before` byte for byte; a cache it
+            // dropped is rebuilt over a store that now holds the material.
+            let after = {
+                let mut held = store.lock().unwrap();
+                held.get_cap_reply(GET_CACHE_SECONDS / 2.0)
+            };
+            assert_ne!(
+                before, after,
+                "{label}: the material is in the store and the next read inside the \
+                 window is answered the document computed before the part was rezzed, \
+                 so the adoption stored a material and left the cache standing"
+            );
+
+            // The control: the rebuilt document is cached like any other, so what
+            // the adoption did was replace the cache and not disable it.
+            let again = {
+                let mut held = store.lock().unwrap();
+                held.get_cap_reply(GET_CACHE_SECONDS / 2.0)
+            };
+            assert_eq!(
+                after, again,
+                "{label}: two reads inside the window were answered different \
+                 documents, so the adoption dropped the cache on every read rather \
+                 than rebuilding it once"
             );
         }
     }

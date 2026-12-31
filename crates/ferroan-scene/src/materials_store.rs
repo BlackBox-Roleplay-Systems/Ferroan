@@ -729,11 +729,17 @@ impl MaterialsStore {
 
     /// Drop the GET cache. The pin never needs it, because it fills the
     /// collection before the first request reaches it and so holds no cached
-    /// document that a change can stale (756-779). Ferroan does call it: the
-    /// materials continuation at `crates/ferroan-region/src/materials.rs` 659-660
-    /// drops the cache whenever a resolved id changed the store, which is
-    /// Ferroan's own bookkeeping and not a port of anything, and
-    /// `docs/found/Q923.md` records it.
+    /// document that a change can stale (756-779). Ferroan does call it, at two
+    /// places in `crates/ferroan-region/src/materials.rs`: the continuation's
+    /// `resolve_pending` drops it when the pass stored anything, whether a fetch
+    /// resolved the id or a part's own attribute carried the material, and its
+    /// no-service leg `adopt_carried` carries its own call, because that leg
+    /// returns above the first one's. Naming the functions and not a line is
+    /// deliberate: the citation this replaces gave 659-660, which was exact at
+    /// `8f79de29fa` and stopped being so the moment this round's own edits moved
+    /// the site down the file. A citation to a line in a function many items edit
+    /// is true of one sha and of no other. This is Ferroan's own bookkeeping and
+    /// not a port of anything, and `docs/found/Q923.md` records it.
     pub fn invalidate_get_cache(&mut self) {
         self.cache_get = None;
     }
