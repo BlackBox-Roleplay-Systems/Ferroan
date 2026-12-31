@@ -278,15 +278,15 @@ fn apply_changes(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, changes: &[Attac
 /// because the search and the lift are two borrows of the same map, as
 /// `AppearanceAttachments::detach_attachment` makes them in `ferroan-scene`.
 ///
-/// 736–738's removal is kept though no test can see it, and the reason is worth
-/// recording because a mutation of that line leaves the suite green: the write
-/// emits an `_ap_<point>` key only for a list that holds something
+/// 736–738's removal has no readout and is witnessed off the map instead: the
+/// write emits an `_ap_<point>` key only for a list that holds something
 /// (`AvatarData::from_appearance`, `crates/ferroan-services/src/avatar/appearance.rs`
 /// 325–340, the `if !ids.is_empty()` at 337), so a point left behind holding an
 /// empty list posts the same form as one taken away, and a later wear at that
-/// point reaches the same list through `entry(..).or_default()` either way. The
-/// line is the pin's and the merge's claim to reproduce `DetachAttachment`'s
-/// branches is false without it; what it costs is one branch no readout covers.
+/// point reaches the same list through `entry(..).or_default()` either way. No
+/// posted form can tell the two apart, so `a_lift_takes_the_emptied_point_with_it_and_a_later_wear_lands_in_one_list`
+/// below runs `apply_changes` over the map itself and reads it back; that is the
+/// only witness the branch has, and it is the pin's own reason for the line.
 fn lift_item(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, item: uuid::Uuid) {
     let Some((&point, _)) = rows
         .iter()
@@ -1115,13 +1115,100 @@ mod tests {
         );
     }
 
+    /// The merge's replace branch, which neither arc above reaches: a wear whose
+    /// point carries no append bit is `SetAttachment` 675's other answer, and
+    /// 615 stores it through the indexer, so the point's whole list is dropped
+    /// and the record is left alone on it. Two stored records at 5 are the
+    /// difference between the two branches — an append would post three ids and
+    /// a replace posts the one — and the reader splits them back into one list
+    /// the same way (`IAvatarService.cs` 406–411).
+    #[tokio::test]
+    async fn a_wear_with_no_append_bit_replaces_the_whole_point() {
+        let first = worn_id(0xb5);
+        let second = worn_id(0xc2);
+        let put_on = worn_id(0xc1);
+        let job = AppearanceSave {
+            agent: uuid::Uuid::from_u128(UNREAD),
+            visual_params: vec![9, 8, 7],
+            height: 1.95,
+            attachments: None,
+            // 1413's flag off: the wearer put it on instead of what was there.
+            changes: vec![AttachmentChange::worn(5, put_on)],
+        };
+        let (uri, stub, task) = spawn_stub(stored_at_points(&[first, second])).await;
+        save(&uri, &job).await.expect("the write is accepted");
+        task.abort();
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(posts.len(), 1, "one write arrives");
+        let expected = put_on.to_string();
+        assert_eq!(
+            field_of(&posts[0], "_ap_5").as_deref(),
+            Some(expected.as_str()),
+            "615's indexer store took both stored records with the point"
+        );
+    }
+
+    /// The merge's own two rules off the rows map and not off the wire, because
+    /// one of them has no readout: a posted form cannot tell a point whose entry
+    /// 736–738 took away from one left behind holding an empty list, since the
+    /// writer posts no key for an empty list either way. The map can, and this
+    /// is the only test that reads it.
+    #[test]
+    fn a_lift_takes_the_emptied_point_with_it_and_a_later_wear_lands_in_one_list() {
+        let held = worn_id(0xb5);
+        let put_on = worn_id(0xc1);
+        let mut rows = std::collections::BTreeMap::from([(
+            5,
+            vec![AppearanceItem {
+                item: held,
+                asset: uuid::Uuid::nil(),
+            }],
+        )]);
+
+        // The take-off's lift, and 736–738 with it: the last record leaves and
+        // so does the point.
+        apply_changes(&mut rows, &[AttachmentChange::taken_off(5, held)]);
+        assert!(
+            rows.is_empty(),
+            "736–738 takes the point's entry with the last record"
+        );
+
+        // A wear at that point now starts from nothing, and `AppendAttachment`
+        // 582–605 creates the point with the record rather than finding a list
+        // already there.
+        apply_changes(&mut rows, &[AttachmentChange::worn(0x80 | 5, put_on)]);
+        assert_eq!(
+            rows.get(&5).map(|list| list.len()),
+            Some(1),
+            "the wear lands in one list, not in two"
+        );
+        assert_eq!(rows.get(&5).map(|list| list[0].item), Some(put_on));
+    }
+
     /// The stored reply `STORED_XML` carries with one attachment at point 5,
     /// the shape both Q571g's and Q887's arcs read back.
     fn stored_at_5(held: uuid::Uuid) -> Stub {
+        stored_at_points(&[held])
+    }
+
+    /// The same reply with `items` at point 5 in list order, which is the form
+    /// the pin's reader splits back into one list (`IAvatarService.cs` 406–411,
+    /// `crates/ferroan-services/src/avatar/appearance.rs`'s `finish`).
+    fn stored_at_points(items: &[uuid::Uuid]) -> Stub {
+        let ids = items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         Stub {
             stored_reply: Some(STORED_XML.replace(
                 "</result></ServerResponse>",
-                &format!("<_ap_5>{held}</_ap_5></result></ServerResponse>"),
+                &format!("<_ap_5>{ids}</_ap_5></result></ServerResponse>"),
             )),
             ..Default::default()
         }
