@@ -539,10 +539,11 @@ impl<V> SlotMap<V> {
 /// oracle's `outfit-key` scenarios against the pinned `OutfitKey`.
 ///
 /// A second caller shares the fold inside this crate: Q469's collision-filter
-/// consult (`crate::collision_filter::filtered_out`, test-gated until the
-/// door's row lands) runs both sides of the pin's `InvariantCultureIgnoreCase`
-/// compare through it, the pin's stored name
-/// having arrived lowercased from the LSL body's own `ToLowerInvariant`.
+/// consult (`crate::collision_filter::filtered_out`), which Q928's detect array
+/// now calls from production rather than from the test seam alone, runs both
+/// sides of the pin's `InvariantCultureIgnoreCase` compare through it, the pin's
+/// stored name having arrived lowercased from the LSL body's own
+/// `ToLowerInvariant`.
 pub(crate) fn dotnet_lower_invariant(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {

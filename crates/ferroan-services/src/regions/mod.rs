@@ -862,7 +862,12 @@ impl NullRegionData {
 /// (`NullRegionData.cs` 91–116, 137–160). The pin lower-cases with `ToLower()`
 /// under the process culture; this uses Rust's Unicode lowercase, which agrees
 /// with it on ASCII and not outside it (D163).
-fn like_matcher(pattern: &str) -> impl Fn(&str) -> bool {
+///
+/// Crate-visible because one store double outside this module answers
+/// `get_by_name` — the linker's, which the recorded `unlink-region` replay
+/// drives — and a second reading of the same pattern beside the first is a
+/// second rule to keep in step.
+pub(crate) fn like_matcher(pattern: &str) -> impl Fn(&str) -> bool {
     let lower = pattern.to_lowercase();
     let (wildcard_prefix, rest) = match lower.strip_prefix('%') {
         Some(rest) => (true, rest),
