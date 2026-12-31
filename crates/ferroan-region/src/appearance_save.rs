@@ -272,21 +272,30 @@ fn apply_changes(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, changes: &[Attac
 
 /// `AvatarAppearance.DetachAttachment` (724–745) over the rows this worker read
 /// back: the first record in key order whose item matches leaves its list, and
-/// the point's entry leaves with it once the list runs empty (736–738). The
-/// answer is whether a record was there, which the caller does not need — the
-/// frame's own model answered that when it recorded the change — and the point
-/// the record sat at is re-read here because the search and the lift are two
-/// borrows of the same map, as `AppearanceAttachments::detach_attachment` makes
-/// them in `ferroan-scene`.
-fn lift_item(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, item: uuid::Uuid) -> bool {
+/// the point's entry leaves with it once the list runs empty (736–738). It
+/// answers nothing: whether a record was there is the frame's own answer, given
+/// when it recorded the change, and the point the record sat at is re-read here
+/// because the search and the lift are two borrows of the same map, as
+/// `AppearanceAttachments::detach_attachment` makes them in `ferroan-scene`.
+///
+/// 736–738's removal is kept though no test can see it, and the reason is worth
+/// recording because a mutation of that line leaves the suite green: the write
+/// emits an `_ap_<point>` key only for a list that holds something
+/// (`AvatarData::from_appearance`, `crates/ferroan-services/src/avatar/appearance.rs`
+/// 325–340, the `if !ids.is_empty()` at 337), so a point left behind holding an
+/// empty list posts the same form as one taken away, and a later wear at that
+/// point reaches the same list through `entry(..).or_default()` either way. The
+/// line is the pin's and the merge's claim to reproduce `DetachAttachment`'s
+/// branches is false without it; what it costs is one branch no readout covers.
+fn lift_item(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, item: uuid::Uuid) {
     let Some((&point, _)) = rows
         .iter()
         .find(|(_, list)| list.iter().any(|row| row.item == item))
     else {
-        return false;
+        return;
     };
     let Some(list) = rows.get_mut(&point) else {
-        return false;
+        return;
     };
     if let Some(index) = list.iter().position(|row| row.item == item) {
         list.remove(index);
@@ -294,7 +303,6 @@ fn lift_item(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, item: uuid::Uuid) ->
     if list.is_empty() {
         rows.remove(&point);
     }
-    true
 }
 
 /// `GetAvatar` (`AvatarServicesConnector.GetAvatar`) read back as the appearance

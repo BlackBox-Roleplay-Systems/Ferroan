@@ -1,4 +1,4 @@
-## `src/frame/attachment_changes.rs`
+## `src/frame/attachment_changes.rs` (Q887)
 
 `src/frame/attachment_changes.rs` holds Q887's (P2.13g1) change record: the
 `AttachmentChange` one wear and one take-off each write, the bounded
