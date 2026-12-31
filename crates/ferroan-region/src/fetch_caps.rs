@@ -1463,7 +1463,7 @@ impl FetchCaps {
     /// at 94 and 279, `ItemAssetType` at 106 and 145-155 — so the gate is one
     /// queued read, [`TerrainFrame::save_object_item_asset`] with
     /// [`ObjectItemPhase::Offer`]. The pin re-runs the first two at the completion
-    /// (`Scene.Inventory.cs` 760-771) and adds the arm's own gate there, and so
+    /// (`Scene.Inventory.cs` 760-775) and adds the arm's own gate there, and so
     /// does this: the completion asks the same door again, first with
     /// [`ObjectItemPhase::Save`] for those gates and then with
     /// [`ObjectItemPhase::Commit`] for the write.
@@ -2006,7 +2006,7 @@ impl FetchCaps {
     /// `Stop()`, the 401, the empty body's 400 and the 413 past `MaxDataSize`
     /// are the uploader's, and both arms share one — so what is left is the
     /// pin's own order: the presence gate (745-749), the part and the item
-    /// (760-771), the item's own gate and its alert (777-788), the asset
+    /// (760-772), the item's own gate and its alert (777-788), the asset
     /// (851-853) and the row's repoint (854-856).
     ///
     /// The gates the offer ran are run again, because the pin's are too, and
