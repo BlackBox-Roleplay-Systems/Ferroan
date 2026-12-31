@@ -197,9 +197,10 @@ pub struct ScriptInstantMessage {
 impl ScriptInstantMessage {
     /// Spawn the delivery thread and install the door on the frame.
     ///
-    /// `offline` is the pin's third arm (Q869): `None` is a region whose
-    /// `[Messaging]` section did not select `Offline Message Module V2`, and a
-    /// message no presence holds is then counted and dropped as Q847 shipped it.
+    /// `offline` is the pin's third arm (Q869): `None` is a region that opened no
+    /// store, and [`OfflineMessages::from_config`] names the four ways that
+    /// happens, two of them where Ferroan and the pin part company — so a message
+    /// no presence holds is then counted and dropped as Q847 shipped it.
     ///
     /// Call this once at startup, beside the chat sink's install and before
     /// logins are enabled: a script started later can call `llInstantMessage`
@@ -385,7 +386,27 @@ fn store_undelivered(
             );
             return;
         }
-        Store::Answered { success, reason } => (success, reason),
+        Store::Answered { success, reason } => {
+            // 225 answered, and the pin logs nothing here: its `StoreMessage`
+            // records the reply in the `RESULT` it hands back and its caller
+            // reads that. This is the region's own readout of the two outcomes
+            // the counter cannot tell apart, and `reason` is the bounded one
+            // `http.response-bytes` already let through.
+            if success {
+                tracing::debug!(
+                    "ferroan-region: offline message: {} holds no presence here and the store \
+                     took the message",
+                    message.to_agent_id
+                );
+            } else {
+                tracing::debug!(
+                    "ferroan-region: offline message: {} holds no presence here and the store \
+                     refused it: {reason}",
+                    message.to_agent_id
+                );
+            }
+            (success, reason)
+        }
         // `WebUtil.cs` 1288-1292 rethrows and `DoSendIMviaXMLRPC`'s catch takes
         // it, so the pin stores nothing and tells no one. `store` logged it.
         Store::Failed => return,
