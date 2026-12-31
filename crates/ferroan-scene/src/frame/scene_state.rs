@@ -1701,6 +1701,17 @@ pub(super) struct TaskMoveWait {
     /// does not survive the closure of its viewer's circuit. The entry is created
     /// only beside a stamp, so the `Default` zero is never read.
     pub(super) generation: u64,
+    /// The seat's owner — the circuit generation — that admitted the move in
+    /// flight (Q915's review FIX, the replacement-seat case). The generation alone
+    /// ties a completion to the move it was admitted under, but not to the seat:
+    /// a replacement view child takes the seat under a new owner without admitting
+    /// a move of its own, so it stamps no generation, and the departing circuit's
+    /// `Remove` is refused by the owner check before it drops this entry. The
+    /// drain therefore also reads the seat's owner and leaves the queue alone once
+    /// the seat belongs to a different generation, which is the pin disposing the
+    /// closed circuit's waiting queue. `None` when no presence was seated at the
+    /// admission, which the drain reads as "no circuit to tie to".
+    pub(super) circuit: Option<Uuid>,
     /// The drags deferred while `in_flight`, in arrival order, each the part's
     /// local id, the row's item id and the folder the packet named — enough to
     /// re-run `apply_move_task_inventory` when the completion drains. Bounded by

@@ -54,6 +54,12 @@ const MOVE_GROUP: u128 = 0x915_0040;
 /// The viewer the membership cases drag as: neither the part's owner, nor an
 /// administrator, nor a member until a push names the group for them.
 const MOVE_STRANGER: u128 = 0x915_0050;
+/// The replacement circuit's seat owner (Q915's review FIX, the
+/// replacement-seat case): a view child seated for the same agent under this
+/// owner takes the seat from the departing circuit, so the departing circuit's
+/// owner-checked removal is refused and its waiting drags must not survive the
+/// ownership change.
+const MOVE_REPLACEMENT: u128 = 0x915_0060;
 
 /// 2034-2036's locked shape: Move and Transfer, no Copy. The completion's
 /// test reads exactly this bit, so the row's other words ride along with it
@@ -751,5 +757,112 @@ fn a_departure_discards_the_waiting_drag_and_the_completion_builds_nothing() {
         "the completion must not submit a job for the departed viewer: Pin10 \
          discards the waiting drag when the circuit closes (`JobEngine.cs` 123), \
          where the pre-fix drain re-ran it against row B and posted a job"
+    );
+}
+
+/// The independent review's FIX (`codex-review-auto-20261230-2150.md`): a
+/// queued drag still runs when a replacement view child takes the departed
+/// circuit's seat first. The generation gate above ties a completion to the
+/// move, but not to the seat: the region seats the replacement during admission
+/// (`simulation.rs` 2149), the frame records the new owner at the `ViewChild`
+/// arm (`frame.rs` 17064), and the old circuit's owner-checked removal then
+/// returns early (`frame.rs` 15891) before it can discard the waiting drags
+/// (`frame.rs` 15932). The waiting entry survives with its generation still
+/// matching the old move, so the completion's drain submits the next drag for a
+/// circuit the region has already replaced. The pin has no such job: it stops
+/// the old circuit's processor (`LLClientView.cs` 637) and disposes its waiting
+/// queue (`JobEngine.cs` 123).
+///
+/// This is the replacement ordering the region already exercises at
+/// `a_replaced_root_does_not_remove_the_view_child` (`main.rs` 21516), driven
+/// here at the frame's own door. Red on the code before the fix, over two
+/// distinct non-copy rows as the review checked it: the first drag's job is
+/// held, the second queues, a view child is seated under a different owner, the
+/// old owner's cleanup is refused by the owner check, and the first job's
+/// completion runs. The first row leaves the part, but the drain re-runs the
+/// second drag against its own row and posts a job the replaced circuit must
+/// not be given.
+#[test]
+fn a_replacement_seat_discards_the_departed_circuits_waiting_drag() {
+    let frame = move_frame(
+        vec![
+            move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED),
+            move_row(MOVE_ROW_B, "scroll", owner_uuid(), LOCKED, LOCKED),
+        ],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row_a = row_uuid();
+    let row_b = Uuid::from_u128(MOVE_ROW_B);
+
+    // The first drag admits and posts one job; the row carries no Copy, so the
+    // completion's 2034-2036 test will take it out of the part.
+    move_drag(&frame, mover, row_a, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the first drag admits one job");
+    let first = jobs.remove(0);
+
+    // The second drag arrives while the first is still out and queues behind it,
+    // against its own distinct row — the row the review's case needed for the
+    // drain to have something to re-run.
+    move_drag(&frame, mover, row_b, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the second drag queues behind the first: the pin's circuit runs 2098's \
+         lookup only after 2069's removal"
+    );
+
+    // A replacement view child takes the seat under a different owner: the
+    // region seats it during admission and the frame records the new owner at
+    // the `ViewChild` arm. The seat's owner is no longer the departing
+    // circuit's, and the replacement admits no move of its own, so it stamps no
+    // generation either.
+    frame
+        .seat_view_child(
+            mover,
+            pose_at([132.0, 64.0, 25.0]),
+            Uuid::from_u128(MOVE_REPLACEMENT),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the view child seats");
+
+    // The old circuit's cleanup runs, but the owner check refuses it: the seat
+    // now belongs to the replacement, so the removal returns before it can
+    // discard the waiting drags. The pin disposes the closed circuit's waiting
+    // queue here instead (`JobEngine.cs` 123).
+    let leaving = frame
+        .remove_owned(mover, Uuid::nil())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the cleanup answers");
+    assert!(
+        leaving.is_none(),
+        "the old owner's cleanup must be refused: the replacement took the seat"
+    );
+
+    // The first move's completion runs. The in-flight move still finishes, so
+    // row A leaves the part at 2069; but the waiting drag belonged to the
+    // departed circuit, so the drain — now tied to the seat's owner — leaves it
+    // behind and builds nothing for the replaced circuit.
+    move_complete(&frame, first);
+    assert!(
+        move_stored_row(&frame, row_a).is_none(),
+        "the in-flight move still finishes: the non-copy row leaves the part (2069)"
+    );
+    assert!(
+        move_stored_row(&frame, row_b).is_some(),
+        "the discarded drag never ran: row B stays in the part"
+    );
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the completion must not submit a job for the replaced circuit: the seat's \
+         owner changed, and Pin10 disposes the closed circuit's waiting queue \
+         (`JobEngine.cs` 123), where the pre-fix drain re-ran the drag against \
+         row B and posted a job"
     );
 }
