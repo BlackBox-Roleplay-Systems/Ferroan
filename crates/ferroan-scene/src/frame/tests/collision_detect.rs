@@ -1370,10 +1370,12 @@ fn cd_falling_box() -> CdFallRig {
 /// Helpers.cs 295-298 typed the moving collider `PASSIVE` on the strength of it.
 ///
 /// Four things are proved and each reddens a different line. The record's
-/// position and velocity are the actor's and not the store's, read here through
-/// the rig's own batched read so the batch is under test and not bypassed. The
-/// box really fell, so the two are not equal to the placed values and the
-/// equality below is not a coincidence of a body that never moved. The type bit
+/// position and velocity are the actor's and not the store's, the record read
+/// through the rig's own batched read so the batch is under test and not
+/// bypassed, and the expected pair read off the worker directly so that the
+/// comparison is not the code against itself. The box really fell, so the two
+/// are not equal to the placed values and the equality below is not a
+/// coincidence of a body that never moved. The type bit
 /// follows the actor's velocity: `ACTIVE`, which is the review's "this also
 /// makes an unscripted moving collider read as passive", reddened by a record
 /// built over the stored zero. And 1055's gate is applied: the non-physical box
@@ -1419,15 +1421,24 @@ fn a_falling_collider_reports_its_actors_position_and_velocity() {
         state.velocity[2]
     );
 
+    // The expected pair is read off the worker itself and not out of `actors`:
+    // `det_object_part` is fed by this same `actor_states`, so an expectation
+    // taken from it would compare the code under test with itself, and would
+    // stay green over an `actor_states` answering anything at all. `Rig::state`
+    // is the second reader, `Physics::scene_prim_state` called directly, and it
+    // is the one the still-box leg below already compares against. The record
+    // still rides the batched read, because `rig.records` is what asks for it,
+    // so the batch stays under test rather than bypassed.
+    let actor = rig.state(rig.falling);
     let vars = rig.records(&[rig.falling]);
     assert_eq!(vars.len(), 1, "the box is a collider like any other");
     let record = vars.get(0).expect("the box took the part branch");
     assert_eq!(
-        record.pos, state.position,
+        record.pos, actor.position,
         "2855's AbsolutePosition, off the actor and not off the store"
     );
     assert_eq!(
-        record.vel, state.velocity,
+        record.vel, actor.velocity,
         "2857's Velocity, off the actor, whose IsPhysical gate 1055 opens for a \
          body the region placed"
     );
