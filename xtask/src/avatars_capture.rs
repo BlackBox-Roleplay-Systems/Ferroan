@@ -19,7 +19,8 @@ use std::time::Duration;
 use ferroan_bot::scenario::UNKNOWN_NAME_ID;
 use ferroan_capture::{Kind, Record, redact_records};
 use ferroan_protocol::msgs::{
-    AvatarAppearance, CoarseLocationUpdate, KillObject, ObjectUpdate, UUIDNameReply, UseCircuitCode,
+    AvatarAppearance, CoarseLocationUpdate, ImprovedTerseObjectUpdate, KillObject, ObjectUpdate,
+    UUIDNameReply, UseCircuitCode,
 };
 use ferroan_protocol::{IncomingPacket, Msg, PacketFlags, Writer, parse_packet, str_field};
 use sha2::{Digest, Sha256};
@@ -29,11 +30,89 @@ use uuid::Uuid;
 const PCODE_AVATAR: u8 = 47;
 /// `ferroan_capture` file magic. The crate keeps the constant private.
 const CAPTURE_MAGIC: &[u8] = b"FERROCAP1";
-/// Collision plane and Z inside the 76-byte avatar block.
+/// The collision plane and the position inside the 76-byte avatar block.
+///
+/// The order is the pin's own writer, `LLClientView.cs` 7102-7128: the
+/// `HasCollisionPlane` byte, then the 16-byte `Vector4` at 7112, then `//
+/// Position` / `position.ToBytes` at 7119-7121. The whole `Vector3` is what a
+/// collision plane's distance is measured against, and [`masked_full`] folds
+/// both fields: neither is a byte the two engines share.
 const PLANE: std::ops::Range<usize> = 0..16;
-const Z: std::ops::Range<usize> = 24..28;
-/// `Vector4.UnitW`, as the stand-in leaves it.
+const POSITION: std::ops::Range<usize> = 16..28;
+/// `Vector4.UnitW`, as the stand-in leaves it and as
+/// `ScenePresence.PhysicsCollisionUpdate` writes while a character reports no
+/// feet contact (`ScenePresence.cs` 5718-5719, 5741-5742).
 const UNIT_W: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
+/// The avatar's velocity inside that 76-byte block: three `f32` after the
+/// plane and the position. `CreateAvatarUpdateBlock` writes
+/// `data.Velocity.ToBytes` at `LLClientView.cs` 7431 and then clears 12 bytes
+/// of acceleration at 7433-7434, so the block's layout is plane, position,
+/// velocity, acceleration, rotation, angular velocity.
+const FULL_VELOCITY: std::ops::Range<usize> = 28..40;
+/// The position and the velocity inside the 60-byte avatar **terse** block: the
+/// bytes `CreateAvatartImprovedTerseBlock` (`LLClientView.cs` 7352-7411) writes
+/// between its leading datasize byte and its two trailing texture bytes, read
+/// the way `crates/ferroan-scene/src/walk_capture.rs` reads them.
+const TERSE_POSITION: std::ops::Range<usize> = 22..34;
+const TERSE_VELOCITY: std::ops::Range<usize> = 34..40;
+/// The pin's zero for a clamped-short word. `Utils.UIntToBytes(0x7fff7fff)` and
+/// `Utils.UInt16ToBytes(0x7fff)` write the terse block's acceleration under the
+/// comment "Acceleration is zero" (`LLClientView.cs` 7378-7380), so `32767` on
+/// all three of the words at [`TERSE_VELOCITY`] is a character not moving. The
+/// committed C# capture reads that on the owner throughout and on the walker
+/// once the bot's walk ends; a walker mid-stride reads 33251 there.
+const ZERO_SHORT: u16 = 0x7fff;
+/// `Constants.RegionSize`, the denominator of the pin's coarse scale
+/// (`SceneGraph.cs` 240-250). This scenario runs on a 256 m region
+/// (`crates/ferroan-scene/src/frame.rs` 1280's `REGION_SIZE`), where the scale
+/// is `1.0 / (256.0 / 256.0)` and so exactly 1.0: the multiply moves nothing.
+const REGION_SIZE: f32 = 256.0;
+/// The region this scenario runs on, in metres. A 256 m region makes the pin's
+/// scale exactly 1.0, so the dot is the truncation of the reported position; a
+/// larger one would scale first, and [`dot_cell`] scales.
+const REGION_METRES: [f32; 2] = [256.0, 256.0];
+/// The `avatars` scenario's spawn, in X and Y.
+///
+/// Both harness accounts arrive at `Vec3::new(128.0, 128.0, 30.0)`
+/// (`tools/bot/src/scenario.rs` 1632's `ARRIVE_AT`, and
+/// `crates/ferroan-region/src/simulation_client.rs` 2428's `circuit.start_pos`),
+/// and the committed C# capture's five full avatar blocks carry X and Y 128.0
+/// exactly, as does the fresh C# run [entry 028] measured at the pin.
+///
+/// [entry 028]: ../../../docs/testing/entries/live-harness/028-three-scenarios-read-the-regime-they-ran-in.md
+const SPAWN: [f32; 2] = [128.0, 128.0];
+/// How far a settled character may sit from where the scenario put it, on each
+/// axis a comparator reads: 50 mm.
+///
+/// One number, read from three places, because it is one fact about the Jolt
+/// character: it is still creeping when the packet that carries its position
+/// goes out. [`judge_settle`] reads it on the two horizontal axes against
+/// [`SPAWN`]; `login_capture::compare_local_chat` reads it on all three against
+/// the arrival the run last recorded for its own speaker;
+/// `parcel_hide_capture::judge_settle` reads it on the two horizontal axes
+/// against each avatar's own spawn, before the fold that hides the position.
+///
+/// **26 mm measured** is the first reason. The worst horizontal settle Q924 has
+/// measured is 26.5 mm and 26.4 mm, on parcel-hide's border ground, where the
+/// Jolt character creeps to x 63.97353744506836 and x 192.0264434814453 against
+/// a 64.0 and a 192.0 spawn; on the nearly level home ground the same character
+/// settles to within a millimetre of the spawn, on a side that does not repeat
+/// from run to run ([entry 028]). **22 mm on Z measured** is the second, and it
+/// is the vertical one the chat comparison needs: a chat run kept during this
+/// repair round, `.scratch/live/runs/26400-3212363`, recorded its speaker's
+/// arrival at (128.0, 128.0, 28.167736) while its `ferroan harness chat` packet
+/// carried (127.99999, 127.99999, 28.189846), so Z had crept 22.11 mm between
+/// the two while X and Y moved 7.6 micrometres, which is the rounding of
+/// 127.99999 against 128.0 and not a creep at all. Of the nine chat runs this
+/// host keeps, that one is the only one whose components differ: the other eight
+/// carry 0.0 mm on all three, and eight further runs of the scenario passed with
+/// the exact comparison still in place, so the rule refused some runs and passed
+/// the rest — which is what made it a queue blocker rather than a failure.
+/// 50 mm is the worst of the two creeps rounded up with room for a second run,
+/// and it is a hundredth of a metre, not a cell: the bound says the character
+/// came to rest where the scenario put it, and says nothing about agreeing with
+/// C#, which does not creep at all.
+pub(super) const SETTLE_BOUND: f32 = 0.05;
 
 /// The pin's `MaxSlopeAngle`: the angle above which a contact is not a support.
 ///
@@ -126,15 +205,24 @@ impl Plane {
 /// plane: the sixteen bytes one recorded avatar block carried at [`PLANE`],
 /// decoded into the normal and the distance term that `Vector4` holds.
 ///
-/// [`compare_avatars`] keeps its refusal, and it stays the entry point for that
-/// module's own caller: the captures it compares were recorded against
-/// `fixtures/avatars/avatars.cap`, whose avatars never touched anything, so a
-/// plane there is a bug and not a measurement. Q830's course is the opposite.
-/// Its watching circuit writes the bytes the region actually sent into one column
-/// of one file per side, the run passes on one metre of travel whatever the
-/// geometry did, and Q834 judges those planes. Reading them through here keeps
-/// the layout, the [`UNIT_W`] sentinel and the slope verdict in the one place
-/// that already owns them, instead of a second copy beside the comparator.
+/// Q830's course is one caller: its watching circuit writes the bytes the
+/// region actually sent into one column of one file per side, the run passes on
+/// one metre of travel whatever the geometry did, and Q834 judges those planes.
+/// Reading them through here keeps the layout, the [`UNIT_W`] sentinel and the
+/// slope verdict in the one place that already owns them, instead of a second
+/// copy beside the comparator.
+///
+/// This doc used to say the other caller's fixture held avatars that never
+/// touched anything, so that a plane there was a bug. It does not. Q924 read
+/// `fixtures/avatars/avatars.cap` sixteen bytes at a time and it carries two
+/// measured planes, one per avatar: the second bot's `(-0, -0, 1, 26.300724)` at
+/// position Z 28.1318245 and the owner's `(0.00999922864, 0.00999922864,
+/// 0.999899983, 27.5573025)` at Z 26.016367. A fresh C# run at the pin under the
+/// shipped selection - no `--physics` flag, so `physics = ubODE` at
+/// `RegionServerDefaults.ini` 313 - sends the same two bytes for bytes, the local
+/// ids apart. [`compare_avatars`] refuses a measured plane under
+/// [`Physics::Basic`](crate::live_args::Physics::Basic) alone, which is all the
+/// fixture's silence about one ever supported.
 ///
 /// Every component is checked before it is returned: a block whose plane column
 /// decodes to a NaN or an infinity is refused by name rather than carried into a
@@ -164,6 +252,112 @@ pub(crate) fn recorded_plane(raw: [u8; 16]) -> Result<Plane, String> {
         normal,
         distance,
     })
+}
+
+/// The little-endian `f32` an avatar block carries at `from`, or `None` when the
+/// block is too short to hold one. A block is checked for its length before this
+/// is called, so `None` here means a block the wire did not carry whole.
+fn block_float(object_data: &[u8], from: usize) -> Option<f32> {
+    object_data
+        .get(from..from + 4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(f32::from_le_bytes)
+}
+
+/// One avatar block's collision plane judged against the pin's rule for a run
+/// whose physics selection is `physics`. `Ok(true)` is a measured plane,
+/// `Ok(false)` the pin's own [`UNIT_W`].
+///
+/// The rule is `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs`
+/// 5705-5743). It sends [`UNIT_W`] while the character reports no contact
+/// (5718-5719) and while its contacts carry no `CharacterFeet` one (5741-5742),
+/// and otherwise the lowest feet contact's own surface: the contact's
+/// `SurfaceNormal` negated, and the contact's position dotted with that negated
+/// normal (5726-5739). So a measured plane is a support under the avatar it
+/// travels with, and three things follow from the negation and are checked
+/// here, each of them a sign or a comparison and not a band:
+///
+/// * the pin's [`MAX_SLOPE_ANGLE`] admits the normal ([`Plane::walkable`]),
+///   which also puts it pointing up - a contact whose negated normal faces
+///   down is not a support;
+/// * the avatar's own position at [`POSITION`] sits on the plane's positive
+///   side ([`Plane::above`]), so the distance term is a projection of a point
+///   below the avatar and not of one above it;
+/// * every component is finite, which [`recorded_plane`] refuses by name
+///   before either is reached.
+///
+/// The selection decides which of the two shapes is a bug. Under
+/// [`Physics::Basic`](crate::live_args::Physics::Basic) the actor is
+/// `BasicPhysicsActor`, whose `IsColliding` and `Velocity` are auto-properties
+/// nothing writes during a flight (`BasicPhysicsActor.cs` 90, 170), so the
+/// contact list stays empty and the block keeps `ScenePresence.cs` 311's field
+/// initialiser: a measured plane there is the bug this row used to refuse
+/// outright. Under a selection that resolves to a character engine - the
+/// shipped one since Q924, whose `physics = ubODE`
+/// (`RegionServerDefaults.ini` 313) is among `COLLISION_ENGINES` - a measured
+/// plane is the answer, and a run that carries none has not run an engine.
+///
+/// What the two engines' planes *read* is not comparable and is not claimed:
+/// the shipped C# region reads ubODE and Ferroan reads Jolt, and a contact
+/// point and a normal estimate differ in their low digits between them. Q924
+/// measured both against this fixture - the owner's `0.00999922864,
+/// 0.00999922864` against Ferroan's `-0.00973794889, 0.0100527592`, each about
+/// a hundredth of a radian off vertical with the opposite X - which is why
+/// [`masked_full`] folds the plane and [`compare_avatars`] names the difference
+/// instead of asserting a byte.
+///
+/// [`parcel_hide_capture::compare`](super::parcel_hide_capture::compare) judges
+/// the same two shapes over the same two engines for the same reason, and its
+/// runs carry a measured plane on one avatar block apiece, so the rule lives
+/// here once.
+pub(super) fn judged_plane(
+    object_data: &[u8],
+    physics: crate::live_args::Physics,
+) -> Result<bool, String> {
+    let raw: [u8; 16] = object_data
+        .get(PLANE)
+        .and_then(|plane| <[u8; 16]>::try_from(plane).ok())
+        .ok_or("an avatar block carries no collision plane at its own offset")?;
+    let plane = recorded_plane(raw)?;
+    if physics.is_basic() {
+        return if plane.is_none() {
+            Ok(false)
+        } else {
+            Err(
+                "an avatar ObjectUpdate carries a collision plane under BasicPhysics, whose \
+                 actor is never told of a contact"
+                    .into(),
+            )
+        };
+    }
+    let Some((normal, _)) = plane.measured() else {
+        return Ok(false);
+    };
+    if plane.walkable() != Some(true) {
+        return Err(format!(
+            "an avatar ObjectUpdate carries a collision plane whose normal ({}, {}, {}) the \
+             pin's MaxSlopeAngle does not admit as a support",
+            normal[0], normal[1], normal[2]
+        ));
+    }
+    let missing = "an avatar block carries no position at its own offset";
+    let float_at = |from: usize| block_float(object_data, from).ok_or(missing);
+    let position = [
+        float_at(POSITION.start)?,
+        float_at(POSITION.start + 4)?,
+        float_at(POSITION.start + 8)?,
+    ];
+    let depth = plane
+        .above(position)
+        .ok_or("a measured collision plane has no normal to measure against")?;
+    if depth <= 0.0 {
+        return Err(format!(
+            "an avatar ObjectUpdate carries a collision plane whose support is {} from the \
+             avatar's own position, so it is not under the avatar",
+            depth
+        ));
+    }
+    Ok(true)
 }
 
 /// One avatar packet and its header flags.
@@ -274,16 +468,433 @@ fn masked_coarse(update: &CoarseLocationUpdate) -> Vec<u8> {
     body(&update)
 }
 
-/// Ferroan's minimap lists against C#'s. Each run sends one list to each
-/// viewer every 50 frames, so the count follows the clock and is not
-/// compared; the kinds of list are: both avatars to each viewer, and the
-/// owner alone after the second bot leaves. A list to a viewer whose avatar
-/// has not arrived yet (`You` -1: the owner alone to the second bot, when a
-/// 50-frame boundary falls between its UseCircuitCode and its arrival, or
-/// an empty list when nobody is root) is allowed on either side. Redaction puts the
-/// agent placeholder in every `AgentID`, so the redacted lists are compared
-/// with the fixture, and the order (the owner first, as it arrived first) is
-/// checked on the raw run.
+/// One position a server reported for an avatar, and whether the packet's own
+/// velocity said the character was not moving.
+///
+/// Two packet kinds carry an avatar's position, and reading only the first
+/// makes the minimap rule look impossible. The full `ObjectUpdate` block
+/// arrives at login and on a movement the server calls significant: the
+/// committed C# capture carries five of them. The `ImprovedTerseObjectUpdate`
+/// block is what the frame loop sends every frame the avatar sits in a viewer's
+/// interest list, and it carries the walker's whole four metres: the same
+/// capture carries 32. Every one of those five full blocks says X and Y 128.0
+/// exactly while the dots on the lists after them say 127 and 131.
+#[derive(Clone)]
+struct Report {
+    /// The agent uuid, from the full block's `FullID`. `scrub_datagram` leaves
+    /// that field alone - the name carries none of Agent, User, Owner, Creator,
+    /// Abuser or Reporter (`docs/CAPTURES.md` 80) - so even a redacted capture
+    /// still names its avatars here, while its `CoarseLocationUpdate`
+    /// `AgentID` fields are all the placeholder. `None` while only terse blocks
+    /// have been read: those name the local id alone (`LLClientView.cs`
+    /// 7354-7358).
+    agent: Option<Uuid>,
+    local_id: u32,
+    /// `OffsetPosition`, the value `AbsolutePosition` returns while the avatar
+    /// has a physics actor and is not seated (`ScenePresence.cs` 783-790 and
+    /// 856-858) - and the value `GetCoarseLocations` scales and
+    /// `SendCoarseLocationUpdate` truncates (`SceneGraph.cs` 253-262,
+    /// `LLClientView.cs` 4865-4867).
+    position: [f32; 3],
+    /// Whether the packet's own velocity said the character was not moving.
+    at_rest: bool,
+}
+
+/// The latest position each harness avatar reported in one capture, in the
+/// order the avatars first reported, judged against the lists that follow.
+#[derive(Default, Debug)]
+struct Rows {
+    /// `CoarseLocationUpdate` packets the capture sent.
+    lists: usize,
+    /// Lists sent before the first avatar reported, when there is nothing to
+    /// compare a dot with.
+    before_arrival: usize,
+    /// Lists skipped because an avatar had not come to rest in the report
+    /// before it.
+    moving: usize,
+    /// Dots compared exactly.
+    judged: usize,
+    /// Dots whose list named no harness avatar and whose order matched no
+    /// report.
+    unmatched: usize,
+    /// Dots whose list named no real agent id, because the scrub had replaced
+    /// every `AgentID` with the placeholder, so the dot was matched by the
+    /// list's own order and not by agent id.
+    by_order: usize,
+    /// The last dot of the last judged list carrying both avatars: the walk
+    /// witness, and the one dot the settle bound cannot reach.
+    last_pair: Option<[u8; 3]>,
+}
+
+/// C#'s unchecked `(byte)` of a float on .NET 10: NaN is 0, anything else
+/// truncates toward zero to an `int` and keeps its low eight bits.
+///
+/// This mirrors `ferroan_scene`'s `coarse::csharp_byte`, which carries the
+/// .NET-10 witness, for the reason given at [`dot_cell`].
+fn csharp_byte(value: f32) -> u8 {
+    if value.is_nan() {
+        return 0;
+    }
+    (value as i32) as u8
+}
+
+/// The X and Y cell the pin's formula puts a dot at, from the position the
+/// avatar's own last report carried.
+///
+/// `GetCoarseLocations` multiplies X and Y by `1.0 / (RegionSize / 256.0)` and
+/// `SendCoarseLocationUpdate` writes `(byte)` of each (`SceneGraph.cs`
+/// 240-262, `LLClientView.cs` 4865-4867). At this scenario's 256 m region the
+/// scale is exactly 1.0, so what is compared is the truncation of the reported
+/// position and nothing else.
+///
+/// The formula is re-derived from the pin rather than called through
+/// `ferroan_scene::coarse`: `csharp_byte` and `gather` there are the product's
+/// own port, and a comparator that computed its expected value through them
+/// would agree with the product by construction and witness nothing.
+fn dot_cell(position: [f32; 3], region_metres: [f32; 2]) -> [u8; 2] {
+    let scale = |size: f32| {
+        let ratio = size / REGION_SIZE;
+        if ratio == 0.0 { 1.0 } else { 1.0 / ratio }
+    };
+    [
+        csharp_byte(position[0] * scale(region_metres[0])),
+        csharp_byte(position[1] * scale(region_metres[1])),
+    ]
+}
+
+/// The three `f32` a block carries at `range`, or `None` when it is too short to
+/// hold them. Every block is checked for its length before this is called, so
+/// `None` means a block the wire did not carry whole.
+fn block_triple(object_data: &[u8], range: std::ops::Range<usize>) -> Option<[f32; 3]> {
+    let (x, y, z) = (
+        block_float(object_data, range.start)?,
+        block_float(object_data, range.start + 4)?,
+        block_float(object_data, range.start + 8)?,
+    );
+    Some([x, y, z])
+}
+
+/// The three clamped shorts a terse block carries at `range`, or `None` when it
+/// is too short to hold them.
+fn block_shorts(object_data: &[u8], range: std::ops::Range<usize>) -> Option<[u16; 3]> {
+    let words: Vec<u16> = range
+        .step_by(2)
+        .filter_map(|from| {
+            object_data
+                .get(from..from + 2)
+                .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+                .map(u16::from_le_bytes)
+        })
+        .collect();
+    words.try_into().ok()
+}
+
+/// The report a full `ObjectUpdate`'s avatar block carries, or `None` when the
+/// packet is not one - not a single block, not `PCode.Avatar`, not the 76 bytes
+/// [`masked_full`] reads - or when it names an avatar outside `agents`.
+///
+/// The rest state is the block's own `Velocity` (`LLClientView.cs` 7431), three
+/// `f32` that are zero when the character is not moving.
+fn full_avatar(packet: &IncomingPacket, agents: &[Uuid]) -> Result<Option<Report>, String> {
+    let message = packet
+        .decode::<ObjectUpdate>()
+        .map_err(|_| "an ObjectUpdate did not decode".to_string())?;
+    let Some(block) = message.object_data.first() else {
+        return Ok(None);
+    };
+    if message.object_data.len() != 1
+        || block.p_code != PCODE_AVATAR
+        || block.object_data.len() != 76
+        || !agents.contains(&block.full_id)
+    {
+        return Ok(None);
+    }
+    let Some(position) = block_triple(&block.object_data, POSITION) else {
+        return Ok(None);
+    };
+    let Some(velocity) = block_triple(&block.object_data, FULL_VELOCITY) else {
+        return Ok(None);
+    };
+    Ok(Some(Report {
+        agent: Some(block.full_id),
+        local_id: block.id,
+        position,
+        at_rest: velocity.iter().all(|component| *component == 0.0),
+    }))
+}
+
+/// The report of every avatar block in one `ImprovedTerseObjectUpdate`, each
+/// carrying no agent uuid: a terse block names its local id and nothing else.
+/// A terse update carries the avatar's and any prim's blocks together, and
+/// `data[5]` is the kind byte - 1 is an avatar (`LLClientView.cs` 7360 writes
+/// the 1), 0 a prim - so the prims are skipped rather than read as avatars.
+///
+/// The rest state is the block's velocity at [`TERSE_VELOCITY`], three clamped
+/// shorts that all read [`ZERO_SHORT`] when the character is not moving.
+fn terse_avatars(packet: &IncomingPacket) -> Result<Vec<Report>, String> {
+    let message = packet
+        .decode::<ImprovedTerseObjectUpdate>()
+        .map_err(|_| "an ImprovedTerseObjectUpdate did not decode".to_string())?;
+    let mut found = Vec::new();
+    for block in &message.object_data {
+        if block.data.len() != ferroan_scene::terse::AVATAR_TERSE_LEN
+            || block.data.get(5) != Some(&1)
+        {
+            continue;
+        }
+        let Some(local_id) = block
+            .data
+            .get(0..4)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+            .map(u32::from_le_bytes)
+        else {
+            continue;
+        };
+        let Some(position) = block_triple(&block.data, TERSE_POSITION) else {
+            continue;
+        };
+        let Some(velocity) = block_shorts(&block.data, TERSE_VELOCITY) else {
+            continue;
+        };
+        found.push(Report {
+            agent: None,
+            local_id,
+            position,
+            at_rest: velocity.iter().all(|word| *word == ZERO_SHORT),
+        });
+    }
+    Ok(found)
+}
+
+/// Records one position report, replacing the latest one for that local id and
+/// keeping an agent uuid a full block had already named.
+fn record_report(found: &mut Vec<Report>, report: &Report) {
+    match found
+        .iter_mut()
+        .find(|seen| seen.local_id == report.local_id)
+    {
+        Some(seen) => {
+            seen.agent = seen.agent.or(report.agent);
+            seen.position = report.position;
+            seen.at_rest = report.at_rest;
+        }
+        None => found.push(report.clone()),
+    }
+}
+
+/// One dot of one list against its own avatar's last report.
+///
+/// The message carries both values: the cell the wire sent and the cell the
+/// reported position truncates to.
+fn judge_dot(side: &str, agent: Uuid, dot: [u8; 3], report: &Report) -> Result<(), String> {
+    let expected = dot_cell(report.position, REGION_METRES);
+    if [dot[0], dot[1]] == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "{side}'s minimap dot for {} is at cell ({}, {}), but that avatar's own last \
+         reported position ({}, {}, {}) truncates to ({}, {}) under the pin's formula \
+         (SceneGraph.cs 253-262, LLClientView.cs 4865-4867); the avatar had come to rest \
+         before the list, so the dot and the report are one position and must agree \
+         exactly - no band",
+        agent.simple(),
+        dot[0],
+        dot[1],
+        report.position[0],
+        report.position[1],
+        report.position[2],
+        expected[0],
+        expected[1]
+    ))
+}
+
+/// One full avatar block's X and Y against the spawn: the bound on the position
+/// [`masked_full`] folds beside the collision plane. Outside it the check fails.
+fn judge_settle(side: &str, object_data: &[u8]) -> Result<(), String> {
+    let Some(position) = block_triple(object_data, POSITION) else {
+        return Ok(());
+    };
+    for (axis, value, spawn) in [("X", position[0], SPAWN[0]), ("Y", position[1], SPAWN[1])] {
+        let drift = value - spawn;
+        if drift.abs() > SETTLE_BOUND {
+            return Err(format!(
+                "{side}'s avatar settled at {axis} {value}, {drift:+} m from the {spawn} \
+                 spawn: outside the {SETTLE_BOUND} m bound on each axis, whose reason is \
+                 the 26 mm the worst measured settle crept (entry 028)",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The walk witness: the last judged list carrying both avatars must put the
+/// walker at least two cells east of the spawn. Without it a run in which the
+/// bot never walked would pass [`judge_minimap`] on the strength of two dots
+/// agreeing with two positions that never moved.
+fn judge_walk(side: &str, rows: &Rows) -> Result<(), String> {
+    let last = rows.last_pair.ok_or(format!(
+        "{side} sent no judged minimap list carrying both avatars"
+    ))?;
+    let spawn = SPAWN[0] as u8;
+    if last[0] < spawn + 2 {
+        return Err(format!(
+            "{side}'s last judged minimap list with both avatars has the walker at cell {}, \
+             not two cells east of {spawn}",
+            last[0]
+        ));
+    }
+    Ok(())
+}
+
+/// One capture's judged rows as a clause of the report line. The counts are the
+/// witness that the rule was not vacuous: a run where every list was skipped
+/// while an avatar was moving, or where every dot was matched by order, says so
+/// here rather than passing quietly.
+fn rows_clause(side: &str, rows: &Rows) -> String {
+    format!(
+        "{side}: {} CoarseLocationUpdate, {} dot(s) compared exactly against their own \
+         avatar's last reported position, {} list(s) skipped while an avatar had not come \
+         to rest, {} dot(s) matched by the list's own order because the scrub had replaced \
+         their AgentID field, {} list(s) sent before the first arrival, {} dot(s) unmatched, \
+         the walker's last judged cell {}",
+        rows.lists,
+        rows.judged,
+        rows.moving,
+        rows.by_order,
+        rows.before_arrival,
+        rows.unmatched,
+        rows.last_pair
+            .map_or_else(|| "none".to_string(), |cell| cell[0].to_string())
+    )
+}
+
+/// One capture's minimap rows judged against that capture's own position
+/// reports, in a single pass: the state a list is judged against is the state
+/// the stream had reached by the time the list was sent, not the state at the
+/// end of the capture.
+///
+/// A dot can lawfully be sent between two position updates while the avatar is
+/// still settling. The pin builds the coarse list on a thread-pool work item
+/// (`Scene.cs` 1796-1812, `WorkManager.RunInThreadPool` under
+/// `m_sendingCoarseLocations`) reading `sp.AbsolutePosition`, which pulls
+/// `PhysicsActor.Position` live (`ScenePresence.cs` 783-790), while the viewer's
+/// own position reports go out from the frame loop. So while a character is
+/// moving the dot can be ahead of the last report this comparator can see.
+///
+/// **How the check knows that has ended:** the packet itself witnesses it. The
+/// terse block carries the character's velocity as three clamped shorts, and
+/// the pin writes `0x7fff` for a zero there - `Utils.UIntToBytes(0x7fff7fff)`
+/// and `Utils.UInt16ToBytes(0x7fff)` under the comment "Acceleration is zero"
+/// (`LLClientView.cs` 7378-7380). A list is judged only when every avatar that
+/// has reported reads [`ZERO_SHORT`] on all three of the velocity words in its
+/// last report before the list; while any of them is moving the list is skipped
+/// and counted, so a skipped list is visible in the result line rather than a
+/// quiet gap. At rest the physics actor is not moving, `AbsolutePosition` and
+/// the last reported `OffsetPosition` are the same number, and the dot must
+/// equal its truncation exactly.
+///
+/// A dot is matched to its avatar by the agent id its list names. Where the
+/// scrub replaced a list's `AgentID` fields with the placeholder - the committed
+/// C# fixture - the list's own order stands in for the name, and the list is
+/// counted: the pin builds that order from the scene's presence list
+/// (`SceneGraph.cs` 253-266 over `GetScenePresences` 963-977, rebuilt on every
+/// arrival and removal at 745 and 780), which holds the avatars in the order
+/// they arrived. A terse block names a local id and no uuid, so an avatar whose
+/// full block a capture never carried is not matched at all.
+fn judge_minimap(records: &[Record], side: &str, agents: &[Uuid]) -> Result<Rows, String> {
+    let mut found: Vec<Report> = Vec::new();
+    let mut rows = Rows::default();
+    for packet in outgoing(records) {
+        if packet.id == ObjectUpdate::ID {
+            if let Some(report) = full_avatar(&packet, agents)? {
+                record_report(&mut found, &report);
+            }
+            continue;
+        }
+        if packet.id == ImprovedTerseObjectUpdate::ID {
+            // A terse block names a local id and no uuid, so the harness
+            // membership was decided on the full block that carried it. An
+            // avatar whose full block a capture never sent is not matched.
+            for report in terse_avatars(&packet)? {
+                if found.iter().any(|seen| seen.local_id == report.local_id) {
+                    record_report(&mut found, &report);
+                }
+            }
+            continue;
+        }
+        if packet.id != CoarseLocationUpdate::ID {
+            continue;
+        }
+        let message = packet
+            .decode::<CoarseLocationUpdate>()
+            .map_err(|_| "a CoarseLocationUpdate did not decode".to_string())?;
+        rows.lists += 1;
+        if found.is_empty() {
+            rows.before_arrival += 1;
+            continue;
+        }
+        if !found.iter().all(|report| report.at_rest) {
+            rows.moving += 1;
+            continue;
+        }
+        let last = message.location.len() == 2;
+        for (index, dot) in message.location.iter().enumerate() {
+            let named = message
+                .agent_data
+                .get(index)
+                .map(|data| data.agent_id)
+                .filter(|agent| agents.contains(agent));
+            let report = match named {
+                Some(agent) => Some(
+                    found
+                        .iter()
+                        .find(|report| report.agent == Some(agent))
+                        .ok_or(format!(
+                            "{side} sent a minimap dot for {agent} that had reported no position"
+                        ))?,
+                ),
+                None => {
+                    rows.by_order += 1;
+                    found.get(index)
+                }
+            };
+            let Some(report) = report else {
+                rows.unmatched += 1;
+                continue;
+            };
+            let cell = [dot.x, dot.y, dot.z];
+            let agent = report
+                .agent
+                .ok_or(format!("{side} sent a minimap dot no full block named"))?;
+            judge_dot(side, agent, cell, report)?;
+            rows.judged += 1;
+            if last {
+                rows.last_pair = Some(cell);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Ferroan's minimap lists against C#'s: which agents each list names, in what
+/// order, under what header, and in what kinds. Each run sends one list to each
+/// viewer every 50 frames, so the count follows the clock and is not compared;
+/// the kinds of list are: both avatars to each viewer, and the owner alone
+/// after the second bot leaves. A list to a viewer whose avatar has not arrived
+/// yet (`You` -1: the owner alone to the second bot, when a 50-frame boundary
+/// falls between its UseCircuitCode and its arrival, or an empty list when
+/// nobody is root) is allowed on either side. Redaction puts the agent
+/// placeholder in every `AgentID`, so the redacted lists are compared with the
+/// fixture, and the order (the owner first, as it arrived first) is checked on
+/// the raw run.
+///
+/// The **dots** are not compared here, and are not compared between the two
+/// servers. [`judge_minimap`] judges each capture's own dots against that
+/// capture's own position reports, exactly and with no band: the two read a
+/// different physics module's lowest CharacterFeet contact, so their characters
+/// settle to different millimetres and their dots to different cells, and what
+/// both must obey is the pin's truncation of the position each of them itself
+/// reported.
 fn compare_coarse(
     csharp: &[Seen<CoarseLocationUpdate>],
     ferroan: &[Seen<CoarseLocationUpdate>],
@@ -338,33 +949,8 @@ fn compare_coarse(
                 .into(),
         );
     }
-    let both = |seen: &[Seen<CoarseLocationUpdate>]| -> Vec<CoarseLocationUpdate> {
-        seen.iter()
-            .map(|seen| seen.message.clone())
-            .filter(|message| message.agent_data.len() == 2 && message.location.len() == 2)
-            .collect()
-    };
-    for (side, lists) in [("C#", both(csharp)), ("Ferroan", both(ferroan))] {
-        let last = lists
-            .last()
-            .ok_or(format!("{side} sent no minimap list with both avatars"))?;
-        for list in &lists {
-            if list.location.iter().any(|location| location.y != 128) {
-                return Err(format!("a {side} minimap dot left row 128"));
-            }
-            if !(127..=128).contains(&list.location[0].x) {
-                return Err(format!("{side} moved the owner's minimap dot"));
-            }
-        }
-        if last.location[1].x < 130 {
-            return Err(format!(
-                "{side}'s last minimap list has the walker at cell {}, not two cells east of 128",
-                last.location[1].x
-            ));
-        }
-    }
     Ok(format!(
-        "minimap bytes: {} CoarseLocationUpdate, unreliable and unencoded, carry the agents, You and Prey of the C# capture; every dot is on row 128 and the walker ends two or more cells east; known differences: Z (0 here, 6 in C#: the home store has no terrain row), the owner's X (127 in C#: the newcomer's capsule, stacked by the landing ray cast, pushes it 2 cm west), the walker's last cell (where the walk stops) and the number of lists (one every 50 frames)",
+        "minimap bytes: {} CoarseLocationUpdate, unreliable and unencoded, carry the agents, You and Prey of the C# capture in the same three kinds; known differences: the number of lists (one every 50 frames) and, past the agents and the two indices, every dot - which judge_minimap judges against each side's own reported position rather than against the other server, the two engines' characters settling to different millimetres",
         ferroan.len()
     ))
 }
@@ -633,12 +1219,46 @@ pub(crate) fn complete_end(bytes: &[u8]) -> Result<usize, String> {
     Ok(index)
 }
 
-/// A redacted update with the local id, Z and the time dilation masked. Z
-/// differs for two reasons: the Ferroan home store has no terrain row, and
-/// C#'s landing ray cast stacks the second avatar on the first, which the
-/// stand-in does not. Ferroan's block must carry the unit-W plane; C#'s plane
-/// is masked with it, because physics sets one once the avatar lands. The
-/// region word is `Scene.TimeDilation`, the physics scene's: the Ferroan
+/// A redacted update with the local id, the collision plane, the avatar's whole
+/// position and the time dilation masked.
+///
+/// The collision plane is masked because the two sides do not read the same
+/// engine: the shipped C# region takes ubODE and Ferroan takes Jolt, so each
+/// writes its own character's lowest feet contact (`ScenePresence.cs`
+/// 5726-5739) and the two differ in their low digits - [`judged_plane`] states
+/// the rule each must satisfy instead of comparing bytes across it.
+///
+/// The position is masked beside it, and Q924 measured why rather than assuming
+/// it. `LLClientView.cs` 7049 writes `presence.OffsetPosition` into the block,
+/// so the field is wherever the engine in front of it left the character. The
+/// fixture and a fresh C# run at the pin under the shipped selection both carry
+/// X and Y **128.0 exactly** on all five of its blocks; Ferroan's Jolt characters
+/// do not. They settle to within a millimetre of the spawn on whichever side
+/// their own contact leaves them, and the settle does not repeat from run to run:
+/// across three shipped-selection runs the owner's contact normal was
+/// bit-identical in all three while its settled X and Y were 127.99950408935547
+/// in one and 128.00015258789062 in the other two, against the 26 mm
+/// [`parcel_hide_capture`](super::parcel_hide_capture) folds on a seven-degree
+/// one. No C# recording can witness that settle, so the field is folded and the
+/// difference named in the report line rather than fitted to. What witnesses the
+/// horizontal instead is the position this same function folds, bounded twice
+/// over and never compared between the servers. [`judge_settle`] requires every
+/// full block's X and Y to sit within [`SETTLE_BOUND`] of [`SPAWN`], so a
+/// character that drifted off the spawn is refused. [`judge_minimap`] then
+/// requires every minimap dot to be the byte the pin's formula truncates that
+/// dot's own avatar's last reported position to, exactly: the spawn's Y is a
+/// cell edge and `LLClientView.cs` 4866 truncates the byte, so an avatar that
+/// settles below sends 127 where the pin's capsule sends 128, and neither cell
+/// is wrong - only a dot that disagrees with the position its own avatar
+/// reported is. That rule carries no band, because the row is a consequence of
+/// where the avatar stands and not a field either server may choose.
+///
+/// Z had been folded on its own before this, for two reasons that still hold:
+/// the Ferroan home store has no terrain row, and C#'s landing ray cast stacks
+/// the second avatar on the first, which the stand-in does not. Both are inside
+/// the vector now.
+///
+/// The region word is `Scene.TimeDilation`, the physics scene's: the Ferroan
 /// region writes the Jolt window (`JoltScene.NoteDilationSample`), which drops
 /// below 1 whenever a heartbeat runs late, so it is a timing value.
 fn masked_full(update: &ObjectUpdate) -> ObjectUpdate {
@@ -648,7 +1268,7 @@ fn masked_full(update: &ObjectUpdate) -> ObjectUpdate {
     block.id = 0;
     if block.object_data.len() == 76 {
         block.object_data[PLANE].copy_from_slice(&UNIT_W);
-        block.object_data[Z].fill(0);
+        block.object_data[POSITION].fill(0);
     }
     update
 }
@@ -736,7 +1356,15 @@ fn name_value(first: &str, last: &str) -> Vec<u8> {
 }
 
 /// Ferroan's packets about the owner and the second bot against C#'s.
-pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
+/// `physics` is the run's own selection, and it decides which collision-plane
+/// shape is a bug: [`judged_plane`]. A run whose log named the other owner is
+/// refused before this is reached, at
+/// [`require_pose_owner`](crate::live::require_pose_owner), so the selection and
+/// the engine that ran cannot disagree here.
+pub(super) fn compare_avatars(
+    directory: &Path,
+    physics: crate::live_args::Physics,
+) -> Result<String, String> {
     let live = super::login_capture::records(&directory.join("capture-udp.cap"))?;
     let redacted = redact_records(&live).map_err(|error| error.to_string())?;
     let fixture =
@@ -753,12 +1381,22 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
         return Err("redaction changed which avatar updates the run holds".into());
     }
     let mut local_ids = Vec::new();
+    let mut measured_planes = 0usize;
     for (agent, names) in [(owner, ("Test", "User")), (chat, ("Chat", "Bot"))] {
         let reference = csharp
             .fulls
             .iter()
             .find(|seen| seen.message.object_data[0].full_id == agent)
             .ok_or("the C# capture has no full update for a harness avatar")?;
+        // The bound on the position this comparison folds, applied to the
+        // reference too: the pin's capsule does not creep, so its blocks sit on
+        // the spawn and the bound costs C# nothing.
+        let reference_block: &[u8] = reference
+            .message
+            .object_data
+            .first()
+            .map_or(&[], |block| &block.object_data);
+        judge_settle("the C# capture", reference_block)?;
         let reference_body = body(&masked_full(&reference.message));
         let own: Vec<_> = ferroan
             .fulls
@@ -785,12 +1423,11 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
             if block.name_value != name_value(names.0, names.1) {
                 return Err("an avatar ObjectUpdate does not name its harness account".into());
             }
-            if block.object_data.get(PLANE) != Some(&UNIT_W[..]) {
-                return Err("an avatar ObjectUpdate carries a collision plane".into());
-            }
+            measured_planes += usize::from(judged_plane(&block.object_data, physics)?);
+            judge_settle("Ferroan", &block.object_data)?;
             if body(&masked_full(&redacted.message)) != reference_body {
                 return Err(
-                    "an avatar ObjectUpdate differs from the C# capture past the local id, Z and the time dilation"
+                    "an avatar ObjectUpdate differs from the C# capture past the local id, the collision plane, the avatar's position and the time dilation"
                         .into(),
                 );
             }
@@ -821,6 +1458,20 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
                 return Err("an AvatarAppearance differs from the C# capture".into());
             }
         }
+    }
+    // A run whose selection resolves to a character engine has to show one.
+    // Every plane in it may lawfully be the pin's `Vector4.UnitW` - the contact
+    // list is empty before an avatar lands, and a crossed avatar is put back to
+    // it - so no single block owes a measurement. The run does: the fixture this
+    // comparison is taken against carries one per avatar, and an engine that
+    // answered no contact for either of them over a whole login and a walk would
+    // be a region with no physics module wearing the characters' line.
+    if !physics.is_basic() && measured_planes == 0 {
+        return Err(format!(
+            "no avatar ObjectUpdate in this {} run carries a collision plane, so the engine \
+             the run's log named reported no contact for either avatar",
+            physics.label()
+        ));
     }
     if local_ids[0] == local_ids[1] {
         return Err("the two avatars share a local id".into());
@@ -881,12 +1532,34 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
         owner,
         chat,
     )?;
+    // The dots themselves, each server's against that server's own position
+    // reports. The raw run, not the redacted one: redaction would leave every
+    // AgentID at the placeholder and the dots would then all be matched by the
+    // list's order, which is the weaker of the two routes.
+    let csharp_rows = judge_minimap(&fixture, "the C# capture", &agents)?;
+    let ferroan_rows = judge_minimap(&live, "Ferroan", &agents)?;
+    judge_walk("the C# capture", &csharp_rows)?;
+    judge_walk("Ferroan", &ferroan_rows)?;
+    let dots = format!(
+        "{}; {}",
+        rows_clause("the C# capture", &csharp_rows),
+        rows_clause("Ferroan", &ferroan_rows)
+    );
     Ok(format!(
-        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; Z, the collision plane and the region's time dilation are folded (absolute Z: the home store has no terrain row; relative Z: C#'s landing ray cast stacks the newcomer on the other avatar and the stand-in has none; plane: the stand-in sets none; time dilation: the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture); AvatarAnimation is compared by the animations scenario",
+        "{minimap}\nminimap dots: {dots}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; the collision plane, the avatar's position and the region's time dilation are folded (plane: {} measured in this run, every one of them the pin's Vector4.UnitW or a support its MaxSlopeAngle admits with the avatar's own position on the positive side; position: the fixture and a fresh C# run at the pin both carry X and Y 128.0 exactly on all five blocks while this run's characters settle to within a millimetre of the spawn on whichever side their own contact leaves them, that settle not repeating from run to run and now bounded to {} m from the {} spawn on each axis, the bound's reason being the 26 mm the worst measured settle crept (entry 028), and absolute Z comes from the home store's missing terrain row and relative Z from C#'s landing ray cast stacking the newcomer on the other avatar; time dilation: the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture), and neither the collision plane's nor the settled position's own bytes are comparable - the shipped C# region reads ubODE (RegionServerDefaults.ini 313) and this {} run reads {}, so the two take a different engine's lowest CharacterFeet contact (ScenePresence.cs 5726-5739) and its own OffsetPosition (LLClientView.cs 7049), the digits and the last millimetre of the settle differing while the rule holds; AvatarAnimation is compared by the animations scenario",
         ferroan.fulls.len(),
         ferroan.appearances.len(),
         kills.len(),
+        measured_planes,
+        SETTLE_BOUND,
+        SPAWN[0],
         csharp.kills.len(),
+        physics.label(),
+        if physics.is_basic() {
+            "the stand-in"
+        } else {
+            "the Jolt characters"
+        },
     ))
 }
 
@@ -989,6 +1662,72 @@ mod tests {
         assert!(compare_coarse(&found.coarse, &found.coarse, &[], (&[], &[]), owner, chat).is_ok());
     }
 
+    /// Q924: the fixture the shipped selection answers carries measured collision
+    /// planes, so [`judged_plane`] has to admit them and the selection that
+    /// refuses them has to be BasicPhysics alone.
+    ///
+    /// The bytes are the pin's `PhysicsCollisionUpdate` output (`ScenePresence.cs`
+    /// 5705-5743) twice over: three of the five full blocks carry
+    /// `Vector4.UnitW` because the character reported no feet contact yet, and
+    /// two carry the lowest one's own surface. A fresh C# run at the pin with no
+    /// `--physics` flag sends the same two, so this is the answer the shipped
+    /// selection gives and not an artefact of how the fixture was recorded.
+    #[test]
+    fn the_fixture_plans_are_supports_and_only_basicphysics_refuses_them() {
+        let records = super::super::login_capture::records(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+        )
+        .unwrap();
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let found = avatar_packets(&records, &[owner, chat]).unwrap();
+        let mut measured = 0;
+        for seen in &found.fulls {
+            let block = &seen.message.object_data[0];
+            assert_eq!(block.object_data.len(), 76, "the full avatar block");
+            let shipped = judged_plane(&block.object_data, crate::live_args::Physics::Shipped);
+            let basic = judged_plane(&block.object_data, crate::live_args::Physics::Basic);
+            if shipped.unwrap() {
+                measured += 1;
+                // The stand-in is never told of a contact, so the same block is
+                // the bug under that selection.
+                assert!(basic.is_err(), "BasicPhysics admitted a measured plane");
+            } else {
+                assert!(basic.is_ok(), "BasicPhysics refused Vector4.UnitW");
+            }
+        }
+        // One measured plane per harness avatar, and the two the fixture holds.
+        let planes: Vec<[u8; 16]> = found
+            .fulls
+            .iter()
+            .map(|seen| {
+                seen.message.object_data[0].object_data[PLANE]
+                    .try_into()
+                    .unwrap()
+            })
+            .filter(|raw| *raw != UNIT_W)
+            .collect();
+        assert_eq!(measured, planes.len());
+        assert_eq!(
+            planes,
+            [
+                // (-0, -0, 1, 26.300724) at position Z 28.1318245: the second
+                // bot's feet, stacked 2.0 m above the owner's.
+                [
+                    0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x80, 0x3f, 0xe2,
+                    0x67, 0xd2, 0x41,
+                ],
+                // (0.00999922864, 0.00999922864, 0.999899983, 27.5573025) at
+                // position Z 26.016367: the owner's own ground.
+                [
+                    0xce, 0xd3, 0x23, 0x3c, 0xce, 0xd3, 0x23, 0x3c, 0x72, 0xf9, 0x7f, 0x3f, 0x5b,
+                    0x75, 0xdc, 0x41,
+                ],
+            ],
+            "the fixture's measured collision planes, in recording order"
+        );
+    }
+
     /// Q910 FIX 4: the bystander's full block reads a cache, and the recording
     /// shows that cache moving under an avatar that never walked.
     ///
@@ -1089,10 +1828,12 @@ mod tests {
         }
     }
 
-    /// The compare fails when a list carries the wrong `You`, a reliable
-    /// header, or a Z-scaled dot off its row.
+    /// The compare fails when a list carries the wrong `You` or a reliable
+    /// header, or when a raw list names the avatars in the wrong order. The
+    /// dots are not this function's to judge: [`judge_dot`] carries that, and
+    /// `a_dot_one_row_off_its_own_avatar_is_refused` witnesses it.
     #[test]
-    fn the_minimap_compare_catches_a_wrong_index_header_or_row() {
+    fn the_minimap_compare_catches_a_wrong_index_or_header() {
         let records = super::super::login_capture::records(
             &crate::repo_root().join("fixtures/avatars/avatars.cap"),
         )
@@ -1142,16 +1883,6 @@ mod tests {
             )
             .is_err()
         );
-        let mut off_row = found
-            .coarse
-            .iter()
-            .map(|seen| Seen {
-                flags: seen.flags,
-                message: seen.message.clone(),
-            })
-            .collect::<Vec<_>>();
-        off_row[2].message.location[1].y = 129;
-        assert!(compare_coarse(&found.coarse, &off_row, &[], (&[], &[]), owner, chat).is_err());
     }
 
     /// A frame boundary between the second bot's UseCircuitCode and its
@@ -1190,6 +1921,107 @@ mod tests {
         assert!(compare_coarse(&ferroan, &ferroan, &raw, (&[], &[]), owner, chat).is_ok());
         assert!(compare_coarse(&found.coarse, &ferroan, &raw, (&[], &[]), owner, chat).is_ok());
         assert!(compare_coarse(&ferroan, &found.coarse, &[], (&[], &[]), owner, chat).is_ok());
+    }
+
+    /// A report standing in for one a packet carried: at rest, at the spawn.
+    fn settled(position: [f32; 3]) -> Report {
+        Report {
+            agent: Some(Uuid::nil()),
+            local_id: 1,
+            position,
+            at_rest: true,
+        }
+    }
+
+    /// A dot one row off the cell its own avatar's last report truncates to is
+    /// refused, and the refusal carries both values: the cell on the wire and
+    /// the cell the position gives.
+    #[test]
+    fn a_dot_one_row_off_its_own_avatar_is_refused() {
+        let report = settled([128.0, 128.0, 26.0]);
+        // The spawn's Y is exactly a cell edge, and 128.0 truncates to 128.
+        assert_eq!(dot_cell(report.position, REGION_METRES), [128, 128]);
+        let error = judge_dot("Ferroan", Uuid::nil(), [128, 129, 6], &report)
+            .expect_err("a dot one row off its own avatar's cell must be refused");
+        assert!(error.contains("(128, 129)"), "the wire's cell: {error}");
+        assert!(error.contains("(128, 128)"), "the position's cell: {error}");
+        // The same row off on X is refused too, and by the same line.
+        assert!(judge_dot("Ferroan", Uuid::nil(), [129, 128, 6], &report).is_err());
+        assert!(judge_dot("Ferroan", Uuid::nil(), [128, 128, 6], &report).is_ok());
+    }
+
+    /// The spawn's Y is a cell edge and the pin truncates, so an avatar that
+    /// settles at 127.9995 sends 127 and a dot on row 127 is right. The band
+    /// this replaced required row 128 and would have refused it; the exact rule
+    /// admits it, and refuses the 128 above the position.
+    #[test]
+    fn a_dot_on_row_127_with_the_avatar_at_127_9995_passes() {
+        let report = settled([127.9995, 127.9995, 26.0]);
+        assert_eq!(dot_cell(report.position, REGION_METRES), [127, 127]);
+        judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &report)
+            .expect("an avatar at 127.9995 truncates to 127 on both axes");
+        assert!(judge_dot("Ferroan", Uuid::nil(), [128, 127, 6], &report).is_err());
+        assert!(judge_dot("Ferroan", Uuid::nil(), [127, 128, 6], &report).is_err());
+    }
+
+    /// The bound on the position [`masked_full`] folds beside the plane: 0.05 m
+    /// from the spawn on each axis, the reason being the 26 mm the worst
+    /// measured settle crept. 0.06 m is outside it; the measured settle is
+    /// inside it, on whichever side the avatar's own contact left it.
+    #[test]
+    fn a_settle_0_06_m_away_is_refused() {
+        let block = |x: f32, y: f32| -> Vec<u8> {
+            let mut block = vec![0u8; 76];
+            block[POSITION.start..POSITION.start + 4].copy_from_slice(&x.to_le_bytes());
+            block[POSITION.start + 4..POSITION.start + 8].copy_from_slice(&y.to_le_bytes());
+            block
+        };
+        judge_settle("Ferroan", &block(SPAWN[0], SPAWN[1]))
+            .expect("the spawn itself is inside the bound");
+        // The measured settle: under a millimetre on the home ground, and on a
+        // side that does not repeat from run to run.
+        judge_settle("Ferroan", &block(127.9995, 128.0001))
+            .expect("the measured settle is inside the bound");
+        let error = judge_settle("Ferroan", &block(SPAWN[0] + 0.06, SPAWN[1]))
+            .expect_err("0.06 m east of the spawn is outside the 0.05 m bound");
+        assert!(error.contains("X"), "the axis: {error}");
+        assert!(error.contains("0.05"), "the bound: {error}");
+        // And on the other axis, by the same line.
+        assert!(judge_settle("Ferroan", &block(SPAWN[0], SPAWN[1] - 0.06)).is_err());
+    }
+
+    /// The committed C# capture judged against itself: the rule fires both ways
+    /// on real packets. Two of its five lists were sent while the walker was
+    /// still moving and are skipped and counted, not judged; the three after it
+    /// came to rest are judged dot for dot, and the walker ends two cells east.
+    #[test]
+    fn the_csharp_capture_s_own_dots_agree_with_its_own_reports() {
+        let records = super::super::login_capture::records(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+        )
+        .unwrap();
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let rows = judge_minimap(&records, "the C# capture", &[owner, chat]).unwrap();
+        assert_eq!(rows.lists, 5);
+        // The walk is 4 m long and a 50-frame boundary falls inside it, so two
+        // of the five lists were sent while the walker was still moving. They
+        // are skipped and counted, not judged: a dot read against a position
+        // that is still changing proves nothing.
+        assert_eq!(
+            rows.moving, 2,
+            "lists skipped while an avatar had not come to rest: {rows:?}"
+        );
+        assert_eq!(rows.judged, 5, "dots judged: {rows:?}");
+        assert_eq!(rows.unmatched, 0);
+        assert_eq!(
+            rows.by_order, rows.judged,
+            "the scrub replaced every AgentID in the fixture, so every judged dot is \
+             matched by the list's own order"
+        );
+        // The walker's last cell, where the bot's walk ended.
+        assert_eq!(rows.last_pair, Some([132, 128, 6]));
+        judge_walk("the C# capture", &rows).unwrap();
     }
 
     /// One `UUIDNameReply` for each bot, on the other's circuit, and one for

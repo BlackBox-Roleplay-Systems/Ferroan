@@ -876,6 +876,14 @@ mod scene_agent_queries;
 // `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
 // the Q483 shape above asks.
 mod character;
+// Q924's physics selection: the rule the pose owner reads, the two engine-name
+// sets taken from the pin's own five physics modules, and `[Ferroan]
+// AvatarPhysics`, the key of Ferroan's own that forces D38's walking stand-in
+// back for one release. New code of this row lands there and not in
+// `character.rs`, which holds the owner and not the rule; the declaration and
+// the one call site in `open` are the whole of its edit here, as the Q483 shape
+// above asks.
+mod physics_selection;
 // Q658b's (P5.9b) own module, not a Q795 move: the row's set-home path is the
 // frame's first read of a viewer packet that leaves the region for the grid and
 // comes back, so the handler, the apply arm and the queue send live in their own
