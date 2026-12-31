@@ -2134,36 +2134,83 @@ impl FetchCaps {
                     // [`ObjectItemSaveAnswer::Saved`]'s `stopped` is false here
                     // whatever the row carried.
                     //
-                    // The frame's own answer to this phase is not read, and the
-                    // completion below is answered either way. Two reasons, and
-                    // the pin supplies neither's need: 856 has no refusal to
-                    // answer, so there is no pin behaviour a refusal could match,
-                    // and the agent arm beside this one already decided that a
-                    // write which failed still answers the completion
-                    // ([D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)).
-                    // The Commit re-gates because between the two POSTs the prim
-                    // can have been deleted, the item taken out of it or the
-                    // agent's permission taken away; a refusal there leaves the
-                    // row as it stood and the viewer holding the minted id, which
-                    // is the divergence `crates/ferroan-region/entries/saved-item-in-object-q896.md`
-                    // records. A frame that cannot be asked at all is logged.
-                    if let Err(error) = frame.save_object_item_asset(
-                        pending.agent_id,
-                        arm.object_id,
-                        pending.item_id,
-                        arm.kind,
-                        ObjectItemPhase::Commit(ObjectItemCommit {
-                            asset_id: pending.asset_id,
-                            running: false,
-                            experience: Uuid::nil(),
-                            compile_target: None,
-                        }),
-                    ) {
-                        tracing::warn!(
-                            "ferroan-region: the object save for {}/{} was stored but not written: {error}",
+                    // The frame's answer to this phase is bound, awaited and
+                    // read. It was fire-and-forget, on two reasons, and the first
+                    // still holds: 856's `UpdateInventoryItem` returns void, so
+                    // there is no pin behaviour a refusal could match and the
+                    // viewer is answered the completion either way, as
+                    // [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
+                    // rules for a write the services refuse. The second did not
+                    // hold, and it was the one that mattered: the Commit is not a
+                    // void call. It re-runs the part, the item,
+                    // `CanEditObjectInventory` and the arm's own gate *after* the
+                    // asset was stored, so between the two POSTs the prim can have
+                    // been deleted, the item taken out of it or the agent's
+                    // permission taken away, and the frame then answers `Refused`
+                    // with the row left as it stood. Dropping the `Pending` left
+                    // two things undone — nothing said so, and the 856 repoint was
+                    // unordered against the reply the pin writes after it.
+                    // Awaiting orders the write ahead of the completion, and the
+                    // warn names the object, the item and the refusal.
+                    //
+                    // What is left is the divergence
+                    // `crates/ferroan-region/entries/saved-item-in-object-q896.md`
+                    // records: a stored asset no row points at, answered as a
+                    // completion. It is logged and not answered as an error
+                    // because the pin has no refusal at 856 to answer, and a warn
+                    // and not a limit id because nothing here is bounded — the
+                    // refusal is a state the frame found and not a capacity the
+                    // region ran into, so there is no configured figure for
+                    // `ferroan_diag::observe` to take a high-water against. A
+                    // frame that cannot be asked at all, or that cannot answer, is
+                    // logged as it always was.
+                    let committed = match frame
+                        .save_object_item_asset(
+                            pending.agent_id,
                             arm.object_id,
-                            pending.item_id
-                        );
+                            pending.item_id,
+                            arm.kind,
+                            ObjectItemPhase::Commit(ObjectItemCommit {
+                                asset_id: pending.asset_id,
+                                running: false,
+                                experience: Uuid::nil(),
+                                compile_target: None,
+                            }),
+                        )
+                        .map_err(|error| error.to_string())
+                    {
+                        Ok(gate) => gate.wait().await.map_err(|error| error.to_string()),
+                        Err(error) => Err(error),
+                    };
+                    match committed {
+                        Ok(ObjectItemSaveAnswer::Saved { .. }) => {}
+                        Ok(ObjectItemSaveAnswer::Refused(refusal)) => {
+                            tracing::warn!(
+                                "ferroan-region: the object save for {}/{} was stored but the \
+                                 frame refused the write at 856: {refusal:?}; the row keeps the \
+                                 asset id it held and the viewer is answered with the minted one",
+                                arm.object_id,
+                                pending.item_id
+                            );
+                        }
+                        // A Commit answers the write or a refusal, never an offer.
+                        // The arm is here so the match stays exhaustive without an
+                        // `unreachable!`, and it says so if the door ever changes.
+                        Ok(ObjectItemSaveAnswer::Offered(_)) => {
+                            tracing::warn!(
+                                "ferroan-region: the object save for {}/{} was stored and the \
+                                 frame answered an offer to the write it was asked for",
+                                arm.object_id,
+                                pending.item_id
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "ferroan-region: the object save for {}/{} was stored but not written: {error}",
+                                arm.object_id,
+                                pending.item_id
+                            );
+                        }
                     }
                 }
                 // 449-456: `LLSDAssetUploadComplete`, the seven-field shape
