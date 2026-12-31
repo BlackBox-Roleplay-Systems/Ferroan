@@ -228,6 +228,12 @@ pub struct FlagEffect {
     pub physics: bool,
     /// Queue the root's object properties for the requester.
     pub properties: bool,
+    /// Local ids whose 4937 four-way compare differed: the parts
+    /// `UpdatePrimFlags` ran past its 4940 early return for, whatever the stored
+    /// flag word now reads. `StoredScene::track_actor_edits` reads this for its
+    /// stop decision, because 4947 forces phantom back on with volume detection
+    /// and a request that differed at 4937 can leave every stored bit unchanged.
+    pub requested_change: Vec<u32>,
 }
 
 impl FlagEffect {
@@ -241,6 +247,7 @@ impl FlagEffect {
             root_always: false,
             physics: false,
             properties: false,
+            requested_change: Vec::new(),
         }
     }
 }
@@ -253,7 +260,7 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
     }
     let root = parts[0].local_id;
     let before = parts.to_vec();
-    let (root_always, physics, properties) = match *edit {
+    let (root_always, physics, properties, requested_change) = match *edit {
         PrimFlagEdit::Flags {
             local_id,
             use_physics,
@@ -261,12 +268,13 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             phantom,
             extra,
         } => {
-            apply_flags(parts, local_id, use_physics, temporary, phantom, extra);
+            let requested_change =
+                apply_flags(parts, local_id, use_physics, temporary, phantom, extra);
             let physics = extra.is_some_and(|extra| {
                 extra.shape_type != PHYS_INVALID
                     && parts.iter().any(|part| part.local_id == local_id)
             });
-            (false, physics, false)
+            (false, physics, false, requested_change)
         }
         PrimFlagEdit::ScriptVolumeDetect {
             local_id,
@@ -287,16 +295,20 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
                 parts[0].flags & TEMPORARY_ON_REZ != 0,
                 parts[0].flags & PHANTOM != 0,
             );
+            let mut requested_change = Vec::new();
             if local_id == parts[0].local_id {
                 for part in parts.iter_mut() {
-                    update_prim_flags(part, use_physics, temporary, phantom, set_volume);
+                    if update_prim_flags(part, use_physics, temporary, phantom, set_volume) {
+                        requested_change.push(part.local_id);
+                    }
                 }
             } else if !volume_on(&parts[0])
                 && let Some(part) = parts.iter_mut().find(|part| part.local_id == local_id)
+                && update_prim_flags(part, use_physics, temporary, phantom, set_volume)
             {
-                update_prim_flags(part, use_physics, temporary, phantom, set_volume);
+                requested_change.push(part.local_id);
             }
-            (false, false, false)
+            (false, false, false, requested_change)
         }
         PrimFlagEdit::ScriptStatusFlags {
             use_physics,
@@ -312,10 +324,13 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             // status writes and `llVolumeDetect` read back through each other.
             let temporary = parts[0].flags & TEMPORARY_ON_REZ != 0;
             let volume = volume_on(&parts[0]);
+            let mut requested_change = Vec::new();
             for part in parts.iter_mut() {
-                update_prim_flags(part, use_physics, temporary, phantom, volume);
+                if update_prim_flags(part, use_physics, temporary, phantom, volume) {
+                    requested_change.push(part.local_id);
+                }
             }
-            (false, false, false)
+            (false, false, false, requested_change)
         }
         PrimFlagEdit::ScriptTemporaryStatus { temporary, .. } => {
             // `ScriptSetTemporaryStatus` (Q504): the same `UpdateFlags` under
@@ -326,10 +341,13 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             let use_physics = parts[0].flags & PHYSICS != 0;
             let phantom = parts[0].flags & PHANTOM != 0;
             let volume = volume_on(&parts[0]);
+            let mut requested_change = Vec::new();
             for part in parts.iter_mut() {
-                update_prim_flags(part, use_physics, temporary, phantom, volume);
+                if update_prim_flags(part, use_physics, temporary, phantom, volume) {
+                    requested_change.push(part.local_id);
+                }
             }
-            (false, false, false)
+            (false, false, false, requested_change)
         }
         PrimFlagEdit::Permissions {
             field,
@@ -340,15 +358,17 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             ..
         } => {
             apply_permissions(parts, field, set, mask, god, can_change);
-            (true, false, true)
+            // A permission edit runs no `UpdatePrimFlags`, so 4937 never compares
+            // a flag request and no part reports a requested flag change.
+            (true, false, true, Vec::new())
         }
         PrimFlagEdit::Transfer { .. } => {
             apply_next_owner(parts);
-            (false, false, false)
+            (false, false, false, Vec::new())
         }
         PrimFlagEdit::Adjust { .. } => {
             adjust_children(parts);
-            (false, false, false)
+            (false, false, false, Vec::new())
         }
     };
     let updated: Vec<u32> = parts
@@ -369,6 +389,7 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
         root_always,
         physics,
         properties,
+        requested_change,
     }
 }
 
@@ -470,33 +491,54 @@ fn apply_flags(
     temporary: bool,
     phantom: bool,
     extra: Option<ExtraPhysics>,
-) {
+) -> Vec<u32> {
     let invalid = extra.is_none_or(|extra| extra.shape_type == PHYS_INVALID);
     if invalid {
         let root_volume = volume_on(&parts[0]);
         let volume = if phantom { root_volume } else { false };
+        let mut requested_change = Vec::new();
         for part in parts {
-            update_prim_flags(part, use_physics, temporary, phantom, volume);
+            if update_prim_flags(part, use_physics, temporary, phantom, volume) {
+                requested_change.push(part.local_id);
+            }
         }
-        return;
+        return requested_change;
     }
     let Some(extra) = extra else {
-        return;
+        return Vec::new();
     };
     let root_id = parts[0].local_id;
     let Some(part) = parts.iter_mut().find(|part| part.local_id == local_id) else {
-        return;
+        return Vec::new();
     };
     update_extra_physics(part, extra, part.local_id == root_id);
+    // The valid-extra path writes extra-physics columns and the shape type, not
+    // the four flag states 4937 compares, so it reports no requested flag
+    // change; `track_actor_edits` reads the stop decision from that compare.
+    Vec::new()
 }
 
+/// `UpdatePrimFlags` (`SceneObjectPart.cs` 4930-4985). The answer is 4937's
+/// four-way compare: `false` when the four requested states equal the part's
+/// current ones and 4940 returns ahead of 4974's `Stop()` test, `true` when the
+/// request differs and execution continues to it.
+///
+/// 4947 forces phantom back on with volume detection *after* that compare, so a
+/// call whose request differs at 4937 can still leave the stored flag word
+/// identical to what it was (`llSetPrimitiveParams` PRIM_PHANTOM false on a
+/// flexible volume detector: 4937 sees phantom requested off against phantom
+/// stored on, then 4947 puts it back on). [`StoredScene::track_actor_edits`]
+/// reads this answer and not the stored flags for its stop decision, the way
+/// 4974 reads 4937's result and not the flag word: the flexible part's `Stop()`
+/// at 4977 and the zero at 5951 run on the request that differed, even though
+/// no stored bit moved.
 pub(crate) fn update_prim_flags(
     part: &mut ObjectPart,
     use_physics: bool,
     set_temporary: bool,
     mut set_phantom: bool,
     set_volume: bool,
-) {
+) -> bool {
     let was_physics = part.flags & PHYSICS != 0;
     let was_temporary = part.flags & TEMPORARY_ON_REZ != 0;
     let was_phantom = part.flags & PHANTOM != 0;
@@ -506,7 +548,10 @@ pub(crate) fn update_prim_flags(
         && was_phantom == set_phantom
         && set_volume == was_volume
     {
-        return;
+        // 4940: the four terms are equal, so the run returns before 4943's
+        // `VolumeDetectActive = SetVD`, before 4974's test and before 4977's
+        // `Stop()`. No flag moves and no spin is taken.
+        return false;
     }
     set_volume_detect(part, set_volume);
     if set_volume {
@@ -517,6 +562,9 @@ pub(crate) fn update_prim_flags(
     set_flag(part, PHYSICS, use_physics);
     set_flag(part, PHANTOM, set_phantom);
     set_flag(part, TEMPORARY_ON_REZ, set_temporary);
+    // 4937 differed: execution continues past 4943 to 4974's `Stop()` test,
+    // whatever the flag word now reads.
+    true
 }
 
 pub(crate) fn volume_on(part: &ObjectPart) -> bool {

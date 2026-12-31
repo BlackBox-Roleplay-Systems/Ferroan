@@ -224,11 +224,17 @@ internal static partial class Program
         // still spins from it: a unit axis at a gain of 3 reads back the axis,
         // the rate and the 3; an axis of length 3 reads back the normalised axis
         // and the rate times that length, which a read off the scene's angular
-        // velocity alone would give the same axis and rate but a gain of 1; and
-        // a gain of 0 stops the spin, which leaves the stored axis standing
-        // where the scene's zero vector would answer the zero vector.
+        // velocity alone would give the same axis and rate but a gain of 1; a
+        // negative rate reads back the axis it was given and the negative rate,
+        // since PrimOmega (11244-11257) divides the stored axis by its own
+        // length and scales the stored rate by that length, and the omega read
+        // off the part there is <0,0,-2>, which normalised instead would answer
+        // <0,0,-1> at a rate of 2; and a gain of 0 stops the spin, which leaves
+        // the stored axis standing where the scene's zero vector would answer
+        // the zero vector.
         ("om-unit", "OM(<0.0, 0.0, 1.0>, 2.0, 3.0)"),
         ("om-long-axis", "OM(<3.0, 0.0, 0.0>, 2.0, 0.5)"),
+        ("om-neg-rate", "OM(<0.0, 0.0, 1.0>, -2.0, 0.5)"),
         ("om-stop", "OM(<1.0, 0.0, 0.0>, 5.0, 0.0)"),
         // PRIM_COLLISION_SOUND's three resolutions and its clamp: a key that
         // parses, the zero key, and the empty string SL reads as "suppress",
