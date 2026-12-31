@@ -1,13 +1,45 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+// Two stances, and the split is the point of the file.
+//
+// `wire` and `route` are recorded from a model of the pin. The outbound send at
+// `MessageTransferModule.SendInstantMessage` 140-184 reaches its grid branch
+// through `PresenceService` and `GridService`, both null on a scene that was
+// never loaded, and `Util.FireAndForget`'s worker would dial a region the
+// fixture cannot name; so `Route` walks the same decisions in this file and the
+// fixture README says so.
+//
+// `inbound` and `deliver` are recorded from the pin's own assemblies.
+// `processXMLRPCGridInstantMessage` 213-434 runs over bare scenes holding seated
+// presences, `InstantMessageModule` is subscribed to each scene's event manager
+// the way `RegionLoaded` 76-97 subscribes it, and a recording `IClientAPI` on
+// every seated root hears the packet the subscription would send. Q868's finding
+// 7 was that neither pinned handler executed and that the recording could
+// therefore reproduce production's own subscriber omission; the two kinds below
+// are the answer to it.
+//
+// The runtime gate at the top is not decoration: the digest pins the runtime
+// beside the pin, and a roll-forward to a later patch would record a second's
+// difference as a behavioural one.
+
+using System.Collections;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
-using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Nini.Config;
+using Nwc.XmlRpc;
 using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.Region.CoreModules.Avatar.InstantMessage;
+using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Region.Framework.Scenes;
+using OpenSim.Services.Interfaces;
 
 if (args.Length < 3)
 {
@@ -22,9 +54,31 @@ if (!description.Contains("10.0.14", StringComparison.Ordinal))
     return 1;
 }
 
+// The pin the digest is labelled with is measured here and not asserted. This
+// oracle has no xtask runner, so it builds whatever the reference root's
+// `OpenSim-Tranquillity` checkout holds; the run stops when that checkout is not
+// at the revision `docs/REFERENCES.md` records for it, rather than writing a
+// digest under a pin it was not built at.
+string pin;
+string mismatch = ReferenceCheck(out pin);
+if (mismatch != null)
+{
+    Console.Error.WriteLine("instant-message: " + mismatch);
+    return 1;
+}
+
 var culture = CultureInfo.GetCultureInfo("en-US");
 CultureInfo.CurrentCulture = culture;
 CultureInfo.CurrentUICulture = culture;
+// Seating a presence reaches `ScenePresenceAnimator`, whose static constructor
+// reads `data/avataranimations.xml` from the working directory rather than from
+// the assembly's own folder. The three arguments are resolved first, because
+// they are given relative to wherever the run was started.
+string casesPath = Path.GetFullPath(args[0]);
+string digestPath = Path.GetFullPath(args[1]);
+string literalsPath = Path.GetFullPath(args[2]);
+Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+
 string dialogs = string.Join(",", new[]
 {
     ((byte)InstantMessageDialog.MessageFromAgent).ToString(CultureInfo.InvariantCulture),
@@ -35,7 +89,7 @@ string dialogs = string.Join(",", new[]
 JsonDocument document;
 try
 {
-    document = JsonDocument.Parse(File.ReadAllText(args[0]));
+    document = JsonDocument.Parse(File.ReadAllText(casesPath));
 }
 catch (Exception ex)
 {
@@ -46,6 +100,30 @@ catch (Exception ex)
 if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() == 0)
 {
     Console.Error.WriteLine("no cases");
+    return 1;
+}
+
+// Two controls run before any case is recorded, and either one failing stops the
+// run. The handler's catch-all at 425-429 answers `InstantMessageResponse(false)`
+// for a wiring failure exactly as it answers a refusal, and `EventManager` 2136
+// -2140 swallows a delegate that throws and carries on, so a harness whose
+// subscription never ran, or whose recording client was never reached, would
+// still write a digest that reads like a record of the pin.
+//
+// The first control says the pinned dispatch ran, the pinned subscription ran
+// with it, and the recording client heard the packet: dialog 0 over one seated
+// root raises once and delivers once. The second says the subscription's switch
+// at 146-156 refused a dialog the raise loop still raised on, which is the case
+// that tells event dispatch apart from the text-only filter: dialog 3 raises
+// once and delivers nothing. Neither case is in `cases.json`; they are written
+// here so that a change to the fixture cannot change what the harness has to
+// prove about itself.
+string control = Control("delivers", "AA==", 1, 1);
+if (control == null)
+    control = Control("refuses", "Aw==", 1, 0);
+if (control != null)
+{
+    Console.Error.WriteLine(control);
     return 1;
 }
 
@@ -60,6 +138,7 @@ foreach (var item in document.RootElement.EnumerateArray())
         "wire" => Wire(item),
         "route" => Route(item),
         "inbound" => Inbound(item),
+        "deliver" => Deliver(item),
         _ => null,
     };
     if (line == null)
@@ -73,21 +152,45 @@ foreach (var item in document.RootElement.EnumerateArray())
 }
 
 string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
+// The diff aid the Rust test reads under the same name. Two hashes that differ
+// say nothing about which of 42 lines moved; the recorded text beside them does.
+if (Environment.GetEnvironmentVariable("FERROAN_IM_CANONICAL") is { } canonicalPath)
+    File.WriteAllText(canonicalPath, canonical.ToString());
 var digestJson = new Dictionary<string, object>
 {
     ["runtime"] = "10.0.14",
-    ["pin"] = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+    // The revision the assemblies below were built from, read off the checkout
+    // they were built from and required to match `docs/REFERENCES.md`'s main row
+    // before any case ran. The four files
+    // `crates/ferroan-region/src/instant_message.rs` names in its port notice are
+    // byte-identical at the older pin too, and so is every file this harness
+    // executes except three whose differences are off the message path;
+    // `docs/found/Q868.md` records the comparison.
+    ["pin"] = pin,
     ["culture"] = "en-US",
     ["cases"] = lines.Count,
     ["dialogs"] = dialogs,
     ["digest"] = digest,
 };
+// The sample carries every `inbound` and `deliver` case, whose lines are the
+// observations, and eight of the sixteen `route` ones with both `wire` ones. The
+// split is asserted and not left to the digest:
+// `crates/ferroan-region/tests/instant_message_fixtures.rs` requires every kind
+// the recorder knows to appear and no `inbound` or `deliver` case to be missing,
+// so a kind cannot be added to the cases without its bytes being recorded beside
+// the digest. Which eight `route` cases the sample leaves out is not claimed
+// here, because the fixture does not say so either; the sixteen lines are all
+// under the digest and `FERROAN_IM_CANONICAL` writes them out.
 var literalIds = new HashSet<string>
 {
     "object-wire", "bits-wire", "zero-agent", "muted", "root-before-child",
     "grid-ok", "grid-retry", "cache-stays", "no-scene", "handler-object",
-    "in-local", "in-numbers", "in-god", "in-loopback", "in-mapped", "in-script", "in-unhandled",
-    "in-deleted", "in-bad", "in-empty-scenes",
+    "in-local", "in-numbers", "in-missing", "in-key", "in-god", "in-loopback",
+    "in-mapped", "in-script", "in-250", "in-unhandled", "in-deleted", "in-bad",
+    "in-empty-scenes",
+    "del-agent", "del-object", "del-typing", "del-stop-typing", "del-busy",
+    "del-invitation", "del-session", "del-twice", "del-child-only",
+    "del-god-trusted", "del-teleport-untrusted",
 };
 var literalCases = new List<object>();
 foreach (var row in lines)
@@ -97,8 +200,8 @@ foreach (var row in lines)
 }
 var literalJson = new Dictionary<string, object> { ["cases"] = literalCases };
 var options = new JsonSerializerOptions { WriteIndented = true };
-File.WriteAllText(args[1], JsonSerializer.Serialize(digestJson, options) + "\n");
-File.WriteAllText(args[2], JsonSerializer.Serialize(literalJson, options) + "\n");
+File.WriteAllText(digestPath, JsonSerializer.Serialize(digestJson, options) + "\n");
+File.WriteAllText(literalsPath, JsonSerializer.Serialize(literalJson, options) + "\n");
 Console.WriteLine(digest);
 Console.WriteLine("cases " + lines.Count.ToString(CultureInfo.InvariantCulture));
 return 0;
@@ -173,25 +276,362 @@ static string Route(JsonElement item)
         + " no_scene=" + (report.NoScene ? "yes" : "no");
 }
 
+/// One inbound case, recorded. `success` is the reply the handler wrote into its
+/// `XmlRpcResponse` at 441-448, `raise` how many times the loop at 402-411 fired
+/// the scene's incoming event, and `unhandled` whether 412-422 fired the
+/// unhandled event instead. `scenes` names the scenes either event fired on: the
+/// raise list when something raised, and otherwise the one scene 412-422 names,
+/// which the pin writes as `m_Scenes[0]` and not as every scene.
+///
+/// Every field after `scenes` is `-` when nothing was built. A refusal before
+/// 379-400 leaves no `GridInstantMessage` at all, and the exception paths lose
+/// the one that was built, so a zero there would be a value nobody parsed.
+///
+/// `timestamp` says `filled` when the subscription's 162-163 replaced a zero with
+/// the clock, as `stamp` does on the deliver line: the second is not recorded, so
+/// the digest pins the branch and not the wall clock.
 static string Inbound(JsonElement item)
 {
-    var world = World.Read(item);
-    var report = world.Accept(item);
+    Run run = Drive(item);
+    GridInstantMessage built = run.Bound ?? run.Unbound;
+    bool parsed = built != null;
     return "IN " + item.GetProperty("id").GetString()
-        + " success=" + (report.Success ? "TRUE" : "FALSE")
-        + " stop=" + report.Stop
-        + " delivery=" + report.Delivery
-        + " scenes=" + report.Scenes
-        + " pos=" + report.PosX + "," + report.PosY + "," + report.PosZ
-        + " dialog=" + report.Dialog.ToString(CultureInfo.InvariantCulture)
-        + " offline=" + report.Offline.ToString(CultureInfo.InvariantCulture)
-        + " timestamp=" + report.Timestamp.ToString(CultureInfo.InvariantCulture)
-        + " estate=" + report.Estate.ToString(CultureInfo.InvariantCulture)
-        + " group=" + (report.FromGroup ? "TRUE" : "FALSE")
-        + " from=" + report.From
-        + " to=" + report.To
-        + " message=" + report.MessageLength.ToString(CultureInfo.InvariantCulture)
-        + " bucket=" + report.BucketLength.ToString(CultureInfo.InvariantCulture);
+        + " success=" + (run.Success ? "TRUE" : "FALSE")
+        + " raise=" + Count(run.Raises)
+        + " unhandled=" + Count(run.Unhandled)
+        + " scenes=" + SceneList(run)
+        + " pos=" + (parsed
+            ? Pos(built.Position.X) + "," + Pos(built.Position.Y) + "," + Pos(built.Position.Z)
+            : "-,-,-")
+        + " dialog=" + (parsed ? Number(built.dialog) : "-")
+        + " offline=" + (parsed ? Number(built.offline) : "-")
+        + " timestamp=" + (parsed ? Stamp(run, built) : "-")
+        + " estate=" + (parsed ? Number(built.ParentEstateID) : "-")
+        + " group=" + (parsed ? (built.fromGroup ? "TRUE" : "FALSE") : "-")
+        + " from=" + (parsed ? built.fromAgentID.ToString() : "-")
+        + " to=" + (parsed ? built.toAgentID.ToString() : "-")
+        + " message=" + (parsed ? Count(built.message?.Length ?? 0) : "-")
+        + " bucket=" + (parsed ? Count(built.binaryBucket?.Length ?? 0) : "-");
+}
+
+/// One deliver case, recorded from the same run. `filter` is the subscription's
+/// switch and `raise` is the loop's, and the pin runs the switch only when the
+/// loop raised: `OnInstantMessage` is reached from `OnGridInstantMessage`
+/// 196-204, which `EventManager` 2125-2144 invokes per raise. A case with no
+/// raise therefore shows `none` whatever its dialog.
+///
+/// `filter=pass` means the recording client on a seated root received the packet,
+/// which `SendInstantMessage` 168 writes. That is the whole local delivery chain
+/// and not the switch alone, so a mute or a presence the chain cannot reach would
+/// read `none` too; the two controls above are what says the chain works, and
+/// `del-god-trusted` and `del-invitation` are the cases that tell a raise the
+/// switch refused apart from a raise it passed.
+static string Deliver(JsonElement item)
+{
+    Run run = Drive(item);
+    GridInstantMessage built = run.Bound ?? run.Unbound;
+    bool parsed = built != null;
+    return "DEL " + item.GetProperty("id").GetString()
+        + " success=" + (run.Success ? "TRUE" : "FALSE")
+        + " raise=" + Count(run.Raises)
+        + " unhandled=" + Count(run.Unhandled)
+        + " filter=" + (run.Sent.Count > 0 ? "pass" : "none")
+        + " dialog=" + (parsed ? Number(built.dialog) : "-")
+        + " offline=" + (parsed ? Number(built.offline) : "-")
+        + " stamp=" + (parsed ? Stamp(run, built) : "-")
+        + " to=" + (parsed ? built.toAgentID.ToString() : "-");
+}
+
+static string Control(string name, string dialog, int raises, int sent)
+{
+    using JsonDocument canary = JsonDocument.Parse(Canary(dialog));
+    Run run = Drive(canary.RootElement);
+    if (!run.Success)
+        return "control '" + name + "' answered success=FALSE";
+    if (run.Raises != raises)
+        return "control '" + name + "' raised " + Count(run.Raises) + ", want " + Count(raises);
+    if (run.Sent.Count != sent)
+        return "control '" + name + "' delivered to " + Count(run.Sent.Count) + " clients, want " + Count(sent);
+    return null;
+}
+
+/// The control's case: the shape `del-agent` has, with the dialog the control
+/// asks for. Written out rather than read from the fixture so that the fixture
+/// cannot be edited into making the harness agree with itself.
+static string Canary(string dialog) =>
+    """
+    {
+      "id": "canary",
+      "kind": "deliver",
+      "scenes": [[{ "agent": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "child": false, "deleted": false }]],
+      "fields": {
+        "from_agent_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "to_agent_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "im_session_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+        "timestamp": "12",
+        "from_agent_name": "A",
+        "message": "hi",
+        "dialog": "__DIALOG__",
+        "from_group": "FALSE",
+        "offline": "AQ==",
+        "parent_estate_id": "4",
+        "position_x": "1",
+        "position_y": "-1",
+        "position_z": "1.5",
+        "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+        "binary_bucket": "Bw=="
+      }
+    }
+    """.Replace("__DIALOG__", dialog);
+
+/// One run of the pinned handler over one case, and everything it observed.
+///
+/// The wiring order is the pin's. `MessageTransferModule.Initialise` 70-88 makes
+/// the control-plane access and enables the module, `AddRegion` 90-101 registers
+/// the interface on each scene, and `InstantMessageModule.RegionLoaded` 76-97
+/// reads that interface back: a null there takes 85-93's branch, which removes
+/// both subscriptions and disables the text module, so the transfer module has to
+/// be added to every scene before the text module is loaded on any.
+/// `PostInitialise` 103-109 is never called; it reads
+/// `MainServer.Instance.DefaultServer`, which a fixture does not have.
+static Run Drive(JsonElement item)
+{
+    var run = new Run();
+    IConfigSource config = ConfigOf(item);
+    var scenes = new List<FixtureScene>();
+
+    JsonElement listed = item.TryGetProperty("scenes", out JsonElement found) ? found : default;
+    int count = listed.ValueKind == JsonValueKind.Array ? listed.GetArrayLength() : 0;
+    for (int index = 0; index < count; index++)
+    {
+        string name = "Fixture" + Count(index);
+        // `System.Globalization` is imported for the culture and carries a
+        // `RegionInfo` of its own, so the pin's type is named in full.
+        var scene = new FixtureScene(new OpenSim.Framework.RegionInfo { RegionName = name }, config);
+        // The presence service answers the one call the grid branch makes. A case
+        // whose recipient is seated but deleted is skipped at `SendInstantMessage`
+        // 161 and falls through to 183, which enqueues a job whose worker reads
+        // `PresenceService` at 519: `m_Scenes[0].RequestModuleInterface` at 65, so
+        // with nothing registered it is null and the worker throws a
+        // NullReferenceException that 475-478 catches and logs. Registering a
+        // service that answers no presence keeps the branch running and takes the
+        // swallowed exception out of the run, which is what makes `in-deleted`
+        // deterministic rather than merely silent. The outcome of that branch is
+        // not recorded: `HandleUndeliverableMessage` 186-205 answers
+        // `result(false)` and the subscription's own delegate at 167 returns
+        // without writing anything when the client is null, which the grid path
+        // always is.
+        scene.RegisterModuleInterface<IPresenceService>(InputProxy.For<IPresenceService>(
+            (method, _) => method == "GetAgents" ? null : throw Unexpected(method)));
+        scenes.Add(scene);
+        JsonElement agents = listed[index];
+        for (int slot = 0; slot < agents.GetArrayLength(); slot++)
+        {
+            JsonElement agent = agents[slot];
+            Seat(scene, agent.GetProperty("agent").GetString(),
+                !agent.GetProperty("child").GetBoolean(),
+                agent.GetProperty("deleted").GetBoolean(), run);
+        }
+    }
+
+    var transfer = new FixtureTransfer();
+    transfer.Initialise(config);
+    foreach (FixtureScene scene in scenes)
+        transfer.AddRegion(scene);
+    foreach (FixtureScene scene in scenes)
+        transfer.RegionLoaded(scene);
+
+    var text = new InstantMessageModule();
+    text.Initialise(config);
+    foreach (FixtureScene scene in scenes)
+        text.AddRegion(scene);
+
+    // The recorder attached before the subscription copies out the timestamp the
+    // raised message carries. Both handlers hold the one instance the loop built
+    // at 379-400, so 162-163's edit is visible to the recorder after it and the
+    // comparison has to be against the wire's value and not against a second
+    // copy taken later.
+    for (int index = 0; index < scenes.Count; index++)
+    {
+        int slot = index;
+        scenes[index].EventManager.OnIncomingInstantMessage += message =>
+        {
+            run.Raises++;
+            if (!run.Scenes.Contains(slot))
+                run.Scenes.Add(slot);
+            if (run.Bound == null)
+            {
+                run.Bound = message;
+                run.WireTimestamp = message.timestamp;
+            }
+        };
+        text.RegionLoaded(scenes[index]);
+        scenes[index].EventManager.OnIncomingInstantMessage += message => run.After = message;
+        scenes[index].EventManager.OnUnhandledInstantMessage += message =>
+        {
+            run.Unhandled++;
+            if (!run.UnhandledScenes.Contains(slot))
+                run.UnhandledScenes.Add(slot);
+            run.Unbound ??= message;
+        };
+    }
+
+    XmlRpcResponse response = transfer.Accept(Request(item), Caller(item));
+    run.Success = (string)((Hashtable)response.Value)["success"] == "TRUE";
+    return run;
+}
+
+/// The settings the two modules read: `[Messaging]` for the module names and the
+/// message key, and `[Network] ControlPlaneTrustedHosts` for the published set
+/// `ControlPlaneAccess` 277-294 reads. A case with no `trusted` gets no
+/// `[Network]` section, so `AddConfiguredLocalHost` 299-306 returns at 302 and no
+/// name is ever looked up: `m_names` stays empty and `LookUpNamesAgain` 151 stops
+/// at its first test, which keeps a run off the DNS.
+static IConfigSource ConfigOf(JsonElement item)
+{
+    var config = new IniConfigSource();
+    config.AddConfig("Messaging");
+    config.Configs["Messaging"].Set("MessageTransferModule", "MessageTransferModule");
+    config.Configs["Messaging"].Set("InstantMessageModule", "InstantMessageModule");
+    if (item.TryGetProperty("message_key", out JsonElement key) && key.ValueKind == JsonValueKind.String)
+        config.Configs["Messaging"].Set("MessageKey", key.GetString());
+    if (item.TryGetProperty("trusted", out JsonElement trusted) && trusted.ValueKind == JsonValueKind.Array)
+    {
+        var parts = new List<string>();
+        foreach (JsonElement entry in trusted.EnumerateArray())
+            parts.Add(entry.GetString());
+        config.AddConfig("Network");
+        config.Configs["Network"].Set("ControlPlaneTrustedHosts", string.Join(",", parts));
+    }
+    return config;
+}
+
+/// The caller the handler judges at 303-304. `ScriptRequestEndPoint` is the type
+/// `IsTrustedCaller` 218 refuses on, so a script's call is built as one and not
+/// as an address that happens to be trusted.
+static IPEndPoint Caller(JsonElement item)
+{
+    if (!item.TryGetProperty("caller", out JsonElement caller) || caller.ValueKind != JsonValueKind.Object)
+        return null;
+    var endpoint = new IPEndPoint(IPAddress.Parse(caller.GetProperty("address").GetString()), 30000);
+    if (caller.TryGetProperty("script", out JsonElement script) && script.GetBoolean())
+        return new ScriptRequestEndPoint(endpoint);
+    return endpoint;
+}
+
+/// The request the handler reads at 241. Every value the pin's hashtable holds is
+/// a string, and `message` may be `null`, which 287-289 coerces to empty; a
+/// number or an object here would be a fixture the pin could not have received.
+static XmlRpcRequest Request(JsonElement item)
+{
+    JsonElement fields = item.GetProperty("fields");
+    var table = new Hashtable();
+    foreach (JsonProperty property in fields.EnumerateObject())
+        table[property.Name] = FieldValue(property.Value);
+    return new XmlRpcRequest("grid_instant_message", new object[] { table });
+}
+
+static object FieldValue(JsonElement value) => value.ValueKind switch
+{
+    JsonValueKind.String => value.GetString(),
+    JsonValueKind.Null => null,
+    _ => throw Unexpected("field of kind " + value.ValueKind),
+};
+
+/// Seat one agent on one scene.
+///
+/// `CreateAndAddChildScenePresence` is `protected internal` at `SceneGraph.cs`
+/// 716-746, so it is reached by reflection and the presence it makes is the same
+/// kind the pin's own login path makes; `IsChildAgent` then decides whether the
+/// raise loop at 402-411 and the delivery chain at 155-180 treat it as a root.
+/// The presence constructor reads the account service at `ScenePresence.cs`
+/// 1207-1208, so the proxy answers the sitter's own uuid with the null account a
+/// real service answers for an unknown one and fails on any other call: a
+/// question the fixture did not mean to ask has to be loud, not answered.
+static void Seat(FixtureScene scene, string agentText, bool root, bool deleted, Run run)
+{
+    UUID agent = new(agentText);
+    scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>(
+        (method, args) => method == "GetUserAccount" && (UUID)args[1] == agent
+            ? null
+            : throw Unexpected(method)));
+    ScenePresence presence = null;
+    IClientAPI client = InputProxy.For<IClientAPI>((method, args) => method switch
+    {
+        "get_AgentId" => agent,
+        "get_SceneAgent" => presence,
+        "IsGroupMember" => false,
+        "GetGroupPowers" => 0ul,
+        "get_FirstName" => "Fixture",
+        "get_LastName" => "Sitter",
+        "get_StartPos" => Vector3.Zero,
+        "get_StartFar" => 128f,
+        "RefreshGroupMembership" => null,
+        "SendInstantMessage" => Record(run, args),
+        _ when method.StartsWith("add_", StringComparison.Ordinal) => null,
+        _ => throw Unexpected(method),
+    });
+    MethodInfo add = typeof(SceneGraph).GetMethod("CreateAndAddChildScenePresence",
+        BindingFlags.Instance | BindingFlags.NonPublic);
+    presence = (ScenePresence)add.Invoke(scene.SceneGraph,
+        new object[] { client, new AvatarAppearance(), PresenceType.User });
+    presence.IsChildAgent = !root;
+    if (deleted)
+    {
+        PropertyInfo flag = typeof(EntityBase).GetProperty("IsDeleted");
+        flag.GetSetMethod(true).Invoke(presence, new object[] { true });
+    }
+}
+
+/// What the pin writes to the recipient at `MessageTransferModule.cs` 168 or
+/// 177. Recorded, not forwarded: nothing else in the process is a client.
+static object Record(Run run, object[] args)
+{
+    run.Sent.Add((GridInstantMessage)args[0]);
+    return null;
+}
+
+/// A call the fixture did not mean to answer. Written to the error stream before
+/// it is thrown, because the handler's catch-all at 425-429 and `EventManager`'s
+/// per-delegate catch at 2136-2140 both swallow the exception object and leave
+/// nothing behind: a refusal that only throws would read as a pin refusing.
+static Exception Unexpected(string what)
+{
+    Console.Error.WriteLine("unexpected fixture input: " + what);
+    return new("unexpected fixture input: " + what);
+}
+
+static string Number(uint value) => value.ToString(CultureInfo.InvariantCulture);
+
+static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+static string Pos(float value) => value.ToString(CultureInfo.InvariantCulture);
+
+/// Whether 162-163 ran, and otherwise the timestamp the message holds.
+static string Stamp(Run run, GridInstantMessage built)
+{
+    bool filled = run.After != null && built.timestamp != run.WireTimestamp;
+    return filled ? "filled" : Number(built.timestamp);
+}
+
+/// The scenes the handler acted on: the raise list when something raised, and
+/// otherwise the scene 412-422 named. The two cannot both be non-empty, because
+/// the unhandled raise is inside `if (!successful)`.
+static string SceneList(Run run)
+{
+    if (run.Scenes.Count > 0)
+        return Join(run.Scenes);
+    if (run.UnhandledScenes.Count > 0)
+        return Join(run.UnhandledScenes);
+    return "-";
+}
+
+static string Join(List<int> indices)
+{
+    var parts = new List<string>();
+    foreach (int index in indices)
+        parts.Add(Count(index));
+    return string.Join(",", parts);
 }
 
 static bool Bool(JsonElement item, string name)
@@ -208,9 +648,125 @@ static byte[] Bytes(JsonElement array)
     return bytes;
 }
 
+/// The revision the compiled assemblies have to be from, and the reason they are
+/// not when there is one. The three bindings — the assembly's `FerroanRef`
+/// metadata, the revision `docs/REFERENCES.md` records for that checkout through
+/// tools/oracle-pins, and the checkout's own HEAD — are the shape
+/// `tools/group-chat-oracle` uses, with the roles the other way round: that
+/// oracle's runner hands it a task-owned clone under `.scratch/oracle-sources`,
+/// so there the metadata root is the clone, and here it is the shared checkout,
+/// which is the case a guard against a moved checkout is for.
+static string ReferenceCheck(out string pin)
+{
+    pin = null;
+    string root = Assembly.GetEntryAssembly()?
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+    if (string.IsNullOrEmpty(root))
+        return "the assembly carries no FerroanRef metadata; build it from the project, not a copied output";
+    if (!Path.IsPathFullyQualified(root))
+        return $"the reference root {root} is not an absolute path";
+    try
+    {
+        pin = ReferencePins.Revision("OpenSim-Tranquillity");
+    }
+    catch (Exception error)
+    {
+        return error.Message;
+    }
+    string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+    if (!Directory.Exists(checkout))
+        return $"the reference root names no OpenSim-Tranquillity checkout at {checkout}";
+    string head = GitHead(checkout);
+    if (head == null)
+        return $"could not read the revision of {checkout}";
+    return head == pin
+        ? null
+        : $"{checkout} is at {head}, so the sources compiled are not the pin {pin} this fixture would be labelled with";
+}
+
+/// One short-lived `git` at a fixed directory, reading no input and writing no
+/// file. The process is disposed and waited for here, so a run leaves no child
+/// behind whatever it answers.
+static string GitHead(string directory)
+{
+    try
+    {
+        string[] arguments = ["rev-parse", "HEAD"];
+        var start = new ProcessStartInfo("git", arguments)
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        using var process = Process.Start(start);
+        if (process == null)
+            return null;
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return process.ExitCode == 0 ? output.Trim() : null;
+    }
+    catch (Exception)
+    {
+        return null;
+    }
+}
+
+/// The lightweight scene constructor provides a real graph and event manager
+/// (`Scene.cs` 1243-1279); the config override answers the `Scene.Config` read at
+/// `ScenePresence.cs` 1245.
+sealed class FixtureScene(OpenSim.Framework.RegionInfo info, IConfigSource config) : Scene(info)
+{
+    protected override IConfigSource GetConfig() => config;
+}
+
+/// `processXMLRPCGridInstantMessage` is `protected virtual` at 213, so a subclass
+/// exposes it without reflection and without a second copy of its body. Nothing
+/// else here overrides it: `SendInstantMessage` is virtual too, and wrapping it
+/// would put a test double between the pin's own subscription and the pin's own
+/// delivery, which is the chain `filter` is meant to witness.
+sealed class FixtureTransfer : MessageTransferModule
+{
+    public XmlRpcResponse Accept(XmlRpcRequest request, IPEndPoint remote)
+        => processXMLRPCGridInstantMessage(request, remote);
+}
+
+/// Everything one run observed. `Bound` and `Unbound` are the message the raise
+/// loop carried and the one 412-422 raised; both are null when the handler
+/// returned before 379-400 or threw on the way out of it.
+sealed class Run
+{
+    public bool Success;
+    public int Raises;
+    public int Unhandled;
+    public readonly List<GridInstantMessage> Sent = new();
+    public readonly List<int> Scenes = new();
+    public readonly List<int> UnhandledScenes = new();
+    public GridInstantMessage Bound;
+    public GridInstantMessage Unbound;
+    public GridInstantMessage After;
+    public uint WireTimestamp;
+}
+
+/// `DispatchProxy.Create` generates a subclass of this type, so it cannot be
+/// sealed; the same shape is at `tools/parcel-ownership-oracle/Program.cs:701`.
+class InputProxy : DispatchProxy
+{
+    private Func<string, object[], object> read;
+
+    public static T For<T>(Func<string, object[], object> read) where T : class
+    {
+        T proxy = Create<T, InputProxy>();
+        ((InputProxy)(object)proxy).read = read;
+        return proxy;
+    }
+
+    protected override object Invoke(MethodInfo method, object[] args) => read(method.Name, args);
+}
+
 sealed class World
 {
-    public string MessageKey = "";
     public bool ToRootOnly;
     public bool Handler;
     public List<List<Agent>> Scenes = new();
@@ -218,10 +774,6 @@ sealed class World
     public HashSet<string> Regions = new();
     public HashSet<string> SendOk = new();
     public Dictionary<string, string> Cache = new();
-    public HashSet<string> Trusted = new();
-    public string CallerAddress;
-    public bool HasCaller;
-    public bool Script;
 
     public static string ParseUuid(string text)
     {
@@ -230,58 +782,9 @@ sealed class World
         return UUID.Zero.ToString();
     }
 
-    public static uint ToUInt(string text)
-    {
-        try
-        {
-            return (uint)Convert.ToInt32(text);
-        }
-        catch (ArgumentException)
-        {
-        }
-        catch (FormatException)
-        {
-        }
-        catch (OverflowException)
-        {
-        }
-        return 0;
-    }
-
-    public static string Position(string text)
-    {
-        float value = 0;
-        try
-        {
-            value = (uint)Convert.ToInt32(text);
-        }
-        catch (ArgumentException)
-        {
-        }
-        catch (FormatException)
-        {
-        }
-        catch (OverflowException)
-        {
-        }
-        return value.ToString();
-    }
-
-    public static byte OneByte(string text)
-    {
-        if (string.IsNullOrEmpty(text))
-            return 0;
-        byte[] bytes = Convert.FromBase64String(text);
-        if (bytes.Length == 0)
-            throw new FormatException("empty");
-        return bytes[0];
-    }
-
     public static World Read(JsonElement item)
     {
         var world = new World();
-        if (item.TryGetProperty("message_key", out var key) && key.ValueKind == JsonValueKind.String)
-            world.MessageKey = key.GetString() ?? "";
         world.ToRootOnly = item.TryGetProperty("to_root_only", out var rootOnly) && rootOnly.ValueKind == JsonValueKind.True;
         world.Handler = item.TryGetProperty("handler", out var handler) && handler.ValueKind == JsonValueKind.True;
         if (item.TryGetProperty("scenes", out var scenes) && scenes.ValueKind == JsonValueKind.Array)
@@ -317,17 +820,6 @@ sealed class World
         {
             foreach (var entry in cache.EnumerateObject())
                 world.Cache[ParseUuid(entry.Name)] = ParseUuid(entry.Value.GetString());
-        }
-        if (item.TryGetProperty("trusted", out var trusted) && trusted.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var entry in trusted.EnumerateArray())
-                world.Trusted.Add(entry.GetString());
-        }
-        if (item.TryGetProperty("caller", out var caller) && caller.ValueKind == JsonValueKind.Object)
-        {
-            world.HasCaller = true;
-            world.CallerAddress = caller.GetProperty("address").GetString();
-            world.Script = caller.GetProperty("script").GetBoolean();
         }
         return world;
     }
@@ -382,85 +874,6 @@ sealed class World
         }
         DeliverGrid(to, dialog, report);
         report.Cache = Cache.TryGetValue(to, out string after) ? after : "-";
-        return report;
-    }
-
-    public InboundReport Accept(JsonElement item)
-    {
-        JsonElement fields = item.TryGetProperty("fields", out var found) ? found : default;
-        if (!Required(fields))
-            return InboundReport.Failed("missing");
-        if (MessageKey.Length != 0)
-        {
-            if (!fields.TryGetProperty("message_key", out var key) || key.ValueKind != JsonValueKind.String || key.GetString() != MessageKey)
-                return InboundReport.Failed("key");
-        }
-        byte dialog;
-        try
-        {
-            dialog = OneByte(StringField(fields, "dialog"));
-        }
-        catch (FormatException)
-        {
-            return InboundReport.Failed("parse");
-        }
-        if (!Authorize(dialog))
-            return InboundReport.Failed("privilege");
-        byte offline;
-        byte[] bucket;
-        try
-        {
-            offline = OneByte(StringField(fields, "offline"));
-            bucket = DecodeBucket(StringField(fields, "binary_bucket"));
-        }
-        catch (FormatException)
-        {
-            return InboundReport.Failed("parse");
-        }
-        string message = NullMessage(fields) ? "" : StringField(fields, "message");
-        string to = ParseUuid(StringField(fields, "to_agent_id"));
-        var report = new InboundReport
-        {
-            Success = false,
-            Stop = "done",
-            Delivery = "none",
-            Scenes = "-",
-            Dialog = dialog,
-            Offline = offline,
-            Timestamp = ToUInt(StringField(fields, "timestamp")),
-            Estate = ToUInt(StringField(fields, "parent_estate_id")),
-            FromGroup = StringField(fields, "from_group") == "TRUE",
-            From = ParseUuid(StringField(fields, "from_agent_id")),
-            To = to,
-            PosX = Position(StringField(fields, "position_x")),
-            PosY = Position(StringField(fields, "position_y")),
-            PosZ = Position(StringField(fields, "position_z")),
-            MessageLength = message.Length,
-            BucketLength = bucket.Length,
-        };
-        var hits = new List<int>();
-        for (int index = 0; index < Scenes.Count; index++)
-        {
-            foreach (var agent in Scenes[index])
-            {
-                if (agent.Id == to && !agent.Child)
-                {
-                    hits.Add(index);
-                    report.Success = true;
-                    break;
-                }
-            }
-        }
-        if (report.Success)
-        {
-            report.Delivery = "local";
-            report.Scenes = string.Join(",", hits);
-            return report;
-        }
-        if (Scenes.Count == 0)
-            return InboundReport.Failed("parse");
-        report.Delivery = "unhandled";
-        report.Scenes = "0";
         return report;
     }
 
@@ -542,32 +955,6 @@ sealed class World
         report.Result = "false";
     }
 
-    bool Authorize(byte dialog)
-    {
-        if (dialog != 250 && dialog != 25)
-            return true;
-        if (!HasCaller || Script || !IPAddress.TryParse(CallerAddress, out IPAddress address))
-            return false;
-        address = Normalize(address);
-        if (IPAddress.IsLoopback(address))
-            return true;
-        foreach (string entry in Trusted)
-        {
-            if (IPAddress.TryParse(entry, out IPAddress trusted) && Normalize(trusted).Equals(address))
-                return true;
-        }
-        return false;
-    }
-
-    static IPAddress Normalize(IPAddress address)
-    {
-        if (address.IsIPv4MappedToIPv6)
-            return address.MapToIPv4();
-        if (address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0)
-            return new IPAddress(address.GetAddressBytes());
-        return address;
-    }
-
     static void AddSet(JsonElement item, string name, HashSet<string> into)
     {
         if (item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array)
@@ -575,43 +962,6 @@ sealed class World
             foreach (var entry in value.EnumerateArray())
                 into.Add(ParseUuid(entry.GetString()));
         }
-    }
-
-    static bool Required(JsonElement fields)
-    {
-        if (fields.ValueKind != JsonValueKind.Object)
-            return false;
-        string[] names =
-        {
-            "from_agent_id", "to_agent_id", "im_session_id", "timestamp", "from_agent_name",
-            "dialog", "from_group", "offline", "parent_estate_id", "position_x", "position_y",
-            "position_z", "region_id", "binary_bucket",
-        };
-        foreach (string name in names)
-        {
-            if (!fields.TryGetProperty(name, out _))
-                return false;
-        }
-        return fields.TryGetProperty("message", out _);
-    }
-
-    static string StringField(JsonElement fields, string name)
-    {
-        if (!fields.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
-            return "";
-        return value.GetString() ?? "";
-    }
-
-    static bool NullMessage(JsonElement fields)
-    {
-        return fields.TryGetProperty("message", out var value) && value.ValueKind == JsonValueKind.Null;
-    }
-
-    static byte[] DecodeBucket(string text)
-    {
-        if (string.IsNullOrEmpty(text))
-            return Array.Empty<byte>();
-        return Convert.FromBase64String(text);
     }
 }
 
@@ -631,39 +981,4 @@ sealed class RouteReport
     public string Cache;
     public string Tried;
     public bool NoScene;
-}
-
-sealed class InboundReport
-{
-    public bool Success;
-    public string Stop;
-    public string Delivery;
-    public string Scenes;
-    public byte Dialog;
-    public byte Offline;
-    public uint Timestamp;
-    public uint Estate;
-    public bool FromGroup;
-    public string From;
-    public string To;
-    public string PosX;
-    public string PosY;
-    public string PosZ;
-    public int MessageLength;
-    public int BucketLength;
-
-    public static InboundReport Failed(string stop)
-    {
-        return new InboundReport
-        {
-            Stop = stop,
-            Delivery = "none",
-            Scenes = "-",
-            From = UUID.Zero.ToString(),
-            To = UUID.Zero.ToString(),
-            PosX = "0",
-            PosY = "0",
-            PosZ = "0",
-        };
-    }
 }
