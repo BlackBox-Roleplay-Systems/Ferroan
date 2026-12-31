@@ -637,11 +637,14 @@ impl Accepted {
 /// the concurrency between circuits is not, and the departure is recorded in
 /// [docs/found/Q943.md](../../../docs/found/Q943.md).
 ///
-/// The worker is one task for the life of the region and it ends when every
-/// sender is gone, which is shutdown: deliveries left in the queue never run and
-/// their senders are owed nothing, as `region_info_write`'s worker ends for the
-/// same reason. Nothing is detached per packet, so a flood costs the queue its
-/// bound and no more.
+/// The worker is one task for the life of the region, and it ends when the
+/// queue is closed *and* drained: `mpsc::Receiver::recv` answers `None` only
+/// once every sender is gone and the buffer holds nothing more, so a region
+/// that stops with deliveries still queued runs them first. Each of those then
+/// meets a frame that is going away — [`Accepted::deliver`] answers
+/// [`Outcome::Stopped`] once the frame's channel is closed — and the worker
+/// drops the outcome, so a sender is owed nothing either way. Nothing is
+/// detached per packet, so a flood costs the queue its bound and no more.
 #[derive(Clone)]
 pub struct Lane {
     module: PrivateMessage,
@@ -712,8 +715,10 @@ impl Lane {
 /// numbered packets from one viewer reached the recipient 0, 2, 1, 3, 4, 5 and
 /// the recipient read a text before the stop-typing that preceded it.
 ///
-/// The loop ends when every sender is gone, which is shutdown, and the
-/// deliveries left in the queue then never run.
+/// The loop ends when the queue is closed and drained, which is shutdown. A
+/// delivery already queued still runs, and answers [`Outcome::Stopped`] once
+/// the frame's own channel is closed; the outcome is dropped because the pin's
+/// handler is void and a viewer is owed no answer to its own packet.
 async fn run_deliveries(mut inbox: mpsc::Receiver<Accepted>) {
     while let Some(accepted) = inbox.recv().await {
         let _outcome = accepted.deliver().await;
