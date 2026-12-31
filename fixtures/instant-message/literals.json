@@ -135,6 +135,74 @@
     {
       "id": "del-teleport-untrusted",
       "line": "DEL del-teleport-untrusted success=FALSE raise=0 unhandled=0 filter=none dialog=- offline=- stamp=- to=-"
+    },
+    {
+      "id": "off-object",
+      "line": "OFF off-object posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=19\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-agent-saved",
+      "line": "OFF off-agent-saved posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=from=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb to=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa session=11111111-1111-1111-1111-111111111111 name=System dialog=0 group=FALSE offline=0 estate=0 region=00000000-0000-0000-0000-000000000000 pos=0,0,0 bucket=- message=User is not logged in. Message saved. stamp=clock"
+    },
+    {
+      "id": "off-agent-refused",
+      "line": "OFF off-agent-refused posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=from=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb to=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa session=11111111-1111-1111-1111-111111111111 name=System dialog=0 group=FALSE offline=0 estate=0 region=00000000-0000-0000-0000-000000000000 pos=0,0,0 bucket=- message=User is not logged in. Message not saved: Number of offline IMs has maxed out stamp=clock"
+    },
+    {
+      "id": "off-agent-false",
+      "line": "OFF off-agent-false posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=from=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb to=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa session=11111111-1111-1111-1111-111111111111 name=System dialog=0 group=FALSE offline=0 estate=0 region=00000000-0000-0000-0000-000000000000 pos=0,0,0 bucket=- message=User is not logged in. Message not saved: Unknown error stamp=clock"
+    },
+    {
+      "id": "off-typing",
+      "line": "OFF off-typing posted=0 body=- notice=none"
+    },
+    {
+      "id": "off-task-inventory-offered",
+      "line": "OFF off-task-inventory-offered posted=0 body=- notice=none"
+    },
+    {
+      "id": "off-inventory-offered",
+      "line": "OFF off-inventory-offered posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=4\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-group-notice-forward",
+      "line": "OFF off-group-notice-forward posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=32\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-group-notice-refused",
+      "line": "OFF off-group-notice-refused posted=0 body=- notice=none"
+    },
+    {
+      "id": "off-group-invitation-forward",
+      "line": "OFF off-group-invitation-forward posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=3\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-group-invitation-refused",
+      "line": "OFF off-group-invitation-refused posted=0 body=- notice=none"
+    },
+    {
+      "id": "off-no-module",
+      "line": "OFF off-no-module posted=0 body=- notice=none"
+    },
+    {
+      "id": "off-throw",
+      "line": "OFF off-throw posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-empty-bucket",
+      "line": "OFF off-empty-bucket posted=1 body=BinaryBucket\u0026Dialog=19\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-encode",
+      "line": "OFF off-encode posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002B%26\u002BSons\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=a\u002Bb%2bc%26d%3de%25f\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=from=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb to=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa session=11111111-1111-1111-1111-111111111111 name=System dialog=0 group=FALSE offline=0 estate=0 region=00000000-0000-0000-0000-000000000000 pos=0,0,0 bucket=- message=User is not logged in. Message saved. stamp=clock"
+    },
+    {
+      "id": "off-sender-absent",
+      "line": "OFF off-sender-absent posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
+    },
+    {
+      "id": "off-child-sender",
+      "line": "OFF off-child-sender posted=1 body=BinaryBucket=52\u002B65\u002B67\u002B69\u002B6F\u002B6E\u002B2F\u002B39\u002B36\u002B2F\u002B39\u002B36\u002B2F\u002B32\u002B30\u0026Dialog=0\u0026FromAgentID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\u0026FromAgentName=Rita\u002BObject\u0026FromGroup=False\u0026SessionID=cccccccc-cccc-cccc-cccc-cccccccccccc\u0026Message=hello\u0026Offline=1\u0026EstateID=1\u0026Position=%3c96%2c\u002B96%2c\u002B20%3e\u0026RegionID=dddddddd-dddd-dddd-dddd-dddddddddddd\u0026Timestamp=1767000000\u0026ToAgentID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\u0026METHOD=STORE notice=none"
     }
   ]
 }
