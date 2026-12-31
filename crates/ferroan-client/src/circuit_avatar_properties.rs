@@ -548,6 +548,8 @@ const AVATAR_PROFILE_PAIR: usize = 2;
 mod tests {
     use super::*;
 
+    use crate::caps::CapsRegistry;
+    use ferroan_llsd::to_xml_builder;
     use ferroan_protocol::{MsgId, packet::PacketFlags};
 
     /// The framing every recorded packet carries: the hex of the whole datagram
@@ -1348,6 +1350,308 @@ mod tests {
                  configured=4 observed=5 route=avatar-properties"
             ),
             "the refusal did not report the cap against the count it saw: {report}"
+        );
+    }
+
+    /// The four cases `tools/group-event-oracle` recorded for the (173)'s event
+    /// in `fixtures/group-events/avatar-groups-reply.txt`, as the rows this test
+    /// feeds: the recipient — the pin's `m_agentId`, which the event is enqueued
+    /// to (4213) and `AgentData.AgentID` carries (4187) — the avatar the page is
+    /// about, the sender's `avatarID` (4176) and `AgentData.AvatarID` (4188), and
+    /// the rows. The two ids differ in three cases and match in `own-page`, which
+    /// is the whole of the pin's `notSameAvatar` (4191): a viewer's own page keeps
+    /// every group it is in, another's page keeps only the listing ones.
+    fn groups_reply_cases() -> Vec<(&'static str, Uuid, Uuid, Vec<SceneGroupMembership>)> {
+        let member = Uuid::from_u128(0x01);
+        let nonmember = Uuid::from_u128(0x03);
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let insignia = Uuid::from_u128(0x0c);
+        vec![
+            (
+                "own-page",
+                member,
+                member,
+                vec![
+                    groups_row(east, 33554440, true, Uuid::nil(), 0, "East", true, "Member"),
+                    groups_row(west, 0, true, Uuid::nil(), 0, "West", false, ""),
+                ],
+            ),
+            (
+                "others-page",
+                member,
+                nonmember,
+                vec![
+                    groups_row(east, 33554440, true, Uuid::nil(), 0, "East", true, "Member"),
+                    groups_row(west, 0, true, Uuid::nil(), 0, "West", false, ""),
+                ],
+            ),
+            // 156-157's `GetMembershipData` answering an empty array, which takes
+            // the sender's zero-length branch (4192-4193).
+            ("no-rows", member, nonmember, vec![]),
+            // The two elements this event has that `events.txt` does not measure:
+            // the title at 4202, and the powers past 32 bits at 4201, which only
+            // the eight-byte binary form holds.
+            (
+                "wide-powers-title",
+                member,
+                nonmember,
+                vec![groups_row(
+                    east,
+                    0x1_0000_0000,
+                    true,
+                    insignia,
+                    42,
+                    "Test Group",
+                    true,
+                    "Owner",
+                )],
+            ),
+        ]
+    }
+
+    // Eight arguments because `SceneGroupMembership` has eight fields and the
+    // (173)'s canonical form records all of them, the two the event itself does
+    // not write (`accept_notices`, `contribution`) among them so no case can
+    // answer for a different row. The same allow `ferroan-region`'s group and
+    // parcel helpers carry for the same shape.
+    #[allow(clippy::too_many_arguments)]
+    fn groups_row(
+        group_id: Uuid,
+        group_powers: u64,
+        accept_notices: bool,
+        group_insignia_id: Uuid,
+        contribution: i32,
+        group_name: &str,
+        list_in_profile: bool,
+        group_title: &str,
+    ) -> SceneGroupMembership {
+        SceneGroupMembership {
+            group_id,
+            group_name: group_name.to_owned(),
+            group_powers,
+            accept_notices,
+            group_insignia_id,
+            contribution,
+            list_in_profile,
+            group_title: group_title.to_owned(),
+        }
+    }
+
+    /// The recording `tools/group-event-oracle` wrote from the
+    /// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 assembly (1.2.0.0) the
+    /// pin's `Directory.Build.props` 32 binds: each case's rows in canonical form
+    /// and the exact bytes `LLClientView.SendAvatarGroupsReply` (4176-4214)
+    /// enqueued for them. The env line pins the assembly, as
+    /// `circuit_groups`'s own recording helper checks for its sibling file.
+    fn groups_reply_recording() -> Vec<(String, String, Vec<u8>)> {
+        let recording = include_str!("../../../fixtures/group-events/avatar-groups-reply.txt");
+        assert!(
+            recording.starts_with("env structured-data=1.2.0.0\n"),
+            "the recording is not the 1.2.9 assembly's"
+        );
+        recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("case "))
+            .map(|rest| {
+                let (name, fields) = rest
+                    .split_once(" in=")
+                    .expect("case line without an input field");
+                let (input, out_hex) = fields
+                    .split_once(" out=")
+                    .unwrap_or_else(|| panic!("case {name} without an output field: {fields}"));
+                let out = if out_hex == "-" {
+                    Vec::new()
+                } else {
+                    unhex(out_hex)
+                };
+                (name.to_owned(), input.to_owned(), out)
+            })
+            .collect()
+    }
+
+    /// One case's recorded bytes, with the case's own recipient, avatar and rows
+    /// checked against what the caller means to send, so no case answers for a
+    /// different one.
+    fn recorded_reply_bytes(name: &str, input: &str) -> Vec<u8> {
+        let (_, recorded_input, out) = groups_reply_recording()
+            .into_iter()
+            .find(|(case, _, _)| case == name)
+            .unwrap_or_else(|| panic!("the recording carries no case {name}"));
+        assert_eq!(
+            recorded_input, input,
+            "case {name}'s recorded input is not the test's"
+        );
+        out
+    }
+
+    /// The canonical input form the oracle's `CanonicalReply` writes: the
+    /// recipient's 32 hex digits, a `|`, the avatar the page is about, a `|`, and
+    /// then one `|`-separated row of eight comma-separated fields — the seven
+    /// `circuit_groups`'s `canonical` writes and the title's UTF-8 hex after
+    /// them, `-` when the name or the title is empty.
+    fn canonical_reply(recipient: Uuid, about: Uuid, rows: &[SceneGroupMembership]) -> String {
+        let mut text = hex32(recipient);
+        text.push('|');
+        text.push_str(&hex32(about));
+        for row in rows {
+            text.push('|');
+            text.push_str(&hex32(row.group_id));
+            text.push(',');
+            text.push_str(&row.group_powers.to_string());
+            text.push(',');
+            text.push_str(if row.accept_notices { "1" } else { "0" });
+            text.push(',');
+            text.push_str(&hex32(row.group_insignia_id));
+            text.push(',');
+            text.push_str(&row.contribution.to_string());
+            text.push(',');
+            text.push_str(&text_hex(row.group_name.as_bytes()));
+            text.push(',');
+            text.push_str(if row.list_in_profile { "1" } else { "0" });
+            text.push(',');
+            text.push_str(&text_hex(row.group_title.as_bytes()));
+        }
+        text
+    }
+
+    fn text_hex(bytes: &[u8]) -> String {
+        if bytes.is_empty() {
+            return "-".to_owned();
+        }
+        bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    fn hex32(value: Uuid) -> String {
+        let mut text = String::with_capacity(32);
+        for byte in value.as_bytes() {
+            text.push_str(&format!("{byte:02X}"));
+        }
+        text
+    }
+
+    /// Finding 1's evidence: the element ferroan queues for a viewer whose caps
+    /// event queue is open is the element the pin's `SendAvatarGroupsReply`
+    /// (4176-4214) enqueued, byte for byte, for all four recorded cases. The
+    /// comparison is not circular: the recording is the pinned assembly's own
+    /// output, taken through the handler at Pin10, and nothing here reads it back
+    /// through Ferroan's encoder to compare. Every LLSD element type the event
+    /// writes — map, uuid, binary, bool, int, string, array, empty array — is
+    /// already proven byte-identical to the pin by `events.txt`, which the same
+    /// assembly wrote for the sibling `AgentGroupDataUpdate` event.
+    ///
+    /// The two mutations the review names are what this witnesses and not a round
+    /// trip: drop the `not_same_avatar` arm (449) and `others-page` keeps West,
+    /// which the pin's 4199-4200 drops; swap `to_be_bytes` for `to_le_bytes` at
+    /// 453 and `wide-powers-title`'s eight powers bytes reverse, so the base64
+    /// the recording pins no longer matches.
+    #[test]
+    fn the_avatar_groups_reply_event_is_the_recorded_event() {
+        let recording = groups_reply_recording();
+        let cases = groups_reply_cases();
+        assert_eq!(
+            recording
+                .iter()
+                .map(|(name, _, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            cases
+                .iter()
+                .map(|(name, ..)| *name)
+                .collect::<Vec<_>>(),
+            "the recording and the test's cases are not the same list"
+        );
+        for (name, recipient, about, rows) in &cases {
+            let (_, input, out) = recording
+                .iter()
+                .find(|(case, _, _)| case == name)
+                .unwrap_or_else(|| panic!("the recording carries no case {name}"));
+            assert_eq!(
+                input,
+                &canonical_reply(*recipient, *about, rows),
+                "case {name}'s recorded input is not the rows this test feeds"
+            );
+            let document = to_xml_builder(&avatar_groups_reply_event(*recipient, *about, rows));
+            assert!(
+                document.starts_with(b"<llsd>") && document.ends_with(b"</llsd>"),
+                "case {name}'s document carries no wrapper to strip"
+            );
+            assert_eq!(
+                &document[6..document.len() - 7],
+                out.as_slice(),
+                "case {name}'s event is not the bytes the handler enqueued"
+            );
+        }
+    }
+
+    /// `LLClientView.SendAvatarGroupsReply` (4177-4179): the region's registry is
+    /// installed and the viewer's seed fetched, so the scene's `IEventQueue` is
+    /// not null and the rows leave as the event. This is the path every (169)
+    /// test left unexercised — `State::send_avatar_groups_reply` past its first
+    /// line, into the registry — which no test reached before because every
+    /// profile those tests built carried `groups: None`. The pin has no packet
+    /// branch here (4178-4179's null queue sends nothing), so the only door out is
+    /// the queue and `pending_task` stays empty beside it.
+    #[tokio::test]
+    async fn the_avatar_groups_reply_leaves_as_the_event_when_the_viewers_queue_is_open() {
+        let recipient = Uuid::from_u128(0x01);
+        let about = Uuid::from_u128(0x03);
+        let mut state = state(recipient);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(&format!("/CAPS/{recipient}0000/"), recipient)
+            .unwrap();
+        state.caps = Some(caps.clone());
+
+        let rows = vec![
+            groups_row(
+                Uuid::from_u128(0x0a),
+                33554440,
+                true,
+                Uuid::nil(),
+                0,
+                "East",
+                true,
+                "Member",
+            ),
+            groups_row(
+                Uuid::from_u128(0x0b),
+                0,
+                true,
+                Uuid::nil(),
+                0,
+                "West",
+                false,
+                "",
+            ),
+        ];
+        let profile = SceneAvatarProfile {
+            groups: Some(rows.clone()),
+            ..npc_avatar_profile(about, String::new(), String::new(), Uuid::nil())
+        };
+        let expect = CircuitExpect {
+            agent_id: recipient,
+            session_id: Uuid::from_u128(0x51),
+            generation: Uuid::nil(),
+            circuit_code: 1,
+            region_id: Uuid::nil(),
+        };
+        state
+            .send_avatar_groups_reply(&expect, &profile)
+            .unwrap();
+
+        assert!(
+            state.pending_task.is_empty(),
+            "the (173) went out beside the event the handler would have enqueued"
+        );
+        let queued = caps.queued_events(recipient).unwrap();
+        assert_eq!(
+            queued.len(),
+            1,
+            "the event did not reach the viewer's queue"
+        );
+        assert_eq!(
+            queued[0],
+            recorded_reply_bytes("others-page", &canonical_reply(recipient, about, &rows)),
+            "the queued event is not the one the handler enqueued"
         );
     }
 }
