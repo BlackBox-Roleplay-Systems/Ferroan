@@ -1603,7 +1603,7 @@ mod tests {
                 named: HashSet::new(),
                 unreadable: false,
             };
-            let (uri, stub, task) = spawn_stub(stored_reply(&operation["stored"])).await;
+            let (uri, stub, task) = spawn_stub(stored_stub(&operation["stored"])).await;
             save(&uri, &job, None, &no_outfit(), &mut Vec::new())
                 .await
                 .unwrap_or_else(|error| panic!("{name}: the write was refused: {error:?}"));
@@ -1651,7 +1651,7 @@ mod tests {
     /// are the pin's own and not a Ferroan construction, which is the other half
     /// of what FIX 3 asked for: the read the worker makes is the read the
     /// service makes, over the fields the service was recorded as holding.
-    fn stored_reply(stored: &serde_json::Value) -> Stub {
+    fn stored_stub(stored: &serde_json::Value) -> Stub {
         let mut rows = String::new();
         for pair in stored.as_array().expect("the stored fields") {
             let key = pair[0].as_str().expect("a stored field name");

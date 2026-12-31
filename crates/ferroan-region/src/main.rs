@@ -24542,7 +24542,7 @@ mod tests {
         let inbox = frame
             .appearance_inbox()
             .expect("a frame the region has not started holds the save queue");
-        let worker = ferroan_region::appearance_save::spawn(inbox, uri);
+        let worker = ferroan_region::appearance_save::spawn(inbox, uri, None, Arc::clone(&frame));
 
         let first = harness.admit(false, false).await;
         assert_eq!(
