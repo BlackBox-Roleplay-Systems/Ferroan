@@ -508,8 +508,9 @@ pub(super) async fn dispatch_circuits(
             // avatar is. `ProfilesClient::subscribed()` is that three-test state;
             // `registered()` — the two-test state Q860's four generic messages
             // gate on above and that Q885 gated this call on — is not, and
-            // `docs/found/Q921.md` records the widening as deliberate and as
-            // confined to the two arms that need it.
+            // `ProfilesClient::subscribed()`'s own doc records the widening as
+            // deliberate and as confined to the three arms that need it: this
+            // (169) at 528, the (174) at 548 and the (43) at 575.
             //
             // The pin does answer something when the section is *absent*, and
             // it is not this: `BasicProfileModule.Initialise` returns while the

@@ -56,6 +56,18 @@
 //! hit for an avatar the asker can see online sends the online bit and nothing
 //! else, dropping the cached `UserFlags & 0xff`. The entry is
 //! [TB467](../../../docs/tranquillity-bugs/tb467-a-cached-page-replaces-the-flags-and-not-the-bit.md).
+//!
+//! Two divergences are **deliberate**, and this header is their record rather
+//! than the note's, because both are this module's own choice and neither is a
+//! feature the pin has. A group-membership read that fails answers the page
+//! **without its (173)**, where the pin's throw reaches 216's `catch` and aborts
+//! the whole request so that nothing goes out. And a foreign target's account
+//! answers three wrong cells — flags `0`, no birth text and `HG Visitor` —
+//! because answering `None` instead would take 128 to 141-142's `ok = false` and
+//! 146's skip, and every cell of a foreign page would be the 150 text. A third,
+//! the region that configures a profile service and no account service, is
+//! **reproduced** rather than diverged from and [the crate README](../README.md)
+//! records it.
 
 use super::profile_bridge::{MR_OPEN_SIM, locked};
 use super::profile_writes::{Endpoint, Services as Writes};
@@ -498,7 +510,9 @@ async fn fetch(services: &Services, target: Uuid) -> Option<Fetched> {
     //
     // The divergence is that Ferroan's 122 `ok` is a URI length and not a
     // dereference, so the throw has to be written down rather than thrown. It is
-    // `docs/found/Q921.md`'s first entry.
+    // reproduced rather than repaired: [the crate README](../README.md) records
+    // it, and `a_169_with_no_account_service_answers_nothing_which_is_the_pin_s_throw`
+    // in `main.rs` is its witness.
     let (account_uri, scope) = services.account();
     if ok && account_uri.is_empty() {
         tracing::warn!(
@@ -571,8 +585,8 @@ async fn fetch(services: &Services, target: Uuid) -> Option<Fetched> {
             Err(error) => {
                 // The pin's read throws into 216's catch and aborts the whole
                 // request, so no packet goes out at all. Ferroan answers the page
-                // without its (173), which is the divergence
-                // `docs/found/Q921.md` records.
+                // without its (173), which is the first of the two deliberate
+                // divergences this module's header records.
                 tracing::warn!(
                     "ferroan-region: the group membership rows for {target} could not be read, \
                      so the page goes out with no groups: {error}"
@@ -619,8 +633,9 @@ async fn account(
         // would take 128 to 141-142's `ok = false` and with it 146's skip, so
         // the profile service would never be asked and *every* cell of a
         // foreign page would be the 150 text. The three cells below are wrong
-        // and the thirteen the service answers are right; that is the
-        // divergence `docs/found/Q921.md` records, and it is the smaller one.
+        // and the thirteen the service answers are right; that is the second of
+        // the two deliberate divergences this module's header records, and it is
+        // the smaller one.
         return Some(Account {
             flags: 0,
             membership_type: ferroan_protocol::string_to_bytes_uncapped(HG_VISITOR),

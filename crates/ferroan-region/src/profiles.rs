@@ -1314,10 +1314,11 @@ impl ProfilesClient {
     /// one Q921's FIX names — the region answers the fixed `(false, true, "")` at
     /// `LLClientView.cs` 9552 and posts nothing.
     ///
-    /// The divergence between the two is deliberate and recorded: widening the
-    /// other eight to this method would change what Q860 and Q861 answer on a
-    /// region that configures a service and names no user-management module, which
-    /// is not this row's to change. `docs/found/Q921.md` names it.
+    /// The divergence between the two is deliberate: widening the other eight to
+    /// this method would change what Q860 and Q861 answer on a region that
+    /// configures a service and names no user-management module, which is not
+    /// this row's to change. This paragraph is the record — `circuit_dispatch.rs`
+    /// 508-512 and `user_preferences.rs` 97-100 both point here and nowhere else.
     pub fn subscribed(&self) -> bool {
         self.source.is_some() && self.user_management
     }

@@ -325,8 +325,10 @@ impl State {
     /// branch** on this path — unlike `SendAgentGroupDataUpdate` (4216-4247),
     /// whose 389 is the `else` of a null queue. A circuit the region has not
     /// given a caps registry therefore takes the pin's own null branch and the
-    /// groups are dropped, and `docs/found/Q921.md` records that as the one place
-    /// where Ferroan has less to say than the pin.
+    /// groups are dropped — the pin's branch reproduced, and not a departure from
+    /// it, which is why no record calls it a divergence.
+    /// `the_avatar_groups_reply_leaves_as_the_event_when_the_viewers_queue_is_open`
+    /// witnesses the other side of the same test, the queue open.
     ///
     /// The event is [`avatar_groups_reply_event`], which is the pin's element
     /// order and its `notSameAvatar` filter (4191-4204). A queue that refuses the

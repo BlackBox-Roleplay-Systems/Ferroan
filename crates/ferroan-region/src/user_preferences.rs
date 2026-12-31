@@ -96,8 +96,8 @@ pub(super) fn no_subscriber() -> SceneReply {
 /// and takes its `else` at 9551-9552: the fixed `(false, true, "")` goes out and
 /// `GetUserProfileServerURI` (1516) never runs. A `registered()` gate let the
 /// request past to 1524 and answered the account's own `EMail` — or nothing at all
-/// when the service refused. `docs/found/Q921.md` records the divergence and why
-/// the other eight handlers still read `registered()`.
+/// when the service refused. `ProfilesClient::subscribed()`'s own doc records the
+/// divergence and why the other eight handlers still read `registered()`.
 pub(super) fn user_preferences_request(services: Services, agent: Uuid) -> SceneAnswer {
     // 9546-9548 and 9549-9553: with no subscriber the pin still answers, and
     // what it answers is a fixed pair — `IMViaEMail` false, `DirectoryVisibility`

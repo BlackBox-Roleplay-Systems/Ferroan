@@ -6586,8 +6586,9 @@ mod tests {
     ///
     /// Ferroan's 122 `ok` is a URI length and not a dereference, so the throw has
     /// to be written down rather than thrown: `avatar_properties.rs` 502-510
-    /// answers `None` and warns. The divergence is `docs/found/Q921.md`'s first
-    /// entry, and this test is its witness. The configuration is the one
+    /// answers `None` and warns. The divergence is reproduced rather than repaired
+    /// and [the crate README](../README.md) records it; this test is its witness.
+    /// The configuration is the one
     /// `a_169_for_a_resident_answers_the_page_the_service_answered` runs with the
     /// `[UserAccountService]` section left out, so the difference between the two
     /// is the account service and not the harness.
