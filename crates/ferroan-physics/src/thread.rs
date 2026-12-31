@@ -5429,6 +5429,113 @@ mod tests {
         assert_eq!(quiet.states.len(), 1, "the second post drained nothing");
     }
 
+    /// The re-review's FIX 2, the worker half: a heartbeat that ran no steps
+    /// answers the accumulator's own zero and still drains the placed character,
+    /// and captures nothing in between.
+    ///
+    /// The review reproduced this against a live region: "With a placed avatar
+    /// at 45 Hz, a 1 ms worker heartbeat returned zero steps, one state and
+    /// zero intermediate records." The pin does not answer that shape at all -
+    /// `SimulateSubsteps` returns before reporting when no step ran
+    /// (`JoltScene.cs` 3262 at Pin10, `if (n == 0) return 1f;`) - but the drain
+    /// is this worker's answer shape and the re-review gates the frame's line
+    /// on the count, not the drain. This test holds the shape the gate keys on:
+    /// the count is the accumulator's zero, the drain still answers the placed
+    /// character, and the record is empty because a heartbeat that ran no step
+    /// captured no step. The frame-side regression is
+    /// `a_zero_step_heartbeat_that_still_drains_a_state_writes_no_line` in
+    /// `crates/ferroan-scene/src/frame/tests/character.rs`, beside that crate's
+    /// own multi-step record test.
+    ///
+    /// The first post spends exactly one step - `1/45` s at 45 Hz is one step
+    /// and no carry - so the second post's zero is a zero after a one, the
+    /// review's own order, and not the zero of a region that never stepped.
+    #[test]
+    fn a_zero_step_heartbeat_answers_zero_and_still_drains_one_state() {
+        let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n")
+            .expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+        let (local_id, command) = (4243u32, [3.2f32, 0.0, 0.0]);
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let spawn = [170.0f32, 60.0, 25.0 + stand_half + 0.01];
+        let (first, one) = physics
+            .frame_tick_held_characters(
+                1.0 / 45.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![CharacterCreate {
+                        desc: crate::marker_descriptor(crate::MarkerRequest {
+                            position: spawn,
+                            orientation: [0.0, 0.0, 0.0, 1.0],
+                            size: crate::DEFAULT_AVATAR_SIZE,
+                            jump_speed: 4.0,
+                            subscribed_ms: 100,
+                            user_data: local_id,
+                        }),
+                        desired: command,
+                        jump: false,
+                        flying: false,
+                    }],
+                    record: true,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the first post");
+
+        assert_eq!(first.last_count, 1, "the first post did not run one step");
+        assert_eq!(one.steps_run, 1, "the first post did not answer its count");
+        assert_eq!(
+            one.states.len(),
+            1,
+            "the first post drained nothing: {one:?}"
+        );
+        assert!(
+            one.step_records.is_empty(),
+            "a one-step heartbeat captured steps before its last one: {:?}",
+            one.step_records
+        );
+
+        // The review's heartbeat: 1 ms at 45 Hz is 0.045 of a step, so the
+        // accumulator hands out none and the answer is the zero.
+        let handle = one.created[0].1;
+        let (second, zero) = physics
+            .frame_tick_held_characters(
+                0.001,
+                Vec::new(),
+                CharacterWork {
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: command,
+                        jump: false,
+                        flying: false,
+                    }],
+                    record: true,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the second post");
+
+        assert_eq!(second.last_count, 0, "the 1 ms heartbeat ran steps");
+        assert_eq!(
+            zero.steps_run, 0,
+            "the answer does not carry the accumulator's own zero"
+        );
+        assert_eq!(
+            zero.states.len(),
+            1,
+            "the zero-step heartbeat stopped draining the placed character: {zero:?}"
+        );
+        assert!(
+            zero.step_records.is_empty(),
+            "a heartbeat that ran no steps captured steps anyway: {:?}",
+            zero.step_records
+        );
+    }
+
     #[test]
     fn a_configured_body_table_refuses_and_releases() {
         let _guard = crate::terrain::test_refusal_lock();

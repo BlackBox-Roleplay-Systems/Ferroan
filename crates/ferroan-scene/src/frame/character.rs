@@ -1439,7 +1439,23 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         // not take. `avatar.pose.position` and not `state.position`, because the
         // clamped pose is what the wire carries and what the course comparator
         // reads, and `finish_step` has had its say by now.
-        if step_log {
+        //
+        // Gated on a positive count, because the pin reports nothing at all on a
+        // heartbeat that ran no step: `SimulateSubsteps` returns at
+        // `JoltScene.cs` 3262 at Pin10 (`if (n == 0) return 1f;`) before
+        // `ReportStep` and its drain. This worker answers such a heartbeat by
+        // draining the characters anyway - the count is the answer's and the
+        // drain rides it (`crates/ferroan-physics/src/thread.rs` 3799-3818) -
+        // and the counter above adds `steps_run.max(0)`, which is zero here, so
+        // an ungated line repeats the number the last stepping heartbeat spent:
+        // the re-review's probe after step 1 read a second
+        // `[PHYSICS STEP] ferroan step=1` for the zero-step answer. The loop's
+        // writes above are the frame's own treatment of a drained state and
+        // stay; the re-review gates the line and not them. The captured-lines
+        // block needs no gate of its own: a heartbeat that ran no step captured
+        // nothing, so `step_records` arrives empty, and the worker's regression
+        // beside the four-step case holds that shape.
+        if step_log && answer.steps_run > 0 {
             log_step(step, state.user_data, avatar.pose.position, state);
         }
     }

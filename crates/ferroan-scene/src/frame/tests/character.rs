@@ -4892,6 +4892,82 @@ fn a_heartbeat_that_ran_three_steps_writes_three_lines_numbered_in_order() {
     );
 }
 
+/// The re-review's FIX 2 on the scene side: a heartbeat that ran zero steps
+/// writes no line, even when the drain still carries a state.
+///
+/// The worker half - `a_zero_step_heartbeat_answers_zero_and_still_drains_one_state`
+/// in `crates/ferroan-physics/src/thread.rs` - holds the answer's shape: with a
+/// placed avatar at 45 Hz, a 1 ms worker heartbeat returned zero steps, one
+/// state and zero intermediate records, the review's reproduction measured. The
+/// pin does not answer that shape at all: `SimulateSubsteps` returns before
+/// reporting when no step ran (`JoltScene.cs` 3262 at Pin10, `if (n == 0)
+/// return 1f;`), so the C# side of the same heartbeat writes nothing. The frame
+/// keeps the worker's drain - the re-review gates the line, not the drain - but
+/// the line is gated on the count: the counter above advances by
+/// `steps_run.max(0)`, which is zero here, so an ungated final diagnostic
+/// repeats the number the last stepping heartbeat spent. Before the gate, the
+/// probe after step 1 read a second `[PHYSICS STEP] ferroan step=1` for the
+/// zero-step answer; a line is a record of steps, and a heartbeat that stepped
+/// nothing has no step to record.
+#[test]
+fn a_zero_step_heartbeat_that_still_drains_a_state_writes_no_line() {
+    let agent = Uuid::from_u128(911);
+    let mut scene = character_scene(agent, [128.0, 64.0, 9.0]);
+    scene.physics_step_log = true;
+    let mut local_id = 0;
+
+    // The review's step 1: one heartbeat that spent the first number.
+    let first = capture_lines(|| {
+        local_id = place(&mut scene, agent, 7);
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0; 3], true)],
+                planes: Vec::new(),
+                steps_run: 1,
+                step_records: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+    assert!(
+        first.contains("[PHYSICS STEP] ferroan step=1 "),
+        "the first heartbeat did not spend the first number; captured:\n{first}"
+    );
+
+    // The 1 ms heartbeat: zero steps, one state, zero intermediate records -
+    // the shape the worker answers and the pin never reports.
+    let second = capture_lines(|| {
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0; 3], true)],
+                planes: Vec::new(),
+                steps_run: 0,
+                step_records: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+    let steps: Vec<&str> = second
+        .lines()
+        .filter(|line| line.contains("[PHYSICS STEP] ferroan step="))
+        .collect();
+    assert!(
+        steps.is_empty(),
+        "a heartbeat that ran no steps wrote a line for the state it drained, \
+         repeating the number the first heartbeat spent; captured:\n{second}"
+    );
+    assert_eq!(
+        scene.physics_steps, 1,
+        "the counter moved on a heartbeat that ran no steps"
+    );
+}
+
 /// Q909's fourth item, the link the three above cannot reach: the install.
 /// [`crate::frame::character::step_log_from`] is witnessed as the only reader of
 /// the key, `with_region_ini` is witnessed as the only door that calls it, and
