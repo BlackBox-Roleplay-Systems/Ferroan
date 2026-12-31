@@ -8918,12 +8918,12 @@ mod tests {
                      inventory service"
                 );
                 // Two of the seven leave no row behind after the offer — one
-                // because its item is not there and one because its prim is not —
-                // and the other five do. Three of those five
-                // are rows the offer's own gates left exactly as they were
-                // seeded, because 760-786 answers before 852 stores anything; a
-                // fourth reached the write and was refused at 782; the fifth ran
-                // to 852-856 and names the asset it stored.
+                // because its item is not there and one because its prim is not
+                // — and the other five do. Three of those five are rows the
+                // offer's own gates left exactly as they were seeded, because
+                // 760-786 answers before 852 stores anything; a fourth reached
+                // the write and was refused at 782; the fifth ran to 852-856
+                // and names the asset it stored.
                 if let Some(recorded) = case.get("object_after").filter(|row| !row.is_null()) {
                     let prim = case["prim_id"]
                         .as_str()
