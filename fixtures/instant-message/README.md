@@ -81,7 +81,19 @@ A control failure means the harness broke, not that the pin refused.
 
 Regenerate from the repository root. `FERROAN_REF` names the directory holding
 the reference checkouts; `RequireFerroanRef` in the project file errors when the
-five files behind the recorded kinds are missing from it.
+five files behind the recorded kinds are missing from it. It has to be a real
+path and not one that runs through a symlink. `Program.cs` 38's
+`OpenSim.Framework.Servers.HttpServer` is a project of its own in the pin, not a
+namespace of `OpenSim.Framework`, and the oracle reaches it only transitively,
+through the relative `../../Source/OpenSim.Framework.Servers.HttpServer/...`
+references at `OpenSim.Region.Framework.csproj` 22 and
+`OpenSim.Region.CoreModules.csproj` 25. A `FerroanRef` under a symlink gives the
+two different project identities for the same tree, the transitive one is not
+passed to the compiler, and the build stops with
+`Program.cs(38,25): error CS0234: The type or namespace name 'Servers' does not
+exist in the namespace 'OpenSim.Framework'`. Measured both ways on one checkout:
+through a symlink, 1 error and exit 1; with the resolved path, 0 errors and
+exit 0. Resolve it first — `readlink -f` — and pass that.
 
 The run measures the pin it labels the digest with rather than asserting it.
 `ReferenceCheck` in `Program.cs` binds three things — the assembly's `FerroanRef`
