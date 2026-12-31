@@ -60,13 +60,14 @@ use uuid::Uuid;
 
 use super::{
     Delivery, DeliveryBudget, DeliveryError, EstateAsk, FrameDelivery, FrameEstate, Gate,
-    GroupChat, Identity, MAX_DELIVERIES, MAX_FANOUT, MAX_PRESENCE_CACHE, MAX_SESSION_MEMBERS,
-    MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS, Presence,
-    agent_list_updates, start_reply, unix_seconds,
+    GridSender, GroupChat, Identity, MAX_DELIVERIES, MAX_FANOUT, MAX_PRESENCE_CACHE,
+    MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS,
+    Presence, TransferSender, agent_list_updates, start_reply, unix_seconds,
 };
 
 use crate::grid::PresenceRow;
 use crate::groups::GroupsClient;
+use crate::instant_message::{GridInstantMessage, MESSAGE_BYTE_CAP};
 
 /// The listener a seated agent's caps live on. Nothing binds it: the registry
 /// holds the queue and the seed path, and this row never serves HTTP.
@@ -229,6 +230,7 @@ fn quiet(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> GroupChat {
         Arc::new(NoSeams),
         Arc::new(NoSeams),
         Arc::new(NoSeams),
+        Arc::new(NoSeams),
         Identity { region_id: REGION },
     )
 }
@@ -240,11 +242,19 @@ fn quiet(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> GroupChat {
 /// whole of what a test needs.
 const REGION: Uuid = Uuid::from_u128(0x754);
 
-/// Q754's two seams, recorded. `asked` is one entry per fan-out: the agents 311
-/// put to presence. `online` is what the fake answers them with, and `fail` is
-/// what makes the ask answer nothing at all. `delivered` is what 584 handed to
-/// the frame, in the pin's own order — 344's self delivery first, then the member
-/// loop at 350-421.
+/// Two regions that are not this one, for the rows 398 reads a member's
+/// `PresenceInfo.RegionID` off. Neither is a real region: 394-403 compares the id
+/// and nothing else, and no test resolves either to an address, because the
+/// address is the outbound transport Q868 owns and not this row's.
+const NORTH: Uuid = Uuid::from_u128(0x901);
+const SOUTH: Uuid = Uuid::from_u128(0x902);
+
+/// Q754's two seams and Q755's third, recorded. `asked` is one entry per fan-out:
+/// the agents 311 put to presence. `online` is what the fake answers them with,
+/// and `fail` is what makes the ask answer nothing at all. `delivered` is what 584
+/// handed to the frame, in the pin's own order — 344's self delivery first, then
+/// the member loop at 350-421 — and `forwarded` is what 410 was handed for the
+/// members of that same loop this region holds no client for.
 ///
 /// None of the three is a wire. The bytes a recipient hears are witnessed once,
 /// in `ferroan_client`'s `the_captured_csharp_instant_message_is_the_packet_the_door_builds`,
@@ -253,7 +263,15 @@ const REGION: Uuid = Uuid::from_u128(0x754);
 #[derive(Default)]
 struct Seams {
     asked: Mutex<Vec<Vec<Uuid>>>,
-    online: Mutex<Vec<Uuid>>,
+    /// What 312 answers online, one entry per member: the agent and the
+    /// `PresenceInfo.RegionID` the pin's row carries (398 reads it for the grid
+    /// forward's dedup). [`Seams::seat_online`] stamps the region's own;
+    /// [`Seams::seat_online_in`] stamps the region a test names, which is the
+    /// only way two members can be on two different regions.
+    online: Mutex<Vec<(Uuid, Uuid)>>,
+    /// What 410 was handed, in the order the member loop reached it: one copy per
+    /// region, each with the timestamp `GridInstantMessage.cs` 68-71 re-stamped.
+    forwarded: Mutex<Vec<GridInstantMessage>>,
     fail: Mutex<bool>,
     delivered: Mutex<Vec<(Uuid, OutboundMessage)>>,
     /// Every agent 584 was asked to deliver to, refused ones among them, in the
@@ -345,13 +363,43 @@ impl Seams {
             .map(|(_, message)| message.clone())
     }
 
-    /// Who 312 answers online. 303-304: "In V2 we always only send to online
-    /// members. Sending to offline members is not an option."
+    /// Who 312 answers online, each on this region. 303-304: "In V2 we always
+    /// only send to online members. Sending to offline members is not an option."
     fn seat_online(&self, agents: &[Uuid]) {
+        self.seat_online_in(
+            &agents
+                .iter()
+                .map(|agent| (*agent, REGION))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Who 312 answers online, each on the region named beside them. 398 reads
+    /// `PresenceInfo.RegionID` off these rows, and a member the pin would forward
+    /// to is one whose row names a region this one is not — so a test about the
+    /// per-region dedup has to say which region each is on, and this is the door
+    /// that says it.
+    fn seat_online_in(&self, agents: &[(Uuid, Uuid)]) {
         self.online
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .extend_from_slice(agents);
+    }
+
+    /// What 410 was handed, in the order the member loop reached it.
+    fn forwards(&self) -> Vec<GridInstantMessage> {
+        self.forwarded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// The recipients 410 was handed, in order.
+    fn forwarded_to(&self) -> Vec<Uuid> {
+        self.forwards()
+            .iter()
+            .map(|message| message.to_agent_id)
+            .collect()
     }
 
     /// Answer `Err(DeliveryError::NoPermit)` for these agents at 584 rather than
@@ -435,9 +483,10 @@ fn limit_hits(limit: &str, action: &str) -> u64 {
 }
 
 /// 312: `m_presenceService.GetAgents`, answered from [`Seams::online`] and
-/// recorded in [`Seams::asked`]. The row's `region_id` is the region's own:
-/// 398 reads it for the grid forward's per-region dedup, which is P5.23h's and
-/// nothing here reaches.
+/// recorded in [`Seams::asked`]. The row's `region_id` is the one the member was
+/// seated on, which [`Seams::seat_online`] makes this region's own and
+/// [`Seams::seat_online_in`] makes whatever a test names; 398 reads it for the
+/// grid forward's per-region dedup.
 struct RecordingPresence(Arc<Seams>);
 
 impl Presence for RecordingPresence {
@@ -493,10 +542,10 @@ impl Presence for RecordingPresence {
             Some(
                 online
                     .iter()
-                    .filter(|agent| asked.contains(agent))
-                    .map(|agent| PresenceRow {
+                    .filter(|(agent, _)| asked.contains(agent))
+                    .map(|(agent, region)| PresenceRow {
                         user_id: agent.to_string(),
-                        region_id: REGION,
+                        region_id: *region,
                     })
                     .collect(),
             )
@@ -553,7 +602,30 @@ impl Delivery for RecordingDelivery {
     }
 }
 
-/// A module with the two recorded seams and the stock-default estate, and the
+/// 410: `m_msgTransferModule.SendInstantMessage(im, delegate(bool success) { })`,
+/// recorded rather than sent. The pin's callback body is empty, so there is no
+/// answer to give and [`GridSender::send`] returns nothing; what this records is
+/// the copy 405-408 built, which is the whole of what a test can read about the
+/// hand-off.
+///
+/// It does not run Q331's core. [`super::TransferSender`] is that core, and
+/// `the_grid_forward_reaches_the_regions_own_sender` drives it for real over a
+/// message it bounds and one it does not; this rig is for the fan-out's own
+/// questions — which members reached 410, in what order, and with which fields —
+/// and it answers them without the sender in the way.
+struct RecordingSender(Arc<Seams>);
+
+impl GridSender for RecordingSender {
+    fn send(&self, message: &GridInstantMessage) {
+        self.0
+            .forwarded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(message.clone());
+    }
+}
+
+/// A module with the three recorded seams and the stock-default estate, and the
 /// book it writes into. The estate is [`NoSeams`]'s because the tests that read
 /// it care who is reached and not which estate they were told about;
 /// `a_live_estate_reload_between_two_lines_moves_the_second_one` builds the real
@@ -567,6 +639,7 @@ fn seamed(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> (GroupChat, Arc<S
         Arc::new(RecordingPresence(Arc::clone(&book))),
         Arc::new(RecordingDelivery(Arc::clone(&book))),
         Arc::new(NoSeams),
+        Arc::new(RecordingSender(Arc::clone(&book))),
         Identity { region_id: REGION },
     );
     (chat, book)
@@ -2293,16 +2366,17 @@ async fn a_member_who_dropped_the_session_is_skipped() {
     region.finish().await;
 }
 
-/// 388's local half: an online member this region holds no client for is skipped.
+/// 388's local half: an online member this region holds no client for is not
+/// delivered to.
 ///
-/// The pin's else branch at 389-411 grid-forwards that line to the regions the
-/// member is in, which is P5.23h's and is not ported — the row says so — so what
-/// Ferroan does here is stop, and this test holds it to that. It is the only test
-/// in the file with an online member nobody is seated for, which is why it is the
-/// one that makes 388 load-bearing: on its own, cutting 388 out still delivers
-/// nothing, because 571 in `ProcessMessageFromGroupSession` — the arm every
-/// delivery goes through — asks the same question again and answers `Absent`.
-/// `.scratch/mut/battery.py` records the pair as one mutation for that reason.
+/// It is not *skipped* either, which is what this test said before Q755: 389-411
+/// hands the line to the region's instant-message sender, once for the region 398
+/// names, and the last assertion below is that hand-off. What 388 stops is the
+/// local route — 413-419 — and 571 in `ProcessMessageFromGroupSession`, the arm
+/// every delivery goes through, asks the same question again, so cutting 388 out
+/// alone still delivers nothing here. This is the only test in the file with an
+/// online member nobody is seated for, which is why it is the one that can see
+/// 662 answer `Absent` where 388 had answered "skip".
 ///
 /// The member is invited first, through 560-562 as the grid fan-out reaches it,
 /// so that 579's `AddAgentToSession` is not a second reason they are not reached.
@@ -2336,6 +2410,208 @@ async fn an_online_member_this_region_holds_no_client_for_is_not_sent() {
         book.delivered(),
         vec![member()],
         "388 delivered to a member this region holds no client for"
+    );
+    // 389-411: the same member, handed to the sender once. `seat_online` stamps
+    // this region, so 398 names it and 399's list takes it.
+    assert_eq!(
+        book.forwarded_to(),
+        vec![owner()],
+        "389-411 did not hand the line over for the region 398 names"
+    );
+    region.finish().await;
+}
+
+/// 394-403's dedup, and the row's own clause: one message per region that holds
+/// online members, and not one per member.
+///
+/// Two members of East are online and this region holds no client for either.
+/// Both rows name [`NORTH`], so 399 already holds it by the time the second is
+/// reached and `reallySend` goes false at 400: one hand-off, to the member the
+/// loop reached first. [`SOUTH`] is absent from the answer, so nothing else is in
+/// the list and the count is one and not two.
+#[tokio::test]
+async fn a_forward_is_handed_over_once_per_region_and_not_once_per_member() {
+    let region = seeded_with(&format!("{CHAT_ROLE}\n{VISITOR}")).await;
+    // The sender is seated and neither of the two members the loop reaches is.
+    let caps = seated(&[member()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online_in(&[(owner(), NORTH), (visitor(), NORTH), (member(), REGION)]);
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.forwarded_to(),
+        vec![owner()],
+        "394-403 handed over one copy per member and not one per region"
+    );
+    assert_eq!(
+        book.delivered(),
+        vec![member()],
+        "388's local route ran for a member this region holds no client for"
+    );
+    region.finish().await;
+}
+
+/// The same two members on two regions, which is the other half of 399-402: a
+/// region the list does not hold yet is added to it and the member is handed a
+/// copy, so the count follows the regions and not the members.
+#[tokio::test]
+async fn two_members_on_two_regions_are_handed_two_copies() {
+    let region = seeded_with(&format!("{CHAT_ROLE}\n{VISITOR}")).await;
+    let caps = seated(&[member()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online_in(&[(owner(), NORTH), (visitor(), SOUTH), (member(), REGION)]);
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.forwarded_to(),
+        vec![owner(), visitor()],
+        "394-403 did not hand over one copy per region the answer names"
+    );
+    region.finish().await;
+}
+
+/// 405-408's copy, field by field, against the line 344 delivered to the sender.
+///
+/// The two are built from the same two values — the viewer's packet and the one
+/// [`Stamp`] — so eleven of the thirteen agree by construction and the test says
+/// so rather than assuming it: what it witnesses is that the copy takes every one
+/// of them, that 386's recipient is the member and not the sender, and that the
+/// thirteenth field is **not** taken from the line. `GridInstantMessage.cs` 68-71
+/// re-reads the clock inside the copy constructor, so a forward carries its own
+/// instant and not the line's, which is the opposite of 344 and 418 and the one
+/// difference between the two builders.
+///
+/// That difference needs a wait to be visible. Without one the line's stamp and
+/// the forward's re-stamp usually land in the same second and a copy would pass
+/// for a re-stamp, so 584's first delivery — 344's, which runs before the member
+/// loop — is held past a whole-second boundary: the stamp is read at
+/// `send_line`'s entry, the delivery is recorded a second and a half later, and
+/// the forward is stamped after it. `one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant`
+/// holds the other half of the same claim, that 344 and 418 agree.
+#[tokio::test]
+async fn the_forward_carries_the_twelve_fields_and_its_own_instant() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online_in(&[(owner(), NORTH), (member(), REGION)]);
+    book.stall_first_delivery(Duration::from_millis(1500));
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), vec![7, 8, 9]))
+            .await,
+        Outcome::Line
+    );
+
+    let line = book.message(member()).expect("344 did not reach the sender");
+    let forward = book
+        .forwards()
+        .into_iter()
+        .next()
+        .expect("410 was handed nothing");
+    assert_eq!(forward.from_agent_id, line.from_agent_id);
+    assert_eq!(forward.from_agent_name, line.from_agent_name);
+    assert_eq!(forward.dialog, line.dialog);
+    assert!(forward.from_group, "327 did not set fromGroup on the copy");
+    assert_eq!(forward.message, line.message);
+    assert_eq!(forward.im_session_id, line.im_session_id);
+    assert_eq!(forward.offline, line.offline);
+    assert_eq!(forward.position, line.position);
+    assert_eq!(forward.binary_bucket, line.binary_bucket);
+    assert_eq!(forward.parent_estate_id, line.parent_estate_id);
+    assert_eq!(
+        forward.region_id, line.region_id,
+        "331's region id is not the copy's"
+    );
+    assert_eq!(
+        forward.to_agent_id,
+        owner(),
+        "386 did not address the copy to the member"
+    );
+    assert_ne!(
+        forward.timestamp, line.timestamp,
+        "405-408 copied the line's instant instead of re-stamping it"
+    );
+    assert!(forward.timestamp >= line.timestamp);
+    region.finish().await;
+}
+
+/// [`TransferSender`] is Q331's core and not a second sender, and its one count
+/// says which of the two answers a forward met.
+///
+/// A message the sender finds nobody for is counted; a message the sender
+/// *refuses* on one of its bounds is not, because a refusal is Q331's core
+/// answering and the grid walk never ran. The second half is the one a mutation
+/// can reach: counting every `Err` as well, or every report, would leave the
+/// first assertion true and move this one.
+#[test]
+fn the_sender_counts_what_it_cannot_place_and_not_what_it_refuses() {
+    let sender = TransferSender::new();
+    sender.send(&GridInstantMessage::new(member(), owner()));
+    assert_eq!(
+        sender.lost(),
+        1,
+        "a forward the sender placed nobody for was not counted"
+    );
+
+    let refused = GridInstantMessage {
+        message: "x".repeat(MESSAGE_BYTE_CAP + 1),
+        ..GridInstantMessage::new(member(), owner())
+    };
+    sender.send(&refused);
+    assert_eq!(
+        sender.lost(),
+        1,
+        "a message the sender refused on a bound was counted as undeliverable"
+    );
+}
+
+/// The hand-off at 410, over the seam the region installs and not over a rig:
+/// a viewer's `SessionSend` runs the fan-out, 388 answers absent, 394-403 names a
+/// region, and Q331's core is what answers.
+///
+/// This is the whole of the row's closing clause that a unit test can witness.
+/// What it cannot witness is the message leaving the process: the sender's grid
+/// walk needs a region table and an XML-RPC client, both of which are the
+/// outbound send Q868's row owns, so the count moves and the line stays here.
+#[tokio::test]
+async fn the_grid_forward_reaches_the_regions_own_sender() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member()]);
+    let book = Arc::new(Seams::default());
+    let sender = Arc::new(TransferSender::new());
+    let chat = GroupChat::new(
+        gate(""),
+        region.client(),
+        caps.clone(),
+        Arc::new(RecordingPresence(Arc::clone(&book))),
+        Arc::new(RecordingDelivery(Arc::clone(&book))),
+        Arc::new(NoSeams),
+        // The coercion to the trait object the other call sites get from a
+        // literal argument, written out because the concrete handle is what reads
+        // the count below.
+        Arc::clone(&sender) as Arc<dyn GridSender>,
+        Identity { region_id: REGION },
+    );
+    book.seat_online_in(&[(owner(), NORTH)]);
+
+    assert_eq!(sender.lost(), 0);
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        sender.lost(),
+        1,
+        "410 did not hand the forward to the region's instant-message sender"
     );
     region.finish().await;
 }
@@ -3021,6 +3297,24 @@ fn pick(members: &[Value], agents: &[Uuid], key: &str) -> Vec<Uuid> {
         .collect()
 }
 
+/// The members of one recorded row whose `key` is true, each paired with the
+/// region the row says they are on.
+///
+/// [`pick`] answers one region for all of them, which is right for Q754's five
+/// rows and wrong for Q755's two: 398 reads `PresenceInfo.RegionID` off the
+/// presence answer and 399-402 dedups the hand-offs on it, so a row that puts two
+/// members on one other region and a row that puts them on two have to be seated
+/// that way here or the dedup has nothing to read and every member looks like it
+/// is on a region of its own.
+fn pick_in(members: &[Value], agents: &[Uuid], key: &str) -> Vec<(Uuid, Uuid)> {
+    members
+        .iter()
+        .zip(agents)
+        .filter(|(member, _)| flag(member, key))
+        .map(|(member, agent)| (*agent, row_id(member, "region")))
+        .collect()
+}
+
 /// The viewer's `SessionSend` at the six values the rig's `GridInstantMessage`
 /// carries, read off the first recorded delivery rather than typed here. One
 /// message is built per row from the rig's own constants, so the row that records
@@ -3073,17 +3367,18 @@ fn expected_outcome(row: &Value) -> Outcome {
 }
 
 /// Every recorded row, driven over a store built from it: the recipients and
-/// their order, the presence ask, and the outcome.
+/// their order, the grid hand-offs and their order, the presence ask, and the
+/// outcome.
 ///
-/// The five rows are the pin's five answers to the row's closing clause and its
-/// one refusal, and each runs on its own region here for the reason the rig's own
-/// doc gives — the pin's tracking dictionaries and its `m_usersOnlineCache`
-/// outlive one line, and a row that inherited the last row's state would record a
-/// fan-out the pin did not perform.
+/// The seven rows are the pin's five answers to Q754's closing clause, its one
+/// refusal, and Q755's two answers to this row's — and each runs on its own
+/// region here for the reason the rig's own doc gives: the pin's tracking
+/// dictionaries and its `m_usersOnlineCache` outlive one line, and a row that
+/// inherited the last row's state would record a fan-out the pin did not perform.
 #[tokio::test]
 async fn the_recorded_fanout_reaches_the_agents_the_pin_reached() {
     let rows = fanout_rows();
-    assert_eq!(rows.len(), 5, "the oracle records five fan-out rows");
+    assert_eq!(rows.len(), 7, "the oracle records seven fan-out rows");
     for row in &rows {
         let label = row["label"].as_str().expect("the row's label");
         let group = row_id(row, "group");
@@ -3097,7 +3392,9 @@ async fn the_recorded_fanout_reaches_the_agents_the_pin_reached() {
         let region = seeded_with(&fanout_sql(row)).await;
         let caps = seated(&pick(members, &agents, "seated"));
         let (chat, book) = seamed(gate(""), &region, &caps);
-        book.seat_online(&pick(members, &agents, "online"));
+        // Each online member on the region the row says they are on, which is
+        // `REGION` for Q754's five rows and something else for Q755's two.
+        book.seat_online_in(&pick_in(members, &agents, "online"));
 
         // 560-562 and 564-566, set through the two public methods those branches
         // call, exactly as the rig sets them: at this pin the grid fan-out is the
@@ -3142,6 +3439,24 @@ async fn the_recorded_fanout_reaches_the_agents_the_pin_reached() {
             book.delivered(),
             reached,
             "{label}: 344 and 350-421 did not reach what the pin reached"
+        );
+
+        // 389-411: one hand-off per region that holds a member this region has no
+        // client for, and not one per member. The count and the order are the
+        // pin's answer and nothing here re-derives them; 399-402's list is what
+        // makes the first of two members on one other region the only hand-off of
+        // the pair, and the fixture carries each member's region beside them so a
+        // reader can see what the dedup read.
+        let forwarded: Vec<Uuid> = row["grid_forwards"]
+            .as_array()
+            .expect("the row's grid forwards are an array")
+            .iter()
+            .map(|forward| row_id(forward, "to_agent"))
+            .collect();
+        assert_eq!(
+            book.forwarded_to(),
+            forwarded,
+            "{label}: 389-411 did not hand over what the pin handed over"
         );
 
         // 311's ask, which names every member of 298's list and not only the ones
@@ -3344,6 +3659,205 @@ async fn the_recorded_fanout_line_carries_the_bytes_the_pin_carried() {
     region.finish().await;
 }
 
+/// Q755's two rows, the hand-off at 410 field by field against what the port
+/// handed its sender seam.
+///
+/// 409 builds the copy with `new GridInstantMessage(im, true)`, and
+/// `GridInstantMessage.cs` 55-72 names the twelve fields that copy constructor
+/// takes off the line it was handed. Every one of the twelve is asserted below
+/// against the rig's own record, and the two keys that are not fields of the
+/// message are asserted beside them:
+///
+/// * `timestamp_restamped` — 409 passes `true` for `addTimestamp`, so 70-71
+///   throws the line's stamp away and reads the clock. The rig cannot record the
+///   value (it is minted per run, and a fixture carrying it would not verify
+///   against a second run of the same pin), so it records that the stamp moved,
+///   and this test compares the port's stamp against a clock read around the
+///   call for the same reason the delivery test above does.
+/// * `to_root_only` — 410's third argument, which the interface declares
+///   `bool ToRootOnly = false` (`IMessageTransferModule.cs` 49) and 410 leaves
+///   at its default. The rig records what the pin passed; the port passes `false`
+///   at its one call to `MessageTransfer::send`, and a pin that moved to `true`
+///   reddens here rather than passing as a forward nobody asked for.
+///
+/// What is *not* witnessed is the far end. Ferroan has no outbound XML-RPC
+/// region transport yet — Q868's row (P5.114) owns it — so `TransferSender`
+/// hands the copy to Q331's sender, which finds no scene and no region to post
+/// it to, and `TransferSender::lost` counts that. The fixture witnesses the
+/// hand-off; it cannot witness the delivery, and nothing here claims otherwise.
+#[tokio::test]
+async fn the_recorded_grid_forward_carries_the_bytes_the_pin_carried() {
+    let rows = fanout_rows();
+    assert_eq!(rows.len(), 7, "the oracle records seven fan-out rows");
+    // Q754's five rows hand nothing over — every online member is seated, so 388
+    // answers non-null for all of them — and they are the row above's business.
+    // These two are the only ones that mark a member online and unseated.
+    for row in rows.iter().skip(5) {
+        let label = row["label"].as_str().expect("the row's label");
+        let group = row_id(row, "group");
+        let sender = row_id(row, "sender");
+        let members = row["members"].as_array().expect("the row's members");
+        let agents: Vec<Uuid> = members
+            .iter()
+            .map(|member| row_id(member, "agent"))
+            .collect();
+        let recorded = row["grid_forwards"]
+            .as_array()
+            .expect("the row's grid forwards are an array");
+        assert!(
+            !recorded.is_empty(),
+            "{label}: the pin handed nothing over on a row that marks a member \
+             online and unseated, so 388 answered non-null for them and the rig's \
+             seating failed"
+        );
+
+        let region = seeded_with(&fanout_sql(row)).await;
+        let caps = seated(&pick(members, &agents, "seated"));
+        let (chat, book) = seamed(gate(""), &region, &caps);
+        book.seat_online_in(&pick_in(members, &agents, "online"));
+        for (member, agent) in members.iter().zip(&agents) {
+            if flag(member, "invited") {
+                assert_eq!(
+                    chat.from_group_session(&packet(DIALOG_SESSION_ADD, *agent, *agent, group))
+                        .await,
+                    Outcome::Invited,
+                    "{label}: 560-562 did not invite, so 377 is not the only thing \
+                     that can decide this row"
+                );
+            }
+        }
+
+        let line = recorded_send(&rows[0], sender, group);
+        assert_eq!(
+            chat.on_instant_message(sender, &line).await,
+            Outcome::Line,
+            "{label}: 685-724 did not run to its end"
+        );
+
+        // 338's bytes, decoded off a delivery row and not off a forward: the
+        // forward is a copy of the same line and 409 copies `binaryBucket` by
+        // reference (66), so the two must agree byte for byte.
+        let pin_bucket = base64::engine::general_purpose::STANDARD
+            .decode(
+                row["delivered"][0]["binary_bucket_base64"]
+                    .as_str()
+                    .expect("the row's bucket"),
+            )
+            .expect("the pin's bucket decodes");
+        let far = row_id(&members[1], "region");
+
+        let forwards = book.forwards();
+        assert_eq!(
+            forwards.len(),
+            recorded.len(),
+            "{label}: 389-411 handed over {} copy(ies) and the pin handed over {}",
+            forwards.len(),
+            recorded.len()
+        );
+        let before = super::unix_seconds();
+        for (forward, entry) in forwards.iter().zip(recorded) {
+            // 386 wrote this before 388 answered null, and 59 copies it.
+            assert_eq!(
+                forward.to_agent_id,
+                row_id(entry, "to_agent"),
+                "{label}: 59 did not copy toAgentID"
+            );
+            assert_eq!(
+                forward.from_agent_id,
+                row_id(entry, "from_agent"),
+                "{label}: 57 did not copy fromAgentID"
+            );
+            assert_eq!(
+                forward.from_agent_name,
+                entry["from_agent_name"]
+                    .as_str()
+                    .expect("the sender's name"),
+                "{label}: 58 did not copy fromAgentName"
+            );
+            assert_eq!(
+                forward.dialog,
+                entry["dialog"].as_u64().expect("the dialog") as u8,
+                "{label}: 60 did not copy dialog"
+            );
+            assert_eq!(
+                forward.from_group,
+                entry["from_group"].as_bool().expect("fromGroup"),
+                "{label}: 61 did not copy fromGroup"
+            );
+            assert_eq!(
+                forward.message,
+                entry["message"].as_str().expect("the message"),
+                "{label}: 62 did not copy message"
+            );
+            assert_eq!(
+                forward.im_session_id,
+                row_id(entry, "im_session_id"),
+                "{label}: 63 did not copy imSessionID"
+            );
+            assert_eq!(
+                forward.offline,
+                entry["offline"].as_u64().expect("the offline byte") as u8,
+                "{label}: 64 did not copy offline"
+            );
+            let position = entry["position"].as_array().expect("the position");
+            assert_eq!(
+                forward.position,
+                [
+                    position[0].as_f64().expect("the x") as f32,
+                    position[1].as_f64().expect("the y") as f32,
+                    position[2].as_f64().expect("the z") as f32,
+                ],
+                "{label}: 65 did not copy Position"
+            );
+            assert_eq!(
+                forward.binary_bucket, pin_bucket,
+                "{label}: 66 did not copy binaryBucket, so the far region would be \
+                 told a different bucket than this one sent"
+            );
+            assert_eq!(
+                forward.parent_estate_id, 1,
+                "{label}: 68 through the module's identity; the rig's 1 is its \
+                 scene's and the agreement is the rig's constant, not a witness"
+            );
+            // 67 copies the *sender's* line, which 328-332 stamped off
+            // GetActiveClient(fromAgentID).Scene.RegionInfo — this region's own id
+            // and not the recipient's. A forward carrying the far region's id
+            // would tell the next region the line was written here, and 399-402's
+            // dedup on the far side would then read the wrong region.
+            assert_eq!(
+                forward.region_id, REGION,
+                "{label}: 67 did not copy the sender's line's own region"
+            );
+            assert_ne!(
+                forward.region_id, far,
+                "{label}: 67 copied the recipient's region and not the sender's"
+            );
+            assert!(
+                entry["timestamp_restamped"]
+                    .as_bool()
+                    .expect("the rig records whether the stamp moved"),
+                "{label}: the pin forwarded a line still carrying the viewer's own \
+                 stamp, so 409's copy constructor did not re-stamp it \
+                 (GridInstantMessage.cs 70-71)"
+            );
+            assert!(
+                !entry["to_root_only"]
+                    .as_bool()
+                    .expect("the rig records 410's third argument"),
+                "{label}: the pin asked the sender for the root region alone, and \
+                 the port asks for the whole grid"
+            );
+            assert!(
+                forward.timestamp >= before.saturating_sub(2)
+                    && forward.timestamp <= before.saturating_add(2),
+                "{label}: 409's stamp is {} and the clock read {before}",
+                forward.timestamp
+            );
+        }
+        region.finish().await;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The review's third and fourth FIXes and its second, each with the check that
 // reddens on the code before it. None of the four below is a round trip: the
@@ -3496,6 +4010,7 @@ async fn a_live_estate_reload_between_two_lines_moves_the_second_one() {
         Arc::new(RecordingPresence(Arc::clone(&book))),
         Arc::new(RecordingDelivery(Arc::clone(&book))),
         Arc::new(FrameEstate::new(Arc::clone(&frame))),
+        Arc::new(RecordingSender(Arc::clone(&book))),
         Identity { region_id: REGION },
     );
     book.seat_online(&[member(), owner()]);
@@ -3646,6 +4161,7 @@ async fn the_estate_round_trip_does_not_move_the_line_s_instant() {
         Arc::new(RecordingPresence(Arc::clone(&book))),
         Arc::new(RecordingDelivery(Arc::clone(&book))),
         Arc::clone(&estate),
+        Arc::new(RecordingSender(Arc::clone(&book))),
         Identity { region_id: REGION },
     );
     book.seat_online(&[member(), owner()]);
@@ -3697,6 +4213,7 @@ async fn a_frame_that_does_not_answer_the_estate_drops_the_line() {
         Arc::new(RecordingPresence(Arc::clone(&book))),
         Arc::new(RecordingDelivery(Arc::clone(&book))),
         Arc::new(SilentEstate),
+        Arc::new(RecordingSender(Arc::clone(&book))),
         Identity { region_id: REGION },
     );
     book.seat_online(&[member(), owner()]);

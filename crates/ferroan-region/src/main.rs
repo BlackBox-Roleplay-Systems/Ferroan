@@ -7414,6 +7414,7 @@ mod tests {
             Arc::new(ferroan_region::group_chat::NoSeams),
             Arc::new(ferroan_region::group_chat::NoSeams),
             Arc::new(ferroan_region::group_chat::NoSeams),
+            Arc::new(ferroan_region::group_chat::NoSeams),
             ferroan_region::group_chat::Identity {
                 region_id: Uuid::nil(),
             },
