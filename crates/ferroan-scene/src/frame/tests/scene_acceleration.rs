@@ -778,7 +778,7 @@ fn switching_physics_off_answers_the_zero_stop_leaves_behind() {
 /// That test's root is solid, so the edit takes it out of a physical actor and
 /// the stop rides the in-body transition. Here the root is phantom already, so
 /// `actor_clamps_scale` gives it no actor before and after, the edit takes
-/// [`StoredScene::track_actor_edits`]' `!keeps_actor` branch, and the review
+/// [`StoredScene::track_actor_edits`]'s `!keeps_actor` branch, and the review
 /// found that branch exiting on `forget` and `continue` with no stop carried.
 ///
 /// The pin has no branch to exit early. `UpdatePrimFlags` 4974 tests
