@@ -81,19 +81,36 @@ const REGION_METRES: [f32; 2] = [256.0, 256.0];
 ///
 /// [entry 028]: ../../../docs/testing/entries/live-harness/028-three-scenarios-read-the-regime-they-ran-in.md
 const SPAWN: [f32; 2] = [128.0, 128.0];
-/// How far a settled character may sit from [`SPAWN`] on each horizontal axis:
-/// 50 mm.
+/// How far a settled character may sit from where the scenario put it, on each
+/// axis a comparator reads: 50 mm.
 ///
-/// **26 mm measured** is the reason. The worst horizontal settle Q924 has
+/// One number, read from two places, because it is one fact about the Jolt
+/// character: it is still creeping when the packet that carries its position
+/// goes out. [`judge_settle`] reads it on the two horizontal axes against
+/// [`SPAWN`]; `login_capture::compare_local_chat` reads it on all three against
+/// the arrival the run last recorded for its own speaker.
+///
+/// **26 mm measured** is the first reason. The worst horizontal settle Q924 has
 /// measured is 26.5 mm and 26.4 mm, on parcel-hide's border ground, where the
 /// Jolt character creeps to x 63.97353744506836 and x 192.0264434814453 against
 /// a 64.0 and a 192.0 spawn; on the nearly level home ground the same character
 /// settles to within a millimetre of the spawn, on a side that does not repeat
-/// from run to run ([entry 028]). 50 mm is that worst creep rounded up with
-/// room for a second run, and it is a hundredth of a metre, not a cell: the
-/// bound says the character came to rest where the scenario put it, and says
-/// nothing about agreeing with C#, which does not creep at all.
-const SETTLE_BOUND: f32 = 0.05;
+/// from run to run ([entry 028]). **22 mm on Z measured** is the second, and it
+/// is the vertical one the chat comparison needs: a chat run kept during this
+/// repair round, `.scratch/live/runs/26400-3212363`, recorded its speaker's
+/// arrival at (128.0, 128.0, 28.167736) while its `ferroan harness chat` packet
+/// carried (127.99999, 127.99999, 28.189846), so Z had crept 22.11 mm between
+/// the two while X and Y moved 7.6 micrometres, which is the rounding of
+/// 127.99999 against 128.0 and not a creep at all. Of the nine chat runs this
+/// host keeps, that one is the only one whose components differ: the other eight
+/// carry 0.0 mm on all three, and eight further runs of the scenario passed with
+/// the exact comparison still in place, so the rule refused some runs and passed
+/// the rest — which is what made it a queue blocker rather than a failure.
+/// 50 mm is the worst of the two creeps rounded up with room for a second run,
+/// and it is a hundredth of a metre, not a cell: the bound says the character
+/// came to rest where the scenario put it, and says nothing about agreeing with
+/// C#, which does not creep at all.
+pub(super) const SETTLE_BOUND: f32 = 0.05;
 
 /// The pin's `MaxSlopeAngle`: the angle above which a contact is not a support.
 ///

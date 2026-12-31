@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+use super::avatars_capture::SETTLE_BOUND;
 use ferroan_capture::{Kind, Record, read_complete_prefix};
 use ferroan_http::{Field, FieldMap, build_query_string, parse_query_string};
 use serde_json::{Map, Value, json};
@@ -557,6 +558,53 @@ fn position_before(arrivals: &[Arrival], agent: uuid::Uuid, at: usize) -> Option
         .next_back()
 }
 
+/// A chat packet's position against the arrival the run last recorded for its
+/// speaker: each of the three components within [`SETTLE_BOUND`] of it.
+///
+/// The bound is the one `avatars`'s settled X and Y carry and for the same
+/// reason, stated there: the Jolt character is still creeping when the packet
+/// that carries its position goes out. The arrival is the region's own record
+/// of the number at one instant and `ChatFromSimulator`'s is `AbsolutePosition`
+/// read later, so the two need not be the same bits. A chat run kept during this
+/// repair round, `.scratch/live/runs/26400-3212363`, is the measurement: arrival
+/// (128.0, 128.0, 28.167736), chat packet (127.99999, 127.99999, 28.189846),
+/// 22.11 mm on Z and 7.6 micrometres on each horizontal axis, which an exact
+/// comparison refuses and this one admits. It is the only one of the nine chat
+/// runs this host keeps whose components differ — the other eight carry 0.0 mm on
+/// all three — and the exact comparison passed the rest of the time too, eight
+/// further runs of the scenario during the repair round all passing with it still
+/// in place. That is the shape of the failure: not a rule the region breaks but a
+/// number it never promised to hold still, reddening some runs and passing the
+/// rest, so a queue blocked by it could not tell a regression from luck.
+///
+/// The bound is not a loosening of what is compared. The selection stays
+/// [`position_before`]'s — the speaker's own latest arrival at or before the
+/// packet, never the capture's first and never another agent's — and every other
+/// check in [`compare_local_chat`] is untouched: both viewers must still speak,
+/// every field must still match the C# fixture, the name and source must still be
+/// the speaking harness account, an arrival must still precede the packet, and
+/// the run's own packets must still carry one position between them, byte for
+/// byte.
+fn judge_chat_position(message: &str, position: [f32; 3], arrived: [f32; 3]) -> Result<(), String> {
+    for (axis, value, recorded) in [
+        ("X", position[0], arrived[0]),
+        ("Y", position[1], arrived[1]),
+        ("Z", position[2], arrived[2]),
+    ] {
+        let drift = value - recorded;
+        if drift.abs() > SETTLE_BOUND {
+            return Err(format!(
+                "{message} position {position:?} is not the {arrived:?} the run last recorded \
+                 for its own speaker at that point: {axis} differs by {drift:+}, outside the \
+                 {SETTLE_BOUND} m bound on each component, whose reason is the 26 mm the worst \
+                 horizontal settle crept and the 22.11 mm on Z this run's character crept \
+                 between its arrival and its chat packet"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Both C# fixtures redact the name and owner. Check those on the live
 /// packets before comparing their wire fields. Positions belong to this run.
 pub(super) fn compare_local_chat(directory: &Path) -> Result<String, String> {
@@ -619,13 +667,7 @@ pub(super) fn compare_local_chat(directory: &Path) -> Result<String, String> {
                     say.at, say.source_id
                 ));
             };
-            if say.position != arrived {
-                return Err(format!(
-                    "{message} position {:?} is not the {:?} the run last recorded for its own \
-                     speaker at that point",
-                    say.position, arrived
-                ));
-            }
+            judge_chat_position(message, say.position, arrived)?;
             if say.position != ferroan[0].position {
                 return Err(format!(
                     "{message} position differs between the run's own packets: {:?} and {:?}",
@@ -634,7 +676,7 @@ pub(super) fn compare_local_chat(directory: &Path) -> Result<String, String> {
             }
         }
         lines.push(format!(
-            "chat bytes: {} ChatFromSimulator {description} (agent, fully audible, reliable, not zero-coded); name Test User; source and owner are the speaker; position is {:?} on all three components, which is what this run last recorded for the speaker at each packet and every packet carries it (the pin reads AbsolutePosition, ChatModule.cs 206 and 227; a two-bot run's first arrival is the other bot's and is not what a chat position is)",
+            "chat bytes: {} ChatFromSimulator {description} (agent, fully audible, reliable, not zero-coded); name Test User; source and owner are the speaker; position is {:?} on all three components, each within the {SETTLE_BOUND} m settle bound of what this run last recorded for the speaker at that packet, and every packet carries the same position byte for byte (the pin reads AbsolutePosition, ChatModule.cs 206 and 227; a two-bot run's first arrival is the other bot's and is not what a chat position is; the bound is the one avatars' settled X and Y carry, its reason the 26 mm the worst horizontal settle crept and the 22.11 mm on Z the kept run 26400-3212363 crept between its arrival and its chat packet)",
             ferroan.len(),
             ferroan[0].position,
         ));
@@ -2345,6 +2387,38 @@ mod tests {
         // A say at an index no arrival reached reads nothing rather than the
         // capture's first one.
         assert_eq!(position_before(&[], speaker, 0), None);
+    }
+
+    /// [`judge_chat_position`] admits the measured creep and refuses a position
+    /// outside [`SETTLE_BOUND`] on each of the three components in turn.
+    ///
+    /// The admitting case is the measurement and not a round number: 0.022 m on
+    /// Z is what the kept run `26400-3212363` crept between its speaker's
+    /// arrival at (128.0, 128.0, 28.167736) and its `ferroan harness chat`
+    /// packet, which also carried 127.99999 on X and Y — 7.6 micrometres, the
+    /// rounding of that literal against 128.0 and not a creep. The refusing
+    /// case is 0.06 m on one axis at a time, outside the bound, and each axis
+    /// alone refuses on its own name, so a comparator that read one component,
+    /// that summed the three, or that had no bound at all would not pass this:
+    /// with no bound the 0.06 m cases are admitted and `expect_err` panics.
+    #[test]
+    fn the_chat_position_is_judged_within_the_settle_bound_on_each_axis() {
+        let arrived = [128.0, 128.0, 28.167736];
+        let measured = [127.99999, 127.99999, arrived[2] + 0.022];
+        judge_chat_position("chat bytes", measured, arrived)
+            .expect("the measured 22 mm on Z is inside the bound");
+        for (axis, position) in [
+            ("X", [arrived[0] + 0.06, arrived[1], arrived[2]]),
+            ("Y", [arrived[0], arrived[1] + 0.06, arrived[2]]),
+            ("Z", [arrived[0], arrived[1], arrived[2] + 0.06]),
+        ] {
+            let error = judge_chat_position("chat bytes", position, arrived)
+                .expect_err("0.06 m on one axis is outside the bound");
+            assert!(
+                error.contains(&format!("{axis} differs by")),
+                "the refusal names the axis that broke it: {error}"
+            );
+        }
     }
 
     /// Q924: the committed C# chat carries the position its speaker had at the
