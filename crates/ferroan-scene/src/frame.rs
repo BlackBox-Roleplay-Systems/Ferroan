@@ -16784,24 +16784,26 @@ fn answer(
                                 part.uuid,
                                 root.map_or(Uuid::nil(), |root| root.uuid),
                             );
-                            // Q897 FIX 1, the pin's own point: `EvaluateParcelRule`
-                            // runs at the load's completion
-                            // (`PhloxExecutionScheduler.cs` 594), ahead of the
-                            // first timeslice, so the parcel is read here and not
-                            // wherever the caller stood. A caller's answer arrives
-                            // as a second queued request behind this one, and a
-                            // land change landing in that gap would otherwise be
-                            // spent on a decision the frame had already made.
-                            // This read is the frame's answer at the start and
-                            // stays there, as the three `Given` doors keep theirs:
-                            // what it closes is the caller's gap and not the one
-                            // after it. A parcel change landing while the load
-                            // waits in the script thread's queue, between this
-                            // read and the first drive, is still spent on this
-                            // answer, and Q955 carries that half — the script
-                            // thread asking the frame for the parcel's present
-                            // answer when a load completes, for every start door
-                            // alike, as the pin does at the same line.
+                            // Q897 FIX 1: the parcel is read here, where the
+                            // frame handles the start, and not by the caller
+                            // before it. A caller's answer arrives as a second
+                            // queued request behind this one, and a land change
+                            // landing in that gap would otherwise be spent on a
+                            // decision the frame had already made.
+                            //
+                            // What this read does not cover: the pin's own
+                            // evaluation sits at the load's completion, ahead of
+                            // the first timeslice
+                            // (`PhloxExecutionScheduler.cs` 594), which is later
+                            // than here, and the three `Given` doors keep an
+                            // answer their own caller supplied. A parcel change
+                            // landing while the load waits in the script thread's
+                            // queue, between this read and the first drive, is
+                            // therefore still spent on this answer, and Q955
+                            // carries that half: the script thread asks the frame
+                            // for the parcel's present answer when a load
+                            // completes, for every start door alike, as the pin
+                            // does at that line.
                             let parcel_allows = match parcel {
                                 ParcelDecision::Given(answer) => answer,
                                 ParcelDecision::ReadHere => scene.script_may_run_here(item.part_id),
