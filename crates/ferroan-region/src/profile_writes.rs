@@ -3405,8 +3405,9 @@ mod tests {
                     Ok(SceneReply::Alert { message, modal: false })
                         if message == "Error updating interests"
                 ),
-                "1613 raises this row's own text and 838's modal is 1924's blank, not \
-                 a refused write: {answer:?}"
+                "1613 raises this row's own text with the `false` that makes the box \
+                 non-modal, where 836's classifieds alert is modal and 834's foreign \
+                 test is what raises it: {answer:?}"
             );
             assert_eq!(
                 calls.lock().expect("the calls").len(),
