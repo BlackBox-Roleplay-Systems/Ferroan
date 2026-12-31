@@ -842,13 +842,24 @@ fn decode_bucket(bucket: &[u8]) -> Option<(Uuid, Uuid)> {
 /// crate's other callers; this is the pinned conversion and not that one, so the bucket
 /// decode carries its own rather than changing a helper other ports read.
 ///
-/// `UUID.TryParse` (`OpenMetaverse.Types/UUID.cs` 851) skips leading spaces, then takes
-/// 36 hyphenated characters or 32 plain ones and is case insensitive; [`Uuid::parse_str`]
-/// on a trimmed text answers the same two forms.
+/// `UUID.TryParse` (`OpenMetaverse.Types/UUID.cs` 851) is this arm's rule, and
+/// [`ferroan_region::xmlrpc::try_parse_uuid`] is it: U+0020 trimmed at both ends,
+/// then 36 hyphenated or 32 plain characters, case insensitive, and nothing after
+/// them. [`Uuid::parse_str`] is **not** that rule — it also reads a braced `{…}` and
+/// a `urn:uuid:` text, and `str::trim` takes a tab or a no-break space where the pin
+/// takes U+0020 alone — so the arm answers the port the lib already proves against
+/// the pin's own spellings rather than the parser's generic one. The record is
+/// `fixtures/remote-admin/reset-land.json`'s `uuid_probes`, the eighteen spellings
+/// taken from the pinned OpenMetaverse, where a brace, a `urn:uuid:` and a tab at
+/// either end all answer false; the tests hold this arm to all eighteen, and under
+/// the generic parser four of them would store an attachment the pin stores none
+/// for.
 fn osd_uuid(value: &ferroan_llsd::Llsd) -> Uuid {
     match value {
         ferroan_llsd::Llsd::Uuid(id) => *id,
-        ferroan_llsd::Llsd::String(text) => Uuid::parse_str(text.trim()).unwrap_or_default(),
+        ferroan_llsd::Llsd::String(text) => {
+            ferroan_region::xmlrpc::try_parse_uuid(text).unwrap_or_default()
+        }
         // A uri, a binary value, an integer, a real, a date, an array, a map and undef:
         // none of them one of the three overriding subclasses, so the base's default.
         _ => Uuid::nil(),

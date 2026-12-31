@@ -2990,9 +2990,12 @@ async fn a_bucket_whose_map_holds_no_uuid_stores_an_ordinary_notice() {
 ///
 /// **Not recorded**, for the reason the test above gives. The expectation is
 /// `StructuredData.cs` 1524-1531 — `OSDString.AsUUID` is `UUID.TryParse` of its text
-/// or `UUID.Zero` — reached through `OpenMetaverse.Types/UUID.cs` 851, which takes 36
-/// hyphenated or 32 plain characters and is case insensitive, and
-/// [`Uuid::parse_str`] on the same text answers the same two forms.
+/// or `UUID.Zero` — reached through `OpenMetaverse.Types/UUID.cs` 851, which trims
+/// U+0020 at both ends and then takes 36 hyphenated or 32 plain characters, case
+/// insensitive, and nothing after them. [`ferroan_region::xmlrpc::try_parse_uuid`]
+/// is that rule and is what the arm answers; [`Uuid::parse_str`] is not, since it
+/// also reads a braced and a `urn:uuid:` text and `str::trim` takes a tab the pin
+/// refuses.
 ///
 /// This is the control the test above needs: `osd_uuid` answering the nil id for
 /// every type would pass it, and so would one answering the nil id for a string. Only
@@ -3087,6 +3090,50 @@ async fn a_bucket_whose_ids_are_uuid_text_is_still_an_attachment() {
         "{to_agent}: the attachment 477 admitted reached the message"
     );
     region.finish().await;
+}
+
+/// The string arm of `osd_uuid` against every spelling the pin answers, and not
+/// against the two the tests above try. The record is
+/// `fixtures/remote-admin/reset-land.json`'s `uuid_probes` — the eighteen spellings
+/// taken from the pinned OpenMetaverse — read at run time rather than transcribed,
+/// for the reason this module's own header gives: an expectation written out here
+/// would keep passing when the pin's answer moved. `OSDString.AsUUID`
+/// (`StructuredData.cs` 1524-1531) is a `UUID.TryParse` of the text or the zero id,
+/// so the arm answers `Uuid::nil()` on every refused row and the recorded id on every
+/// accepted one.
+///
+/// This is the witness the two tests above are not. Each drives a single spelling, a
+/// canonical uuid text and one that names no uuid at all, and both answers survive a
+/// conversion that reads more than the pin does: [`Uuid::parse_str`] also takes a
+/// braced `{…}` and a `urn:uuid:`, and `str::trim` takes a tab where the pin takes
+/// U+0020 alone. Four of the eighteen rows are those faces, and each would store an
+/// attachment the pin stores none for, so the arm reading them through the generic
+/// parser reddens here and nowhere else.
+#[test]
+fn the_string_arm_reads_every_spelling_the_pin_answers() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/remote-admin/reset-land.json"
+    ))
+    .expect("the reset-land fixture");
+    let probes = fixtures["uuid_probes"].as_array().expect("the uuid probes");
+    // An empty or short section would satisfy every assert below while comparing
+    // nothing, so the count is asserted first.
+    assert_eq!(probes.len(), 18, "the fixture carries 18 uuid probes");
+    for probe in probes {
+        let text = probe["text"].as_str().expect("a probe text");
+        let parsed = probe["parsed"].as_bool().expect("a parsed flag");
+        let got = super::osd_uuid(&ferroan_llsd::Llsd::String(text.to_owned()));
+        if !parsed {
+            assert_eq!(
+                got,
+                Uuid::nil(),
+                "the pin refuses {text:?} to the zero id and 468's read must too"
+            );
+            continue;
+        }
+        let value = probe["value"].as_str().expect("a parsed value");
+        assert_eq!(got.to_string(), value, "the pin parses {text:?} to {value}");
+    }
 }
 
 // --------------------------------------------- 505's cast, and its low byte
