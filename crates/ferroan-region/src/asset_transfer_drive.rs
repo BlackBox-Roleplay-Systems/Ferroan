@@ -676,7 +676,7 @@ mod tests {
     /// A library tree on disk holding two rows, the only way in: `Library::open`
     /// reads a shipped `DefaultLibrary` archive and no other constructor takes
     /// items (`library.rs` 223-250). The shape is the one the inventory-edit
-    /// gates' own test writes (`inventory_ops_drive.rs` 4991-5069): a control file
+    /// gates' own test writes (`inventory_ops_drive.rs` 5026-5104): a control file
     /// naming two included files, the row's folder declared as a folder section
     /// because `read_items` refuses a row whose folder the tree does not declare
     /// (`library.rs` 378), and the folder's parent the library's own root, which

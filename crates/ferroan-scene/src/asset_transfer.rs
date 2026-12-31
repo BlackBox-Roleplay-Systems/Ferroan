@@ -176,7 +176,7 @@ pub const TRANSFER_INFLIGHT: usize = 8;
 /// `transfer.bytes`: the bytes of transfer answer one viewer's feed may be
 /// carrying at once. The pin has no figure — `IAssetService.Get` is bounded
 /// only by the asset service's own document, which `AssetClient` caps at 16 MiB
-/// (`crates/ferroan-region/src/remote_asset.rs` 42) — so this is Ferroan's, and
+/// (`crates/ferroan-region/src/remote_asset.rs` 45) — so this is Ferroan's, and
 /// it is measured where the size is first known, at the answer, ahead of the
 /// chunk loop that would turn it into datagrams. A refusal there costs the
 /// viewer nothing: no `TransferInfo` and no chunk has been sent, so the transfer

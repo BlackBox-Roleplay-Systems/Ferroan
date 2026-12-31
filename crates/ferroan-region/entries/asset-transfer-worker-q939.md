@@ -115,14 +115,14 @@ not released here: `release_transfer`
 frame thread, from `admit_transfer`'s three refusals (666, 686 and 697) and
 from `transfer_fetched` (837), so a worker that dies with a job in flight
 leaves the viewer's figure charged until departure, where
-`crates/ferroan-scene/src/frame.rs` 15815 removes the tally. `transfer.bytes`
+`crates/ferroan-scene/src/frame.rs` 15833 removes the tally. `transfer.bytes`
 is not in that tally and is not released here either: it is the feed's own
 figure and the feed leaves with the seat.
 
 The door in front is this crate's `scene_call.rs`, whose two arms (926
 and 936) carry the packet's four fields and the abort's two to
 `TerrainFrame::transfer_request` and `transfer_abort`
-(`crates/ferroan-scene/src/frame.rs` 8758 and 8780) and return no
+(`crates/ferroan-scene/src/frame.rs` 8768 and 8790) and return no
 reply, as Q735's and Q856's do. The thirteen tests in
 `asset_transfer_drive.rs`'s `mod tests` (230) hold the two reads
 against one mock listener carrying both services, every request

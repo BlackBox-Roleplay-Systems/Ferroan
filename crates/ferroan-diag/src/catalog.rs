@@ -119,14 +119,14 @@ pub const TASK_INVENTORY_FILES_BYTES: &str = "task-inventory.files-bytes";
 /// and none of another's. The slot is taken before the job is queued and freed
 /// when the answer lands, so a viewer at the bound hears nothing at all — which
 /// is the pin's own answer to a read it has not served yet. Charged on the
-/// refusal, under the route `asset-transfer`.
+/// refusal, under the route `transfer`.
 pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
 /// Bytes of transfer answer one viewer's feed still carries
 /// (`transfer.bytes`, Q939). The pin has no figure: `SendAsset`
 /// (`LLClientView.cs` 3726-3808 at Pin10) chunks the whole of `AssetInf.Data` at
 /// 600 bytes a packet with no total in sight, and the only ceiling on what it
 /// will carry is the asset service's own document, which `AssetClient` caps at
-/// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 42) — so one viewer could
+/// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 45) — so one viewer could
 /// ask for sixteen megabytes eight times over and the region would send all of
 /// it, paced by `ThrottleRates.Asset` (10500 B/s) and never dropped by it.
 /// Ferroan measures an answer's size before it is chunked, where the figure is
@@ -135,12 +135,12 @@ pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
 /// since `TransferInfo` and its `TransferPacket`s are cut together. The figure
 /// is bytes **outstanding** and not bytes spent — `AvatarPackets` charges a
 /// chunk as it queues it and gives it back as the circuit takes it
-/// (`crates/ferroan-scene/src/avatars.rs` 956-1033) — so it dies with the seat
+/// (`crates/ferroan-scene/src/avatars.rs` 987-1077) — so it dies with the seat
 /// rather than with the tally, and a relogin starts from zero with nothing to
 /// clear. A session total would be a different and wrong bound: the circuit
 /// drains the feed, so the total never comes down and the 129th read of an
 /// ordinary session is refused forever. Charged on the refusal, under the route
-/// `asset-transfer`.
+/// `transfer`.
 pub const TRANSFER_BYTES: &str = "transfer.bytes";
 /// The asset-transfer jobs one region's queue holds and its transfer worker has
 /// not taken yet (`region.transfer-jobs`, Q939). The pin queues nothing: every
