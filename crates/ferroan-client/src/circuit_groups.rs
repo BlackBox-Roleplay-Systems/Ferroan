@@ -695,9 +695,9 @@ impl State {
     /// generated `encode` writes all three through `Writer::var1`, which cuts at
     /// 255 whatever the input held. The two widths therefore reach the same bytes
     /// for every description a recording can hold — the fixture's longest is the
-    /// 254 characters where the pin's own length byte is still honest — and a row
+    /// 254 bytes where the pin's own length byte is still honest — and a row
     /// past that could not be compared at all, the pin writing its whole payload
-    /// under a wrapped length. [TB471](../../../docs/tranquillity-bugs/tb471-a-role-description-longer-than-its-one-length-byte.md)
+    /// under a wrapped length. [TB481](../../../docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md)
     /// records it, and it is why no test here distinguishes the 1024 from a 255:
     /// the constant is for the call it mirrors, and the divergence it would hide
     /// belongs to the protocol crate's writer and not to this row. `Title`'s null

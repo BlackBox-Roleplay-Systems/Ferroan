@@ -2,7 +2,7 @@
 
 A group's role list and its (role, member) pairs, as the pinned C# answered them. Written by `cargo xtask group-roles roles-generate` out of [tools/group-members-oracle](../../tools/group-members-oracle/README.md) at the pin [REFERENCES.md](../../docs/REFERENCES.md) records, and required byte for byte by `cargo xtask group-roles roles-verify`. [docs/testing/oracles/group-roles.md](../../docs/testing/oracles/group-roles.md) is the recording's own guide and says what each column witnesses; this file is the field guide to the document.
 
-Nothing here is hand-edited and nothing here is a Ferroan output. A row that Ferroan disagrees with is a row the port is wrong about, or a divergence [docs/tranquillity-bugs/tb471-a-role-description-longer-than-its-one-length-byte.md](../../docs/tranquillity-bugs/tb471-a-role-description-longer-than-its-one-length-byte.md) names; it is not a row to adjust.
+Nothing here is hand-edited and nothing here is a Ferroan output. A row that Ferroan disagrees with is a row the port is wrong about, or a divergence [docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md](../../docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md) names; it is not a row to adjust.
 
 ## The document
 
@@ -43,7 +43,7 @@ Of the six `sent` keys, four are worth a reader's time:
 
 The two doors do not agree with each other and the recording is where that is witnessed rather than argued. `no-roles` holds a (372) with `RoleCount` zero, because 12021's send sits outside the loop at 12006; `no-pairs` holds **no packet at all**, because 12036's `while` never runs. `no-module-roles` and `no-module-pairs` hold the null module's two returns, which send nothing and are the region's answer rather than the circuit's. `zero-group-roles` and `zero-group-pairs` hold the same two shapes asked for a group with no rows at all, which is a different question from an empty list.
 
-`null-title`, `empty-title` and `nul-title` hold the three spellings 12013's null test collapses into one answer; `long-title` and `long-name` hold the 255-byte cut the two 256-cap fields take; `wide-description` holds the most `Description`'s one length byte carries, 254 bytes, and stops there for the reason TB471 gives. `wide-powers` and `negative-members` hold the two fields whose C# type is wider or signed than the packet's.
+`null-title`, `empty-title` and `nul-title` hold the three spellings 12013's null test collapses into one answer; `long-title` and `long-name` hold the 255-byte cut the two 256-cap fields take; `wide-description` holds the most `Description`'s one length byte carries, 254 bytes, and stops there for the reason TB481 gives. `wide-powers` and `negative-members` hold the two fields whose C# type is wider or signed than the packet's.
 
 `thirty-roles` crosses the (367)'s block of 25 in one packet with `RoleCount` thirty, which is the witness that neither count is a block size; `echoed-request-id-roles` and `echoed-request-id-pairs` hold a request id the harness chose rather than the default, so a reply that invented one fails. `one-pair`, `exactly-32`, `thirty-three`, `sixty-four`, `sixty-five` and `one-hundred-pairs` hold the 32-pair cut and its boundaries — 1087 bytes for a full block, 95 for the remainder — and every packet in a multi-packet case names the **whole** list, so `sixty-five` sends 1087, 1087 and 95 and all three say 65. `nil-member` holds a pair whose member is the nil uuid, which is what a stored principal the connector refuses narrows to.
 

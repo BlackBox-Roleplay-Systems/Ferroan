@@ -110,7 +110,7 @@ description was measured leaving as 313 payload bytes under a length of 57, as
 the same overload's threshold in UTF-8 bytes at its other call site.
 `Writer::var1` clamps at 255 and cuts, so Ferroan's packet is the shorter one from
 there and `Powers` and `Members` land where the pin's reader does not look for
-them. [TB471](../../../docs/tranquillity-bugs/tb471-a-role-description-longer-than-its-one-length-byte.md)
+them. [TB481](../../../docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md)
 records both measured packets; the recording stops at 254 rather than carry an
 exception inside a byte-for-byte compare, and no bound of this row's own follows
 from it, the cut belonging to the protocol crate and not to the row.
