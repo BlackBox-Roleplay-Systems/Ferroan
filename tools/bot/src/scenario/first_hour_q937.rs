@@ -473,11 +473,42 @@ async fn clothes(owner: &mut Session, chat: &mut Session, built: &mut Built, wor
     )
 }
 
-/// The slot this step puts the item into: `AvatarWearable.SHIRT`, 4, one of the six
-/// legacy slots (`AvatarWearable.cs` 50-55 at Pin10 `7dbaf74dd6`) in the order body,
-/// skin, hair, eyes, shirt, pants that `BakeSnapshot::constructor` fills
-/// (`crates/ferroan-client/src/viewer_bakes.rs`; not a doc link, because
-/// `ferroan-bot` does not depend on `ferroan-client`).
+/// The slot this step puts the item into: `AvatarWearable.SHIRT`, 4.
+///
+/// The number is the pin's and is witnessed three ways at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and not taken from the order
+/// this repository's own bake snapshot happens to fill
+/// (`BakeSnapshot::constructor`, `crates/ferroan-client/src/viewer_bakes.rs`;
+/// not a doc link, because `ferroan-bot` does not depend on `ferroan-client`):
+///
+/// - `AvatarWearable.cs` 50-55 declares the legacy slots and puts `SHIRT` at 4:
+///   `BODY = 0`, `SKIN = 1`, `HAIR = 2`, `EYES = 3`, `SHIRT = 4`, `PANTS = 5`.
+///   Those six are not the whole list -- it runs on to `SHOES = 6` (56) and
+///   `UNIVERSAL = 16` (74), with `MAX_BASICWEARABLES = 13` (64) and
+///   `LEGACY_VERSION_MAX_WEARABLES = 15` (68) -- but `BODY = 0` is the lowest number
+///   in it, so no index sits before the first slot for a "none" or a "shape".
+/// - `UserAccountService.cs` 966-972 builds a new account's
+///   `AvatarWearable[6]` -- the six-wide array -- indexed by those constants,
+///   `wearables[AvatarWearable.SHIRT]` at 971, and `SendWearables` (declared 4552)
+///   writes the array index out as the wire's `WearableType` (`LLClientView.cs`
+///   4573, `WearableType = (byte)i`, over the outer loop's `i` across
+///   `wearables.Length` at 4567), so the slot byte a shirt travels in **is** the
+///   constant. The other direction carries it unmapped too:
+///   `HandlerAgentIsNowWearing` (9364) passes `WearableData[i].WearableType` through
+///   to the module as it arrives (9374-9375).
+/// - The capture is a C# region's own reply and its slot-4 layer carries
+///   `00000000-38f9-1111-024e-222222111110`, the literal `DEFAULT_SHIRT_ASSET`
+///   declares at `AvatarWearable.cs` 91 (`fixtures/bakes/bakes.json`, whose
+///   README 15 leaves the asset ids alone and rewrites only the account, the
+///   session and the item ids).
+///
+/// `the_capture_puts_the_pin_s_shirt_asset_in_the_slot_this_step_asks_about`
+/// ties the three together, so a wrong index here reddens instead of making the
+/// step vacuous. That matters because [`worn_read`] asks for whatever slot this
+/// constant names: a region that stored the item anywhere else still answers
+/// `Read::Answer`, and the assertion the byte-for-byte test closes with -- that
+/// the capture carries *a* layer in `WORN_SLOT` -- holds at every index from 0
+/// to 5, the capture having a layer in each.
 const WORN_SLOT: u8 = 4;
 
 /// How many of the asked-about slot's layers a wrong reply's note lists before it
@@ -1784,6 +1815,31 @@ mod tests {
     /// 1400-1404) -- one second after the reply has gone out.
     const NIL_ASSET: Uuid = Uuid::nil();
 
+    /// The pin's six legacy default wearable assets, each beside the slot the pin's
+    /// own constant puts it in and the constant's name, transcribed from
+    /// `AvatarWearable.cs` at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the
+    /// `DEFAULT_*_ASSET` literals at 79, 82, 85, 88, 91 and 94, paired with `BODY =
+    /// 0`, `SKIN = 1`, `HAIR = 2`, `EYES = 3`, `SHIRT = 4`, `PANTS = 5` from 50-55 in
+    /// the same file. Listed in slot order, which is not the order the file writes
+    /// them in -- it declares body, hair, skin, eyes.
+    ///
+    /// The assets and not the item ids, because `fixtures/bakes/README.md` 15
+    /// rewrites "the account … the session … and each wearable item id `…1000` plus
+    /// its order of first appearance" per run and says of the assets that "the asset
+    /// ids are the library defaults and stay". A table of item ids, or one that
+    /// pinned the layer count, would be pinning the one run the README names and not
+    /// the protocol; the asset ids and the slots are what that README leaves alone,
+    /// and what `LLClientView.SendWearables` writes on the wire (`LLClientView.cs`
+    /// 4573-4575, `WearableType` from the array index and `AssetID` beside it).
+    const PIN_DEFAULT_WEARABLES: [(u8, &str, &str); 6] = [
+        (0, "BODY", "66c41e39-38f9-f75a-024e-585989bfab73"),
+        (1, "SKIN", "77c41e39-38f9-f75a-024e-585989bbabbb"),
+        (2, "HAIR", "d342e6c0-b9d2-11dc-95ff-0800200c9a66"),
+        (3, "EYES", "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"),
+        (4, "SHIRT", "00000000-38f9-1111-024e-222222111110"),
+        (5, "PANTS", "00000000-38f9-1111-024e-222222111120"),
+    ];
+
     /// The `AgentWearablesUpdate` a C# region at Pin10 put on the wire for an
     /// `AgentWearablesRequest`, read out of a capture and not typed in: one run of
     /// `cargo xtask live run bakes grid` against a reference region at Pin10
@@ -2124,6 +2180,68 @@ mod tests {
                 .iter()
                 .any(|(slot, _, _)| *slot == WORN_SLOT),
             "the capture names no layer in the slot the step asks about"
+        );
+    }
+
+    /// [`WORN_SLOT`] is the pin's shirt slot and not this module's own figure.
+    ///
+    /// The step's whole new claim is that the region kept the item in the shirt
+    /// slot, and [`worn_read`] asks for the slot the step named, so a region that
+    /// stored the item anywhere else still answers `Read::Answer` and the
+    /// comparison the row reports never happens. The assertion the byte-for-byte
+    /// test above closes with cannot see that: the capture carries a layer in
+    /// every slot from 0 to 5, so "some layer sits in `WORN_SLOT`" holds at any
+    /// of them and reddens at none. What does see it is the capture's own
+    /// labelled shirt layer.
+    ///
+    /// Each of the pin's six default asset literals sits in the capture at
+    /// exactly the slot the pin's enumeration names for it, and the one the pin
+    /// calls `DEFAULT_SHIRT_ASSET` is the layer at `WORN_SLOT` and the only layer
+    /// carrying it. Expected values come from the C# reference at the pin -- the
+    /// six literals and their six slot constants, `AvatarWearable.cs` 50-55, 79,
+    /// 82, 85, 88, 91 and 94, transcribed into [`PIN_DEFAULT_WEARABLES`] -- and
+    /// the actual bytes from the captured file, a C# region's own
+    /// `AgentWearablesUpdate` at Pin10 (`fixtures/bakes/README.md` 3, 7 and 15).
+    /// Set `WORN_SLOT` to 5 and this reddens on the shirt's own asset, which is
+    /// the hole the review named.
+    #[test]
+    fn the_capture_puts_the_pin_s_shirt_asset_in_the_slot_this_step_asks_about() {
+        let captured = captured_worn();
+        let held_at = |slot: u8| captured.layers.iter().find(|(own, _, _)| *own == slot);
+        for (slot, name, asset) in PIN_DEFAULT_WEARABLES {
+            let expected = Uuid::parse_str(asset)
+                .unwrap_or_else(|error| panic!("the pin's {name} asset: {error}"));
+            let (_, item, own_asset) = held_at(slot)
+                .unwrap_or_else(|| panic!("the capture carries no layer in slot {slot}"));
+            assert_eq!(
+                *own_asset, expected,
+                "the capture holds {own_asset} in slot {slot}, the pin's {name} default is \
+                 {asset}, and the item the region seated there is {item}"
+            );
+        }
+        let shirt = PIN_DEFAULT_WEARABLES
+            .iter()
+            .find(|(_, name, _)| *name == "SHIRT")
+            .unwrap_or_else(|| panic!("the table carries no SHIRT row"))
+            .2;
+        let holders = captured
+            .layers
+            .iter()
+            .filter(|(_, _, asset)| asset.to_string() == shirt)
+            .count();
+        assert_eq!(
+            holders, 1,
+            "the pin's DEFAULT_SHIRT_ASSET, {shirt}, appears in {holders} of the capture's layers"
+        );
+        let held = held_at(WORN_SLOT)
+            .unwrap_or_else(|| panic!("the capture carries no layer in slot {WORN_SLOT}"));
+        assert_eq!(
+            held.2.to_string(),
+            shirt.to_string(),
+            "WORN_SLOT is {WORN_SLOT} and the layer there holds asset {}, but the pin's \
+             DEFAULT_SHIRT_ASSET is {shirt}: the step would post into another slot and \
+             still record the comparison it claims",
+            held.2
         );
     }
 
