@@ -106,4 +106,4 @@ shared reference checkout directly; `FERROAN_REF` names the clone it prepares
 from, which on this host is the full Pin10 checkout. The prepared clone carries
 28,806 commits and a `.git/shallow` of 97 boundary entries, so the depth-1
 Nerdbank.GitVersioning failure [docs/found/Q677.md](../../docs/found/Q677.md)
-records does not reach this project — thirteen builds of it passed, `.scratch/probe-build.log` and `.scratch/build2.log` to `build13.log`, each reading `0 Warning(s)` and `0 Error(s)`. It does not start the live harness.
+records does not reach this project — every build of it has passed, `.scratch/probe-build.log`, `.scratch/build*.log` and `.scratch/fix-build.log` each reading `0 Warning(s)` and `0 Error(s)`. That set is named as a glob and not counted: a count written here is stale by the next build, and this one was, the fourteenth arriving while the thirteenth was still being written down. It does not start the live harness.
