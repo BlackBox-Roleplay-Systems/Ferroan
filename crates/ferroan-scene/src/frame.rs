@@ -20470,8 +20470,8 @@ impl Scene {
     /// its `DispatchContacts` reaches this method synchronously on the heartbeat
     /// thread. `physics` is that worker, passed on because the detect array
     /// [`Scene::send_collision_event`] builds reads the colliders' live pose and
-    /// velocity off it; a caller outside the frame posts `None` and every record
-    /// answers the stored pose instead.
+    /// velocity off it. No route posts `None` but the tests' two `#[cfg(test)]`
+    /// inbound entries; `drain_inbound` carries `Some` for the public door too.
     fn collision_sound(&self, delivery: &ferroan_physics::Delivery, physics: Option<&Physics>) {
         // 2984-2986: the group must exist, be alive and not be crossing. A
         // removed or hidden part resolves to nothing, which is the pin's
