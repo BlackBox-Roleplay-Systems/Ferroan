@@ -25,7 +25,7 @@
 //     6037-6046 `SendAssetUploadCompleteMessage`
 //     6047-6057 `SendXferRequest`
 //     6059-6066 `SendConfirmXfer`
-//     10334-10352 `HandleAssetUploadRequest`, whose `UUID.Combine` is ported as
+//     10334-10346 `HandleAssetUploadRequest`, whose `UUID.Combine` is ported as
 //                 [`combined_asset_id`]
 //
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -158,10 +158,12 @@ pub const DEFAULT_IDS: [Uuid; 10] = [
 /// big-endian. For `01020304-0506-0708-090a-0b0c0d0e0f10` and
 /// `10111213-1415-1617-1819-1a1b1c1d1e1f` the pin answers
 /// `8d43b2fb-ff58-7a8a-872b-86c52c812625`, which is
-/// `md5(0102…0f10 ‖ 1011…1e1f)` and nothing else of the 49 byte-order and
-/// digest combinations tried. A pair whose bytes are palindromes inside each
-/// group cannot tell the two orders apart and matched both, which is why the
-/// non-degenerate pair is the one that settles it.
+/// `md5(0102…0f10 ‖ 1011…1e1f)` and nothing else of the five rules tried: the
+/// digest read in `ToByteArray` order, that reading crossed with the two input
+/// orders, and the two printed forms read as ASCII. A pair whose bytes are
+/// palindromes inside each group cannot tell the input orders apart — zero
+/// against zero matched two of the five — which is why the non-degenerate pair is
+/// the one that settles it.
 ///
 /// `Uuid::as_bytes` is the RFC 4122 order and `Uuid::from_bytes` reads it back,
 /// so the digest goes in unchanged.
@@ -994,30 +996,50 @@ pub mod asset_types {
 mod tests {
     use super::*;
 
-    /// `LLClientView.cs` 10340's `UUID.Combine`, measured against the pinned
-    /// OpenMetaverse at Pin10. The non-degenerate pair is the one that settles
-    /// the byte order: every group of the other three is palindromic, so
-    /// `Guid.ToByteArray()`'s reversal is invisible in them and they match both
-    /// orders.
+    /// `LLClientView.cs` 10340's `UUID.Combine`, measured against the compiled
+    /// OpenMetaverse 1.2.9 the pin links, `UUID` resolving from
+    /// `OpenMetaverse.Types` 1.2.0.0. Five rules were tried over four pairs: md5
+    /// over the two ids' printed-order bytes or over their `Guid.ToByteArray()`
+    /// bytes, the digest then read big-endian or in `ToByteArray` order, and md5
+    /// over the two printed forms as ASCII. Only md5 over the printed-order bytes
+    /// read big-endian matched, and it matched all four; the first probe for this
+    /// question tried only the `ToByteArray` and ASCII rules, so it could not have
+    /// settled anything and these figures are from a re-run.
+    ///
+    /// Zero against zero is the pair every rule agrees on and so witnesses
+    /// nothing. The other three each discriminate: for `01020304-…-0f10` the two
+    /// input orders differ in their first six bytes, and the two one-sided pairs
+    /// also fix the argument order, since a port that swapped the two hash inputs
+    /// would answer with the other's measured figure rather than merely a
+    /// different one.
     #[test]
     fn the_asset_id_is_the_pins_md5_over_the_two_ids_in_rfc4122_order() {
         let transaction = Uuid::parse_str("01020304-0506-0708-090a-0b0c0d0e0f10").unwrap();
         let session = Uuid::parse_str("10111213-1415-1617-1819-1a1b1c1d1e1f").unwrap();
+        let nil = Uuid::nil();
         assert_eq!(
             combined_asset_id(transaction, session),
             Uuid::parse_str("8d43b2fb-ff58-7a8a-872b-86c52c812625").unwrap()
         );
-        // The same pair the other way round, which the pin's argument order
-        // fixes and a swapped port would change.
+        // The two one-sided figures, which fix the order the pin hashes in.
+        assert_eq!(
+            combined_asset_id(transaction, nil),
+            Uuid::parse_str("7f3ae5a8-3458-833f-fd19-ffa833695820").unwrap()
+        );
+        assert_eq!(
+            combined_asset_id(nil, transaction),
+            Uuid::parse_str("b2a465ad-31b3-a72b-cde7-7099ca9bf16b").unwrap()
+        );
+        // The same non-degenerate pair the other way round, which a swapped port
+        // would answer with the figure above.
         assert_ne!(
             combined_asset_id(session, transaction),
             combined_asset_id(transaction, session)
         );
-        // Zero against zero, the degenerate case, kept because the pin reaches it
-        // for a viewer whose session id is zero and because it is the one figure
-        // both byte orders agree on.
+        // Zero against zero, kept because the pin reaches it for a viewer whose
+        // session id is zero, and recorded as the one figure every rule agrees on.
         assert_eq!(
-            combined_asset_id(Uuid::nil(), Uuid::nil()),
+            combined_asset_id(nil, nil),
             Uuid::parse_str("70bc8f4b-72a8-6921-468b-f8e8441dce51").unwrap()
         );
     }
