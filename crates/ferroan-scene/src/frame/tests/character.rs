@@ -7035,14 +7035,14 @@ enum Q981Paused {
     /// which one dropped the press, so this is the route as production runs it
     /// and the two door tests are what separates them.
     ChildAgent,
-    /// `TeleportOnEject` (1901), the eighth writer and the one route of the
-    /// seven that takes no actor away on Ferroan's side: `ClientOnParcelEjectUser`
-    /// (2596-2628) destroys and rebuilds the actor at the pin, and the port
-    /// keeps the seat and its handle and stands the pair with
-    /// `drop_jump_press` alone, the pose being the actor's read and the
-    /// position write the whole of 1903. The body is therefore still stepping
-    /// when the resume runs, and the clear is the only thing between the press
-    /// and the seat.
+    /// `TeleportOnEject` (1901), the eighth writer and the one the port stands
+    /// with the position write alone: `ClientOnParcelEjectUser` (2596-2628)
+    /// destroys and rebuilds the actor at the pin, and the port keeps the seat
+    /// and its handle, clears no contact and carries no momentum, so
+    /// `drop_jump_press` is the whole of the stand-in for 1901 and 1905 and the
+    /// pose being the actor's read, the position write is the whole of 1903.
+    /// The body is therefore still stepping when the resume runs, and the clear
+    /// is the only thing between the press and the seat.
     ParcelEject,
 }
 
@@ -7459,11 +7459,11 @@ fn a_press_outlives_a_sit_on_a_prim_across_a_pause() {
     q981_assert_no_rise(&resumed, ground, "the sit on a prim and the stand");
 }
 
-/// The same across one teleport, which is the route that takes no actor away on
-/// Ferroan's side: `TeleportWithMomentum` (1885, 1888) destroys and rebuilds the
-/// actor and Ferroan stands that pair with `Body::clear_contact` alone, keeping
-/// the seat and its handle. The pin's fresh actor has no latch, so the press
-/// dies with the old one.
+/// The same across one teleport: `TeleportWithMomentum` (1885, 1888) destroys
+/// and rebuilds the actor and Ferroan stands that pair with `Body::clear_contact`
+/// alone, keeping the seat and its handle, so the body is still stepping when
+/// the resume runs. The pin's fresh actor has no latch, so the press dies with
+/// the old one.
 #[test]
 fn a_press_outlives_a_teleport_across_a_pause() {
     let (resumed, ground) = q981_across_a_pause(0x981_0009, Q981Paused::Teleport);
@@ -7617,21 +7617,22 @@ fn a_press_outlives_a_child_agent_and_a_re_arrival_across_a_pause() {
     q981_assert_no_rise(&resumed, ground, "the child agent and the re-arrival");
 }
 
-/// The eighth writer, and the only route of the seven that takes no actor away
-/// on Ferroan's side. `TeleportOnEject` (1901) destroys and rebuilds the actor
-/// inside `ClientOnParcelEjectUser`, and the port keeps the seat and its handle
-/// and stands the pair with `drop_jump_press` alone: the pose is the actor's
-/// read, so the position write is the whole of 1903 and the body never stops
-/// stepping.
+/// The eighth writer, and the one of the eight the port stands with the
+/// position write alone. `TeleportOnEject` (1901) destroys and rebuilds the
+/// actor inside `ClientOnParcelEjectUser`, and 1901 and 1905 have no counterpart
+/// here at all: the port keeps the seat and its handle, clears no contact and
+/// carries no momentum, so the pose being the actor's read, the position write
+/// is the whole of 1903 and `drop_jump_press` is the entire stand-in for a round
+/// trip the pin really runs.
 ///
 /// That is what earns the route a test of its own rather than a row in a table.
-/// The other six close `steps()` somewhere between the press and the resume, so
-/// a deleted clear leaves the avatar seated or childed and the rise cannot
-/// happen whatever the press does; here the seat is placed and the body is
-/// stepping at both ends, and the clear at
+/// The seat is placed and the body is stepping at both ends, and the clear at
 /// `frame/scene_parcel_freeze_eject.rs` 329 is the only thing between the press
-/// and the resume's write. The arm's own assertions are what witness the eject
-/// ran at all rather than having been refused at one of the port's four gates.
+/// and the resume's write. `Q981Paused::Teleport` leaves the body stepping too
+/// and is the other route a deleted clear reddens on its own, but its stand-in
+/// carries the momentum 1889 gives beside the clear and this one's is the clear
+/// and nothing else. The arm's own assertions are what witness the eject ran at
+/// all rather than having been refused at one of the port's four gates.
 #[test]
 fn a_press_outlives_a_parcel_eject_across_a_pause() {
     let (resumed, ground) = q981_across_a_pause(0x981_0010, Q981Paused::ParcelEject);
