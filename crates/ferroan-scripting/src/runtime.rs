@@ -636,7 +636,7 @@ pub struct SharedRuntime {
     /// [`Self::forget`] where it takes away a mark whose word was not zero. A
     /// publish that writes the word the mark already stands for moves nothing,
     /// and that is most of them: the thread publishes at every drive's start
-    /// (`thread.rs` 4628) whether or not the session's declared handlers
+    /// (`thread.rs` 4703) whether or not the session's declared handlers
     /// changed, so a flag raised on every publish would stand for a region with
     /// one running script and would tell the frame nothing.
     ///
@@ -652,10 +652,10 @@ pub struct SharedRuntime {
     ///
     /// The raisers are the calls that move a standing word:
     /// [`Self::publish_subscription`] where a session's own word moves — a
-    /// state change inside a drive (`thread.rs` 4872 and 5599, the pin's
-    /// `StateChange` writing the new state's flags at the change), a start
-    /// (10055, 10591, 11218) or a stop (4072) — and [`Self::forget`] and
-    /// [`Self::mark`] where a mark carrying a word leaves or is replaced.
+    /// state change inside a drive (`thread.rs` 4947 and 5670, the pin's
+    /// `StateChange` writing the new state's flags at the change), a region
+    /// start (10233, 10770, 11399), an enable or disable (4147) — and [`Self::forget`]
+    /// and [`Self::mark`] where a mark carrying a word leaves or is replaced.
     /// A placeholder both [`Self::mark`] and [`Self::forget`] insert starts at
     /// zero, so neither fires for a session that has published nothing yet and
     /// a region with no script never raises the flag.
@@ -670,7 +670,7 @@ pub struct SharedRuntime {
     /// the flag after a start, a stop and a re-start, and
     /// `a_state_change_inside_a_drive_moves_the_published_word` takes it after a
     /// drive that parks and changes nothing — which must leave the flag down,
-    /// that being 4628's republish — and after two state changes, the second of
+    /// that being 4703's republish — and after two state changes, the second of
     /// which takes the word back down to the state-entry bit alone. A raiser
     /// firing only on the way up reddens those two and none of the ten.
     subscriptions_changed: AtomicBool,
@@ -2232,7 +2232,7 @@ impl SharedRuntime {
         if let Some(mark) = marks.get_mut(&id)
             // Q932: the figure moves on the word and not on the call. The
             // thread publishes at every drive's start
-            // (`thread.rs` 4660) whether or not anything changed, so a region
+            // (`thread.rs` 4703) whether or not anything changed, so a region
             // with running scripts publishes several times a frame and most of
             // those writes are the word the mark already stands. Counting the
             // call would put the figure in the hundreds every second and tell
@@ -3751,20 +3751,20 @@ mod tests {
     /// where a part's `AggregatedScriptEvents` (`SceneObjectPart.cs`
     /// 5451-5465 at Pin10 `7dbaf74dd6`) can have moved and taken once per pass.
     ///
-    /// Six ways it stands up and the two ways it must not. The thread publishes
-    /// at every drive's start whether or not the word changed
-    /// (`thread.rs` 4628 at Pin10), so a call that writes the word the mark
-    /// already stands must leave the flag down or a region with running scripts
-    /// re-derives every placed root every frame; a publication that moves the
-    /// word raises it. A publication to a session with no mark raises nothing,
-    /// for the same reason [`Self::subscription_mask`] gives: the word has
-    /// nowhere to ride. A retirement raises it where the mark stood with a word
-    /// and not where it stood at zero, because only the first takes a word out of
-    /// a group's aggregate — and so does a re-mark that replaces a word with the
-    /// fresh mark's zero, which is what [`Self::mark`] does to a session the
-    /// thread admitted twice. Taking is what makes the signal level-triggered:
-    /// the second take answers false, so a pass that took and then re-derived is
-    /// not told twice about one move.
+    /// Four ways it stands up and the six ways it must not, the ten the test
+    /// below holds. The thread publishes at every drive's start whether or not
+    /// the word changed (`thread.rs` 4703), so a call that writes the word the
+    /// mark already stands must leave the flag down or a region with running
+    /// scripts re-derives every placed root every frame; a publication that
+    /// moves the word raises it. A publication to a session with no mark raises
+    /// nothing, for the same reason [`Self::subscription_mask`] gives: the word
+    /// has nowhere to ride. A retirement raises it where the mark stood with a
+    /// word and not where it stood at zero, because only the first takes a word
+    /// out of a group's aggregate — and so does a re-mark that replaces a word
+    /// with the fresh mark's zero, which is what [`Self::mark`] does to a
+    /// session the thread admitted twice. Taking is what makes the signal
+    /// level-triggered: the second take answers false, so a pass that took and
+    /// then re-derived is not told twice about one move.
     #[test]
     fn the_subscription_change_flag_moves_on_the_word_and_not_on_the_call() {
         let runtime = frozen_runtime(1_000_000);
