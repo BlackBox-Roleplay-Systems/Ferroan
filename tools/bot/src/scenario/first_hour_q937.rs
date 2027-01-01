@@ -2056,7 +2056,7 @@ async fn wait_on<T>(
         payload: None,
     };
     while Instant::now() < deadline {
-        // `None` on a circuit [`answer_on`] excludes drives it and leaves its inbox
+        // `None` on a circuit `answer_on` excludes drives it and leaves its inbox
         // for the next wait on that circuit, for the reason [`poll_one`] gives.
         let (on_owner, on_chat) = match answer_on {
             AnswerOn::Either => (Some(read), Some(read)),
@@ -2173,6 +2173,7 @@ mod tests {
         serial: u32,
         layers: Vec<Layer>,
     }
+    use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
     use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, UdpSocket};
@@ -4220,14 +4221,419 @@ mod tests {
         );
     }
 
+    // -----------------------------------------------------------------------
+    // the clothes step, end to end
+    // -----------------------------------------------------------------------
+
+    /// The item the set-up upload made for this step, and the asset it stored on it.
+    ///
+    /// Fixed ids, and different from the shirt step's three, for the two reasons
+    /// [`SHIRT_ITEM`] and [`SETUP_ASSET`] give: the completion the CAPS stand-in
+    /// answers with is built before the step runs, so the region's replies have to
+    /// name the item the completion named and not one of the test's choosing; and the
+    /// item and the asset have to be different ids, because [`resolved_read`]
+    /// compares the pair and an item whose asset is itself answers a comparison that
+    /// means nothing.
+    const CLOTHES_ITEM: Uuid = Uuid::from_u128(0x5154);
+    const CLOTHES_ASSET: Uuid = Uuid::from_u128(0x5155);
+
+    /// The [`Uploaded`] a completed set-up answers with, which is the pair the region
+    /// below then has to resolve back.
+    fn uploaded() -> Uploaded {
+        Uploaded {
+            item: CLOTHES_ITEM,
+            asset: CLOTHES_ASSET,
+        }
+    }
+
+    /// The posts of one kind, counted by the sequence the sender's circuit gave each
+    /// and not by the number of datagrams.
+    ///
+    /// [`posts_of`] counts datagrams, which is right for the shirt step's claim of one
+    /// transaction per shirt and wrong for a count of questions. A resend reuses the
+    /// sequence it was first sent under (`circuit.rs` 5469-5472, `wire(payload, seq,
+    /// true, true)` over the unacked set), and the stand-in here acks nothing, so a
+    /// step that asked **once** and had its one request resent would answer `>= 2` on a
+    /// count of datagrams and pass a claim about two questions. Sequences are distinct
+    /// per post and identical across a post's resends, which is the distinction this
+    /// test's second probe needs.
+    fn distinct_posts<M: Msg>(arrived: &[IncomingPacket]) -> Vec<M> {
+        let mut seen = std::collections::BTreeSet::new();
+        arrived
+            .iter()
+            .filter(|packet| packet.id == M::ID)
+            .filter(|packet| seen.insert(packet.sequence))
+            .filter_map(|packet| packet.decode::<M>().ok())
+            .collect()
+    }
+
+    /// A region on the walker's circuit that reads and records what [`clothes`] posts,
+    /// answers the step's three waits, and puts the rebroadcast on the other circuit.
+    ///
+    /// [`shirt_region`] is the same shape for the same reason -- answering from the
+    /// socket is what makes an order a witness rather than an intention, and the record
+    /// is of what arrived and in what order it arrived -- and the three differences are
+    /// the ones this step's protocol has:
+    ///
+    /// * Three posts and not two, all on this one circuit, so the claim is an order and
+    ///   not a pair of counts: the item goes on, then the bake that shows it, then the
+    ///   question the region can only answer from what it stored.
+    /// * The rebroadcast goes out on the **observer's** circuit and not the one that
+    ///   received the post. `SendAppearanceToAllOtherAgents` returns without sending to
+    ///   the presence whose local id equals its own (`ScenePresence.cs` 4553-4554) and
+    ///   sends to every other root agent (4556), so the answer to a post on the
+    ///   walker's circuit is a packet on the other viewer's, and `observer` is where
+    ///   this one puts it. That asymmetry is the whole of [`AnswerOn::Observer`], and a
+    ///   step that read its own circuit instead would be reading a packet the pin never
+    ///   sends. It has to go out of `chat_sim` and not of `sim`, because
+    ///   `receive_datagram` returns without a word on a datagram whose source is not
+    ///   the session's own region address (`session.rs` 527-529): a rebroadcast the
+    ///   walker's socket sent to the observer is dropped at that line and nothing
+    ///   records the drop. The first run of this stand-in hit exactly that: it answered
+    ///   a wait that could not hear it, and the step ran [`first_hour::STEP_WAIT`] out
+    ///   with no answer and no error. `two_viewers` gives each session a region socket
+    ///   of its own, so a reply has to leave from the one that session named as its
+    ///   region: the two sockets here are those two addresses.
+    /// * The two 381s are answered **differently**, and the difference is the region's
+    ///   timing rather than the test's: the first names the item with `UUID.Zero`
+    ///   beside it, which is what `MergeNowWearing` leaves there
+    ///   (`AvatarFactoryModule.cs` 1402-1405 at Pin10 `7dbaf74dd6`), and the second
+    ///   names the asset the deferred save resolved (`SetAppearanceAssets` 966-970, the
+    ///   save queued five seconds out at `:51` and 1347 against a 382 four seconds
+    ///   after its request at `:1279`). A region answering both alike would let a step
+    ///   that asked once pass, which is the claim this test exists to refuse.
+    ///
+    /// A resend of a post this region has already answered is recorded and not answered
+    /// a second time, which is what a real region does and not a convenience: its own
+    /// circuit rejects a reliable packet whose sequence it has already accepted
+    /// (`circuit.rs` 274-281) and `receive_datagram` drops the datagram then without a
+    /// word (`session.rs` 552-558). The `UseCircuitCode` [`Session::connect`] sends,
+    /// and the resends of it, are recorded and not answered, as in [`shirt_region`].
+    ///
+    /// The record is therefore of everything the socket read and not of the step's
+    /// posts alone, which is why every claim about the circuit below is made through
+    /// [`distinct_posts`] or through the position of one message id, and none of them
+    /// counts the record whole.
+    fn clothes_region(
+        sim: UdpSocket,
+        chat_sim: UdpSocket,
+        worn: &Uploaded,
+        observer: SocketAddr,
+    ) -> Region {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let (item, asset) = (worn.item, worn.asset);
+        let task = tokio::spawn(async move {
+            let mut buffer = [0_u8; ferroan_protocol::packet::MAX_DATAGRAM];
+            let mut sequence = 0_u32;
+            let mut asked = 0_u32;
+            let mut answered = std::collections::BTreeSet::new();
+            loop {
+                let Ok((length, peer)) = sim.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let Ok(packet) = parse_packet(&buffer[..length]) else {
+                    continue;
+                };
+                recorded.lock().unwrap().push(packet.clone());
+                if let Ok(request) = packet.decode::<AgentWearablesRequest>() {
+                    if !answered.insert(packet.sequence) {
+                        continue;
+                    }
+                    asked += 1;
+                    sequence += 1;
+                    let reply = worn_update(
+                        request.agent_data.agent_id,
+                        request.agent_data.session_id,
+                        asked,
+                        &[(WORN_SLOT, item, if asked == 1 { NIL_ASSET } else { asset })],
+                    );
+                    let _ = sim.send_to(&wire_at(&reply, sequence), peer).await;
+                } else if let Ok(post) = packet.decode::<AgentSetAppearance>() {
+                    if !answered.insert(packet.sequence) {
+                        continue;
+                    }
+                    sequence += 1;
+                    // The walker as sender, which is the presence that posted and not
+                    // a fixed id: `ScenePresence.cs` 4613 passes `UUID` and
+                    // `LLClientView.cs` 4605-4614 writes that argument as the first
+                    // sixteen bytes of the sender block, and `appearance_read`
+                    // compares the sender against the walker's own id.
+                    let reply = rebroadcast(post.agent_data.agent_id, &VISUAL_PARAMS);
+                    let _ = chat_sim.send_to(&wire_at(&reply, sequence), observer).await;
+                }
+            }
+        });
+        (seen, task)
+    }
+
+    /// The clothes step end to end, driven through [`knock`] and not through
+    /// [`clothes`]: the set-up upload's two CAPS hops, and then the three posts on the
+    /// circuit in the viewer's order.
+    ///
+    /// FIX 3 rewrote this step and nothing drove it. Every other test of the step
+    /// pre-seeds the region's replies with [`to_circuit`] and calls [`clothes`] with a
+    /// hand-built [`Uploaded`], so the three sends are witnesses of nothing: `two_viewers`'
+    /// sim sockets are only ever `send_to`'d and never read, and deleting the 383, or
+    /// posting the bake ahead of it, or dropping the second probe, leaves all of them
+    /// green. That is the hole this round closed for `shirt` with
+    /// `the_shirt_step_uploads_then_saves_under_one_transaction`, whose region
+    /// stand-in records what arrives; the same shape closes it here, and the order is
+    /// read off the record rather than intended by the test.
+    ///
+    /// Driving [`knock`] and not [`clothes`] is the other half of it. This is the only
+    /// test that runs the set-up upload, the extraction of the item and the asset from
+    /// the completion, and the arm that calls them, and the negative below is the one
+    /// that runs [`setup_item`]'s nil-asset branch.
+    #[tokio::test]
+    async fn the_clothes_step_wears_then_posts_then_asks_the_region_twice() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (hops, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                completion_reply(CLOTHES_ITEM, CLOTHES_ASSET),
+            ],
+        );
+        let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
+        // Taken before `chat` is borrowed mutably by the step, and it is the address
+        // the rebroadcast has to reach: the other viewer's circuit, which the pin's
+        // rebroadcast is the only traffic on.
+        let observer = chat.local_addr().unwrap();
+        let (region, region_task) = clothes_region(sim_owner, sim_chat, &uploaded(), observer);
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let Some(step) = Step::find("change-clothes") else {
+            panic!("the walk's own table names no change-clothes step");
+        };
+        let heard =
+            unwrap_heard(knock(&harness, &mut owner, &mut chat, step, &mut built, &context).await);
+        region_task.abort();
+        server.abort();
+
+        // The row is the second probe's, and it is a 382 and not the rebroadcast: the
+        // look is a precondition and the claim is what the region **kept**.
+        assert_eq!(
+            heard.answer.as_deref(),
+            Some("AgentWearablesUpdate"),
+            "the region's stored set did not answer the step, wrong {:?} and error {:?}",
+            heard.wrong,
+            heard.error
+        );
+        assert_eq!(heard.wrong, None, "the region answered with a wrong reply");
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+
+        // The set-up is the two hops `BunchOfCaps` serves, and no more.
+        assert_eq!(hops.lock().unwrap().len(), 2, "an offer and a body");
+
+        let arrived = region.lock().unwrap();
+        let wearing = distinct_posts::<AgentIsNowWearing>(&arrived);
+        let bakes = distinct_posts::<AgentSetAppearance>(&arrived);
+        let asked = distinct_posts::<AgentWearablesRequest>(&arrived);
+
+        // One wearing, of the one item the completion named, into the one slot the
+        // step's readers ask about. The three are the pin's and not this test's:
+        // `HandlerAgentIsNowWearing` passes `WearableData[i].WearableType` through
+        // unmapped (`LLClientView.cs` 9364, 9374-9375) and `AvatarWearable.SHIRT` is 4
+        // (`AvatarWearable.cs` 50-55), which
+        // `the_capture_puts_the_pin_s_shirt_asset_in_the_slot_this_step_asks_about`
+        // ties to a reference region's own reply.
+        assert_eq!(
+            wearing.len(),
+            1,
+            "the step wore an item {} times for one change of clothes",
+            wearing.len()
+        );
+        assert_eq!(
+            wearing[0].wearable_data.len(),
+            1,
+            "the step wore {} items in one 383",
+            wearing[0].wearable_data.len()
+        );
+        assert_eq!(
+            wearing[0].wearable_data[0].item_id, CLOTHES_ITEM,
+            "the 383 names an item the set-up upload never made"
+        );
+        assert_eq!(
+            wearing[0].wearable_data[0].wearable_type, WORN_SLOT,
+            "the 383 puts the item in a slot neither probe asks about"
+        );
+        assert_eq!(
+            wearing[0].agent_data.agent_id, ORACLE_AGENT,
+            "the 383 is for an agent that is not the walker"
+        );
+        assert!(!bakes.is_empty(), "the bake pass never went out");
+
+        // The bake the post carries, which is the fixture's own entry and not a
+        // re-encoding of it: the region stores the conversion the viewer baked, and a
+        // step that posted anything else would still be answered by this stand-in.
+        assert_eq!(
+            bakes[0].object_data.texture_entry,
+            unhex(INCOMING_HEX).expect("the fixture's entry unhexes"),
+            "the post is not the recorded bake pass"
+        );
+
+        // The order on the wire, which is the viewer's and not this test's. The item
+        // goes on before the bake that shows it -- the 383 is what says a change of
+        // clothes happened, and the bake alone is an `AgentSetAppearance` the region
+        // stores whether or not anything was worn -- and neither goes out after the
+        // question, which the region can only answer from the set the first two changed.
+        // Positions of the first datagrams of each kind, and a resend cannot move one:
+        // it reuses the sequence it was sent under.
+        let wearing_at = arrived
+            .iter()
+            .position(|packet| packet.id == AgentIsNowWearing::ID)
+            .expect("no 383 went out");
+        let bake_at = arrived
+            .iter()
+            .position(|packet| packet.id == AgentSetAppearance::ID)
+            .expect("no bake post went out");
+        let asked_at = arrived
+            .iter()
+            .position(|packet| packet.id == AgentWearablesRequest::ID)
+            .expect("no 381 went out");
+        assert!(
+            wearing_at < bake_at,
+            "the bake went out at {bake_at}, ahead of the wearing at {wearing_at}"
+        );
+        assert!(
+            bake_at < asked_at,
+            "the first question went out at {asked_at}, ahead of the bake at {bake_at}"
+        );
+
+        // Two questions, and the second is FIX 3. The region resolves the asset only
+        // when the deferred save runs, which is five seconds out against a 382 that
+        // goes out four seconds after its request, so the first reply lands around the
+        // save and cannot be asked to carry a resolved pair. A step that asked once
+        // would record the item with no asset beside it and call the step done.
+        assert_eq!(
+            asked.len(),
+            2,
+            "the step asked the region {} time(s) and the second question is the one \
+             that compares the resolved pair",
+            asked.len()
+        );
+        assert!(
+            asked
+                .iter()
+                .all(|request| request.agent_data.agent_id == ORACLE_AGENT),
+            "the step asked about another agent's worn set"
+        );
+    }
+
+    /// A set-up upload that completed and named an item with no asset beside it ends
+    /// the step in that fact, and nothing goes out on the circuit.
+    ///
+    /// [`setup_item`] refuses this pair and [`knock`]'s arm returns the refusal before
+    /// [`clothes`] is called, so the claim is an absence: no 383, no bake and no 381.
+    /// The reason the branch exists is the second probe. The step compares the asset
+    /// the region resolved for the item against the asset its own upload stored, and a
+    /// completion that named no asset left nothing to compare against -- a row that
+    /// said the set-up succeeded would be a PASS for a step that never ran.
+    ///
+    /// [`offer_read`] does not check the asset and the upload steps do not need it, so
+    /// this is the only place the nil case is read, and without a test it is the only
+    /// branch of [`setup_item`] no build can reach.
+    #[tokio::test]
+    async fn the_clothes_step_posts_nothing_when_the_set_up_named_no_asset() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (hops, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                completion_reply(CLOTHES_ITEM, Uuid::nil()),
+            ],
+        );
+        let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
+        let observer = chat.local_addr().unwrap();
+        let (region, region_task) = clothes_region(sim_owner, sim_chat, &uploaded(), observer);
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let Some(step) = Step::find("change-clothes") else {
+            panic!("the walk's own table names no change-clothes step");
+        };
+        let heard = match knock(&harness, &mut owner, &mut chat, step, &mut built, &context).await {
+            Knock::Heard(heard) => heard,
+            // `Knock` derives no `Debug`, so the other four arms are named together
+            // rather than printed, as [`unwrap_heard`] does. A completion that named
+            // no asset is a row's worth of wrong answer, and a step that did not run,
+            // was not tried, was unready or was refused is none of those.
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Unready(_) | Knock::Refused(_) => {
+                panic!("the step ended on an arm that carries no row")
+            }
+        };
+        // Read before the task is stopped, so that the record below is of a region
+        // that was still reading when the step ended and not of one that had already
+        // been told to stop.
+        let arrived = region_read(region.clone()).await;
+        region_task.abort();
+        server.abort();
+
+        assert_eq!(
+            heard.answer, None,
+            "the step recorded a row for a set-up that named no asset"
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+        let wrong = heard
+            .wrong
+            .as_deref()
+            .expect("the nil-asset branch records a wrong answer and not silence");
+        assert!(
+            wrong.contains(&CLOTHES_ITEM.to_string()) && wrong.contains("no asset"),
+            "the note says {wrong:?} and not what the region did"
+        );
+        assert_eq!(hops.lock().unwrap().len(), 2, "an offer and a body");
+
+        // And the circuit carries none of the step's three posts. `arrived` was read
+        // above, before the task was stopped, and [`region_read`] waited for the
+        // `UseCircuitCode` [`Session::connect`] sends, so an empty record of them is
+        // not a region the runtime had not scheduled yet.
+        assert!(
+            !arrived.is_empty(),
+            "the region read nothing at all, so the absence below proved nothing"
+        );
+        for (name, count) in [
+            (
+                "AgentIsNowWearing",
+                distinct_posts::<AgentIsNowWearing>(&arrived).len(),
+            ),
+            (
+                "AgentSetAppearance",
+                distinct_posts::<AgentSetAppearance>(&arrived).len(),
+            ),
+            (
+                "AgentWearablesRequest",
+                distinct_posts::<AgentWearablesRequest>(&arrived).len(),
+            ),
+        ] {
+            assert_eq!(
+                count, 0,
+                "the step posted {count} {name} after a set-up that named no asset"
+            );
+        }
+    }
+
     #[test]
     fn the_mesh_offer_carries_one_instance_naming_one_mesh() {
         // Every figure below is written out and not read off the constant the offer
         // reads. `offer` and `resources` build the request *from* those constants, so
         // an assertion that names the same one on both sides is an identity: it holds
         // whatever the constant is changed to, and the change it was written to
-        // refuse goes through green. `the_shirt_update_carries_the_type_and_the_nibble`
-        // above records this module having made that mistake once already, and
+        // refuse goes through green.
+        // `the_shirt_update_carries_the_transaction_the_type_and_the_nibble` above
+        // records this module having made that mistake once already, and
         // `the_offer_asks_the_masks_the_completion_echoes` is the shape the fix took
         // there -- the literal in the assertion and the constant pinned to it beside.
         let request = offer(Uuid::from_u128(3), true).expect("the offer builds");
@@ -4425,9 +4831,11 @@ mod tests {
     ///
     /// It does not witness that .NET's `DeflateStream` inflates a stored block, and it
     /// must not: a test that read the payload back with this crate's own decoder would
-    /// be checking the encoder against itself. That witness is
-    /// `the_uploaded_cube_is_what_the_pinned_assembly_decodes`, which runs the pinned
-    /// assembly over these bytes.
+    /// be checking the encoder against itself, and the pinned assembly is not a build
+    /// input for this crate, so no test here can carry that witness. It was measured
+    /// once instead, by a scratch probe that loads the reference tree's prebuilt
+    /// assemblies reflectively and builds nothing in it; `docs/found/Q937.md` records
+    /// the figures and the two traps behind them.
     #[test]
     fn the_uploaded_mesh_asset_is_the_shape_the_pricer_reads() {
         let asset = mesh_asset().expect("the mesh asset builds");
