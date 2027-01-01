@@ -1916,6 +1916,28 @@ pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// bound admits no copy and publishes no item id, which the pin's own 844–846
 /// guard reads as a temporary attachment the drop refuses, and reports here.
 pub const REGION_ATTACH_COPY_WAITS: &str = "region.attach-copy-waits";
+/// The explicit attachment changes one presence may carry before its outfit stops
+/// changing (`region.attachment-changes`, Q887). One entry is one wear or one
+/// take-off the wearer made while the presence's stored `_ap_` rows were unknown,
+/// because the region's login `getavatar` failed, and the save job carries the
+/// list so the worker can merge it into the rows it read back
+/// (`crates/ferroan-scene/src/frame/attachment_changes.rs`). A presence whose
+/// rows were read records nothing: its own model carries the change and its save
+/// writes the model. The count is decided from outside — every wear and take-off
+/// a viewer asks for appends one and nothing in a session bounds them — so 128 is
+/// the bound, the headroom three wear and take-off cycles over the pin's
+/// `Constants.MaxAgentAttachments` (38, `Source/OpenSim.Framework/Constants.cs`
+/// 33) need. A change past the bound is refused **before** the wearer's outfit
+/// changes: the three doors that write an unread presence's model ask whether one
+/// more fits and answer without touching anything, and the list keeps every
+/// change it does hold, because a delta missing the changes before it is not one
+/// the worker can merge and emptying the list would throw away what the wearer
+/// did make. The changes that rode still go out on the next save, so the service
+/// stores what the wearer asked for and not the rows the worker read back, and a
+/// presence at the bound stops accepting attachment changes until an arrival
+/// reads its rows and ends the stretch; the report names the agent whose outfit
+/// stopped changing.
+pub const REGION_ATTACHMENT_CHANGES: &str = "region.attachment-changes";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
 /// job is one worn attachment leaving the scene. Three ways an avatar leaves
@@ -2394,6 +2416,31 @@ pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 /// silence and is not counted here: nobody is left to read them and no overflow
 /// happened.
 pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
+/// The distinct collider ids one collision event's list may name
+/// (`physics.collider-list`, Q928): the input
+/// `SceneObjectPart.CreateColliderArgs` (`SceneObjectPart.cs` 2903-2933 at
+/// Pin10 `7dbaf74dd6`) walks to build the detect array. The pin caps no list —
+/// `AddCollider` (`PhysicsActor.cs` 137-155 at Pin9
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`) reaches a dictionary through
+/// `GetValueRefOrAddDefault` and removes nothing itself, `Clear()` at
+/// 160-162 being the type's only removal — so this is Ferroan's own bound, and
+/// it is set at the contact ring's own ceiling, `MaxContactConstraints * 2` =
+/// 32,768. That ceiling is compile-time (`REGION_MAX_CONTACT_CONSTRAINTS`
+/// 16,384 at `native.rs` 537, the cap at 2823, and the production dispatch
+/// passes that constant as its capacity at `thread.rs` 3628), so no
+/// `[Jolt] ContactBufferMax` raises it and one frame's admitted reports cannot
+/// pass it ([`PHYSICS_CONTACTS`]). What is **not** proved is that a delivered
+/// set stops there: `hold_all` and `hold_asleep` (`collision.rs` 568-601) clone
+/// a previous frame's contacts in, so the list is that carry-over unioned with
+/// this frame's reports, and no reachable case past the ceiling was constructed.
+/// `TerrainFrame::collision_events` refuses a
+/// longer list before the array is reserved, on the same reasoning as
+/// `post_link_message`'s text bound: the only cap the path has downstream,
+/// `script.object-post-detect` at 64 records, refuses at the script thread,
+/// after the frame has reserved the array, walked the list and built a record
+/// per survivor twice — once for the struck part and once for its root. The
+/// configured value is the cap and the observed value is the list's length.
+pub const PHYSICS_COLLIDER_LIST: &str = "physics.collider-list";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";

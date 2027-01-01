@@ -77,9 +77,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
-    REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    PHYSICS_COLLIDER_LIST, PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS,
+    REGION_APPEARANCE_SAVES, REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
     REGION_REZ_NEW_SCRIPT_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS,
@@ -109,6 +109,7 @@ use ferroan_scripting::{
     LinkMessagePost,
     ListValue,
     NoWorld,
+    ObjectEvent,
     OsslError,
     OsslGate,
     POST_DATASERVER_BYTES,
@@ -626,6 +627,17 @@ mod scene_detach;
 // field, the two public doors beside `object_drop`, the two `Inbound` apply
 // arms and the two call sites in `moved_away` and the `Request::Remove` arm.
 mod scene_attachment_save;
+// Q887's (P2.13g1) own module, and not a banner group: the row adds no method
+// to this file, so the explicit attachment change record, its bound and its
+// refusal live here from the start, beside the three call sites that record a
+// wear or a take-off — the wear in `scene_attachments.rs` and the two take-offs
+// that can lift a record, the ground detach in `scene_detach.rs` and the
+// inventory form in `scene_attachment_save.rs`. This file carries the
+// declaration and the two places the record is read or ended from here:
+// `queue_save` snapshots the list onto the job, and the arrival's read leg ends
+// the stretch with `AttachmentChanges::clear`. `pub` because the job shape in
+// `set_appearance.rs` names the change and the region's save worker reads it.
+pub mod attachment_changes;
 // Q478's (P4.G9.4) own module, not a Q795 move: the row adds no banner group
 // to this file, so the two attach forms, the detach's gates, the worn point's
 // read and the three list reads live in their own `impl Scene` from the
@@ -864,6 +876,14 @@ mod scene_agent_queries;
 // `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
 // the Q483 shape above asks.
 mod character;
+// Q924's physics selection: the rule the pose owner reads, the two engine-name
+// sets taken from the pin's own five physics modules, and `[Ferroan]
+// AvatarPhysics`, the key of Ferroan's own that forces D38's walking stand-in
+// back for one release. New code of this row lands there and not in
+// `character.rs`, which holds the owner and not the rule; the declaration and
+// the one call site in `open` are the whole of its edit here, as the Q483 shape
+// above asks.
+mod physics_selection;
 // Q658b's (P5.9b) own module, not a Q795 move: the row's set-home path is the
 // frame's first read of a viewer packet that leaves the region for the grid and
 // comes back, so the handler, the apply arm and the queue send live in their own
@@ -1035,6 +1055,15 @@ mod scene_temp_objects;
 // declaration and the caller `apply_collision_delivery` below are the whole
 // of its edit here, in the shape Q837's and Q758's rows set.
 mod scene_avatar_collision;
+// Q928 (P4.20d3d): the detect array one collision event carries and the route
+// it travels - `CreateColliderArgs`, the two `CreateDetObject` builders,
+// `DetectParams.Populate`, `PhloxEngine.FilteredColliders` and
+// `SendCollisionEvent`'s two arrays - out of this file for the reason
+// Q842b3's row gave above: the bodies are ports and this file is not. The
+// declaration, the public door `TerrainFrame::collision_events` below and the
+// `Inbound::CollisionEvents` arm are the whole of its edit here. What raises
+// the events from a physics update's contacts is Q932.
+mod scene_collision_detect;
 // Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
 // read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
 // `llSetContentType` and `osSetContentType` — with the mime table and the
@@ -1077,10 +1106,12 @@ use inbound::Avatar;
 use inbound::Inbound;
 #[cfg(test)]
 use inbound::apply;
+#[cfg(test)]
+use inbound::apply_inbound;
 // Q809's open-question record: `scene_state.rs`'s `Scene` field names it and
 // the child module below reads and writes it, so the declaration lives here
 // and the body in `scene_permissions`.
-use inbound::apply_inbound;
+use inbound::apply_inbound_with_physics;
 #[cfg(test)]
 use run::hand_to_physics;
 use run::may_wait_for;
@@ -10819,6 +10850,68 @@ impl TerrainFrame {
         self.push(Inbound::CollisionSound(delivery))
     }
 
+    /// `SceneObjectPart.SendCollisionEvent` (`SceneObjectPart.cs` 2937-2961)
+    /// on the frame's side (Q928, P4.20d3d): one of the three collision events
+    /// for one struck part and the collider set it struck, through the detect
+    /// array `CreateColliderArgs` builds for each of the two parts the method
+    /// names.
+    ///
+    /// One inbound slot, no answer: the pin's method replies to nothing, so a
+    /// refused post is lost. `colliders` is the local-id list the caller keeps
+    /// between frames — the pin's `startedColliders`, `endedColliders` and
+    /// `m_lastColliders` — in the order it was built, with terrain's 0 already
+    /// removed or not as the caller leaves it (2908 skips it).
+    ///
+    /// A list longer than `COLLIDER_LIST_CAP`, the contact ring's own ceiling
+    /// in `scene_collision_detect`, is refused here with
+    /// [`TerrainError::ColliderList`] and reported on `physics.collider-list`,
+    /// before anything is built. The pin caps no list,
+    /// so the bound is Ferroan's and it is the contact ring's own ceiling,
+    /// which is compile-time and no `[Jolt] ContactBufferMax` raises. One frame's
+    /// admitted reports cannot pass it; a delivered set can also carry held-over
+    /// asleep contacts, `hold_all` and `hold_asleep` (`collision.rs` 568-601)
+    /// cloning a previous frame's in, so the ceiling is not proved to bound that
+    /// union and no reachable case past it was constructed. It is charged at the
+    /// door and not inside the walk because the
+    /// walk runs twice on one list — once for the struck part and once for its
+    /// root — and reserves the array to the list's full length, while the only
+    /// cap the path has downstream, `script.object-post-detect`, refuses at the
+    /// script thread once every record has been built. `post_link_message`'s
+    /// text bound is the same shape one door over.
+    ///
+    /// Nothing calls it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them, and this door exists for that caller
+    /// and for a test the frame does not own, in the shape
+    /// [`TerrainFrame::trigger_sound_limited`] and
+    /// [`TerrainFrame::collision_sound`] do. The avatar's own door —
+    /// `ScenePresence.RaiseCollisionScriptEvents` (7220-7368) — is Q932's too.
+    pub fn collision_events(
+        &self,
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        let configured =
+            u64::try_from(scene_collision_detect::COLLIDER_LIST_CAP).unwrap_or(u64::MAX);
+        let observed = u64::try_from(colliders.len()).unwrap_or(u64::MAX);
+        if observed > configured {
+            refuse(
+                PHYSICS_COLLIDER_LIST,
+                Kind::Hard,
+                configured,
+                observed,
+                "collision-events",
+            );
+            return Err(TerrainError::ColliderList);
+        }
+        self.push(Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        })
+    }
+
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
     /// inbound slot, no answer: the method writes the part and sends a full
     /// update, so a refused post is lost. Nothing calls it yet — the rows that
@@ -14113,18 +14206,25 @@ fn frame_wait() -> Duration {
     Duration::from_secs_f32(FRAME_TIME)
 }
 
+/// One drain of the inbound queue. `physics` is the region's worker, which
+/// this drain hands to [`apply_inbound_with_physics`] because the collision
+/// event post reads the colliders' actor values from it (Q928's first
+/// finding); every other post ignores it. The worker is idle here by
+/// construction — the loop drives it and waits for each heartbeat — so the
+/// read is one round trip and not a wait behind a step.
 fn drain_inbound(
     rx: &Receiver<Inbound>,
     wake: &AtomicBool,
     scene: &mut Scene,
     mut map: Option<&mut Heightmap>,
+    physics: &Physics,
 ) {
     scene.note_occupancy();
     // Clear before draining. A post that still finds the flag set relies on
     // a wake already sent, and every request drains again on receipt.
     wake.swap(false, Ordering::AcqRel);
     while let Ok(post) = rx.try_recv() {
-        apply_inbound(post, scene, map.as_deref_mut());
+        apply_inbound_with_physics(post, scene, map.as_deref_mut(), Some(physics));
         // C# sends the pack from the packet handler that changed the set.
         scene.send_animation_packs();
     }
@@ -14563,7 +14663,25 @@ fn answer(
                 match rows {
                     Some(rows) => {
                         avatar.appearance_attachments.load(&rows);
+                        // Q887's review FIX 1: the rows are what the service
+                        // still holds, and a save that has not fired yet has not
+                        // written them, so the read alone can put a stored item
+                        // back over one the wearer replaced. The stretch is
+                        // replayed onto the model the read loaded before the
+                        // model is treated as authoritative, through the same two
+                        // writes the wearer's own doors made.
+                        avatar
+                            .attachment_changes
+                            .reconcile(&mut avatar.appearance_attachments);
                         avatar.attachments_unread = false;
+                        // Q887: the rows are known now, so the stretch the
+                        // explicit-change record exists for ends here and with
+                        // it everything it holds. A change made after this
+                        // arrival records nothing, because the model carries it
+                        // and the save writes the model; a change made before it
+                        // would otherwise be replayed onto whatever rows a later
+                        // failed read brings back (`AttachmentChanges::clear`).
+                        avatar.attachment_changes.clear();
                     }
                     // Q571g: the region's login `getavatar` failed, so this
                     // presence wears nothing because it knows nothing, not
@@ -23556,11 +23674,23 @@ impl Scene {
                     .unwrap_or_default(),
             )
         };
+        // Q887: the explicit changes this presence made while its rows were
+        // unknown, which the worker merges into the rows it read back. Empty on
+        // every other path — a presence whose rows were read records nothing,
+        // because its model carries the change and the job carries the model,
+        // and one nothing changed carries nothing — so the worker's merge branch
+        // is the failed login read's alone.
+        let changes = self
+            .presences
+            .get(&agent)
+            .map(|avatar| avatar.attachment_changes.snapshot())
+            .unwrap_or_default();
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),
             height: look.height,
             attachments,
+            changes,
         };
         match tx.try_send(job) {
             Ok(()) => {}
@@ -27611,7 +27741,8 @@ impl Scene {
     /// heightmap, which the ground calls (Q457) and `llSetRegionPos` (Q497)
     /// sample for their ground height; the other handlers do not read it.
     /// `physics` is the frame's worker for the calls that read the actors
-    /// (Q530), or `None` on the direct-call path, which has no worker to ask.
+    /// (Q530) and for the two that write one (Q465's velocity pair, Q889's
+    /// spin), or `None` on the direct-call path, which has no worker to ask.
     fn scene_call(
         &mut self,
         call: &SceneCall,
@@ -27633,7 +27764,7 @@ impl Scene {
             SCENE_LOOK_AT => self.scene_look_at(call),
             SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
-            SCENE_TARGET_OMEGA => self.scene_target_omega(call),
+            SCENE_TARGET_OMEGA => self.scene_target_omega(call, physics),
 
             // Q464's seven force calls (P4.G8.1), in name order. The three
             // stores answer the pin's `void` and the two reads the root's stored
@@ -27745,10 +27876,12 @@ impl Scene {
             SCENE_SET_TEXTURE_ANIM => self.scene_set_texture_anim(call),
             SCENE_SET_LINK_TEXTURE => self.scene_set_link_texture(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
-            SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
+            SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call, physics),
             SCENE_GET_PRIMITIVE_PARAMS => self.scene_get_primitive_params(call),
-            SCENE_SET_LINK_PRIMITIVE_PARAMS => self.scene_set_link_primitive_params(call),
-            SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST => self.scene_set_link_primitive_params_fast(call),
+            SCENE_SET_LINK_PRIMITIVE_PARAMS => self.scene_set_link_primitive_params(call, physics),
+            SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST => {
+                self.scene_set_link_primitive_params_fast(call, physics)
+            }
             SCENE_GET_LINK_PRIMITIVE_PARAMS => self.scene_get_link_primitive_params(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -31315,30 +31448,30 @@ impl Scene {
         gone
     }
 
-    /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// `llTargetOmega` (Q467, Q889): the pin's body at `LSLSystemAPI.cs`
     /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
     /// returns; the prim the script names spins, so a child writes its own
-    /// angular velocity, not the root's. The omega is the pin's else branch: a
-    /// gain of zero stops the spin, and otherwise the axis times the spin rate,
-    /// the axis not normalized (the pin's doc at 11210-11217). The physical
-    /// branch beside it (11220-11222) has no Ferroan counterpart — no
-    /// scene-prim rotational-velocity seam exists for `actor.RotationalVelocity`
-    /// (1115-1119) and the getter's refresh off it (1101-1105) to ride, as
-    /// [docs/found/Q467.md] records — and this row's capture cannot witness it
-    /// either, the harness that recorded it registering no physics module, as
-    /// `Scene::prim_omega_write` records.
+    /// angular velocity, not the root's. The omega is the pin's pair —
+    /// `axis * (spinrate * gain)` for a part whose actor is physical
+    /// (11220-11222) and `axis * spinrate` with a gain of zero stopping it for
+    /// every other part (11223), the axis not normalized in either (the pin's
+    /// doc at 11210-11217) — and the pin tests the **calling part's** actor at
+    /// 11220, `m_host` at 11207, so a script in a child that names itself is
+    /// tested on the child. `physics` is the frame's worker, carried for the
+    /// setter's `actor.RotationalVelocity` write (1115-1119), which reaches the
+    /// body only for a physical group root.
     ///
     /// All of it after the arguments runs through
     /// [`Self::prim_omega_write`], the one body the pin's `PrimTargetOmega`
     /// reaches from its three entry points, so this function and PRIM_OMEGA's
     /// rule share the omega, the `NotEqual` gate of `UpdateAngularVelocity`
-    /// (1076-1083), the `ApplyAngularVelocity` write (1089-1094) and the
-    /// unsaved `s_primOmegas` entry (11225). The entry is what
+    /// (1076-1083), the `ApplyAngularVelocity` write (1089-1094), the actor
+    /// write and the unsaved `s_primOmegas` entry (11225). The entry is what
     /// [`StoredScene::prim_omega`] reads back: before Q504's review round this
     /// path left it unwritten, so a script that called `llTargetOmega` and then
     /// read `PRIM_OMEGA` got the gain the scene synthesises — 1 for a spin —
     /// and not the gain it asked for.
-    fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
+    fn scene_target_omega(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return gone;
@@ -31360,7 +31493,7 @@ impl Scene {
         // frame loop the two cannot disagree; should they ever, the pin's
         // gone-part answer is the void — not a gate read against a zero the
         // part does not hold.
-        self.prim_omega_write(local_id, &facts, [*x, *y, *z], *spinrate, *gain);
+        self.prim_omega_write(local_id, &facts, [*x, *y, *z], *spinrate, *gain, physics);
         gone
     }
 
@@ -35183,7 +35316,13 @@ impl Scene {
     /// line the rules spoke before it, which stops the script the way a divide
     /// by zero does rather than failing one call (Q502's review round,
     /// docs/found/Q502.md).
-    fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
+    fn prim_params_set(
+        &self,
+        host: u32,
+        parts: Vec<u32>,
+        list: &[ListValue],
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
         let mut parts = parts;
         // The lines the rule bodies raise themselves: the projector's missing
         // texture (7701) and the collision sound's missing name (9895-9899). The
@@ -35218,6 +35357,7 @@ impl Scene {
                     code,
                     values,
                     pass,
+                    physics,
                     &mut rule_shouts,
                     &mut thrown,
                 );
@@ -35362,7 +35502,11 @@ impl Scene {
 
     /// `llSetPrimitiveParams` (7009-7014): the setter walk over the host
     /// alone. The null host answers nothing, and sleeps nothing (7010).
-    fn scene_set_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+    fn scene_set_primitive_params(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(host) = self.scene_owner_local(&call.owner) else {
             return gone;
@@ -35373,12 +35517,16 @@ impl Scene {
             // cannot produce.
             return SceneAnswer::Failed("llSetPrimitiveParams arrived without its rules".into());
         };
-        self.prim_params_set(host, vec![host], list)
+        self.prim_params_set(host, vec![host], list, physics)
     }
 
     /// `llSetLinkPrimitiveParams` (7022-7028): the setter walk over the link
     /// number's selection, the pin's own resolver through `link_parts`.
-    fn scene_set_link_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+    fn scene_set_link_primitive_params(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(host) = self.scene_owner_local(&call.owner) else {
             return gone;
@@ -35394,14 +35542,18 @@ impl Scene {
             );
         };
         let parts = self.objects.link_parts(host, *link);
-        self.prim_params_set(host, parts, list)
+        self.prim_params_set(host, parts, list, physics)
     }
 
     /// `llSetLinkPrimitiveParamsFast` (7030-7035): the same walk and the same
     /// answer — the pin's one difference is the sleep its sibling closes
     /// with, which the bridge carries for neither form (docs/found/Q497.md,
     /// docs/found/Q501.md).
-    fn scene_set_link_primitive_params_fast(&self, call: &SceneCall) -> SceneAnswer {
+    fn scene_set_link_primitive_params_fast(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(host) = self.scene_owner_local(&call.owner) else {
             return gone;
@@ -35417,7 +35569,7 @@ impl Scene {
             );
         };
         let parts = self.objects.link_parts(host, *link);
-        self.prim_params_set(host, parts, list)
+        self.prim_params_set(host, parts, list, physics)
     }
 
     /// `llGetPrimitiveParams` (7016-7021): the getter walk over the host;
@@ -35488,6 +35640,7 @@ impl Scene {
         code: i32,
         values: &[ListValue],
         pass: &mut crate::prim_params::RulePass,
+        physics: Option<&Physics>,
         shout: &mut RuleShouts,
         thrown: &mut Option<String>,
     ) {
@@ -36175,7 +36328,7 @@ impl Scene {
                 }
             }
             crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),
-            crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values),
+            crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values, physics),
             crate::prim_params::PRIM_PHYSICS
             | crate::prim_params::PRIM_PHANTOM
             | crate::prim_params::PRIM_TEMP_ON_REZ => {
@@ -39645,8 +39798,10 @@ impl Scene {
     /// [`crate::omv_uuid_parsed`] is the pin's grammar split from its nil
     /// collapse (Q452's stance), so the nil filter answers it separately here.
     /// The packed pair lands on the calling part through
-    /// [`crate::collision_filter::pack`]; the door that consults it and the
-    /// seam the recording drives it through are recorded in
+    /// [`crate::collision_filter::pack`]; the door that consults it in
+    /// production is Q928's detect array
+    /// ([`crate::frame::scene_collision_detect`]), and the test-only seam the
+    /// Q469 recording drives it through is recorded in
     /// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md),
     /// and the comparison the consult runs is
     /// [D-Q469-the-collision-filter-compares-folded-lower-case](../../../docs/decisions/D-Q469-the-collision-filter-compares-folded-lower-case.md).
@@ -44533,6 +44688,7 @@ mod tests {
     mod changed_flags;
     mod changed_replay;
     mod character;
+    mod collision_detect;
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;

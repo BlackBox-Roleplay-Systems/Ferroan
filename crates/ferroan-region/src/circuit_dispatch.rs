@@ -273,6 +273,11 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
+            // Q755: `RegionLoaded` 169-175's `IMessageTransferModule`, which 410
+            // hands the grid forward to. Q331's core, reached through the seam;
+            // the grid walk behind it is empty until the outbound transport Q868
+            // owns lands, and `TransferSender::lost` counts what that costs.
+            Arc::new(ferroan_region::group_chat::TransferSender::new()),
             ferroan_region::group_chat::Identity {
                 region_id: config.id,
             },

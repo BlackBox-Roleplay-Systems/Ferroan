@@ -27,9 +27,11 @@
 //   Addons/OpenSim.Addons.Groups/GroupsMessagingModule.cs
 //     (the config gate `Initialise` 83-127, which builds the online cache at
 //      112, and `Name` 227, `AddRegion` 129-150, `RegionLoaded` 152-191 with
-//      the presence service at 189-190, `MayChat` 261-265,
+//      the message transfer module at 169-175 and the presence service at
+//      189-190, `MayChat` 261-265,
 //      `SendMessageToGroup` 284-287 and 289-427 with the cache read at
-//      309-314 and the fields the sender's own client stamps at 328-332,
+//      309-314, the fields the sender's own client stamps at 328-332 and the
+//      grid forward at 389-411,
 //      `GetActiveClient` 774-809, `ProcessMessageFromGroupSession` 550-597,
 //      `AddAgentToSession` 599-643, `OnInstantMessage` 649-725,
 //      `ChatterBoxSessionStartReplyViaCaps` 729-750, the two session
@@ -54,9 +56,13 @@
 //   `ferroan-diag` — the two session dictionaries, the fan-out's member list,
 //   cut at 1024 before the presence ask at 311 would carry every id into one
 //   request, the online cache's keys (256) and the bucket's bytes (255);
-//   the grid forward at 389-411 is P5.23h's, so a member this region holds no
-//   client for is skipped and not forwarded; the lists are keyed by `Uuid` and
-//   not by the agent's text; the invitation's bucket, which 634 takes from
+//   the grid forward at 389-411 is ported and hands one copy per region to the
+//   region's instant-message sender, which Q331 built and which a running region
+//   supplies with no scene seat and no grid behind it, so every forward answers
+//   undeliverable and `TransferSender::lost` counts it until the outbound
+//   transport Q868 owns lands; the pin's `First` at 397 throws where Ferroan's
+//   `find` answers `None`, and that arm hands the copy over rather than dropping
+//   the line; the lists are keyed by `Uuid` and not by the agent's text; the invitation's bucket, which 634 takes from
 //   `Utils.StringToBytes` and not from 338's `StringToBytes256`, is bounded by
 //   the viewer's event queue and not by `region.group-chat-bucket`, which the
 //   module doc records; and the packet the circuit posts carries the ten fields
@@ -65,8 +71,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q753 (P5.23c) and Q754 (P5.23g): the region's group chat session and the
-//! fan-out its `SessionSend` ends in.
+//! Q753 (P5.23c), Q754 (P5.23g) and Q755 (P5.23h): the region's group chat
+//! session, the fan-out its `SessionSend` ends in, and the half of that fan-out
+//! which reaches a member on another region.
 //!
 //! The pin's module is `GroupsMessagingModule`
 //! (`Addons/OpenSim.Addons.Groups/GroupsMessagingModule.cs`), an
@@ -192,12 +199,21 @@
 //! [TB444](../../../docs/tranquillity-bugs/tb444-v2-group-chat-has-two-cases-no-packet-reaches.md)
 //! and not a Ferroan change: fixing it changes what the pin does.
 //!
-//! The grid forward at 389-411 — the half of `SendMessageToGroup` (289-427)
-//! that reaches a member on another region — is P5.23h's and is not built, so a
-//! member this region holds no client for is skipped here and the line is not
-//! forwarded. Q754 (P5.23g) ports the local half: [`Outcome::Line`] is the
-//! fan-out's own result, and [`Outcome::Taken`] and [`Outcome::Ready`] are what
-//! each delivery inside it answers.
+//! The grid forward at 389-411 — the half of `SendMessageToGroup` (289-427) that
+//! reaches a member on another region — is Q755 (P5.23h) and is ported: a member
+//! this region holds no client for is deduped by the region their presence row
+//! names (394-403), copied with a fresh timestamp (405-408), and handed once per
+//! region to the sender Q331 built through [`GridSender`]. What that hand-off
+//! meets today is recorded on [`TransferSender`]: the sender's grid walk needs a
+//! region table and an XML-RPC client, and both are the outbound send Q868's row
+//! owns, so every forward answers undeliverable and is counted. The hand-off is
+//! the row's closing clause and the transport will find it waiting; it is not yet
+//! a line another region's viewer sees, and [Q755's
+//! report](../../../docs/found/Q755.md) says so.
+//!
+//! Q754 (P5.23g) ports the local half: [`Outcome::Line`] is the fan-out's own
+//! result, and [`Outcome::Taken`] and [`Outcome::Ready`] are what each delivery
+//! inside it answers.
 //!
 //! # Bounds
 //!
@@ -217,6 +233,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -237,6 +254,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::config::{RegionConfigError, boolean, boolean_or};
 use crate::grid::PresenceRow;
 use crate::groups::GroupsClient;
+// `Delivery` is not imported from here: this module has a seam of that name of
+// its own (584's), and the one Q331's sender answers is named in full where it is
+// read.
+use crate::instant_message::{GridInstantMessage, MessageTransfer};
 
 /// `[Groups] MessagingModule`, the value `Name` (227) must equal for the
 /// module to start (94). The key defaults to `""`, so an unset key is not this
@@ -709,11 +730,150 @@ impl EstateAsk for FrameEstate {
     }
 }
 
-/// All three Q754 seams with nothing behind them: an ask answers no rows without
-/// going out, a delivery is dropped, and the estate answers the stock default.
+/// `m_msgTransferModule.SendInstantMessage(msg, delegate(bool success) { })`
+/// (410) — the region's instant-message sender, and the one 389-411's forward
+/// hands the copy to.
+///
+/// This is Q331's [`MessageTransfer`], the port of `IMessageTransferModule`,
+/// reached through a seam and not rewritten: the pin holds the module the scene
+/// answers at `RegionLoaded` 169-172 and calls it at 410, and so does this. The
+/// pin's callback ignores the send's answer, so nothing here acts on one either.
+pub trait GridSender: Send + Sync {
+    /// Hand one message to the sender, the way 410 does.
+    fn send(&self, message: &GridInstantMessage);
+}
+
+/// [`GridSender`] over Q331's [`MessageTransfer`], the region's
+/// `IMessageTransferModule`.
+///
+/// # What the sender can answer today, and why that is recorded
+///
+/// [`MessageTransfer::send`] walks the scenes it is handed and then the grid, and
+/// its grid walk reads the presence pages, the region ids and the answering
+/// regions its caller supplies (`instant_message.rs` 377-396 and 572-620). A
+/// running region hands it one scene holding no seat and no grid at all: it holds
+/// no region table to resolve a member's region id into an address, and no XML-RPC
+/// client to post to. Both are the outbound send — `SendInstantMessage` 140,
+/// `SendGridInstantMessageViaXMLRPC` 183 and `SendGridInstantMessageViaXMLRPCAsync`
+/// 489-602 with their presence and region lookups — which Q868's row (P5.114)
+/// names as its own rest, and which `crate::instant_message_door` records as
+/// arm 2 not installed.
+///
+/// So every forward this module makes answers `Delivery::None`, [`Self::lost`]
+/// counts it, and the log names the recipient. The count is not a bound — the
+/// pin's module bounds nothing on this path either — and it is not yet an
+/// operator readout: the seam hands the sender over as an `Arc<dyn GridSender>`
+/// and nothing keeps the concrete one, so [`Self::lost`] is readable from a test,
+/// the per-forward log line is the only readout of a missing forward, and a
+/// surface for the count comes with the transport that makes it a number worth
+/// reading. What Q755 does add is the hand-off itself — the once-per-region
+/// dedup at 394-403, the copy at 405-408 and the call at 410 — which is the row's
+/// closing clause, and which the outbound transport will find waiting for it.
+///
+/// The scene carries no seat and is not the frame's. The pin's 140-184 re-walks
+/// its scenes before it reaches the grid, and a Ferroan region's own presence is
+/// an async read on the frame while this call is synchronous inside the fan-out.
+/// The recipient was just tested at 388 by [`CapsRegistry::present`] and found
+/// absent, so a re-walk would have nothing to find. Divergence recorded, and what
+/// 388 measured is what the fan-out went on with.
+#[derive(Debug, Default)]
+pub struct TransferSender {
+    /// The sender itself, held for the region's life as `RegionLoaded` 169-172
+    /// holds the module it asks for, and not built per forward.
+    ///
+    /// What the hold carries is the allocation and no state. [`GridSender`] fills
+    /// an empty scene list, an empty region table and an empty success set on
+    /// every forward, because the region has no region table to fill them from
+    /// until the outbound send Q868's row owns lands, and a snapshot left over
+    /// from the previous forward would be this fan-out's answer to a different
+    /// line. So nothing survives between forwards, and the pin's long-lived
+    /// module does keep its region cache and its `success == "TRUE"` set across
+    /// messages: that is a divergence, and the one this row cannot close is the
+    /// transport, not the cache. Whoever installs a real region table fills these
+    /// per forward and reads [`Self::lost`] as the count of what the empty one
+    /// costs; that reader is the installer and not an operator, because no
+    /// surface today reaches the concrete sender.
+    transfer: Mutex<MessageTransfer>,
+    lost: AtomicU64,
+}
+
+impl TransferSender {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forwards the sender found nobody to take, since the region started.
+    ///
+    /// No surface in a running region reads it: `GroupChat` holds the sender as
+    /// an `Arc<dyn GridSender>` and keeps no concrete handle, so this is the unit
+    /// test's and the future installer's readout, and the per-forward log line
+    /// `send` writes is the only one an operator sees until the outbound
+    /// transport Q868 owns lands.
+    pub fn lost(&self) -> u64 {
+        self.lost.load(Ordering::Relaxed)
+    }
+}
+
+impl GridSender for TransferSender {
+    fn send(&self, message: &GridInstantMessage) {
+        // 140-184. A zero recipient is the pin's own first return (142-143) and
+        // never reaches here, because 386 has just set it to a member's id. No
+        // mute service is supplied, so nothing is muted, which is what Q331's
+        // core answers for a caller with no hook.
+        let mut transfer = self
+            .transfer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // One scene, holding no seat: 140-184's local walk finds nobody and falls
+        // through to the grid walk at 183.
+        transfer.scenes = vec![Vec::new()];
+        transfer.presence_pages.clear();
+        transfer.regions.clear();
+        transfer.send_ok.clear();
+        match transfer.send(message, false) {
+            Ok(report) => {
+                if report.delivery == crate::instant_message::Delivery::None {
+                    self.lost.fetch_add(1, Ordering::Relaxed);
+                    tracing::debug!(
+                        "ferroan-region: the group chat line from {} to {} was handed to the region \
+                         instant-message sender, which found no scene and no region to post it to",
+                        message.from_agent_id,
+                        message.to_agent_id
+                    );
+                } else {
+                    tracing::debug!(
+                        "ferroan-region: the group chat line from {} to {} was handed to the region \
+                         instant-message sender, which answered {:?}",
+                        message.from_agent_id,
+                        message.to_agent_id,
+                        report.delivery
+                    );
+                }
+            }
+            Err(error) => {
+                // A Ferroan cap and not the pin's: the pin hands whatever it is
+                // given. The line is dropped here and the fan-out goes on to the
+                // next member, which is what 389-427 does with one it cannot
+                // place. The caps are Q331's and are reported by the sender
+                // itself through `ferroan-diag`.
+                tracing::warn!(
+                    "ferroan-region: the group chat line from {} to {} was refused by the region \
+                     instant-message sender: {error:?}",
+                    message.from_agent_id,
+                    message.to_agent_id
+                );
+            }
+        }
+    }
+}
+
+/// Every seam with nothing behind it: an ask answers no rows without going out, a
+/// delivery is dropped, a forward is dropped, and the estate answers the stock
+/// default.
 ///
 /// Nothing in the region builds a module with this — `circuit_dispatch.rs` wires
-/// [`RegionPresence`], [`FrameDelivery`] and [`FrameEstate`] — and it exists for
+/// [`RegionPresence`], [`FrameDelivery`], [`TransferSender`] and [`FrameEstate`] —
+/// and it exists for
 /// the one caller that builds a module to test a bound the fan-out never reaches,
 /// the region's own posts cap in `crates/ferroan-region/src/main.rs`, and for the
 /// tests in `tests` that predate the fan-out and drive dialogs 13, 15 and 18 or
@@ -745,6 +905,18 @@ impl Delivery for NoSeams {
             _to
         );
         Ok(())
+    }
+}
+
+impl GridSender for NoSeams {
+    fn send(&self, message: &GridInstantMessage) {
+        // Loud rather than silent, as [`Delivery for NoSeams`] is, so a module
+        // wired this way in a region that serves chat cannot pass a forward
+        // unnoticed: the log names the recipient 410 would have handed it to.
+        tracing::debug!(
+            "ferroan-region: a group chat grid forward for {} was dropped, this module has no sender seam",
+            message.to_agent_id
+        );
     }
 }
 
@@ -921,10 +1093,14 @@ pub struct GroupChat {
     caps: CapsRegistry,
     sessions: Arc<Mutex<Sessions>>,
     /// Q754's three seams: who is online (312), how a line reaches an agent who
-    /// is (584), and the estate parent 97 stamps per message.
+    /// is (584), and the estate parent 97 stamps per message. Q755 adds the
+    /// fourth the pin asks for at `RegionLoaded` 169-172 and uses at 410: the
+    /// region's instant-message sender, for a member this region holds no client
+    /// for.
     presence: Arc<dyn Presence>,
     delivery: Arc<dyn Delivery>,
     estate: Arc<dyn EstateAsk>,
+    sender: Arc<dyn GridSender>,
     /// The one value the pin's scene constructor stamps (98) that the module
     /// holds for the region's life.
     identity: Identity,
@@ -934,9 +1110,10 @@ pub struct GroupChat {
 impl GroupChat {
     /// Built once at dispatch, from the handles the region's other group work
     /// reads: the config gate, the groups connector, the caps registry whose
-    /// event queues carry the three elements, and Q754's three seams — the
-    /// presence connector, the frame's delivery and the frame's estate — with
-    /// the region's own id.
+    /// event queues carry the three elements, Q754's three seams — the presence
+    /// connector, the frame's delivery and the frame's estate — Q755's fourth,
+    /// the region's instant-message sender, and the region's own id.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gate: Gate,
         groups: GroupsClient,
@@ -944,6 +1121,7 @@ impl GroupChat {
         presence: Arc<dyn Presence>,
         delivery: Arc<dyn Delivery>,
         estate: Arc<dyn EstateAsk>,
+        sender: Arc<dyn GridSender>,
         identity: Identity,
     ) -> Self {
         Self {
@@ -954,6 +1132,7 @@ impl GroupChat {
             presence,
             delivery,
             estate,
+            sender,
             identity,
             online: Arc::new(Mutex::new(OnlineCache::default())),
         }
@@ -963,13 +1142,20 @@ impl GroupChat {
     /// (131-132) and `RegionLoaded`'s first interface test (154-167), which
     /// disables the module when no `IGroupsServicesConnector` is registered.
     ///
-    /// `RegionLoaded`'s other two tests (169-187) are not this row's. The
+    /// `RegionLoaded`'s other two tests (169-187) are not this one's. The
     /// `IMessageTransferModule` it asks for is used at one place only, 410,
-    /// inside `SendMessageToGroup`'s grid forward — P5.23h's; its other three
-    /// mentions are the declaration at 49, the null test at 172 and `Close`'s
-    /// nulling at 217. The `IUserManagement` it asks for is never used at all:
-    /// declared at 50, assigned at 179 and null-tested at 182, which is its
-    /// last mention in the file.
+    /// inside `SendMessageToGroup`'s grid forward, and Q755 is that place; its
+    /// other three mentions are the declaration at 49, the null test at 172 and
+    /// `Close`'s nulling at 217. The null test has no Ferroan counterpart, and
+    /// not by omission: the seam is a trait object the region always installs —
+    /// [`TransferSender`] from `circuit_dispatch.rs`, [`NoSeams`] in a test — so
+    /// there is no state in which it is absent, and a region that had no sender at
+    /// all is the outbound transport Q868 owns. [`NoSeams`] drops the forward with
+    /// a log rather than removing the region, which is the one place this diverges
+    /// from 172-175, and it diverges towards the caller that built it knowing.
+    /// The `IUserManagement` it asks for is never used at all: declared at 50,
+    /// assigned at 179 and null-tested at 182, which is its last mention in the
+    /// file.
     pub fn active(&self) -> bool {
         self.gate.enabled() && self.groups.registered()
     }
@@ -1170,6 +1356,42 @@ impl GroupChat {
         }
     }
 
+    /// `new GridInstantMessage(im, true)` (`GridInstantMessage.cs` 55-72), the
+    /// copy 405-408 builds for one member this region holds no client for.
+    ///
+    /// The copy constructor names its twelve fields and then sets
+    /// `timestamp = (uint)Util.UnixTimeSinceEpoch()` when its second argument is
+    /// true, which 405 passes; [`Self::deliver`] builds the same twelve from the
+    /// same two values and takes the timestamp from [`Stamp`] instead, because
+    /// 344 and 418 hand every viewer the one object the pin built once. So the
+    /// two builders differ in exactly one field and in where that field comes
+    /// from, and both are here rather than one calling the other: the shapes are
+    /// the region's `GridInstantMessage` and the frame's `OutboundMessage`, which
+    /// `crates/ferroan-scene/src/instant_message.rs` 176-182 and 398-401 record
+    /// as field for field the same but as two types the two crates each own.
+    fn grid_copy(
+        &self,
+        packet: &GroupChatPacket,
+        stamp: &Stamp,
+        timestamp: u32,
+    ) -> GridInstantMessage {
+        GridInstantMessage {
+            from_agent_id: packet.from_agent,
+            from_agent_name: packet.from_agent_name.clone(),
+            to_agent_id: packet.to_agent,
+            dialog: packet.dialog,
+            from_group: packet.from_group,
+            message: packet.message.clone(),
+            im_session_id: packet.session,
+            offline: packet.offline,
+            position: packet.position,
+            binary_bucket: packet.bucket.clone(),
+            parent_estate_id: stamp.parent_estate_id,
+            region_id: self.identity.region_id,
+            timestamp,
+        }
+    }
+
     /// `OnInstantMessage`'s `SessionGroupStart` arm (659-682).
     async fn start_session(&self, agent: Uuid, packet: &GroupChatPacket) -> Outcome {
         let group = packet.session;
@@ -1252,13 +1474,14 @@ impl GroupChat {
     /// [`Self::send_line`] before this runs and handed to both sites, so the
     /// clock is not read again per delivery and the two cannot disagree.
     ///
-    /// The grid forward at 389-411 is P5.23h's and is not ported: a member with
-    /// no client in this region is skipped here and nothing is sent, which the
-    /// row says. The pin's own witness for the local path is
-    /// `ASessionSendForAGroupIsStillDeliveredToTheSender`
+    /// The grid forward at 389-411 is Q755's and is ported below: a member with
+    /// no client in this region is handed one copy per region that holds them to
+    /// the region's instant-message sender, and the pin's own witness for the
+    /// local path — `ASessionSendForAGroupIsStillDeliveredToTheSender`
     /// (`GroupsMessagingSessionSendTests.cs` 143-157), which answers
     /// `GetGroupMembers` with an empty list (72-73) and still measures one
-    /// delivery — to the sender, at 344.
+    /// delivery, to the sender at 344 — is unaffected by it, because an empty
+    /// member list reaches no forward at all.
     async fn send_message_to_group(&self, packet: &GroupChatPacket, group: Uuid, stamp: &Stamp) {
         // 294: the sender, which 723's own `im` already carries.
         let mut line = packet.clone();
@@ -1308,10 +1531,17 @@ impl GroupChat {
         line.to_agent = line.from_agent;
         self.process_line(&line, stamp).await;
 
-        // 347: the one list the member loop reads. 346's `regions` is the grid
-        // forward's own dedup key (399-402) and is not ported: with no forward
-        // here there is nothing to dedup.
+        // 346-348: the two lists the member loop reads. `clientsAlreadySent`
+        // (347) is the one every member passes through; `regions` (346) is the
+        // grid forward's own dedup key (394-403), one entry per region an online
+        // member has already been handed a copy for, and it is what makes 410's
+        // hand-off once per region and not once per member. Both are bounded by
+        // [`MAX_FANOUT`], which [`Self::members`] cut the list to at 1583-1615,
+        // and `regions` by the number of distinct region ids in one presence
+        // answer, which cannot exceed that. The pin bounds neither; neither grows
+        // past a fan-out and both die with it.
         let mut already_sent: Vec<Uuid> = Vec::new();
+        let mut regions: Vec<Uuid> = Vec::new();
         // 350-421: then send to everybody else.
         for member in &visible {
             // 352-353.
@@ -1346,11 +1576,58 @@ impl GroupChat {
             // 388: `GetActiveClient(member.AgentID)`, which
             // [`CapsRegistry::present`] answers as it does at 571 and 605.
             if !self.caps.present(member.agent) {
-                // 389-411: not local, so the pin builds a `GridInstantMessage`
-                // copy and hands it to the message transfer module — P5.23h's,
-                // and nothing is sent here. The copy's re-stamped timestamp
-                // (`GridInstantMessage.cs` 68-71) means the next row's evidence
-                // is the member's presence, not these bytes.
+                // 389-411: not local, so the pin builds a new
+                // `GridInstantMessage` — its own comment at 404-406 says why,
+                // "because the transfer module uses async send" — and hands it
+                // to the region's instant-message sender.
+                if self.debug() {
+                    tracing::debug!(
+                        "ferroan-region: [Groups.Messaging]: Delivering to {} via Grid",
+                        member.agent
+                    );
+                }
+                // 395-403: one copy per region, and the row's own clause. A
+                // member whose presence row puts them in a region already handed
+                // a copy is not handed another; a member whose row puts them
+                // somewhere new adds that region and is handed one. The pin's
+                // `First` (397) throws when no row matches, which 316-319's
+                // filter has already made impossible — every member in `visible`
+                // is in `online_ids`, built from this same array at 1423-1427 —
+                // so Ferroan's `find` answers `None` where the pin throws, and
+                // `None` hands the copy over: `reallySend` keeps its 396 default,
+                // because a member with no row cannot be shown to be in a region
+                // already served. Unreachable today, and the unreachable arm
+                // takes the pin's other branch rather than dropping the line.
+                let mut really_send = true;
+                if let Some(rows) = &online
+                    && let Some(row) = rows
+                        .iter()
+                        .find(|row| row.user_id == member.agent.to_string())
+                {
+                    if regions.contains(&row.region_id) {
+                        really_send = false;
+                    } else {
+                        regions.push(row.region_id);
+                    }
+                }
+                if !really_send {
+                    continue;
+                }
+                // 405-408. The re-stamped timestamp is the one difference between
+                // this copy and the line the loop has been carrying, and it is
+                // not an oversight in the port: `GridInstantMessage.cs` 68-71
+                // sets `timestamp` to the clock inside the copy constructor, so
+                // every forward a fan-out makes carries its own instant and not
+                // [`Stamp`]'s. That is the opposite of 344 and 418, which hand
+                // both members the one object the pin built at
+                // `LLClientView.cs` 9135 and so tell every viewer the line was
+                // written at one moment — and the reason this reads the clock
+                // again where [`Self::send_line`] reads it once. The other twelve
+                // fields are copied from the line as it stands, 386's
+                // `toAgentID` included.
+                let forward = self.grid_copy(&line, stamp, unix_seconds());
+                // 410: the hand-off, with the pin's empty callback.
+                self.sender.send(&forward);
                 continue;
             }
             // 413-419: deliver locally, directly, which is 584's

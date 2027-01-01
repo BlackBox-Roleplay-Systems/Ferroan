@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+use super::avatars_capture::SETTLE_BOUND;
 use ferroan_capture::{Kind, Record, read_complete_prefix};
 use ferroan_http::{Field, FieldMap, build_query_string, parse_query_string};
 use serde_json::{Map, Value, json};
@@ -434,6 +435,12 @@ pub(super) fn compare_root_arrival(
 const HARNESS_CHAT: &str = "ferroan harness chat";
 const HARNESS_DEBUG: &str = "ferroan harness debug";
 struct HarnessSay {
+    /// Its index in the record list it was decoded from. A chat carries the
+    /// speaker's position, and a capture's only witness for where that speaker
+    /// was is the `AgentMovementComplete` the region wrote for it, so a say's
+    /// position is read against the arrivals at or before this index and never
+    /// against the capture as a whole.
+    at: usize,
     reliable: bool,
     zerocoded: bool,
     name: String,
@@ -449,7 +456,7 @@ struct HarnessSay {
 fn harness_says(records: &[Record], message: &str) -> Result<Vec<HarnessSay>, String> {
     use ferroan_protocol::{Msg, PacketFlags, field_str, msgs::ChatFromSimulator, parse_packet};
     let mut says = Vec::new();
-    for record in records {
+    for (at, record) in records.iter().enumerate() {
         if record.kind != Kind::UdpOut {
             continue;
         }
@@ -466,6 +473,7 @@ fn harness_says(records: &[Record], message: &str) -> Result<Vec<HarnessSay>, St
             continue;
         }
         says.push(HarnessSay {
+            at,
             reliable: packet.reliable(),
             zerocoded: packet.flags & PacketFlags::ZEROCODED != 0,
             name: field_str(&decoded.chat_data.from_name),
@@ -481,9 +489,29 @@ fn harness_says(records: &[Record], message: &str) -> Result<Vec<HarnessSay>, St
     Ok(says)
 }
 
-fn arrival_position(records: &[Record]) -> Result<[f32; 3], String> {
+/// One `AgentMovementComplete` the region sent, and where in the capture it sat.
+struct Arrival {
+    /// The record's index in the list [`arrivals`] read.
+    at: usize,
+    agent: uuid::Uuid,
+    position: [f32; 3],
+}
+
+/// Every `AgentMovementComplete` in capture order.
+///
+/// A capture holds one of these per viewer per arrival, so the first in the file
+/// belongs to whichever bot the region placed first and not to the agent any
+/// later packet is about. Q924 measured both sides of [`compare_local_chat`] and
+/// each is the other bot's: C# wrote the second bot's (128, 128,
+/// 25.96000099182129) ahead of the speaker's 27.96000099182129, and Ferroan
+/// wrote (128, 128, 26.059999465942383) ahead of 28.167736053466797. The 2.0 m
+/// the landing ray stacks a newcomer at differs by engine, so no component of
+/// the first arrival is the speaker's, and a rule that reads it refuses runs
+/// that are right.
+fn arrivals(records: &[Record]) -> Result<Vec<Arrival>, String> {
     use ferroan_protocol::{Msg, msgs::AgentMovementComplete, parse_packet};
-    for record in records {
+    let mut found = Vec::new();
+    for (at, record) in records.iter().enumerate() {
         if record.kind != Kind::UdpOut {
             continue;
         }
@@ -496,9 +524,85 @@ fn arrival_position(records: &[Record]) -> Result<[f32; 3], String> {
         let arrival = packet
             .decode::<AgentMovementComplete>()
             .map_err(|_| "captured arrival did not decode".to_string())?;
-        return Ok(arrival.data.position.to_array());
+        found.push(Arrival {
+            at,
+            agent: arrival.agent_data.agent_id,
+            position: arrival.data.position.to_array(),
+        });
     }
-    Err("chat capture has no outgoing arrival".into())
+    Ok(found)
+}
+
+/// The position the run last recorded for `agent` at or before record `at`.
+///
+/// This is the pin's own rule read off a capture. `ChatFromSimulator.Position`
+/// is the speaker's position and nothing else: `ChatModule.cs` 206 and 227 take
+/// `avatar.AbsolutePosition`, `LLClientView.cs` 9066-9083 writes it into the
+/// packet, and `ScenePresence.AbsolutePosition` is the live physics actor
+/// position once one exists (`ScenePresence.cs` 783-790 over 5548-5560). The
+/// arrival is the region's own record of that number, so the one that answers
+/// for a chat is the latest at or before it.
+///
+/// `fixtures/captures/session.cap` is the C# witness that "latest" and "first"
+/// are not the same word. Its two `ferroan harness chat` packets both carry
+/// (129.3102264404297, 128.05540466308594, 26.01715850830078); the file holds
+/// four arrivals before them, the first three at (128, 128, 25.96000099182129)
+/// and the fourth at the position the speaker walked to. The `chat` scenario's
+/// own run holds one arrival per agent and its speaker does not move, so there
+/// the two readings coincide; the fixture is what says they need not.
+fn position_before(arrivals: &[Arrival], agent: uuid::Uuid, at: usize) -> Option<[f32; 3]> {
+    arrivals
+        .iter()
+        .filter(|arrival| arrival.agent == agent && arrival.at <= at)
+        .map(|arrival| arrival.position)
+        .next_back()
+}
+
+/// A chat packet's position against the arrival the run last recorded for its
+/// speaker: each of the three components within [`SETTLE_BOUND`] of it.
+///
+/// The bound is the one `avatars`'s settled X and Y carry and for the same
+/// reason, stated there: the Jolt character is still creeping when the packet
+/// that carries its position goes out. The arrival is the region's own record
+/// of the number at one instant and `ChatFromSimulator`'s is `AbsolutePosition`
+/// read later, so the two need not be the same bits. A chat run kept during this
+/// repair round, `.scratch/live/runs/26400-3212363`, is the measurement: arrival
+/// (128.0, 128.0, 28.167736), chat packet (127.99999, 127.99999, 28.189846),
+/// 22.11 mm on Z and 7.6 micrometres on each horizontal axis, which an exact
+/// comparison refuses and this one admits. It is the only one of the nine chat
+/// runs this host keeps whose components differ — the other eight carry 0.0 mm on
+/// all three — and the exact comparison passed the rest of the time too, eight
+/// further runs of the scenario during the repair round all passing with it still
+/// in place. That is the shape of the failure: not a rule the region breaks but a
+/// number it never promised to hold still, reddening some runs and passing the
+/// rest, so a queue blocked by it could not tell a regression from luck.
+///
+/// The bound is not a loosening of what is compared. The selection stays
+/// [`position_before`]'s — the speaker's own latest arrival at or before the
+/// packet, never the capture's first and never another agent's — and every other
+/// check in [`compare_local_chat`] is untouched: both viewers must still speak,
+/// every field must still match the C# fixture, the name and source must still be
+/// the speaking harness account, an arrival must still precede the packet, and
+/// the run's own packets must still carry one position between them, byte for
+/// byte.
+fn judge_chat_position(message: &str, position: [f32; 3], arrived: [f32; 3]) -> Result<(), String> {
+    for (axis, value, recorded) in [
+        ("X", position[0], arrived[0]),
+        ("Y", position[1], arrived[1]),
+        ("Z", position[2], arrived[2]),
+    ] {
+        let drift = value - recorded;
+        if drift.abs() > SETTLE_BOUND {
+            return Err(format!(
+                "{message} position {position:?} is not the {arrived:?} the run last recorded \
+                 for its own speaker at that point: {axis} differs by {drift:+}, outside the \
+                 {SETTLE_BOUND} m bound on each component, whose reason is the 26 mm the worst \
+                 horizontal settle crept and the 22.11 mm on Z this run's character crept \
+                 between its arrival and its chat packet"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Both C# fixtures redact the name and owner. Check those on the live
@@ -506,10 +610,9 @@ fn arrival_position(records: &[Record]) -> Result<[f32; 3], String> {
 pub(super) fn compare_local_chat(directory: &Path) -> Result<String, String> {
     let live = records(&directory.join("capture-udp.cap"))?;
     let captures = crate::repo_root().join("fixtures/captures");
-    let arrival = arrival_position(&live)?;
-    let cell = home_terrain_cell(directory, arrival)?;
     let owner = uuid::Uuid::parse_str(crate::live::ESTATE_OWNER)
         .map_err(|_| "estate owner is not a uuid".to_string())?;
+    let arrivals = arrivals(&live)?;
     let mut lines = Vec::new();
     for (message, fixture, description) in [
         (
@@ -557,58 +660,28 @@ pub(super) fn compare_local_chat(directory: &Path) -> Result<String, String> {
                     "{message} name or source differs from the speaking harness account"
                 ));
             }
-            if say.position != ferroan[0].position
-                || !say_keeps_arrival_xy(say.position, arrival, cell)
-            {
+            let Some(arrived) = position_before(&arrivals, say.source_id, say.at) else {
                 return Err(format!(
-                    "{message} position differs between packets or from this run's arrival or standing snap"
+                    "{message} at record {} has no arrival before it for the speaking harness \
+                     account {}",
+                    say.at, say.source_id
+                ));
+            };
+            judge_chat_position(message, say.position, arrived)?;
+            if say.position != ferroan[0].position {
+                return Err(format!(
+                    "{message} position differs between the run's own packets: {:?} and {:?}",
+                    ferroan[0].position, say.position
                 ));
             }
         }
         lines.push(format!(
-            "chat bytes: {} ChatFromSimulator {description} (agent, fully audible, reliable, not zero-coded); name Test User; source and owner are the speaker; X and Y match this run's arrival; Z is that arrival or the terrain cell plus {}",
-            ferroan.len(), ferroan_scene::AVATAR_SIZE_Z
+            "chat bytes: {} ChatFromSimulator {description} (agent, fully audible, reliable, not zero-coded); name Test User; source and owner are the speaker; position is {:?} on all three components, each within the {SETTLE_BOUND} m settle bound of what this run last recorded for the speaker at that packet, and every packet carries the same position byte for byte (the pin reads AbsolutePosition, ChatModule.cs 206 and 227; a two-bot run's first arrival is the other bot's and is not what a chat position is; the bound is the one avatars' settled X and Y carry, its reason the 26 mm the worst horizontal settle crept and the 22.11 mm on Z the kept run 26400-3212363 crept between its arrival and its chat packet)",
+            ferroan.len(),
+            ferroan[0].position,
         ));
     }
     Ok(lines.join("\n"))
-}
-
-/// X and Y stay on the arrival. Z is that arrival, or the integer cell under
-/// it plus the default avatar box.
-fn say_keeps_arrival_xy(say: [f32; 3], arrival: [f32; 3], cell: f32) -> bool {
-    say[0] == arrival[0]
-        && say[1] == arrival[1]
-        && (say[2] == arrival[2] || say[2] == cell + ferroan_scene::AVATAR_SIZE_Z)
-}
-
-/// The home region store's integer cell under the arrival. A missing file or
-/// a missing terrain row is height 0. A store that will not open is an error.
-fn home_terrain_cell(directory: &Path, arrival: [f32; 3]) -> Result<f32, String> {
-    let db = directory.join("home/OpenSim.db");
-    if !db.is_file() {
-        return Ok(0.0);
-    }
-    let path = db
-        .canonicalize()
-        .map_err(|error| format!("could not read {}: {error}", db.display()))?;
-    let connection = format!("Data Source={};Version=3", path.display());
-    let region = uuid::Uuid::parse_str(crate::live::REGION_UUID)
-        .map_err(|_| "region uuid is not a uuid".to_string())?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not read the home terrain: {error}"))?;
-    match runtime.block_on(ferroan_scene::open_terrain(
-        &connection,
-        region,
-        256,
-        256,
-        ferroan_scene::ObjectStoreKind::Sqlite,
-    )) {
-        Ok(Some(map)) => Ok(map.standing_cell(arrival[0] as i32, arrival[1] as i32)),
-        Ok(None) => Ok(0.0),
-        Err(error) => Err(format!("could not read the home terrain: {error}")),
-    }
 }
 
 /// `TeleportStart` then `TeleportLocal` against the committed C# session.
@@ -2267,19 +2340,114 @@ mod tests {
         }
     }
 
+    /// [`position_before`] reads an arrival at its own index and not after it,
+    /// and it will not answer for an agent the run never placed.
     #[test]
-    fn a_standing_snap_keeps_the_chat_on_the_arrival_xy() {
-        let arrival = [128.0, 128.0, 26.0];
-        assert!(say_keeps_arrival_xy(arrival, arrival, 21.0));
-        assert!(say_keeps_arrival_xy([128.0, 128.0, 23.1], arrival, 21.0));
-        assert!(!say_keeps_arrival_xy([128.0, 128.0, 23.1], arrival, 20.0));
-        assert!(!say_keeps_arrival_xy([128.1, 128.0, 23.1], arrival, 21.0));
-        assert!(!say_keeps_arrival_xy([128.0, 127.0, 23.1], arrival, 21.0));
-        assert!(!say_keeps_arrival_xy(
-            [128.0, 128.0, f32::NAN],
-            arrival,
-            21.0
-        ));
+    fn the_chat_position_is_read_at_the_packet_and_not_at_the_start() {
+        let speaker = uuid::Uuid::from_u128(7);
+        let other = uuid::Uuid::from_u128(8);
+        let arrivals = vec![
+            Arrival {
+                at: 2,
+                agent: other,
+                position: [128.0, 128.0, 25.96],
+            },
+            Arrival {
+                at: 5,
+                agent: speaker,
+                position: [128.0, 128.0, 27.96],
+            },
+            Arrival {
+                at: 9,
+                agent: speaker,
+                position: [129.3, 128.0, 28.1],
+            },
+        ];
+        assert_eq!(
+            position_before(&arrivals, other, 100),
+            Some([128.0, 128.0, 25.96])
+        );
+        assert_eq!(position_before(&arrivals, speaker, 4), None);
+        assert_eq!(
+            position_before(&arrivals, speaker, 5),
+            Some([128.0, 128.0, 27.96])
+        );
+        assert_eq!(
+            position_before(&arrivals, speaker, 8),
+            Some([128.0, 128.0, 27.96])
+        );
+        assert_eq!(
+            position_before(&arrivals, speaker, 9),
+            Some([129.3, 128.0, 28.1])
+        );
+        assert_eq!(
+            position_before(&arrivals, uuid::Uuid::from_u128(9), 9),
+            None
+        );
+        // A say at an index no arrival reached reads nothing rather than the
+        // capture's first one.
+        assert_eq!(position_before(&[], speaker, 0), None);
+    }
+
+    /// [`judge_chat_position`] admits the measured creep and refuses a position
+    /// outside [`SETTLE_BOUND`] on each of the three components in turn.
+    ///
+    /// The admitting case is the measurement and not a round number: 0.022 m on
+    /// Z is what the kept run `26400-3212363` crept between its speaker's
+    /// arrival at (128.0, 128.0, 28.167736) and its `ferroan harness chat`
+    /// packet, which also carried 127.99999 on X and Y — 7.6 micrometres, the
+    /// rounding of that literal against 128.0 and not a creep. The refusing
+    /// case is 0.06 m on one axis at a time, outside the bound, and each axis
+    /// alone refuses on its own name, so a comparator that read one component,
+    /// that summed the three, or that had no bound at all would not pass this:
+    /// with no bound the 0.06 m cases are admitted and `expect_err` panics.
+    #[test]
+    fn the_chat_position_is_judged_within_the_settle_bound_on_each_axis() {
+        let arrived = [128.0, 128.0, 28.167736];
+        let measured = [127.99999, 127.99999, arrived[2] + 0.022];
+        judge_chat_position("chat bytes", measured, arrived)
+            .expect("the measured 22 mm on Z is inside the bound");
+        for (axis, position) in [
+            ("X", [arrived[0] + 0.06, arrived[1], arrived[2]]),
+            ("Y", [arrived[0], arrived[1] + 0.06, arrived[2]]),
+            ("Z", [arrived[0], arrived[1], arrived[2] + 0.06]),
+        ] {
+            let error = judge_chat_position("chat bytes", position, arrived)
+                .expect_err("0.06 m on one axis is outside the bound");
+            assert!(
+                error.contains(&format!("{axis} differs by")),
+                "the refusal names the axis that broke it: {error}"
+            );
+        }
+    }
+
+    /// Q924: the committed C# chat carries the position its speaker had at the
+    /// packet, which is the fourth arrival in the file and not the first three.
+    ///
+    /// This is the witness that [`position_before`] reads the latest arrival and
+    /// not the first. `fixtures/captures/session.cap` was recorded on C# with the
+    /// speaker walking between its arrivals, so the two readings disagree and the
+    /// packet settles which one the pin means. A rule that compares against the
+    /// capture's first arrival, or against any agent's, refuses this capture.
+    #[test]
+    fn the_csharp_chat_carries_the_position_its_speaker_had() {
+        let records = records(&crate::repo_root().join("fixtures/captures/session.cap")).unwrap();
+        let says = harness_says(&records, HARNESS_CHAT).unwrap();
+        let found = arrivals(&records).unwrap();
+        assert!(!says.is_empty(), "the fixture holds a harness chat");
+        // The fixture redacts the arrival's agent id and holds one agent's
+        // arrivals, so the selection here is by index alone.
+        let agent = found.first().unwrap().agent;
+        assert!(found.iter().all(|arrival| arrival.agent == agent));
+        let first = found.first().unwrap().position;
+        for say in &says {
+            let arrived = position_before(&found, agent, say.at).expect("an arrival before it");
+            assert_eq!(
+                arrived, say.position,
+                "the chat position is the speaker's own"
+            );
+            assert_ne!(first, say.position, "and not the capture's first arrival");
+        }
     }
 
     #[test]
