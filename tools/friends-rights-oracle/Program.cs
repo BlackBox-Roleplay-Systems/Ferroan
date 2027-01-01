@@ -134,9 +134,12 @@
 //
 // **No clock sentinel.** Neither door sends an instant message, so nothing here
 // carries a wall-clock stamp and the friends-module oracle's `Stamp` is not
-// carried over. The arrival's own packets -- the seating traffic `CompleteMovement`
-// writes -- are cleared before the door and are **not** recorded individually;
-// `arrival.packets` counts them so the clear is witnessed rather than hidden.
+// carried over. The arrival is cleared before the door -- `Clear` empties the one
+// ordered log the door then fills -- and `arrival.packets` is what that log held
+// when it was emptied. It reads **0** in all sixteen recorded cases and the zero
+// is the witness: `LLClientView.OutPacket` reaches the server's `SendPacket` at
+// 12970, the one route into the log, and the seating's traffic is the
+// `SendRegionHandshake` that bypasses it. `SequencedUdp` carries the rest.
 //
 // generate writes fixtures/friends-rights/observations.json; verify recomputes
 // and compares.
@@ -576,9 +579,9 @@ public static class Program
     }
 
     /// One case: a world of its own, the arrangement, the door, and everything
-    /// the pin did with it. The arrival's own packets are cleared before the door
-    /// so the log holds only the door's, and `arrival.packets` counts what was
-    /// cleared.
+    /// the pin did with it. The log is cleared before the door so it holds only
+    /// the door's rows, and `arrival.packets` is the count it held beforehand --
+    /// 0 in every recorded case, `SequencedUdp`'s comment saying why.
     static JsonObject Run(Case item)
     {
         using var world = World.Open(item);
@@ -1002,11 +1005,12 @@ public static class Program
             }
         }
 
-        /// The requests, packets and cache the arrival left behind. `packets` is
-        /// the count of the seating traffic `Clear` drops, so the clear is
-        /// witnessed rather than hidden: those packets are `CompleteMovement`'s
-        /// arrival output and not the door's, and recording them individually
-        /// would put the door's three rows in a list of dozens.
+        /// The requests, the caches and the count of the ordered log `Clear` is
+        /// about to empty. `packets` reads **0** in all sixteen recorded cases,
+        /// and that zero is the witness: the log is filled at `SendPacket` alone,
+        /// which `OutPacket` reaches at 12970, and the seating's traffic is the
+        /// `SendRegionHandshake` that bypasses it -- so nothing routable preceded
+        /// the door and every row the log holds is the door's.
         JsonObject SnapshotArrival() => new()
         {
             ["service"] = Service.Calls(),
