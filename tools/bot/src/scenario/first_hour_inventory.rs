@@ -109,8 +109,29 @@
 //! write -- so neither ever witnessed the key holding the children and neither
 //! could contradict it; the draft's own fixture wrote the children under
 //! `folders` as well, so reader and fixture agreed on a shape no server sends.
-//! The C# leg of the first run caught it: `create-folder` recorded MISSING for a
-//! folder the same run's `rename-item` then found a notecard inside.
+//!
+//! **The first C# leg is what sent me to the pin, and it is not what falsified
+//! the draft.** That leg recorded `create-folder` MISSING, and the reading taken
+//! at the time was that the walk had asked the reply the wrong question and
+//! `rename-item` one step later had proved the folder was there; both halves are
+//! wrong. The folder was not there -- the packet carried folder type 0 and
+//! `AddFolder` refused it, as [`FOLDER_TYPE_NONE`] records -- so no child folder
+//! existed under the root for either reader to miss, and that run could not tell
+//! the two readers apart. What falsifies the draft is the pin's writer and
+//! Ferroan's, cited above; the *recording* of it is the third C# leg, which
+//! PASSed `create-folder` on "a folder called first hour 967 folder under its
+//! parent" once the type was corrected, and which can only have come out of
+//! `categories`, since [`Folder::folders`] is filled from nowhere else.
+//!
+//! The second leg carries one finding of its own, and it is about the region and
+//! not the reader: `create-folder` was refused and the six steps behind it still
+//! passed, because `GetFolderContent` sets `inventory.FolderID = folderID`
+//! unconditionally (`XInventoryService.cs` 475) and so answers a fetch of a
+//! folder the store does not have with the items stored under that id. A walk
+//! whose witness is "an item under this parent" therefore cannot tell a parent
+//! that exists from one it asked for and was refused; only the step that asks
+//! for the *folder* can, and that is `create-folder` alone. Six PASS rows were
+//! real and not one of them was evidence about the folder.
 //!
 //! # What this file does not do
 //!
@@ -706,12 +727,14 @@ pub(super) enum Fetch {
 /// keyed by `folder_id`, copied from the shape `attach.rs` and `perm_deny.rs`
 /// read -- and both of those read **only** the collection's
 /// `items`, a key the pin does write, so neither ever witnessed the name of the
-/// key holding the children and neither could contradict the draft. The C# leg
-/// of the first run is what contradicted it: `create-folder` recorded MISSING
-/// for a folder the same run's `rename-item` then found inside, because the
-/// region had created it and the walk had asked the wrong question of the reply.
-/// A reader copied from a sibling that reads one key of a shape inherits the
-/// half it saw and invents the rest.
+/// key holding the children and neither could contradict the draft. The pin's
+/// writer and Ferroan's port contradict it, and the recording of it is the
+/// **third** C# leg: the first recorded MISSING because the packet's folder type
+/// was refused and no child folder existed for either reader to miss, and the
+/// third PASSed `create-folder` on the folder itself once the type was
+/// corrected -- a verdict [`Folder::folders`] can only produce out of
+/// `categories`. A reader copied from a sibling that reads one key of a shape
+/// inherits the half it saw and invents the rest.
 ///
 /// Names come back quoted from some services and unquoted from others, so
 /// `trim_matches('"')` runs over every one of them, as it does in `attach.rs`'s
@@ -1314,10 +1337,14 @@ mod tests {
     /// The second must show no folder at all. That assertion is the record of
     /// how the bug stayed hidden: the draft's own fixture wrote the children
     /// under `folders` too, so the reader and the fixture agreed on a shape no
-    /// server sends and every test in the module passed while the C# leg
-    /// recorded MISSING for a folder the same run's `rename-item` then found
-    /// inside. Mutating [`read_fetch`] back to `folders` and `folder_id`
-    /// reddens the first assertion.
+    /// server sends and every test in the module passed. The first C# leg did
+    /// **not** break that agreement -- its `create-folder` was MISSING because
+    /// the packet's folder type was refused and no child folder existed to be
+    /// read either way -- and the third did: with the type corrected that leg
+    /// PASSed `create-folder` on the folder, which [`Folder::folders`] cannot
+    /// produce out of anything but `categories`. Mutating [`read_fetch`] back to
+    /// `folders` and `folder_id` reddens the first assertion here and the C#
+    /// leg's `create-folder` row together.
     #[test]
     fn the_children_are_read_from_categories_and_not_from_a_folders_key() {
         let Fetch::Got(shown) = read_fetch(
