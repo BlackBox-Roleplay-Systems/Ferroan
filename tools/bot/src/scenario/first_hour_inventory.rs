@@ -153,15 +153,15 @@
 //! `super::first_hour`: the three circuit steps go through that module's answer
 //! wait behind a `super::first_hour::Seek` these predicates answer, and the four
 //! fetch steps through its own poll loop. The size of a fetch reply is already
-//! bounded before it arrives -- `post_llsd`, in `tools/bot/src/scenario.rs`,
-//! refuses a body past the `BODY_LIMIT` that file holds, and the LLSD parser
-//! holds what it builds to
+//! bounded before it arrives -- `read_capped`, in `tools/bot/src/scenario.rs`,
+//! reads every reply under the `BODY_LIMIT` that file holds and reports the bound
+//! as `bot.cap-body`, and the LLSD parser holds what it builds to
 //! `ferroan_llsd::MAX_PARSED_BYTES` -- so a scan bound here would be a second
-//! bound on the same bytes with no limit id of its own, and the walk's four
-//! witnesses read `attach.rs`'s and `perm_deny.rs`'s unbounded arrays the same
-//! way. What lives here is the packets, the two answer lists, the two predicates
-//! and the folder reader: the things that have to agree with each other, in one
-//! place, where a test can hold them together.
+//! bound on the same bytes, reporting nothing the first does not, and the walk's
+//! four witnesses read `attach.rs`'s and `perm_deny.rs`'s unbounded arrays the
+//! same way. What lives here is the packets, the two answer lists, the two
+//! predicates and the folder reader: the things that have to agree with each
+//! other, in one place, where a test can hold them together.
 
 use ferroan_llsd::Llsd;
 use ferroan_protocol::msgs::{
