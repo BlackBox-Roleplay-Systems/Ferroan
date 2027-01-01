@@ -7278,15 +7278,6 @@ mod tests {
     /// the reason `DIAG_SERIAL` gives for its own shape.
     static SAVE_TASK_REQUEST_PROOF: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    /// A `task_id` belongs to the object arm (`UpdateItemAsset.cs` 66-104 and
-    /// `Scene.Inventory.cs` 760-772), and Q896 serves its notecard half. The
-    /// rig's frame holds no such prim, so the gate answers the refusal the pin
-    /// answers for one it cannot find: "object not found" with a zero
-    /// identifier, a 200 and not a miss, because the pin answers every one of
-    /// these refusals 200 with an `LLSDAssetUploadError`. It answers it without
-    /// reporting under `region.save-task-requests`, which is the readout for a
-    /// request the region could not carry to the frame at all, and this one was
-    /// carried.
     /// The four encodings `OSDParser.Deserialize(httpRequest.InputStream)`
     /// dispatches on, each spelling the same offer and all reaching the
     /// delegate (Q880). The offer read XML alone, so headered notation,
@@ -7400,6 +7391,15 @@ mod tests {
         }
     }
 
+    /// A `task_id` belongs to the object arm (`UpdateItemAsset.cs` 66-104 and
+    /// `Scene.Inventory.cs` 760-772), and Q896 serves its notecard half. The
+    /// rig's frame holds no such prim, so the gate answers the refusal the pin
+    /// answers for one it cannot find: "object not found" with a zero
+    /// identifier, a 200 and not a miss, because the pin answers every one of
+    /// these refusals 200 with an `LLSDAssetUploadError`. It answers it without
+    /// reporting under `region.save-task-requests`, which is the readout for a
+    /// request the region could not carry to the frame at all, and this one was
+    /// carried.
     #[tokio::test]
     async fn a_task_bearing_save_reaches_the_frames_gate() {
         let rig = save_rig(vec![SaveItem::Notecard]).await;
