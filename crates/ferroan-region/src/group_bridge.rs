@@ -35,14 +35,14 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The groups bridge: the eight group requests the circuit posts — the (368)
-//! activate, the (237) names, the (366) members, the (351) profile, the (375)
-//! titles and Q759's three writes, the (339) create, the (341) update and the
-//! (370) accept-notices flags — each one answered from the group connector and
-//! not from the frame, as `GroupsModule` answers them
-//! (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 323, 788-799, 804-826,
-//! 828-845, 891-924, 949-958, 960-966 and 968-1022 at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the ninth read Q451's review
+//! The groups bridge: the ten group requests the circuit posts — the (368)
+//! activate, the (237) names, the (366) members, the (371) role data, the (373)
+//! role members, the (351) profile, the (375) titles and Q759's three writes,
+//! the (339) create, the (341) update and the (370) accept-notices flags — each
+//! one answered from the group connector and not from the frame, as `GroupsModule`
+//! answers them (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 323, 788-799,
+//! 804-826, 828-845, 866-873, 875-889, 891-924, 949-958, 960-966 and 968-1022 at
+//! Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the read Q451's review
 //! added: the active group an arriving viewer's presence is named with, which the
 //! pin's `ScenePresence` constructor takes from the same connector
 //! (`ScenePresence.cs` 1253 over `LLClientView.RefreshGroupMembership`
@@ -62,17 +62,18 @@
 //!
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it. The
-//! call sites are the eight `if let` arms in `dispatch_circuits`'s login-scene
-//! closure and the eight match arms in `scene_call_with_address`, and a ninth is
-//! that closure's `SceneCall::Arrive` seat, which reads
-//! [`arrival_active_group`] off its own thread and rides the group into the
-//! arrival post instead of answering one.
+//! call sites are the `if let` arms in `dispatch_circuits`'s login-scene closure
+//! and the alternatives of the one `Missing` arm in `scene_call_with_address`,
+//! which route every request this file answers, and one more call site is that
+//! closure's `SceneCall::Arrive` seat, which reads [`arrival_active_group`] off
+//! its own thread and rides the group into the arrival post instead of answering
+//! one.
 
 use super::*;
 use ferroan_client::{
     CreateWriteSlots, GROUP_ANSWER_PARTS, SceneGroupMember, SceneGroupMembership,
-    SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate,
-    SceneResult, WriteHold, WriteHoldRelease,
+    SceneGroupProfile, SceneGroupReply, SceneGroupRole, SceneGroupRoleMember, SceneGroupSettings,
+    SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold, WriteHoldRelease,
 };
 use ferroan_region::groups::member_agent_id;
 
@@ -137,7 +138,7 @@ pub(super) fn group_activate(
 /// 1550 runs before 1552, and the pin has no `try`/`catch` around either, so a
 /// throw at 1550 prevents 1552 and not the reverse. The (368) still wants all
 /// three at once and still gets them from here.
-async fn agent_group_update(
+pub(super) async fn agent_group_update(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
     agent: Uuid,
@@ -383,6 +384,102 @@ pub(super) fn group_members(groups: GroupsClient, agent: Uuid, group: Uuid) -> S
                     agent_powers: row.agent_powers,
                     title: row.title,
                     is_owner: row.is_owner,
+                })
+                .collect(),
+        ))
+    })
+}
+
+/// `GroupsModule.GroupRoleDataRequest` (866-873) for one (371): every role of
+/// the group, each row as the service read it. The module passes
+/// `GetRequestingAgentIDStr(remoteClient)` (870, 1697-1700) — the agent's own id
+/// as text — and the request's group id, and reads nothing of either beyond
+/// passing them on: `LLClientView.HandleGroupRoleDataRequest` (11987-12022)
+/// takes the packet's one group id, and the service call under the module is one
+/// delegation over `_GetGroupRoles`
+/// (`Addons/OpenSim.Addons.Groups/Service/GroupsService.cs` 466-470, 1074-1097)
+/// that carries no further argument into the read. The answer is therefore the
+/// group's whole role list whatever asked, which is the pin's shape and the one
+/// this bridge reproduces.
+///
+/// The list leaves whole and not in blocks: the pin builds one (372) with
+/// `RoleCount = titles.Count` (12003) and one block per role (12004-12019), so
+/// there is no count the circuit cannot hold when it starts and nothing to cut.
+/// A group with no roles answers the empty list, which still sends one packet
+/// with `RoleCount` zero; a region with no groups module answers
+/// [`SceneReply::Missing`] and sends nothing, as 11989-11990 does.
+///
+/// Neither text field is narrowed here. `Name` and `Description` go to the
+/// circuit at their stored width and the circuit cuts them with the pin's own
+/// `Util.StringToBytes256` and `StringToBytes1024` (12012, 12014); `Title`'s null
+/// test at 12013 and the empty text reach the same bytes, which is why
+/// [`SceneGroupRole`] carries a `String` and not an `Option`.
+pub(super) fn group_role_data(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let roles = match groups.group_roles(agent, group).await {
+            Ok(roles) => roles,
+            Err(error) => {
+                tracing::error!("ferroan-region: group role data lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        Ok(SceneReply::GroupRoles(
+            roles
+                .into_iter()
+                .map(|role| SceneGroupRole {
+                    role_id: role.role_id,
+                    name: role.name,
+                    title: role.title,
+                    description: role.description,
+                    powers: role.powers,
+                    members: role.members,
+                })
+                .collect(),
+        ))
+    })
+}
+
+/// `GroupsModule.GroupRoleMembersRequest` (875-889) for one (373): every
+/// (role, member) pair of the group, each member's principal narrowed as
+/// [`member_agent_id`] narrows it. The module passes the requester's own id as
+/// text (879, 1697-1700) and the request's group id, and the service call under
+/// it does narrow the list by that membership (`GetGroupRoleMembers`,
+/// `GroupsService.cs` 472-482, the `MemberVisible` cut at 1111-1112 inside
+/// `_GetGroupRoleMembers` 1099-1136): a requester who is not a member reads only
+/// the members of a role whose powers carry `GroupPowers.MemberVisible`, and a
+/// group with no roles answers no rows at all. Both connectors apply that
+/// narrowing and both narrow
+/// every row's principal through
+/// `ForeignImporter.ConvertGroupRoleMembersData`
+/// (`Addons/OpenSim.Addons.Groups/ForeignImporter.cs` 59-70), so the uuid this
+/// bridge answers is the one the pin's packet would carry.
+///
+/// The list leaves whole and not in blocks of 32: the pin reads the count once at
+/// 12034 before its loop and writes it into every (374)'s `TotalPairs` (12049),
+/// so a cut made here would have to carry the total beside every packet anyway.
+/// An empty list answers an empty list, which sends no packet at all because
+/// 12036's `while` never runs; a region with no groups module answers
+/// [`SceneReply::Missing`] and sends nothing, as 12026-12027 does.
+pub(super) fn group_role_members(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let rows = match groups.group_role_members(agent, group).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!("ferroan-region: group role member lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        Ok(SceneReply::GroupRoleMembers(
+            rows.into_iter()
+                .map(|row| SceneGroupRoleMember {
+                    role_id: row.role_id,
+                    member_id: member_agent_id(&row.member_id),
                 })
                 .collect(),
         ))
@@ -2415,6 +2512,47 @@ mod tests {
         );
     }
 
+    /// Q763: the (371) and (373) arms hand this bridge the connector, the
+    /// circuit's agent and the packet's group, in that order, as the (366) arm
+    /// does.
+    ///
+    /// The same witness for the same reason, in the same non-self-referential
+    /// file: reversing either bridge's arguments at `group_role_data` (233) or
+    /// `group_role_members` (281) — `group_role_data(group, agent)` — asks the
+    /// connector for the roles of the group whose id is the requester's uuid,
+    /// which no row of the seed names, and both doors then answer an empty list.
+    /// The (371) still sends one (372) with `RoleCount` zero (12003), so the
+    /// viewer's panel reads no roles rather than the group's; the (373) sends no
+    /// (374) at all, because 12036's `while` never runs on an empty list. Neither
+    /// is an error the viewer can see, which is what makes the argument order worth
+    /// a needle of its own beside the two seeded-store tests in the binary.
+    #[test]
+    fn the_two_role_arms_pass_the_packet_s_group_as_their_third_argument() {
+        let dispatch: String = include_str!("circuit_dispatch.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            dispatch.contains(
+                "ifletSceneCall::GroupRoleData(group)=call\
+                 {returngroup_role_data(groups.clone(),agent,group);}"
+            ),
+            "the (371) arm must post the packet's own group as the bridge's third \
+             argument, beside the connector and the circuit's agent, or the region \
+             answers the role list of another group"
+        );
+        assert!(
+            dispatch.contains(
+                "ifletSceneCall::GroupRoleMembers(group)=call\
+                 {returngroup_role_members(groups.clone(),agent,group);}"
+            ),
+            "the (373) arm must post the packet's own group as the bridge's third \
+             argument, beside the connector and the circuit's agent, or the region \
+             answers the pair list of another group and sends no (374) at all"
+        );
+    }
+
     /// A region with no groups connector answers the (366) with no group and no
     /// packet, as `HandleGroupMembersRequest`'s null-module return
     /// (`LLClientView.cs` 11943-11944) does. The one part of this bridge a test
@@ -2431,6 +2569,31 @@ mod tests {
             matches!(reply, Ok(SceneReply::Missing)),
             "an unregistered connector answers no group and not an empty list: {reply:?}"
         );
+    }
+
+    /// The same guard for the two Q763 doors, and the one part of them a test can
+    /// run without a connector. `HandleGroupRoleDataRequest` returns at
+    /// `LLClientView.cs` 11989-11990 and `HandleGroupRoleMembersRequest` at
+    /// 12026-12027 when the module is null, so a region with no groups connector
+    /// answers `Missing` for either and the circuit sends no (372) and no (374).
+    /// An unopened client's own `group_roles` and `group_role_members` would hand
+    /// back empty lists instead — which for the (371) sends a (372) with
+    /// `RoleCount` zero and, for the (373), sends nothing — so the guard is what
+    /// keeps the two doors off the wire in the one case the pin refuses.
+    #[tokio::test]
+    async fn a_region_with_no_connector_answers_missing_for_the_two_role_requests() {
+        for answer in [
+            group_role_data(GroupsClient::default(), requesting(), asked()),
+            group_role_members(GroupsClient::default(), requesting(), asked()),
+        ] {
+            assert!(!answer.refused(), "the frame took the post");
+            let reply = answer.reply().await;
+            assert!(
+                matches!(reply, Ok(SceneReply::Missing)),
+                "an unregistered connector answers no group and not an empty list: \
+                 {reply:?}"
+            );
+        }
     }
 
     fn requesting() -> Uuid {

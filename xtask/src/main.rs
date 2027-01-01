@@ -723,6 +723,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
        cargo xtask group-members members-generate|members-verify
+       cargo xtask group-roles roles-generate|roles-verify
        cargo xtask money cross              (the Q38a money store cross-read; --write regenerates the fixtures)
        cargo xtask money cross --write
        cargo xtask regionstore generate
@@ -1682,6 +1683,24 @@ fn main() -> ExitCode {
             "group-members",
             "GroupMembersOracle",
             "group-members",
+            false,
+        ),
+        // Q763 (P5.25): the (371)/(372) and (373)/(374) read doors, from the same
+        // tool and the same build as the (366)/(367) above and into a second
+        // document, as the experience tool's three documents do. `--doc roles`
+        // selects the cases; the fixture directory is the document's own.
+        ["group-roles", "roles-generate"] => access_oracle::run_into_doc(
+            "group-members",
+            "GroupMembersOracle",
+            "group-roles",
+            "roles",
+            true,
+        ),
+        ["group-roles", "roles-verify"] => access_oracle::run_into_doc(
+            "group-members",
+            "GroupMembersOracle",
+            "group-roles",
+            "roles",
             false,
         ),
         ["money", "cross"] => money::cross(false),
