@@ -114,12 +114,12 @@ pub struct Outfit {
     /// type's own order, each a list in `AvatarWearable`'s insertion order.
     pub wearables: Vec<WearableLayers>,
     /// `AvatarAppearance.m_attachments` read the way `GetAttachments` (568–580)
-    /// reads it: point by point in the pin's enumeration order — the order its
-    /// dictionary's keys were first inserted, which is not numeric order
-    /// wherever a later point was reached first — and insertion order inside a
-    /// point. That is the order the pin's copy re-appends them in (291–294) and
-    /// the order [`crate::appearance_data::pack`] writes into the row (863), so
-    /// point 6 attached before point 4 stays 6, 4 across all three (Q899 FIX 7).
+    /// reads it: point by point in the pin's enumeration order — the order of
+    /// the dictionary's own entry array, which is not numeric order wherever a
+    /// later point was reached first — and insertion order inside a point. That
+    /// is the order the pin's copy re-appends them in (291–294) and the order
+    /// [`crate::appearance_data::pack`] writes into the row (863), so point 6
+    /// attached before point 4 stays 6, 4 across all three (Q899 FIX 7).
     pub attachments: Vec<AttachmentRecord>,
 }
 
@@ -246,17 +246,22 @@ mod tests {
 
     /// Q899 FIX 7. The pin's `GetAttachments` (568–580) walks a
     /// `Dictionary<int, List<AvatarAttachment>>`, whose enumerator answers the
-    /// keys in the order they were first inserted, and its `Pack` writes that
-    /// sequence into the row (863). A sorted walk answers the same points in
-    /// numeric order and so reorders them wherever a later point was reached
-    /// first: the rows below name point 6 ahead of point 4, the pinned copy
-    /// returns 6 then 4, and a `BTreeMap`'s key order returned 4 then 6.
+    /// keys in the order of the dictionary's own entry array: a key it creates
+    /// takes a new slot at the end, and a key a removal freed takes the head of
+    /// the free list back. Its `Pack` writes that sequence into the row (863). A
+    /// sorted walk answers the same points in numeric order and so reorders them
+    /// wherever a later point was reached first: the rows below name point 6
+    /// ahead of point 4, the pinned copy returns 6 then 4, and a `BTreeMap`'s key
+    /// order returned 4 then 6.
     ///
     /// The third leg is the clear row. `Unpack`'s own append (1049–1062) goes
     /// through `SetAttachment`, whose nil-item branch lifts the key (645–646),
-    /// and a lifted key leaves the enumeration: a point cleared and worn again
-    /// takes the END of the order, which is what the pin's dictionary does and
-    /// what a map that kept the key's old place would not.
+    /// and the lift hands point 6's slot to the free list, where the row's own
+    /// re-append takes it back. So the clear and the wear together restore the
+    /// order the two rows above gave: a model that pushed a re-added key to the
+    /// end of the order answers 4 then 6 here, and the pin answers 6 then 4 —
+    /// measured on .NET 10.0.15 rather than reasoned from the source, and
+    /// recorded in docs/found/Q899.md.
     #[test]
     fn the_attachment_sequence_is_the_pins_enumeration_and_not_a_sorted_one() {
         let row = |point: i32, byte: u8| crate::attachments::StoredAttachment {
@@ -295,8 +300,8 @@ mod tests {
         cleared.push(row(6, 3));
         assert_eq!(
             points(&cleared),
-            vec![4, 6],
-            "the clear lifted point 6, so the re-append takes the end of the order"
+            vec![6, 4],
+            "the clear lifted point 6, and the re-append took the slot 6 left"
         );
     }
 }
