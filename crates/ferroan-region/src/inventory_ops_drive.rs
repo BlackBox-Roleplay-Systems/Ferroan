@@ -7661,7 +7661,7 @@ mod tests {
     /// different regions. The Q911 tests beside this one drive [`perform_create`]
     /// the same way and for the same reason.
     ///
-    /// Twenty-three of the twenty-four names are the recording's, walked below, and
+    /// Twenty-six of the twenty-seven names are the recording's, walked below, and
     /// one is listed beside the item that owes it. A case in neither list reddens,
     /// as [`recorded_edit_cases`] asserts.
     #[tokio::test]
@@ -7689,6 +7689,9 @@ mod tests {
                 "create-in-a-missing-folder-of-an-undefined-type",
                 "create-the-add-is-refused-and-no-folder-is-found",
                 "create-the-add-throws",
+                "create-the-add-is-refused-over-the-wire",
+                "create-the-add-answers-503-over-the-wire",
+                "create-the-add-answers-malformed-xml-over-the-wire",
                 "create-an-animation-set",
                 "create-with-a-transaction-id",
                 "create-with-the-decoders-own-creation-date",
@@ -7759,8 +7762,54 @@ mod tests {
                     "root",
                 ));
             }
+            // Q948 review FIX 2: the reply `AddReply` names, empty for the twenty-four
+            // cases the rig's fake answers. Read once here because three places below
+            // need it — the seed, the `threw` comparison and the entries comparison.
+            let wire = fixture_text(input, "addReply", &what);
             if fixture_flag(input, "addThrows", &what) {
                 *lock(&mock.write_status) = vec![503];
+            } else if !wire.is_empty() {
+                // The three replies the pinned connector read over the wire, seeded
+                // as the status and the body the oracle's listener answered them with
+                // so that 836's check, 838's length gate and 841's stream parse are
+                // met by the same bytes on both sides. `refused` is the false
+                // `CheckReturn` (131-146) reads out of a `RESULT False`, which is
+                // `result_reply(false)` and not a separate document; `unavailable` is
+                // the status 836 throws on, and it carries no body because nothing
+                // reads one — the throw is at 836 and the gate at 838 is behind it;
+                // `malformed` is the 24 bytes [`MALFORMED_MOVE_REPLY`] names for
+                // Q854's move, posted here at the add and reaching the same
+                // `ScanXmlResponse` throw at `ServerUtils.cs` 477.
+                //
+                // The seed is not the evidence. What the evidence is, is the entry
+                // the recording carries beside it, compared below against what the
+                // mock served and against the case's own kind: a wire reply folded
+                // into a refusal would walk 625's fallback and reach 1781's alert,
+                // and the recording says which of the three it was.
+                match wire.as_str() {
+                    "refused" => *lock(&mock.answer) = false,
+                    "unavailable" => {
+                        *lock(&mock.write_status) = vec![503];
+                        *lock(&mock.write_body) = Some(String::new());
+                    }
+                    "malformed" => *lock(&mock.write_body) = Some(MALFORMED_MOVE_REPLY.to_owned()),
+                    other => panic!(
+                        "{what}: the recording carries an add reply this map does not \
+                         know: {other}"
+                    ),
+                }
+                // A case that answers its add over the wire gets past the create
+                // gate, the folder read and the presence test, so it reaches the
+                // entries comparison below the four early exits and not one of them.
+                // Asserted and not assumed, because an exit taken would leave the
+                // recording's entries unwatched and the replay still green.
+                assert!(
+                    recorded_create_calls(case)
+                        .iter()
+                        .any(|call| call == "METHOD=ADDITEM"),
+                    "{what}: and the pin reached the add, which is the only road the \
+                     responder is on"
+                );
             } else if fixture_number(input, "addRefusals", &what) > 0 {
                 // Every add is refused, which is the only road 1779-1785 has: the
                 // first-add-and-fallback case is the one listed above, and it is the
@@ -7899,10 +7948,145 @@ mod tests {
             }
             assert_eq!(
                 fixture_flag(expected, "threw", &what),
-                fixture_flag(input, "addThrows", &what),
+                fixture_flag(input, "addThrows", &what)
+                    || matches!(wire.as_str(), "unavailable" | "malformed"),
                 "{what}: and whether the add's failure left the method, which 1775 has no \
                  catch for"
             );
+
+            // Q948 review FIX 2: the adds, entry by entry, against the recording's
+            // own account of what the pinned connector posted and what the service
+            // answered. Twenty-one cases carry no entry and post no add, so the
+            // counts agree at zero and the loop below runs for none of them; the
+            // three that do carry entries are the three whose add went out through
+            // `XInventoryServicesConnector` and a loopback listener in place of the
+            // service's other end.
+            //
+            // The seed above is not the evidence and is not compared as though it
+            // were: it is what this replay told the mock to answer, and comparing
+            // it with the recording alone would compare the oracle with itself. What
+            // the entries carry is the other side of each of those — the request the
+            // pin's `AddItem` (412-445) really posted, read off the wire by the
+            // listener, and the answer the listener really wrote — so the comparison
+            // is between the pin's connector and Ferroan's client over the same
+            // bytes. The count, the method and path, the term names in order, the
+            // length, the status and the body all come from one side and are matched
+            // against the other; the kind is matched against the case's own input,
+            // which is what binds an entry to the case that earned it.
+            let replies = fixture_array(expected, "addReplies", &what);
+            let posted = mock.of_method("ADDITEM");
+            // The twenty-four cases whose add went to the fake service rather than
+            // over a listener carry no entry, and the mock served them an add just
+            // the same, so the counts are only compared where a wire case asks for
+            // one. `wire` is what binds an entry to the case that earned it: the
+            // kind below reads back from the entry and is matched against it.
+            if wire.is_empty() {
+                assert!(
+                    replies.is_empty(),
+                    "{what}: a case that asked for no reply over the wire recorded none"
+                );
+            } else {
+                assert_eq!(
+                    replies.len(),
+                    posted.len(),
+                    "{what}: one recorded entry per add the mock served"
+                );
+            }
+            let served_status = lock(&mock.write_status).first().copied().unwrap_or(200);
+            let served_body = lock(&mock.write_body)
+                .clone()
+                .unwrap_or_else(|| result_reply(*lock(&mock.answer)));
+            for (index, (entry, body)) in replies.iter().zip(&posted).enumerate() {
+                let at = format!("{what}: add {index}");
+                assert_eq!(
+                    fixture_text(entry, "method", &at),
+                    "POST",
+                    "{at}: the connector posts, and posts once"
+                );
+                assert_eq!(
+                    fixture_text(entry, "path", &at),
+                    "/xinventory",
+                    "{at}: to the path the connector's own constructor (73-80) appends"
+                );
+                assert_eq!(
+                    fixture_text(entry, "kind", &at),
+                    wire,
+                    "{at}: and the entry is the reply the case asked for"
+                );
+                let fields = form_fields(body);
+                let names: Vec<String> = fields.iter().map(|(key, _)| key.clone()).collect();
+                let terms: Vec<String> = fixture_array(entry, "terms", &at)
+                    .into_iter()
+                    .map(|term| {
+                        term.as_str()
+                            .unwrap_or_else(|| panic!("{at}: a recorded term is text"))
+                            .to_owned()
+                    })
+                    .collect();
+                assert_eq!(
+                    terms, names,
+                    "{at}: the terms `AddItem` (412-445) builds, in the order \
+                     `ServerUtils.BuildQueryString` (355-411) writes them, and which \
+                     `crates/ferroan-region/src/inventory.rs` 374-421 reproduces"
+                );
+                assert_eq!(
+                    fixture_number(entry, "bytes", &at) as usize,
+                    body.len(),
+                    "{at}: and the length the posted body carries"
+                );
+                assert_eq!(
+                    fixture_number(entry, "status", &at) as u16,
+                    served_status,
+                    "{at}: the status the listener answered with is the status the mock \
+                     served"
+                );
+                assert_eq!(
+                    fixture_text(entry, "body", &at),
+                    served_body,
+                    "{at}: and so are the bytes under it, which for `refused` is the \
+                     document `ServerUtils.BuildXmlResponse` (417-433) writes for a \
+                     false `RESULT` and not a document of this file's own"
+                );
+                let threw = fixture_flag(entry, "threw", &at);
+                let exception = match &entry["exception"] {
+                    serde_json::Value::Null => None,
+                    other => Some(
+                        other
+                            .as_str()
+                            .unwrap_or_else(|| panic!("{at}: a recorded exception is text"))
+                            .to_owned(),
+                    ),
+                };
+                assert_eq!(
+                    threw,
+                    fixture_flag(expected, "threw", &what),
+                    "{at}: the entry says whether the connector threw, and the run says \
+                     the same"
+                );
+                if threw {
+                    let want = if wire == "unavailable" {
+                        "HttpRequestException"
+                    } else {
+                        "XmlException"
+                    };
+                    assert_eq!(
+                        exception.as_deref(),
+                        Some(want),
+                        "{at}: and what left 847 is 836's status check or 841's reader, \
+                         which are not the same exception"
+                    );
+                } else {
+                    assert!(
+                        exception.is_none(),
+                        "{at}: a connector that answered carries no exception"
+                    );
+                    assert!(
+                        !fixture_flag(entry, "added", &at),
+                        "{at}: `CheckReturn` (131-146) read the false the listener's \
+                         `RESULT False` carries, and 616 handed it to 617's test"
+                    );
+                }
+            }
 
             let rows = fixture_array(expected, "createUpdates", &what);
             // The asset id the item has to carry. The recording names it where the
@@ -7933,7 +8117,8 @@ mod tests {
                     // worker that went on to answer the viewer would pass it.
                     assert!(
                         !fixture_flag(expected, "threw", &what)
-                            || fixture_flag(input, "addThrows", &what),
+                            || fixture_flag(input, "addThrows", &what)
+                            || matches!(wire.as_str(), "unavailable" | "malformed"),
                         "{what}: and the throw came from the add and not from elsewhere"
                     );
                 }
@@ -8030,12 +8215,16 @@ mod tests {
                             ),
                         }
                     }
-                    // The request as well as the reply. `add_item` posts twenty-two
-                    // terms (`crates/ferroan-region/src/inventory.rs` 374-421) and
-                    // the row carries twenty of them as values; the three that
-                    // follow a drawn one are read conditionally, as `assert_stored`
-                    // reads Q912's two, and `GroupOwned` is spelled the connector's
-                    // way and not the recording's.
+                    // The request as well as the reply. `add_item` posts
+                    // twenty-three terms (`crates/ferroan-region/src/inventory.rs`
+                    // 374-421), `METHOD` among them and already selected on by
+                    // `of_method` above; the row carries nineteen of the rest as
+                    // values, `GroupOwned` spelled the connector's way and not the
+                    // recording's, and the three that follow a drawn one — `ID`,
+                    // `AssetID` and `CreationDate` — are read conditionally, as
+                    // `assert_stored` reads Q912's two. Nineteen plus the three
+                    // plus `METHOD` is the twenty-three the wire entries' `terms`
+                    // lists above carry, which is the count FIX 2 put on the record.
                     if let Some(body) = mock.of_method("ADDITEM").first() {
                         let fields = form_fields(body);
                         let one = |key: &str| field_of(&fields, key);
@@ -8174,17 +8363,22 @@ mod tests {
         }
 
         // The wording as well as the count, and read over the whole array rather
-        // than per case so that it cannot pass vacuously: twenty-two of these
-        // twenty-three record no alert at all and only
-        // `create-the-add-is-refused-and-no-folder-is-found` walks 1781's road, so
-        // a per-case loop would assert nothing on twenty-two of them.
+        // than per case so that it cannot pass vacuously: twenty-four of these
+        // twenty-six record no alert at all, and the two that do —
+        // `create-the-add-is-refused-and-no-folder-is-found` and
+        // `create-the-add-is-refused-over-the-wire` — are the two that walk 1781's
+        // road, so a per-case loop would assert nothing on twenty-four of them.
+        // `create-the-first-add-is-refused` records an alert of its own, the
+        // fallback folder's notice rather than 1781's, and Q941 owes the case that
+        // walks it; it is listed beside that item and not in this array, which is
+        // why the count is of twenty-six and not of twenty-seven.
         //
         // The worker's alert carries no text — `OpDelivery::FailedToCreate` is a
         // marker and the frame builds the packet from `CREATE_FAILED_ALERT` — so
         // the frame's own test, which compares the packet against that same
         // constant, is the code witnessing itself, and the recording is the only
         // thing that ties the two together. This is the wording Q912's copy replay
-        // asserts over its eleven, over the create's twenty-three.
+        // asserts over its eleven, over the create's twenty-six.
         let alerts: Vec<String> = cases.iter().flat_map(recorded_alerts).collect();
         assert!(
             !alerts.is_empty(),
@@ -8535,7 +8729,11 @@ mod tests {
     }
 
     /// Which of the three a recorded row's date is, reading the block that wrote
-    /// it out of `blocks` when the two recorded facts do not say.
+    /// it out of `blocks` when the two recorded facts do not say. The enum carries
+    /// a fourth arm, [`RecordedDate::Fixed`], which this helper never returns: it
+    /// belongs to the create replay alone, which reads the row's own date rather
+    /// than a block's because 1769 stores the module's argument unchanged and no
+    /// block writes over it.
     fn recorded_date(
         row: &serde_json::Value,
         blocks: &[serde_json::Value],
@@ -8593,13 +8791,13 @@ mod tests {
     }
 
     /// One `UPDATEITEM` or `ADDITEM` request body, field by field, against a
-    /// recorded row. The two verbs post the same twenty-two keys
-    /// (`crates/ferroan-region/src/inventory.rs` 336-370 and 388-422), so one
-    /// helper serves the update's write and the copy's and link's add; the row is
-    /// `DescribeStored` for the first and `DescribeNew` for the second, and the
-    /// two differ in exactly the three keys this reads conditionally — `id`
-    /// against `idGenerated`, and `creationDateFromSource`, which a freshly built
-    /// item never has.
+    /// recorded row. The two verbs post the same twenty-two fields beside
+    /// `METHOD` (`crates/ferroan-region/src/inventory.rs` 336-370 and 388-422),
+    /// so one helper serves the update's write and the copy's and link's add; the
+    /// row is `DescribeStored` for the first and `DescribeNew` for the second, and
+    /// the two differ in exactly the three keys this reads conditionally — `id`
+    /// against `idGenerated`, and `creationDateFromSource` against `creationDate`,
+    /// the latter pair because a freshly built item never carries the first.
     fn assert_stored(
         body: &str,
         row: &serde_json::Value,

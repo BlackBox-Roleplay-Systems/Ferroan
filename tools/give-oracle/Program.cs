@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +17,7 @@ using OpenSim.Region.CoreModules.Framework.InventoryAccess;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Services.Connectors;
 using OpenSim.Services.Interfaces;
 using Mask = OpenSim.Framework.PermissionMask;
 
@@ -1364,6 +1367,25 @@ static class Program
     /// setter keeps the two in step — and <c>empty</c> is an empty or zero answer
     /// (362-364), which is also what the connector's own catch at 353-360 ends in.
     /// <c>Store</c> never throws out of the connector, so no case makes it.
+    ///
+    /// The three fields below say how the add at 616 is answered, and each is a
+    /// different road out of <c>Scene.AddInventoryItem</c> (614-672) rather than a
+    /// degree of the same one. <c>AddRefusals</c> counts adds the rig answers
+    /// <c>false</c>, which is the only road to 625's fallback and a second add at
+    /// 652. <c>AddThrows</c> throws out of the rig's fake, which stands for a
+    /// service nothing reaches. <c>AddReply</c> (Q948 review FIX 2) answers over
+    /// the wire through the pin's own <c>XInventoryServicesConnector</c> and a
+    /// loopback listener in place of the service's other end, so that 836's status
+    /// check, 841's parse and 847's rethrow are the connector's and not a double's:
+    /// <c>refused</c> is a 200 carrying <c>RESULT False</c>, which 841 parses and
+    /// <c>CheckReturn</c> (131-146) reads as the same false the rig gives;
+    /// <c>unavailable</c> is a 503, which 836 throws on before a byte is read; and
+    /// <c>malformed</c> is a 200 under a nonzero length carrying a document the
+    /// reader cannot parse, which the stream overload of <c>ParseXmlResponse</c>
+    /// (537-545, no <c>catch</c>) throws on and 847 rethrows. The two failures are
+    /// the ones the review names against the false reply, because a replay that
+    /// folded either into a refusal would walk 625's fallback and reach 1781's
+    /// alert, which the pin never does.
     /// </summary>
     record CreateCase(
         string Name,
@@ -1386,6 +1408,7 @@ static class Program
         int AddRefusals = 0,
         bool NoFallbackFolder = false,
         bool AddThrows = false,
+        string AddReply = "",
         string StoreAnswer = "keep",
         bool EnvironmentModule = false,
         string EnvironmentAssetId = CreateEnvironmentAssetId,
@@ -1571,6 +1594,45 @@ static class Program
             "create-the-add-throws",
             (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
             AddThrows: true),
+        // Q948 review FIX 2, and the case the other two are read against. The false
+        // arrives over the wire and through the pin's own connector instead of out
+        // of the rig's fake, so 841 parses it and `CheckReturn` (131-146) reads
+        // `RESULT False` as the false 616 hands 617's test. `NoFallbackFolder`
+        // makes the road the same one `create-the-add-is-refused-and-no-folder-is-
+        // found` walks with the rig's fake — 628-629's type folder null, 639's root
+        // null, 646-648's log and return false, then 1775's test and 1781's alert —
+        // so the only difference between the two recordings is where the false
+        // came from, and that difference is the evidence. One add and one
+        // connection: 616's, because the fallback found no folder to place it in.
+        new(
+            "create-the-add-is-refused-over-the-wire",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddReply: "refused", NoFallbackFolder: true),
+        // 836's `EnsureSuccessStatusCode` on a status that is not a success, which
+        // escapes before 838's length gate is reached and so before a byte of the
+        // body is read. Nothing between 847 and 1777's caller catches: the
+        // connector's own catch logs and rethrows, `Scene.AddInventoryItem` has no
+        // `try`, and 1774-1786's `if` is bare, so the throw leaves the packet
+        // handler and the creator is told nothing at all — no 1777 reply and no
+        // 1781 alert. `calls` stops at the add, which is what tells this case apart
+        // from the refusal above: the same false would have walked 625's fallback.
+        new(
+            "create-the-add-answers-503-over-the-wire",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddReply: "unavailable"),
+        // 838's gate open — a 200 under a nonzero length — and 841's
+        // `ParseXmlResponse(Stream)` (537-545) throwing on a document that stops
+        // inside its own element. The stream overload has no `catch`, unlike the
+        // string overload at 509-526, so the `XmlException` reaches 847 and 847
+        // rethrows it. This is the road the review names against the refusal:
+        // folded into a `false` it would walk the fallback and raise 1781's alert,
+        // and the pin raises neither. The body is the truncated document
+        // `fixtures/http`'s `move-truncated` already witnessed throwing through the
+        // same overload, read here through the add and not the move.
+        new(
+            "create-the-add-answers-malformed-xml-over-the-wire",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddReply: "malformed"),
         // 1772-1774: an animation set. `AnimationSet.enforceItemPermitions(item, true)`
         // (`Source/OpenSim.Framework/AnimationSet.cs` 59-85) takes the base and current
         // masks down to `createBasePermitions` (39, `All` = 581632, which carries no
@@ -1732,6 +1794,16 @@ static class Program
         // boundary, and `Scene.ChangePlacement`'s 682 bulk update goes to the array
         // overload at 13618, which records a call and nothing else — so these leave
         // `Crc()` below counting exactly what it counted before Q948.
+        //
+        // Q948 review FIX 2 gives three of them a real HTTP client. The create rows
+        // run after every other block, so the shared handler is built here and not
+        // in `WebUtil`'s static constructor: the call is the one
+        // `MoveReplyCases.Run` (tools/http-oracle, 80) makes, and it says the
+        // connector's client is configured by this oracle and not by whichever
+        // first touch of `WebUtil` happened to initialise it. The four arguments
+        // are `WebUtil.cs` 143's: no certificate chain check, no hostname check,
+        // no proxy, and 16 connections per server.
+        WebUtil.SetupHTTPClients(false, false, null, 16);
         var createRows = Creates.Select(input => new { input, expected = ObserveCreate(input) }).ToArray();
         var folderRows = Folders.Select(input => new { input, expected = ObserveFolder(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -2836,6 +2908,15 @@ static class Program
 
         var rig = new Rig { Scene = scene, RecordElements = false };
 
+        // Q948 review FIX 2: the listener a case's add is posted to, built only for
+        // a case that answers the add over the wire. Declared ahead of the service
+        // fake below, which closes over it, and disposed at the end of the method —
+        // after `addReplies` below has read the entries, since a `using` local is
+        // disposed on leaving the block and not on leaving the `return`.
+        using var responder = string.IsNullOrEmpty(c.AddReply)
+            ? null
+            : new AddResponder(AddReplySpecFor(c.AddReply));
+
         // The counter `CreateCase.AddRefusals` closes over, in the shape
         // `ObserveLink`'s `adds` has: `616` and `652` are the two adds one item can
         // make, so refusing the first and answering the second is what puts the item
@@ -2845,7 +2926,7 @@ static class Program
         var adds = 0;
         var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
         {
-            "AddItem" => CreateAddItem(rig, (InventoryItemBase)a[0], c, c.AddRefusals > adds++),
+            "AddItem" => CreateAddItem(rig, (InventoryItemBase)a[0], c, c.AddRefusals > adds++, responder),
             "GetFolder" => CreateGetFolder(rig, (UUID)a[0], (UUID)a[1], c),
             "GetFolderForType" => CreateFolderForType(rig, (UUID)a[0], (FolderType)a[1], c),
             "GetRootFolder" => CreateRootFolder(rig, (UUID)a[0], c),
@@ -2955,6 +3036,17 @@ static class Program
                 .ToArray(),
             callbackIds = rig.CallbackIds.ToArray(),
             storedAssets = rig.StoredAssets.ToArray(),
+            // Q948 review FIX 2: one entry per add, in the order the adds were
+            // posted, empty for the twenty-four cases the rig's fake answers. Each
+            // carries what the connector posted — the method and path of the
+            // request line, the term names of the body in the order
+            // `AddItem` (412-445) builds them and the body's length — and what the
+            // service answered it with: the kind, the status and the literal bytes
+            // the responder wrote, whether the connector threw, the exception's
+            // type name when it did, and the bool `CheckReturn` (131-146) read out
+            // of the answer. Nothing here is drawn or clocked, so every entry is
+            // text a second run reproduces.
+            addReplies = responder is null ? Array.Empty<object>() : responder.Records,
         };
     }
 
@@ -2963,14 +3055,386 @@ static class Program
     /// <c>Scene.AddInventoryItem</c>'s 616 and 652. A refused add is recorded as the
     /// call and stored nowhere, for the reason <see cref="EditAddItem"/> records, and
     /// a throwing one stands for an unreachable service.
+    ///
+    /// Q948 review FIX 2 adds the fourth branch and not a fourth answer. A case with
+    /// an <c>AddReply</c> hands the item to the pin's own
+    /// <c>XInventoryServicesConnector</c> at <see cref="AddResponder.Uri"/>, so the
+    /// false, the 503 and the malformed document all arrive as the connector's own
+    /// outcomes at 836, 841 and 847 and not as this fake's. The wire branch wins
+    /// over <paramref name="refuse"/>, which is why all three cases leave
+    /// <c>AddRefusals</c> at zero: a case that asked for both would be answered by
+    /// the listener and the counter would still advance, recording a refusal nothing
+    /// made. The throw is recorded and rethrown with <c>throw;</c> so the original
+    /// stack survives, because 847's rethrow is the fact the entry names and a
+    /// wrapper would say the rig threw and not the connector.
     /// </summary>
-    static bool CreateAddItem(Rig rig, InventoryItemBase item, CreateCase c, bool refuse)
+    static bool CreateAddItem(
+        Rig rig, InventoryItemBase item, CreateCase c, bool refuse, AddResponder responder)
     {
         rig.Calls.Add("addItem");
         if (c.AddThrows) throw new InvalidOperationException("the fixture's write failed");
+        if (responder is not null)
+        {
+            // The string constructor (73-80) appends `/xinventory` to the URI,
+            // registers no stat and leaves `m_requestTimeout` at -1. That is not an
+            // infinite timeout: 838 builds the client through
+            // `WebUtil.GetNewGlobalHttpClient`, whose `timeout > 0 ? timeout : 30000`
+            // turns -1 into thirty seconds — which is what bounds the listener's
+            // answer, and which disagrees with the connector's own field comment at
+            // 62-63 naming 100 seconds. The code is the fact.
+            bool added;
+            try
+            {
+                added = new XInventoryServicesConnector(responder.Uri).AddItem(item);
+            }
+            catch (Exception e)
+            {
+                responder.Note(true, e.GetType().Name, false);
+                throw;
+            }
+            responder.Note(false, null, added);
+            return added;
+        }
         if (refuse) return false;
         rig.Added.Add(item);
         return true;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 2: what a create's add answers, spelled as the three
+    /// outcomes the review names. <c>Status</c> and <c>Body</c> are what
+    /// <see cref="AddResponder"/> writes and <c>Kind</c> is the name the fixture
+    /// carries, which is the case's own <c>AddReply</c> and not a derived one.
+    ///
+    /// <c>refused</c> is the reply <c>fixtures/give</c>'s sibling
+    /// <c>fixtures/inventory-move-reply</c> calls <c>move-refused</c>: a 200 under a
+    /// nonzero length carrying <c>RESULT False</c>, which 841 parses and
+    /// <c>CheckReturn</c> (131-146) reads as false. Its bytes are
+    /// <c>ServerUtils.BuildXmlResponse</c>'s (417-433) for a false <c>RESULT</c> —
+    /// an <c>XmlDocument</c> with a declaration node, no formatting and one element
+    /// per pair, whose <c>InnerXml</c> is therefore the document spelled out below
+    /// and not a document of this file's invention. <c>unavailable</c> is a status
+    /// 836's <c>EnsureSuccessStatusCode</c> throws on, and it carries no body
+    /// because nothing reads one: the throw is at 836 and the length gate at 838 is
+    /// behind it. <c>malformed</c> is the document <c>move-truncated</c> records —
+    /// a 200 under a nonzero length that stops inside its own element — which the
+    /// stream overload of <c>ParseXmlResponse</c> (537-545) throws on and 847
+    /// rethrows. The string overload at 509-526 would have caught it and answered
+    /// the empty map, which is <c>CheckReturn</c>'s false; that the add goes
+    /// through the stream overload is the whole of what separates the third case
+    /// from the first.
+    /// </summary>
+    record AddReplySpec(string Kind, int Status, string Body);
+
+    static AddReplySpec AddReplySpecFor(string kind) => kind switch
+    {
+        "refused" => new(
+            "refused", 200,
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>"),
+        "unavailable" => new("unavailable", 503, string.Empty),
+        "malformed" => new("malformed", 200, "<ServerResponse><RESULT>"),
+        _ => throw new InvalidOperationException(
+            $"the fixture's add reply {kind} is not refused, unavailable or malformed"),
+    };
+
+    /// <summary>
+    /// Q948 review FIX 2: the loopback listener a create's add is posted to, in
+    /// place of the inventory service's other end, and the record of what each add
+    /// posted and what it was answered with.
+    ///
+    /// The pin's <c>XInventoryServicesConnector</c> is the client on this side and
+    /// nothing here imitates it: <see cref="CreateAddItem"/> hands the item to the
+    /// pin's own <c>AddItem</c> (412-445), which builds the twenty-three-entry
+    /// dictionary — <c>METHOD</c> and the twenty-two fields — posts it through
+    /// <c>MakePostDicRequest</c> (791-864) and reads
+    /// the answer back through 836's status check, 838's length gate and 841's
+    /// stream parse. The listener writes the status and the bytes
+    /// <see cref="AddReplySpec"/> names and nothing else, so the three outcomes the
+    /// review asks for are the connector's and not a double's.
+    ///
+    /// One connection per add and <c>Connection: close</c> on every answer, because
+    /// the connector asks for keep-alive at 817-819 and a 503 is thrown at 836
+    /// before any body is read: a pooled connection would carry an unread body into
+    /// the next request. <c>MoveReplyCases.Execute</c> in <c>tools/http-oracle</c>
+    /// takes the same shape for the move's replies, and the header and body bounds
+    /// below are the ones it sets, applied to the request the connector posts and
+    /// not to a reply it reads.
+    /// </summary>
+    sealed class AddResponder : IDisposable
+    {
+        /// The bound on the request header block, read a byte at a time until the
+        /// blank line that ends it.
+        const int HeaderBound = 16384;
+        /// The bound on a body length the request declares.
+        const int BodyBound = 262144;
+        /// How long one connection may sit without sending its next byte.
+        const int ReceiveMilliseconds = 20000;
+
+        readonly TcpListener listener;
+        readonly CancellationTokenSource stop = new();
+        readonly Task loop;
+        readonly List<Entry> entries = [];
+        readonly object gate = new();
+
+        /// The connection being served, so that <see cref="Dispose"/> can unblock
+        /// the read waiting on it. Null between accepts.
+        volatile TcpClient current;
+
+        public AddResponder(AddReplySpec spec)
+        {
+            Spec = spec;
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start(1);
+            Uri = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
+            loop = Task.Run(Serve);
+        }
+
+        public AddReplySpec Spec { get; }
+
+        /// The URI the connector's own constructor (73-80) appends
+        /// <c>/xinventory</c> to.
+        public string Uri { get; }
+
+        /// One add: what it posted, and what the service answered it with.
+        sealed class Entry
+        {
+            public string Method;
+            public string Path;
+            public List<string> Terms = [];
+            public int Bytes;
+            public bool Threw;
+            public string Exception;
+            public bool Added;
+        }
+
+        /// One request as the listener read it, before its answer is known.
+        sealed class Request
+        {
+            public string Method;
+            public string Path;
+            public List<string> Terms = [];
+            public int Bytes;
+        }
+
+        /// The entries so far, in the order the adds were posted. Each carries the
+        /// spec's three fields as well as the request and the outcome, so an entry
+        /// is a whole account of one add and not a row that has to be read against
+        /// a spec recorded somewhere else.
+        public object[] Records
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return entries
+                        .Select(entry => (object)new
+                        {
+                            kind = Spec.Kind,
+                            status = Spec.Status,
+                            body = Spec.Body,
+                            method = entry.Method,
+                            path = entry.Path,
+                            terms = entry.Terms.ToArray(),
+                            bytes = entry.Bytes,
+                            threw = entry.Threw,
+                            exception = entry.Exception,
+                            added = entry.Added,
+                        })
+                        .ToArray();
+                }
+            }
+        }
+
+        /// The outcome of the add the accept loop last answered, which is the one
+        /// the connector has just returned from or thrown out of. The entry is
+        /// appended before the answer is written and this runs after the connector
+        /// has the answer, so the last entry is this add's and the two threads do
+        /// not race over which entry it is.
+        public void Note(bool threw, string exception, bool added)
+        {
+            lock (gate)
+            {
+                if (entries.Count == 0)
+                {
+                    throw new InvalidOperationException(
+                        "the connector's add posted no request for the responder to answer");
+                }
+                Entry entry = entries[^1];
+                entry.Threw = threw;
+                entry.Exception = exception;
+                entry.Added = added;
+            }
+        }
+
+        void Serve()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = listener.AcceptTcpClient();
+                }
+                catch (Exception)
+                {
+                    // `Dispose` stopped the listener under a blocked accept.
+                    return;
+                }
+                client.ReceiveTimeout = ReceiveMilliseconds;
+                current = client;
+                try
+                {
+                    using (client)
+                    {
+                        NetworkStream stream = client.GetStream();
+                        Request request = ReadRequest(stream);
+                        if (request is null)
+                            continue;
+                        lock (gate)
+                        {
+                            entries.Add(new Entry
+                            {
+                                Method = request.Method,
+                                Path = request.Path,
+                                Terms = request.Terms,
+                                Bytes = request.Bytes,
+                            });
+                        }
+                        Write(stream);
+                    }
+                }
+                catch (Exception)
+                {
+                    // A connection that ended early, a `ReceiveTimeout` on one the
+                    // client kept open, or a declared length outside the bound. The
+                    // first two are the listener's own business. The third ends the
+                    // loop with the entries already recorded standing, and a case
+                    // whose add never reached an entry then carries one entry fewer
+                    // than it has adds — which is the count the replay compares.
+                    return;
+                }
+                finally
+                {
+                    current = null;
+                }
+            }
+        }
+
+        /// One request, or null when the client closed before sending one. The
+        /// header is read a byte at a time because the blank line that ends it can
+        /// fall anywhere inside a buffer, and the body is read to the length the
+        /// request declares and no further.
+        Request ReadRequest(NetworkStream stream)
+        {
+            var header = new List<byte>(256);
+            var one = new byte[1];
+            while (header.Count < HeaderBound)
+            {
+                if (stream.Read(one, 0, 1) == 0)
+                    return null;
+                header.Add(one[0]);
+                int n = header.Count;
+                if (n >= 4 && header[n - 4] == '\r' && header[n - 3] == '\n'
+                    && header[n - 2] == '\r' && header[n - 1] == '\n')
+                {
+                    break;
+                }
+            }
+            string[] lines = Encoding.ASCII.GetString(header.ToArray())
+                .Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0)
+                return null;
+            string[] requestLine = lines[0].Split(' ');
+            if (requestLine.Length < 2)
+                return null;
+
+            int length = 0;
+            foreach (string line in lines.Skip(1))
+            {
+                string[] pair = line.Split(':', 2);
+                if (pair.Length != 2
+                    || !pair[0].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string value = pair[1].Trim();
+                if (!int.TryParse(value, out length) || length < 0 || length > BodyBound)
+                {
+                    throw new InvalidOperationException(
+                        $"the posted add declares a body length of {value}, which is "
+                        + $"outside 0..{BodyBound}");
+                }
+            }
+
+            var body = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int got = stream.Read(body, read, length - read);
+                if (got == 0)
+                    break;
+                read += got;
+            }
+
+            var request = new Request { Method = requestLine[0], Path = requestLine[1], Bytes = read };
+            if (read > 0)
+            {
+                // Term names and not values. `ServerUtils.BuildQueryString` (355-411)
+                // runs every key through `HttpUtility.UrlEncode`, and the twenty-three
+                // keys `AddItem` (412-445) builds — `METHOD` and the twenty-two fields
+                // — are alphanumerics, so an encoded
+                // key is the key; the values are where the encoding lives, and the
+                // recording carries them through the item's own row and not through
+                // this. A term with no `=` at all is a value `BuildQueryString` left
+                // empty at 405-409, and its name stands alone.
+                string posted = Encoding.UTF8.GetString(body, 0, read);
+                foreach (string term in posted.Split('&'))
+                {
+                    int equals = term.IndexOf('=');
+                    request.Terms.Add(equals < 0 ? term : term[..equals]);
+                }
+            }
+            return request;
+        }
+
+        /// The answer, written as one buffer so that a header block and a body
+        /// cannot be split by Nagle against a delayed acknowledgement.
+        void Write(NetworkStream stream)
+        {
+            byte[] body = Encoding.UTF8.GetBytes(Spec.Body);
+            var head = new StringBuilder();
+            head.Append("HTTP/1.1 ").Append(Spec.Status).Append(' ')
+                .Append(Spec.Status == 503 ? "Service Unavailable" : "OK").Append("\r\n");
+            head.Append("Content-Type: application/xml\r\n");
+            head.Append("Content-Length: ").Append(body.Length).Append("\r\n");
+            head.Append("Connection: close\r\n\r\n");
+            byte[] prefix = Encoding.ASCII.GetBytes(head.ToString());
+            byte[] whole = new byte[prefix.Length + body.Length];
+            Buffer.BlockCopy(prefix, 0, whole, 0, prefix.Length);
+            Buffer.BlockCopy(body, 0, whole, prefix.Length, body.Length);
+            stream.Write(whole, 0, whole.Length);
+            stream.Flush();
+        }
+
+        public void Dispose()
+        {
+            stop.Cancel();
+            listener.Stop();
+            // Closes the connection the accept loop is serving, which is what
+            // unblocks the read waiting on it; without this the loop outlives the
+            // case by the twenty seconds `ReceiveTimeout` allows.
+            TcpClient client = current;
+            client?.Close();
+            try
+            {
+                loop.Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception)
+            {
+                // The loop ended on the cancel, so what it ended on is not of it.
+            }
+            stop.Dispose();
+        }
     }
 
     /// <summary>

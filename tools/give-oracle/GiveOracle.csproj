@@ -30,6 +30,9 @@
     <Error
       Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs"
       Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs')" />
+    <Error
+      Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj"
+      Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj')" />
   </Target>
 
   <ItemGroup>
@@ -48,6 +51,19 @@
     <!-- The event queue the recipient's bulk update is written to. The module
          class is the pin's; the oracle reads the one queue it enqueues on. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenCaps/OpenSim.Region.ClientStack.LindenCaps.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- Q948 review FIX 2: the connector a create's add is posted through, so
+         that 836's status check, 841's parse and 847's rethrow are the pin's own
+         and not a Rust double's. The project is referenced whole rather than
+         `XInventoryServicesConnector.cs` compiled in the way the three files
+         below are, because the connector reads `BaseServiceConnector`,
+         `OpenSim.Server.Base`'s `ServerUtils` and `OpenSim.Framework.Monitoring`'s
+         `LoggerProvider` and `ExpiringCacheOS`, and compiling it in would mean
+         naming those too; `tools/http-oracle` references the same project for the
+         same one class. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>

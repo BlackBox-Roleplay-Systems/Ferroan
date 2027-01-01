@@ -10810,6 +10810,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -10856,7 +10857,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -10881,6 +10883,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -10927,7 +10930,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -10952,6 +10956,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -10998,7 +11003,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11023,6 +11029,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11069,7 +11076,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11094,6 +11102,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11140,7 +11149,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11165,6 +11175,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11224,7 +11235,8 @@
             "fullIdIsTheDrawnOne": true,
             "storedId": "\u00ABdrawn\u00BB"
           }
-        ]
+        ],
+        "addReplies": []
       }
     },
     {
@@ -11249,6 +11261,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "replace",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11308,7 +11321,8 @@
             "fullIdIsTheDrawnOne": false,
             "storedId": "00000000-0000-4000-8000-0000000000d4"
           }
-        ]
+        ],
+        "addReplies": []
       }
     },
     {
@@ -11333,6 +11347,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "empty",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11392,7 +11407,8 @@
             "fullIdIsTheDrawnOne": true,
             "storedId": "\u00ABdrawn\u00BB"
           }
-        ]
+        ],
+        "addReplies": []
       }
     },
     {
@@ -11417,6 +11433,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": true,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11463,7 +11480,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11488,6 +11506,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11501,7 +11520,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11526,6 +11546,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": true,
         "environmentAssetId": "00000000-0000-0000-0000-000000000000",
@@ -11539,7 +11560,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11564,6 +11586,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11610,7 +11633,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11635,6 +11659,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11646,7 +11671,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11671,6 +11697,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11682,7 +11709,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11707,6 +11735,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11720,7 +11749,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11745,6 +11775,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11758,7 +11789,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11783,6 +11815,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11830,7 +11863,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11855,6 +11889,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11868,7 +11903,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11893,6 +11929,7 @@
         "addRefusals": 1,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11947,7 +11984,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -11972,6 +12010,7 @@
         "addRefusals": 1,
         "noFallbackFolder": true,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -11991,7 +12030,8 @@
         ],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -12016,6 +12056,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": true,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -12030,7 +12071,247 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-the-add-is-refused-over-the-wire",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": true,
+        "addThrows": false,
+        "addReply": "refused",
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "folderForType:6",
+          "rootFolder",
+          "agentAlert"
+        ],
+        "threw": false,
+        "agentAlerts": [
+          "Failed to create item"
+        ],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": [],
+        "addReplies": [
+          {
+            "kind": "refused",
+            "status": 200,
+            "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003CRESULT\u003EFalse\u003C/RESULT\u003E\u003C/ServerResponse\u003E",
+            "method": "POST",
+            "path": "/xinventory",
+            "terms": [
+              "METHOD",
+              "AssetID",
+              "AssetType",
+              "Name",
+              "Owner",
+              "ID",
+              "InvType",
+              "Folder",
+              "CreatorId",
+              "CreatorData",
+              "Description",
+              "NextPermissions",
+              "CurrentPermissions",
+              "BasePermissions",
+              "EveryOnePermissions",
+              "GroupPermissions",
+              "GroupID",
+              "GroupOwned",
+              "SalePrice",
+              "SaleType",
+              "Flags",
+              "CreationDate",
+              "ExperienceID"
+            ],
+            "bytes": 588,
+            "threw": false,
+            "exception": null,
+            "added": false
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-the-add-answers-503-over-the-wire",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "addReply": "unavailable",
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem"
+        ],
+        "threw": true,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": [],
+        "addReplies": [
+          {
+            "kind": "unavailable",
+            "status": 503,
+            "body": "",
+            "method": "POST",
+            "path": "/xinventory",
+            "terms": [
+              "METHOD",
+              "AssetID",
+              "AssetType",
+              "Name",
+              "Owner",
+              "ID",
+              "InvType",
+              "Folder",
+              "CreatorId",
+              "CreatorData",
+              "Description",
+              "NextPermissions",
+              "CurrentPermissions",
+              "BasePermissions",
+              "EveryOnePermissions",
+              "GroupPermissions",
+              "GroupID",
+              "GroupOwned",
+              "SalePrice",
+              "SaleType",
+              "Flags",
+              "CreationDate",
+              "ExperienceID"
+            ],
+            "bytes": 588,
+            "threw": true,
+            "exception": "HttpRequestException",
+            "added": false
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-the-add-answers-malformed-xml-over-the-wire",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "addReply": "malformed",
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem"
+        ],
+        "threw": true,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": [],
+        "addReplies": [
+          {
+            "kind": "malformed",
+            "status": 200,
+            "body": "\u003CServerResponse\u003E\u003CRESULT\u003E",
+            "method": "POST",
+            "path": "/xinventory",
+            "terms": [
+              "METHOD",
+              "AssetID",
+              "AssetType",
+              "Name",
+              "Owner",
+              "ID",
+              "InvType",
+              "Folder",
+              "CreatorId",
+              "CreatorData",
+              "Description",
+              "NextPermissions",
+              "CurrentPermissions",
+              "BasePermissions",
+              "EveryOnePermissions",
+              "GroupPermissions",
+              "GroupID",
+              "GroupOwned",
+              "SalePrice",
+              "SaleType",
+              "Flags",
+              "CreationDate",
+              "ExperienceID"
+            ],
+            "bytes": 588,
+            "threw": true,
+            "exception": "XmlException",
+            "added": false
+          }
+        ]
       }
     },
     {
@@ -12055,6 +12336,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -12101,7 +12383,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -12126,6 +12409,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -12172,7 +12456,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     },
     {
@@ -12197,6 +12482,7 @@
         "addRefusals": 0,
         "noFallbackFolder": false,
         "addThrows": false,
+        "addReply": "",
         "storeAnswer": "keep",
         "environmentModule": false,
         "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
@@ -12243,7 +12529,8 @@
         "callbackIds": [
           71
         ],
-        "storedAssets": []
+        "storedAssets": [],
+        "addReplies": []
       }
     }
   ],
