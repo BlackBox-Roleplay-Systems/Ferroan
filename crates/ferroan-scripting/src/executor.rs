@@ -7175,8 +7175,8 @@ unsafe extern "C" {
 // SAFETY: these functions are the C API in `ferroan_executor.h`. They exist
 // only under the crate's `conformance` feature; the default build declares
 // neither them nor the native implementations. Ownership, lifetime, threading
-// and bounds are stated at the calls in `run_conformance` and
-// `set_conformance_coroutine_finally`.
+// and bounds are stated at the calls in `run_conformance`,
+// `set_conformance_coroutine_finally` and `lane_wire_probe`.
 #[cfg(feature = "conformance")]
 unsafe extern "C" {
     fn ferroan_executor_conformance(
@@ -7192,6 +7192,62 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_conformance_coroutine_finally(set: c_int);
+    fn ferroan_lane_wire_probe(
+        leg: c_int,
+        components: *const f32,
+        count: usize,
+        out: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> c_int;
+}
+
+/// The shim's own bytes for one of the lane's two fixed-width argument kinds
+/// (Q450f), packed by the encoder `ferroan_lane_call`'s compound arm calls.
+///
+/// Test-only, and it exists because no function registered on the lane takes a
+/// vector or a rotation until the two rez calls are bound: no script can drive
+/// that arm, so nothing else can produce these bytes. `leg` is 0 for a vector
+/// and 1 for a rotation, as the shim's entry states.
+///
+/// `None` is the shim refusing the call — a leg it does not know, a component
+/// count of zero or past four, or an output buffer too small — and not a wire
+/// the arm could have packed. The caller's own buffer bound is the widest kind
+/// plus its kind byte, sixteen bytes, so the cap passed here is that and not
+/// an arbitrary number.
+#[cfg(feature = "conformance")]
+pub(crate) fn lane_wire_probe(leg: i32, components: &[f32]) -> Option<Vec<u8>> {
+    const OUT_CAP: usize = 1 + 4 * std::mem::size_of::<f32>();
+    if components.is_empty() || components.len() > 4 {
+        return None;
+    }
+    let mut out = vec![0u8; OUT_CAP];
+    let mut out_len = 0usize;
+    // SAFETY:
+    // Ownership: `out` is this call's own buffer and `components` is borrowed
+    // from the caller's slice for the call; the shim copies the wire into `out`
+    // and keeps neither.
+    // Lifetime: the shim stores no pointer past the call.
+    // Threading: the call is on the test thread that owns the slice and the
+    // buffer, and the entry touches no VM, no session and no shared state.
+    // Bounds: `components.len()` is checked above and the shim refuses a count
+    // past four, and `OUT_CAP` is the widest wire either kind can produce, so
+    // the shim's own cap check cannot be reached by a caller that passed a
+    // shorter slice.
+    let status = unsafe {
+        ferroan_lane_wire_probe(
+            leg,
+            components.as_ptr(),
+            components.len(),
+            out.as_mut_ptr(),
+            OUT_CAP,
+            &mut out_len,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    Some(out[..out_len].to_vec())
 }
 
 // ---------------------------------------------------------------------------

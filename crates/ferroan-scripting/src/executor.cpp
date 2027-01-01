@@ -20891,6 +20891,65 @@ extern "C" void ferroan_executor_conformance_coroutine_finally(int set) {
     FFlag::LuauCoroutineFinally.value = set != 0;
 }
 
+// The widest argument the lane's wire carries as a fixed-width compound: a
+// rotation is four components (Q450f). The probe below refuses a count past
+// it rather than copying one.
+constexpr size_t kLaneWireProbeMaxComponents = 4;
+
+/*
+ * The test-only wire probe for the lane's two fixed-width argument kinds
+ * (Q450f). No function registered on the lane takes a vector or a rotation
+ * until the two rez calls are bound, so no LSL script can drive
+ * `ferroan_lane_call`'s compound arm and there is no recording to capture
+ * its bytes from. This entry calls the encoder that arm calls, with the kind
+ * constants that arm passes, so a test can hold the bytes the packer emits
+ * against the wire the scheduler parses — including a renumbering of
+ * `LaneArgKind` on this side, which the arm's own kind bytes would carry and
+ * the parser would then refuse.
+ *
+ * What it does **not** witness is the two readers and the two counts the arm
+ * passes to it. Those come from `luaL_checkvector` and
+ * `luaSL_checkquaternion`, whose component order the pinned engine's own test
+ * tree states (`tests/LSL.test.cpp` 744-747 pushes 1, 2, 3, 4 through
+ * `luaSL_pushquaternion` and compares `luaSL_checkquaternion`'s four floats
+ * against `{1, 2, 3, 4}` in that order), and the arm's counts are held
+ * against the encoder by `the_lane_packs_each_compound_at_its_own_width` in
+ * `lane.rs`, which reads this file.
+ *
+ * `leg` selects the kind: 0 packs a vector, 1 packs a rotation, and any other
+ * value is refused. `components` holds `count` floats, at least one and at
+ * most `kLaneWireProbeMaxComponents`. The wire is written into `out` and its
+ * length into `out_len`; a refusal writes nothing to `out` and leaves
+ * `*out_len` at 0.
+ *
+ * This entry exists only under the crate's `conformance` feature, like
+ * ferroan_executor_conformance above.
+ */
+extern "C" int ferroan_lane_wire_probe(int leg, const float *components, size_t count, uint8_t *out,
+                                       size_t out_cap, size_t *out_len) {
+    if (out_len == nullptr || (out == nullptr && out_cap > 0)) {
+        return 1;
+    }
+    *out_len = 0;
+    if (count == 0 || count > kLaneWireProbeMaxComponents) {
+        return 1;
+    }
+    std::vector<uint8_t> wire;
+    if (leg == 0) {
+        lane_wire_arg_components(&wire, static_cast<uint8_t>(LANE_ARG_VECTOR), components, count);
+    } else if (leg == 1) {
+        lane_wire_arg_components(&wire, static_cast<uint8_t>(LANE_ARG_ROTATION), components, count);
+    } else {
+        return 1;
+    }
+    if (wire.size() > out_cap) {
+        return 1;
+    }
+    std::memcpy(out, wire.data(), wire.size());
+    *out_len = wire.size();
+    return 0;
+}
+
 extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name,
                                             size_t name_len, int conformance_case, uint8_t *result,
                                             size_t result_cap, size_t *result_len, char *err,
