@@ -1363,7 +1363,7 @@ fn the_at_root_call_carries_the_opposite_flag_and_lands_the_same_object() {
 /// said nothing would leave them green. The recording already carries this case:
 /// `noasset` is the pin's `GetRezReadySceneObjects` answering false
 /// (`SceneObjectPartInventory.cs` 1241-1254), `Scene.RezObject` returning null at
-/// 3354-3355 and the 6490-6495 shout — the one refusal text of the six that
+/// 3354-3355 and the 6490-6495 shout — the one refusal text of the five that
 /// quotes a position, `(int)Math.Round` of each coordinate joined by a bare
 /// comma — and `RezAsset::Missing` is `plan`'s first arm, so the same observable
 /// is driven through the same arm the production worker answers through.

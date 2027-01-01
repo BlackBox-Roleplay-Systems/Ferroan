@@ -43,7 +43,7 @@
 // - noasset: the same item under the same name, but naming an asset id the
 //   service holds nothing under. `GetRezReadySceneObjects` 1241-1254 reads the
 //   asset before anything else and answers false, `Scene.RezObject` 3354-3355
-//   returns null, and `RezChecked` 6490-6495 shouts the one text of the six that
+//   returns null, and `RezChecked` 6490-6495 shouts the one text of the five that
 //   quotes a position — so the recording holds the pin's own `(int)Math.Round`
 //   of each coordinate and its bare comma between them. It also holds the absence
 //   of the three questions: `CanRezObject`, `BypassPermissions` and
