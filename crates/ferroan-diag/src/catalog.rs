@@ -4307,8 +4307,9 @@ pub const ASSET_XFER_IDLE_MS: &str = "asset-xfer.idle-ms";
 /// ceiling, so how many there are comes from the asset service and not from the
 /// upload. The shortest line that yields a pair is 35 bytes — `0 `, a
 /// 32-character compact uuid and the newline — so a 6 MB text, the figure
-/// `asset-xfer.upload-bytes` puts on an upload and nothing at all bounds on an
-/// old asset's, yields 171,428 entries. **This is a bound on retention and not
+/// `asset-xfer.upload-bytes` puts on an upload and `asset-xfer.old-text-bytes`
+/// now puts on the bytes this walk reads, yields 171,428 entries, which is the
+/// worst case the two together allow. **This is a bound on retention and not
 /// on time.** The pin consults that dictionary for every texture line of the
 /// *new* asset at 596, but with `ContainsKey` and `[id]`, which are O(1) on a
 /// `Dictionary<int, UUID>`: its own wearable branch is linear in the two texts
@@ -4330,6 +4331,34 @@ pub const ASSET_XFER_IDLE_MS: &str = "asset-xfer.idle-ms";
 /// texture asked of the inventory service instead of allowed, and an old asset
 /// the agent does not hold is a refusal that costs the resident their save.
 pub const ASSET_XFER_OLD_TEXTURES: &str = "asset-xfer.old-textures";
+
+/// Bytes of an old asset's text that the wearable's permission read walks
+/// (`asset-xfer.old-text-bytes`, Q931). `asset-xfer.old-textures` bounds what
+/// such a text **contributes** — how many `(index, uuid)` pairs it hands the
+/// check — and this bounds what it **costs to read**, which are two figures and
+/// the pin bounds neither. `ExtractTexturesFromOldData` (`AssetXferUploader.cs`
+/// 660-696 at Pin10 `7dbaf74dd6`) decodes all of `m_oldData` (103), splits it on
+/// newlines and walks every line, so its cost is the stored asset's length;
+/// `m_oldData` is whatever the asset service answered for the item's current
+/// asset (`AgentAssetsTransactions.cs` 200-202), and no cap on this route bounds
+/// that length. `asset.remote-body` (16 MiB) bounds a hypergrid hop and
+/// `http.asset-body` (50,000,000) a bake read, and neither is on it, so a
+/// resident who saves an asset many times over could grow the text this parse
+/// walks without anything on the route objecting.
+///
+/// The figure is `asset-xfer.upload-bytes`'s and not a new one, because it
+/// answers the same question: the largest asset this route handles. An old asset
+/// bigger than the largest asset the route will upload is not one this route
+/// replaces, and `asset-xfer.old-textures`'s own arithmetic — 171,428 pairs from a
+/// 6 MB text — is what a text at this ceiling yields, so the retention cap's
+/// margin is measured against the worst case the parse can now see. The parse
+/// stops at the ceiling and reports under this id with the text's true length, so
+/// a longer text's `asset-xfer.old-textures` observed value is the pairs in its
+/// first 6,000,000 bytes and not the whole text's.
+/// `region.landmark-asset-text-bytes` is the same shape on the landmark route:
+/// the pin bounds nothing there either, and Ferroan caps the work and not the
+/// memory.
+pub const ASSET_XFER_OLD_TEXT_BYTES: &str = "asset-xfer.old-text-bytes";
 
 /// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
 /// pair (`script.memory-status-bytes`, Q545). The pin's

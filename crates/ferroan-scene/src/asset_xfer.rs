@@ -85,10 +85,12 @@
 //! bytes one upload assembles ([`MAX_UPLOAD_BYTES`], `asset-xfer.upload-bytes`),
 //! a ceiling on the uploads one circuit may hold open
 //! ([`MAX_OPEN_UPLOADS`], `asset-xfer.open`), an idle lifetime
-//! ([`IDLE_MS`], `asset-xfer.idle-ms`) and a ceiling on how many textures one
-//! old asset's text contributes to the wearable's permission check
-//! ([`MAX_OLD_TEXTURES`], `asset-xfer.old-textures`). Each reports through
-//! [`ferroan_diag`] rather than growing a buffer or a map without end.
+//! ([`IDLE_MS`], `asset-xfer.idle-ms`), a ceiling on how many textures one old
+//! asset's text contributes to the wearable's permission check
+//! ([`MAX_OLD_TEXTURES`], `asset-xfer.old-textures`) and a ceiling on how many
+//! bytes of it are read at all ([`MAX_OLD_TEXT_BYTES`],
+//! `asset-xfer.old-text-bytes`). Each reports through [`ferroan_diag`] rather
+//! than growing a buffer or a map without end.
 //!
 //! The byte ceiling is the one with a consequence beyond memory, because the
 //! buffer it bounds is assembled from datagrams and a refused datagram's bytes
@@ -111,7 +113,7 @@ use uuid::Uuid;
 
 use crate::xfer_upload::{LAST_PACKET, XferIdSource};
 
-/// The route the four bounds report on, as [`crate::xfer_upload`]'s two do at
+/// The route the five bounds report on, as [`crate::xfer_upload`]'s two do at
 /// its own `ROUTE`: the frame thread, which is where an upload lives and where
 /// the byte and open ceilings are reached.
 const ROUTE: &str = "scene";
@@ -181,9 +183,9 @@ pub const IDLE_MS: i64 = 2 * 60 * 1000;
 /// 200-202), so how many pairs there are is the stored asset's size and not the
 /// upload's. The shortest line that yields a pair is 35 bytes — `0 `, a
 /// 32-character compact uuid and the newline — so a 6 MB text, the figure
-/// [`MAX_UPLOAD_BYTES`] puts on an upload and nothing bounds on an old asset's,
-/// yields 171,428 of them, and the pin's collection is that large with no
-/// ceiling on it.
+/// [`MAX_UPLOAD_BYTES`] puts on an upload and [`MAX_OLD_TEXT_BYTES`] now puts on
+/// an old asset's text, yields 171,428 of them, and the pin's collection is that
+/// large with no ceiling on it.
 ///
 /// **This bound is on retention and not on time.** The pin consults that
 /// dictionary for every texture line of the *new* asset at 596, but with
@@ -193,8 +195,8 @@ pub const IDLE_MS: i64 = 2 * 60 * 1000;
 /// pairs as a slice and [`validate_assets`] scanned it per line, and the
 /// `HashMap` there removes that. What this bound buys is the size of the
 /// collection. [`extract_textures_from_old_data`] parses the old text to the end
-/// as the pin does, retains the first this many pairs and reports the total it
-/// found.
+/// of what [`MAX_OLD_TEXT_BYTES`] lets it see, as the pin does, retains the first
+/// this many pairs and reports the total it found.
 ///
 /// 256 is fifteen times `AvatarWearable.MAX_WEARABLES`, the pin's own ceiling on
 /// the textures one wearable names (`Source/OpenSim.Framework/AvatarWearable.cs`
@@ -205,6 +207,33 @@ pub const IDLE_MS: i64 = 2 * 60 * 1000;
 /// of the inventory service instead of allowed, and one the agent does not hold
 /// is `return 0` at 620 — a refusal that costs the resident their save.
 pub const MAX_OLD_TEXTURES: usize = 256;
+
+/// The largest number of bytes of an old asset's text that
+/// [`extract_textures_from_old_data`] reads (`asset-xfer.old-text-bytes`, Q931).
+///
+/// [`MAX_OLD_TEXTURES`] bounds what such a text **contributes** and this bounds
+/// what it **costs to read**, which are two figures and the pin bounds neither.
+/// `ExtractTexturesFromOldData` (660-696) decodes all of `m_oldData` (103),
+/// splits it on newlines and walks every line, so its cost is the stored asset's
+/// length; `m_oldData` is whatever the asset service answered for the item's
+/// current asset (`AgentAssetsTransactions.cs` 200-202), and nothing on this
+/// route caps that length — `asset.remote-body` (16 MiB) bounds a hypergrid hop
+/// and `http.asset-body` (50,000,000) a bake read, and neither is on it.
+///
+/// The figure is [`MAX_UPLOAD_BYTES`]'s and not a new one, because it answers the
+/// same question: the largest asset this route handles. An old asset bigger than
+/// the largest asset the route will upload is not one this route replaces, and
+/// [`MAX_OLD_TEXTURES`]'s own arithmetic — 171,428 pairs from a 6 MB text — is
+/// what a text at this ceiling yields, so the retention cap's margin is measured
+/// against the worst case the parse can now see and not against an unbounded one.
+///
+/// The parse stops at the ceiling and reports under this id with the text's true
+/// length, so [`MAX_OLD_TEXTURES`]'s observed value for a longer text is the pairs
+/// in its first this many bytes and not the whole text's.
+/// `region.landmark-asset-text-bytes` is the same shape on the landmark route:
+/// the pin bounds nothing there either and Ferroan caps the work and not the
+/// memory.
+pub const MAX_OLD_TEXT_BYTES: usize = MAX_UPLOAD_BYTES;
 
 /// The ten ids `defaultIDs` (40-54) holds: the viewer's own default texture and
 /// the five OpenSim library textures a wearable may name without the uploader
@@ -638,15 +667,37 @@ pub fn validate_assets(
 /// way. The order is kept here because the fixture replay reads its first pair
 /// from it.
 ///
-/// The one figure the pin has no bound on and Ferroan puts one on is how many
-/// pairs a text contributes: [`MAX_OLD_TEXTURES`] and `asset-xfer.old-textures`.
-/// The parse still runs to the end of the text, so the reported observed value is
-/// the number the text really held and not the first line past the bound.
+/// Two figures the pin has no bound on and Ferroan puts one on each.
+/// [`MAX_OLD_TEXTURES`] and `asset-xfer.old-textures` bound how many pairs a text
+/// contributes: the parse still runs to the end of the text, so the reported
+/// observed value is the number the text really held and not the first line past
+/// the bound. [`MAX_OLD_TEXT_BYTES`] and `asset-xfer.old-text-bytes` bound how
+/// many bytes of it are read at all, which bounds the cost of the parse rather
+/// than what it collects: a text longer than the ceiling is cut, and the observed
+/// value reported under either id is the one for the part that was read.
 pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid)> {
     let Some(old_data) = old_data else {
         return Vec::new();
     };
-    let content = String::from_utf8_lossy(old_data);
+    // [`MAX_OLD_TEXT_BYTES`]: the parse's cost is the stored asset's length and
+    // nothing on this route caps it, so the ceiling is put on the bytes before
+    // they are decoded rather than on the lines they turn out to be. The ceiling
+    // is bytes and not characters, so a cut landing inside a multi-byte `char`
+    // is the lossy decode's own case — one `U+FFFD` at the seam — and not a
+    // panic, and the pairs after it are the only ones the cut can cost.
+    let read: &[u8] = if old_data.len() > MAX_OLD_TEXT_BYTES {
+        ferroan_diag::drop_bound(
+            ferroan_diag::ASSET_XFER_OLD_TEXT_BYTES,
+            Kind::Hard,
+            MAX_OLD_TEXT_BYTES as u64,
+            old_data.len() as u64,
+            ROUTE,
+        );
+        &old_data[..MAX_OLD_TEXT_BYTES]
+    } else {
+        old_data
+    };
+    let content = String::from_utf8_lossy(read);
     let mut result: Vec<(i32, Uuid)> = Vec::new();
     let mut found: u64 = 0;
     let mut textures: i32 = 0;
@@ -2480,8 +2531,9 @@ mod tests {
     /// from the stored asset and not from the upload: 35 bytes is the shortest
     /// line that yields a pair — `0 `, a 32-character compact uuid and the
     /// newline — so a 6 MB text, the figure [`MAX_UPLOAD_BYTES`] puts on an
-    /// upload and nothing bounds on an old asset's, yields 171,428 entries and
-    /// the pin's collection is that large with no ceiling on it. The bound is on
+    /// upload and [`MAX_OLD_TEXT_BYTES`] now puts on the bytes of an old one this
+    /// parse reads, yields 171,428 entries and the pin's collection is that large
+    /// with no ceiling on it. The bound is on
     /// retention and not on time; the pin's own lookup at 596 is O(1) on a
     /// `Dictionary`, and the per-line scan that made *this* port's check
     /// quadratic is gone with the map.
@@ -2554,6 +2606,141 @@ mod tests {
             readout
                 .lines()
                 .filter(|line| line.contains(ferroan_diag::ASSET_XFER_OLD_TEXTURES))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// [`MAX_OLD_TEXT_BYTES`] and `asset-xfer.old-text-bytes`: the cost of the
+    /// parse is the stored asset's length, and the ceiling is on the bytes and
+    /// not on the lines, so what the cut costs is a pair the text names and the
+    /// read never reaches. [`MAX_OLD_TEXTURES`] bounds what a text contributes
+    /// and this bounds what it costs to read, and the two are kept apart here by
+    /// naming fewer pairs than the cap's 256: the cut is then witnessed by the
+    /// pairs the function returns and not by a readout figure. That is not
+    /// fastidiousness — `ferroan_diag` pushes one ring line per limit id per
+    /// [`ferroan_diag::RATE_INTERVAL`], sixty seconds, and suppresses the rest,
+    /// so two tests of this module reporting one id would leave the second
+    /// reading the first's line out of the readout. `asset-xfer.old-textures`
+    /// belongs to the test above and `asset-xfer.old-text-bytes` to this one.
+    ///
+    /// The pin cuts nothing. `ExtractTexturesFromOldData` (660-696) decodes all
+    /// of `m_oldData` (103) and walks every line of it, and `m_oldData` is the
+    /// asset the item pointed at before the update
+    /// (`AgentAssetsTransactions.cs` 200-202), so a resident whose saved assets
+    /// grew the text of the one being replaced past the figure this route will
+    /// itself upload has the whole of it decoded and walked on every wearable
+    /// save. `asset.remote-body` (16 MiB) bounds a hypergrid hop and
+    /// `http.asset-body` (50,000,000) a bake read, and neither is on this route.
+    ///
+    /// Two texts one filler line apart, and the pair the extra filler pushes
+    /// across the ceiling is the pair the cut costs. Every figure is derived
+    /// from the ceiling rather than written down twice: the fillers are 99 bytes
+    /// and the tails 35, so `(ceiling - header) / filler` is how many fillers
+    /// fit and `(ceiling - header) % filler` is what they leave for the tails,
+    /// and both texts' lengths follow from that. A filler is a line of one
+    /// field, which 681-684 skips, so 60,605 of them cost the parse their
+    /// walking and nothing else.
+    #[test]
+    fn an_old_text_past_the_byte_ceiling_is_cut_and_the_cut_is_reported() {
+        use crate::parcels::{limit_hits, limits_lock};
+        let _guard = limits_lock();
+        let bytes_reported = || limit_hits(ferroan_diag::ASSET_XFER_OLD_TEXT_BYTES, "drop");
+        let pairs_reported = || limit_hits(ferroan_diag::ASSET_XFER_OLD_TEXTURES, "drop");
+
+        // The header names a count the text cannot run out of. The filler is a
+        // line of one field, and the tail is a pair line of the same 35 bytes
+        // the test above measures.
+        let header = "textures 1000000\n";
+        let filler = format!("{}\n", "x".repeat(98));
+        let tail = |index: i32| format!("{index} abcdefabcdefabcdefabcdefabcdefab\n");
+        assert_eq!((header.len(), filler.len()), (17, 99));
+        assert_eq!(tail(0).len(), 35, "the shortest line a pair can occupy");
+
+        // What the ceiling leaves after the fillers, and how many whole tails
+        // that is room for: the remainder is what straddles the cut.
+        let room = MAX_OLD_TEXT_BYTES - header.len();
+        let fillers = room / filler.len();
+        let left = room % filler.len();
+        let whole_tails = left / tail(0).len();
+        let straddled = left % tail(0).len();
+        assert!(
+            whole_tails >= 1 && straddled > 0,
+            "the ceiling leaves {left} bytes after {fillers} fillers: {whole_tails} \
+             whole tails and {straddled} left over, so one more straddles the cut"
+        );
+        let tails = (0..=whole_tails as i32).map(tail).collect::<String>();
+        assert_eq!(tails.len(), (whole_tails as usize + 1) * tail(0).len());
+
+        let control = format!("{header}{}{tails}", filler.repeat(fillers - 1));
+        let cut = format!("{header}{}{tails}", filler.repeat(fillers));
+        assert!(
+            control.len() <= MAX_OLD_TEXT_BYTES,
+            "the control fits the ceiling: {} of {}",
+            control.len(),
+            MAX_OLD_TEXT_BYTES
+        );
+        assert!(
+            cut.len() > MAX_OLD_TEXT_BYTES,
+            "one filler more crosses it, so the boundary is measured where the \
+             arithmetic puts it: {} past by {}",
+            cut.len(),
+            cut.len() - MAX_OLD_TEXT_BYTES
+        );
+
+        let before_bytes = bytes_reported();
+        let before_pairs = pairs_reported();
+        let wanted: Vec<(i32, Uuid)> = (0..=whole_tails as i32)
+            .map(|index| (index, TEXTURE))
+            .collect();
+
+        // The control, one filler shorter: every tail the text names is a pair,
+        // and nothing is cut, so the byte bound is silent.
+        let pairs = extract_textures_from_old_data(Some(control.as_bytes()));
+        assert_eq!(
+            pairs, wanted,
+            "the text under the ceiling yields every pair it names"
+        );
+        assert_eq!(
+            bytes_reported(),
+            before_bytes,
+            "a text under the ceiling reports nothing under the byte id"
+        );
+
+        // The cut text, one filler longer: the ceiling falls inside the last
+        // tail, its uuid field loses characters, 683's read refuses it and the
+        // pair is gone — the text names it and the parse never reaches it. The
+        // retention bound stays silent too, because the text names
+        // `whole_tails + 1` pairs and not more than 256.
+        let pairs = extract_textures_from_old_data(Some(cut.as_bytes()));
+        assert_eq!(
+            pairs,
+            wanted[..wanted.len() - 1],
+            "the cut costs the last pair the text named"
+        );
+        assert_eq!(
+            bytes_reported(),
+            before_bytes + 1,
+            "reported once for the cut"
+        );
+        assert_eq!(
+            pairs_reported(),
+            before_pairs,
+            "and the retention bound is silent"
+        );
+
+        let readout = ferroan_diag::render();
+        assert!(
+            readout.contains(&format!(
+                "limit {} hard drop configured={} observed={} route={ROUTE}",
+                ferroan_diag::ASSET_XFER_OLD_TEXT_BYTES,
+                MAX_OLD_TEXT_BYTES,
+                cut.len()
+            )),
+            "the byte bound carries the text's true length and not the ceiling that \
+             cut it: {:?}",
+            readout
+                .lines()
+                .filter(|line| line.contains(ferroan_diag::ASSET_XFER_OLD_TEXT_BYTES))
                 .collect::<Vec<_>>()
         );
     }

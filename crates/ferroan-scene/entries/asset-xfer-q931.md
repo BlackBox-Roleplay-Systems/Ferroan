@@ -11,7 +11,7 @@ with the messages the caller sends and the work the caller posts, so the whole
 upload is testable without a region. The module's own `//!` header carries the
 pin's line ranges, the two differences from the terrain machine that are the
 pin's own — no packet ordering, and the confirm outside every branch — and the
-four bounds Ferroan adds where the pin has none.
+five bounds Ferroan adds where the pin has none.
 
 **No production door reaches it.** The receiving half of Q931 — the (333) decode
 arm in `crates/ferroan-client/src/circuit.rs`, the `SceneCall` and `Inbound`
@@ -28,24 +28,27 @@ is encoded in `crates/ferroan-client/src/entity_feed.rs` and routed on the
 which is where the pin writes it (`LLClientView.cs` 6044) and so a row no
 classifier had to record as a deviation.
 
-Its witnesses are `src/asset_xfer.rs`'s own twenty-four tests,
+Its witnesses are `src/asset_xfer.rs`'s own twenty-seven tests,
 `tests/asset_upload_fixture.rs`, which replays
 `fixtures/xfer-upload/asset-upload.json` — eight cases recorded at the pin by
 `tools/xfer-upload-oracle`, field by field, datagram by datagram and state by
 state, and the document's `uuid_spellings` block beside them — and
 `a_fed_asset_upload_complete_is_the_captured_datagram` in
 `crates/ferroan-client/src/circuit_tests.rs`, which compares the outbound
-datagram against the recording's own bytes. The four bounds are
+datagram against the recording's own bytes. The five bounds are
 [`asset-xfer.upload-bytes`](../../../docs/limits/asset-xfer.upload-bytes.md)
 (6,000,000 bytes, taken from the parity route's `viewer_bakes.rs` 58 and not
 invented), [`asset-xfer.open`](../../../docs/limits/asset-xfer.open.md) (32
 uploads per agent),
 [`asset-xfer.idle-ms`](../../../docs/limits/asset-xfer.idle-ms.md)
 (120,000 ms, the terrain route's `TerrainUploadIdle` reused on this route so the
-two age the same way) and
+two age the same way),
 [`asset-xfer.old-textures`](../../../docs/limits/asset-xfer.old-textures.md)
 (256 pairs one old asset's text contributes to the wearable's permission check,
-fifteen times the pin's own `AvatarWearable.MAX_WEARABLES`). Each reports through
+fifteen times the pin's own `AvatarWearable.MAX_WEARABLES`) and
+[`asset-xfer.old-text-bytes`](../../../docs/limits/asset-xfer.old-text-bytes.md)
+(the 6,000,000 bytes of that text the parse reads at all, which is
+`asset-xfer.upload-bytes`'s figure and not a new one). Each reports through
 `ferroan_diag` on the `scene` route.
 
 The byte ceiling has a second face, and the round of 1 January 2027 that applied
@@ -95,7 +98,9 @@ pin's dictionary as a `HashMap<i32, Uuid>` — last wins — which is also what 
 each line O(1) rather than a scan of the whole collection. The scan was Ferroan's
 own and not the pin's: `ContainsKey` and `[id]` at 596 are O(1) on a
 `Dictionary<int, UUID>`, so what `asset-xfer.old-textures` bounds is the size of
-the collection an old text contributes and not the cost of reading it.
+the collection an old text contributes and not the cost of reading it — which is
+the figure [`asset-xfer.old-text-bytes`](../../../docs/limits/asset-xfer.old-text-bytes.md)
+now carries.
 `a_line_that_passes_without_asking_does_not_spend_the_count`
 holds the first and `the_old_textures_are_matched_at_the_index_the_last_pair_held`
 the second.
@@ -181,3 +186,58 @@ spellings that carry no whitespace at all through both index reads. Measured at
 both ends: 26 tests green with the port, and with the four reads put back the
 same build reddens exactly those two and nothing else, the first divergence
 landing at `nbsp-leading`.
+The fifth bound came from the self-review rather than the review, and it is the
+one figure the four above left open. `asset-xfer.old-textures` bounds what an old
+asset's text **contributes** and nothing bounded what it **costs to read**:
+`extract_textures_from_old_data` hands the whole of `m_oldData` to a decode and
+walks every line of it, and `m_oldData` is the stored asset's length and not the
+upload's — `AgentAssetsTransactions.cs` 200-202 fetches the asset the item
+pointed at, and neither `asset.remote-body` (16 MiB, a hypergrid hop) nor
+`http.asset-body` (50,000,000, a bake read) is on this route. The pin is the same
+there: `Encoding.ASCII.GetString(m_oldData)` at 666 and a walk of every line, so
+the row's own arithmetic — 171,428 pairs from a 6 MB text — was the outside value
+running unbounded through a decode and a loop. [`MAX_OLD_TEXT_BYTES`] now cuts the
+bytes at 6,000,000 before they are decoded, reports under `asset-xfer.old-text-bytes`
+with the text's true length, and parses the slice, so the retention bound's
+observed value for a longer text is the pairs in the part that was read. The
+figure is `asset-xfer.upload-bytes`'s and not a new one, because it answers the
+same question — the largest asset this route handles — and an old asset bigger
+than the largest asset the route will upload is not one this route replaces; that
+also makes 171,428 the worst case the parse can now reach, which is what the
+retention cap's margin was always measured against.
+`an_old_text_past_the_byte_ceiling_is_cut_and_the_cut_is_reported` holds the
+boundary and what the cut costs, in pairs and not in figures: a control text one
+filler line shorter than the ceiling yields every pair it names, and the same text
+one filler longer has its last tail cut where the ceiling falls, so the uuid field
+loses characters, 683's read refuses it and the pair the text named is gone, while
+the byte bound reports the text's true length and not the ceiling. Both texts name
+fewer pairs than the retention cap's 256, and that is deliberate: `ferroan_diag`
+pushes one ring line per limit id per `RATE_INTERVAL` — sixty seconds — and
+suppresses the rest, so two tests of this module reporting one id would leave the
+second reading the first's line out of the readout, and the retention bound's
+figure belongs to
+`the_old_textures_past_the_cap_are_dropped_and_the_total_is_reported` alone. Every
+figure in the test is derived from the ceiling rather than written down twice, so
+moving the ceiling moves the test's boundary with it.
+
+Writing that bound turned up a fifth divergence, and it is recorded rather than
+closed. Both of the pin's decodes are `Encoding.ASCII` — 573 for the new asset's
+`m_asset.Data` inside `ValidateAssets`, 666 for `m_oldData` — and ASCII maps every
+byte at or above 0x80 to `?`, one character per byte. Both of this module's reads
+go through `String::from_utf8_lossy`, which maps a valid multi-byte sequence to
+one `U+FFFD`-or-better character and each malformed byte to one `U+FFFD`. The two
+agree on every byte below 0x80 and so on every line of a wearable's own
+machine-written text, and they part on a body carrying high bytes: a field of 32
+hex characters followed by a two-byte sequence is 33 characters at the pin and 32
+here, which is the difference between the over-length truncation `new UUID`
+performs and the exactly-32 rule `omv_uuid_parsed` performs — the divergence the
+second one above already records, reached by a different route. Not measured and
+not closed: the oracle's probe would have to feed both decodes a non-ASCII body
+and compare, which means regenerating the eight-case document, and the route has
+no production caller yet (see **No production door reaches it** above) for the
+disagreement to reach a viewer through. Closing it is a helper that substitutes
+`?` for every byte at or above 0x80, and the round that wires the receiving half
+is the one to close it in, beside the salt and the uuid field. The cut's own seam
+— a ceiling in bytes landing inside a multi-byte character — is only reachable in
+that same non-ASCII text, and the lossy decode answers it with one `U+FFFD` at the
+seam rather than a panic.
