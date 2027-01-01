@@ -1092,11 +1092,7 @@ impl Physics {
     /// heartbeat path is one deep and a second heartbeat waits for the one
     /// already waiting, so this is not [`Refusal::Full`].
     #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_worker(
-        &self,
-        entered: Sender<()>,
-        release: Receiver<()>,
-    ) -> Result<(), Refusal> {
+    pub fn hold_worker(&self, entered: Sender<()>, release: Receiver<()>) -> Result<(), Refusal> {
         let (saw_stop, no_reader) = mpsc::channel();
         drop(no_reader);
         let (no_sender, proceed) = mpsc::channel();
