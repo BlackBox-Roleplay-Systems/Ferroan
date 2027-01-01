@@ -6738,7 +6738,7 @@ pub(crate) enum Request {
     /// The packets a region module wrote for one viewer, in the order it wrote
     /// them, with no answer (Q972). [`Self::ViewerAlert`] carries one alert and
     /// [`Self::AvatarProfileSend`] one pair; a friendship door writes up to
-    /// three packets for the friend it reached, and the order among them is the
+    /// two packets for the friend it reached, and the order among them is the
     /// observable — `FriendsModule.LocalGrantRights` (1028-1054 at Pin10) raises
     /// the (322) or (323) first and then the (321) — so the batch is one post
     /// and not one per packet, for the reason [`Request::OfferDelivered`] gives.

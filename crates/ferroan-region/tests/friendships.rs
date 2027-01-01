@@ -1807,9 +1807,11 @@ async fn a_grant_that_restores_the_online_bit_sends_the_online_notice() {
 }
 
 /// **A grant of a bit the notice does not carry.** 1033's XOR is 1 ^ 3 = 2, which
-/// is CanSeeWhenOffline and not CanSeeOnline, so 1034's `onlineBitChanged` is false
-/// and **no notice is written** — while 1043's `changedRights != 0` is true and the
-/// (321) is. The friend hears one packet and not two, and the rights in it are 3.
+/// is `FriendRights.CanSeeOnMap` and not `CanSeeOnline` — the name the pin's own
+/// 848 uses and the one the deployed assembly carries, there being no
+/// `CanSeeWhenOffline` in it — so 1034's `onlineBitChanged` is false and **no
+/// notice is written**, while 1043's `changedRights != 0` is true and the (321)
+/// is. The friend hears one packet and not two, and the rights in it are 3.
 ///
 /// This is the branch 1034 exists for. Read against `newRights` alone it would have
 /// sent a notice on every grant that carried CanSeeOnline, including one that did
