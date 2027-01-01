@@ -2658,7 +2658,7 @@ mod tests {
     /// four that mean it did not.
     fn unwrap_heard(knock: Knock) -> Heard {
         match knock {
-            Knock::Heard(heard) => heard,
+            Knock::Heard(heard) | Knock::Fetched(heard) => heard,
             // `Knock` derives no `Debug`, so the other four arms are named together
             // rather than printed. Every one of them is a post that did not go out or
             // a step that did not run, and neither can come from a session that
@@ -4862,11 +4862,15 @@ mod tests {
         let reason = match knock(&harness, &mut owner, &mut chat, step, &mut built, &context).await
         {
             Knock::Unready(reason) => reason,
-            // `Knock` derives no `Debug`, so the other four arms are named together
+            // `Knock` derives no `Debug`, so the other five arms are named together
             // rather than printed, as [`unwrap_heard`] does. The one that matters is
             // [`Knock::Untried`]: a walk with no builder for the door is the shape a
             // run with no seed could be mistaken for.
-            Knock::Sent(_) | Knock::Untried(_) | Knock::Heard(_) | Knock::Refused(_) => {
+            Knock::Sent(_)
+            | Knock::Untried(_)
+            | Knock::Heard(_)
+            | Knock::Fetched(_)
+            | Knock::Refused(_) => {
                 panic!("the step knocked on a door it had nothing to work with")
             }
         };
