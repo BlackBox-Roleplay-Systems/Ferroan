@@ -2,6 +2,8 @@
 
 Redacted session files belong here. `session.cap` is one `cargo xtask live run all` against the pinned Tranquillity region: login, walk, chat, rez, teleport, a texture upload, a library texture fetch and an inventory fetch. The chat text is `ferroan harness chat`. The raw capture is not stored.
 
+The file also witnesses the rule the live chat comparison reads. Its speaker arrives at (128, 128, 25.96), then a third `AgentMovementComplete` puts it at (129.3102264404297, 128.05540466308594, 26.01715850830078), and both `ferroan harness chat` deliveries carry that moved position and not the first arrival's. A live run therefore reads each say against the latest arrival **of that speaker** at or before the say's own record (`xtask/src/grid_capture.rs`'s `position_before`), and not against the first arrival in the capture, which in a two-bot run is the other bot's (Q924).
+
 `chat-debug.cap` contains the two outgoing `ChatFromSimulator` deliveries of `ferroan harness debug` from `cargo xtask live run chat grid` on Tranquillity Pin8 (`c401bceecd1684832ae8ba86a31b5ee01a4ded7b`). To reproduce the selection, keep the UDP-out records with that message and apply `ferroan_capture::redact_records`. Both original packets named the test speaker as source and owner. Redaction replaces the name and owner and preserves the public harness source ID, type, audibility, flags and message bytes.
 
 The format, the recorder and the redaction rules are in [docs/CAPTURES.md](../../docs/CAPTURES.md). A file in this directory is a Ferroan encoding of the scrubbed datagrams. The raw capture, and the `ferroan-capture check` result on that raw file, stay outside Git.

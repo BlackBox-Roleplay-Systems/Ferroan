@@ -277,6 +277,21 @@ pub struct TakeJob {
     /// carries the next-owner mask narrowing [`copy_next_owner_mask`] wrote
     /// before the job was sent. An admitted group always has its root part.
     pub groups: Vec<ObjectGroup>,
+    /// The frame's identifier of the parked `llTransferOwnership` call this
+    /// job answers, or `None` for a door that wants no verdict back (Q451). A
+    /// viewer's own derez door answers nothing and deletes with the send, as
+    /// `DeleteToInventory` does; a parked transfer asks, because the pin's
+    /// synchronous `CopyToInventory` (10642) answers the call before the
+    /// delete (10650) and its copy failure (10645) keeps the object.
+    ///
+    /// The identifier is per **call** and not per root: two calls on one root
+    /// — a COPY and a TAKE from two scripts of one host, both held on the
+    /// queue — are two entries the frame has to answer separately, and the pin
+    /// answers each call's own returned items at 10642-10649. A root key would
+    /// let the second call replace the first's reply and let the first
+    /// verdict run the second's delete, so the frame holds a parked call under
+    /// this number and the worker reports the verdict against it.
+    pub call: Option<u64>,
     /// The item id the caller already holds and wants this copy's item to
     /// carry. Only the attachment copy names one: `AttachmentsModule.cs`
     /// 1189–1207 takes the id out of the copy's own result at 1204 and writes
@@ -296,8 +311,24 @@ impl TakeJob {
             destination,
             groups,
             named_item,
+            // The parked call's identifier rides the verdict and not the plan.
+            ..
         } = self;
         plan_bundles_named(agent, action, destination, groups, propagate, named_item)
+    }
+
+    /// The job's root local ids, in admitted order. The copy worker reads them
+    /// before it moves the job into the copy, for the count its refusal log
+    /// names: the verdict rides [`Self::call`] and not these, so two parked
+    /// calls on one root are answered apart. An admitted group always carries
+    /// its root part, which is the part the worker's own store-delete walk
+    /// reads, so the two agree on every job.
+    pub fn root_ids(&self) -> Vec<u32> {
+        self.groups
+            .iter()
+            .filter_map(|group| group.parts.first())
+            .map(|part| part.local_id)
+            .collect()
     }
 }
 
@@ -788,6 +819,7 @@ mod tests {
             running: false,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
 

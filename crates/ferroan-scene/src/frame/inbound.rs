@@ -158,6 +158,14 @@ pub(super) enum Inbound {
         agent: Uuid,
         input: SetAppearanceInput,
     },
+    /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row
+    /// per `WearableData` entry in packet order. Folded into the stored rows the
+    /// region seeded, then the deferred row write is queued when the fold moved
+    /// anything (Q917).
+    NowWearing {
+        agent: Uuid,
+        rows: Vec<crate::now_wearing::Wearing>,
+    },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
@@ -921,6 +929,61 @@ pub(super) enum Inbound {
         folder_id: Uuid,
         generation: Uuid,
     },
+    /// The viewer's `TransferRequest` (153, Q939): the viewer opened a notecard
+    /// or a script and asked for the asset behind it. `HandleTransferRequest`
+    /// (`LLClientView.cs` 10192-10221 at Pin10) is registered at 8520 and reads
+    /// `TransferInfo.SourceType` off the packet, branching on the three sources
+    /// it names; the circuit hands over the packet's own four fields and the
+    /// frame reads the ids out of `params` at the offsets 10225-10227 names.
+    /// One post, and the answer is a `TransferInfo` and one or more
+    /// `TransferPacket`s on the asking viewer's feed, or silence — every refusal
+    /// in `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is a
+    /// bare `return`, and the one that answers is
+    /// `CanGetAgentInventoryItem`'s agent alert (1366, 1374). `agent` is the
+    /// client the packet arrived on and the only one answered.
+    TransferRequest {
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+        source_type: i32,
+        params: Vec<u8>,
+    },
+    /// The viewer's `TransferAbort` (155, Q939). `HandleTransferAbort`
+    /// (`LLClientView.cs` 11586-11588 at Pin10) is registered at 8530 and is
+    /// **empty**, and `SendTransferAbort` (3318-3325) — the one method that
+    /// builds a `TransferAbortPacket` — has no caller anywhere in the tree, a
+    /// missing asset going through `SendAssetNotFound` (3810-3821) instead. This
+    /// post exists so that emptiness is a fact the frame answers rather than an
+    /// absence to be read as an oversight; [`Scene::apply_transfer_abort`]
+    /// sends nothing, logs nothing and changes nothing.
+    TransferAbort {
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+    },
+    /// The viewer's `RemoveTaskInventory` (287, Q938): one item out of one prim's
+    /// contents, given to the viewer's Trash.
+    /// `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641) reads
+    /// `InventoryData.ItemID` and `InventoryData.LocalID` — the whole of the one
+    /// block, and no field of `AgentData` beyond the ids the circuit checked — and
+    /// invokes `OnRemoveTaskItem`; `Scene.cs` 3687 wires that to
+    /// `Scene.RemoveTaskInventory` (`Scene.Inventory.cs` 1899-1944). One post, and
+    /// the answer is the inventory worker's `UpdateCreateInventoryItem` rather than
+    /// anything posted here; the only other thing a viewer can hear is the alert
+    /// 1927 sends on a refused build. `agent` is the client the packet arrived on
+    /// and the one the gate reads its rights from and the one every service call
+    /// carries, as the pin's `remoteClient.AgentId` is.
+    ///
+    /// `generation` is the circuit's own admission generation, for the reason
+    /// [`Self::MoveTaskInventory`] gives, and the two posts share one queue per
+    /// circuit because the pin registers the two handlers on one per-view
+    /// `JobEngine` (`LLClientView.cs` 555, 8612-8613).
+    RemoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        generation: Uuid,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1631,6 +1694,7 @@ pub(super) fn apply_inbound_with_physics(
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
+        Inbound::NowWearing { agent, rows } => scene.now_wearing(agent, rows, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -2043,6 +2107,29 @@ pub(super) fn apply_inbound_with_physics(
             folder_id,
             generation,
         } => scene.apply_move_task_inventory(agent, local_id, item_id, folder_id, generation),
+        // Q939's asset transfer: the viewer opened a notecard or a script and
+        // asked for the asset behind it, or sent the (155) packet the pin
+        // registers an empty handler for.
+        Inbound::TransferRequest {
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        } => scene.apply_transfer_request(agent, transfer_id, channel_type, source_type, params),
+        Inbound::TransferAbort {
+            agent,
+            transfer_id,
+            channel_type,
+        } => scene.apply_transfer_abort(agent, transfer_id, channel_type),
+        // Q938's task-inventory delete: the viewer took one item out of one prim's
+        // contents.
+        Inbound::RemoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            generation,
+        } => scene.apply_remove_task_inventory(agent, local_id, item_id, generation),
         Inbound::TerrainDecoded {
             agent,
             name,

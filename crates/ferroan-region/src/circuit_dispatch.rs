@@ -20,13 +20,14 @@
 
 use super::avatar_picker::avatar_picker;
 use super::group_bridge::{
-    group_activate, group_members, group_names, group_profile, group_role_data, group_role_members,
-    group_titles,
+    arrival_active_group, group_accept_notices, group_activate, group_create, group_members,
+    group_names, group_profile, group_role_data, group_role_members, group_titles, group_update,
 };
+use super::group_notice_send::{GroupNoticeSend, MAX_NOTICE_POSTS, group_notice_post};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
-use super::scene_call::{scene_call, scene_call_with_address};
+use super::scene_call::{scene_call, scene_call_arrival};
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
@@ -62,6 +63,12 @@ pub(super) struct DispatchCtx {
     /// refused and reported under `region.attachment-walks` while one runs, and
     /// ended at the avatar's departure.
     pub(super) attachment_walks: Arc<ferroan_region::attachment_walk::AttachmentWalks>,
+    /// The region's friends module (Q914), which `dispatch_circuits` builds and
+    /// the login-scene closure's three arms answer from. `serve_agent` holds the
+    /// same `Arc` to fill the friend list at arrival and spend its refcount at
+    /// departure, the two ends of the pin's `OnNewClient` (352-373) and
+    /// `OnClientClosed` (408-427).
+    pub(super) friendships: Arc<ferroan_region::friends::Friendships>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,6 +101,16 @@ pub(super) async fn dispatch_circuits(
     // precedes the build at 88 — or the token unset,
     // which Ferroan does not post with (docs/found/Q725.md).
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame and clones it into `stage_http`, where
+    // `grid_instant_message::attach` mounts the group subscription that forwards a
+    // grid notice to the local root; the original is moved here and cloned into
+    // `GroupChat` and into `GroupNoticeSend` below. All three spend from the one
+    // `DeliveryBudget`, because a construction allocates a fresh one and a clone
+    // shares the `Arc`, and `docs/limits/region.group-chat-deliveries.md`
+    // registers one aggregate for the region. `None` is a region with no frame,
+    // which is the same `Option` this block's `terrain` reads.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -172,6 +189,19 @@ pub(super) async fn dispatch_circuits(
     // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
     // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // Q942 (row P5.28a): the places a group notice create path may hold in flight,
+    // one region's worth, and a second counter of its own and not a share of the
+    // one above. The two answer different packets — 427's `GroupNotice` arm and
+    // `GroupsMessagingModule.OnInstantMessage` (649-725) — and the pin runs both on
+    // the same client job queue, whose bound (`JobEngine.cs` 66, 5000 jobs) is one
+    // count of jobs and not a weight, so each handler gets the same figure and
+    // neither's flood spends the other's places. A notice's work is heavier than a
+    // session packet's — one membership read, one write and one read per delivered
+    // member — which is why the figure is recorded in its own file under
+    // `docs/limits/` and not borrowed by reference. The deliveries the fan-out makes
+    // take places from Q754's `region.group-chat-deliveries` budget and this row
+    // gives them no second counter.
+    let group_notice_posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
     // (184) pick record — are answered from the profiles connector and not from
@@ -209,13 +239,44 @@ pub(super) async fn dispatch_circuits(
     // gated, because `[PresenceService] PresenceServerURI` is required and a
     // connector that cannot answer refuses the post instead.
     circuit.set_presence_module(config.presence_module);
+    // Q914: the friends connector and the module's cache, built here and not
+    // inside the terrain block below for the reason Q862's presence connector
+    // gives — the login-scene closure is `move`, and `config` moves into the
+    // dispatch context further down.
+    //
+    // `Friendships::new` takes the region's user-account reach for
+    // `GetFriendshipRequesterName` (`FriendsModule.cs` 728-732), which is the
+    // offer's name and the offer's alone: the accept and the decline read
+    // `LLClientView.Name` (451) off the client `serve_agent` hands the module at
+    // `OnNewClient`, and the same reach already serves the frame at
+    // `startup.rs` 2143-2147. All of it is one configured URI and a clone.
+    let friendships = Arc::new(ferroan_region::friends::Friendships::new(
+        config.friends.clone(),
+        Arc::new(std::sync::Mutex::new(
+            ferroan_region::friends::FriendsCache::default(),
+        )),
+        ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
+        config.id,
+    ));
+    // The login-scene closure below is `move` and `DispatchCtx` is built further
+    // down, so the module the three doors run is one `Arc` in two places and not
+    // one value moved twice. `serve_agent` holds the other, and it is what fills
+    // the cache at arrival and spends the refcount at departure: the pin's
+    // `OnNewClient` (352-373) and `OnClientClosed` (408-427) are one module's two
+    // ends and so are these.
+    let friendships_for_doors = Arc::clone(&friendships);
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
     // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
     // the terrain branch below.
     circuit.set_caps_registry(caps.clone());
-    if let Some(frame) = terrain.as_ref() {
+    // The handle arrives from `serve` rather than being built here, so the three
+    // paths that deliver share one `DeliveryBudget`. Both halves of the `if let`
+    // come from the same `Option` upstream — `serve` builds the handle from the
+    // frame it hands down — so the pair is `Some` together and a region with a
+    // frame always reaches the block.
+    if let (Some(frame), Some(delivery)) = (terrain.as_ref(), group_delivery.as_ref()) {
         let frame = Arc::clone(frame);
         // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
         // and that neither the circuit nor the module carries, because the
@@ -229,6 +290,15 @@ pub(super) async fn dispatch_circuits(
         // next line. Reading it once at region start, as an earlier pass of this
         // row did, left a changed parent to the next start;
         // `docs/found/Q754.md` records the divergence and its closing.
+        // Q942's second finding: **one** delivery handle for the region's paths and
+        // not one each. `FrameDelivery::new` builds a fresh `DeliveryBudget` of
+        // `MAX_DELIVERIES` places, so two constructions are two budgets and each
+        // path's bound is the region's whole figure on its own: chat spending all
+        // 4,096 places left the notice path free to spend 4,096 more, and
+        // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
+        // `serve` builds it and clones it into the group subscription
+        // `grid_instant_message::attach` mounts; the two clones below share its
+        // `Arc`, and building one here instead would be a second budget.
         let group_chat = ferroan_region::group_chat::GroupChat::new(
             config.group_chat.clone(),
             groups.clone(),
@@ -236,9 +306,7 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::RegionPresence::new(
                 presence.clone(),
             )),
-            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
-                &frame,
-            ))),
+            Arc::clone(delivery),
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
@@ -250,6 +318,49 @@ pub(super) async fn dispatch_circuits(
             ferroan_region::group_chat::Identity {
                 region_id: config.id,
             },
+        );
+        // Q943: a viewer's private message. Built here and not inside the
+        // login-scene closure below for the reason `group_chat` is: that closure
+        // is `move`, and the module is one handle every packet spends from. The
+        // region id is the configured one for the same reason the comment above
+        // gives `Identity`'s, and the estate parent is read per message off the
+        // frame and not here.
+        //
+        // The lane started here carries the region's one delivery worker, and it
+        // lives as long as this closure and the sender with it: the worker ends
+        // when the last sender goes, so a stopped region's queued deliveries are
+        // dropped and not run against a frame that is leaving.
+        //
+        // Built only when `[Messaging] InstantMessageModule` selects this module
+        // (`RegionConfig::instant_message_module`), because the pin's own
+        // `Initialise` (`InstantMessageModule.cs` 54-64) leaves `m_enabled` false
+        // when the key names another module and `RegionLoaded` (76-79) then
+        // returns before the subscription at 95 — so `OnClientConnect` (110-112)
+        // never registers `OnInstantMessage` and no viewer packet reaches the
+        // module at all. Not building it is that: the arm below answers `Applied`
+        // with nothing posted, so a delivery, a typing indicator and the
+        // not-logged-in reply are all off together and no place is taken for one.
+        // A region with no `[Messaging]` section keeps the module, as 56's own
+        // guard does.
+        let private_message = config.instant_message_module.then(|| {
+            ferroan_region::private_message::Lane::start(
+                ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id),
+            )
+        });
+        // Q942 (row P5.28a): the group notice create path, `GroupsModule`'s
+        // `GroupNotice` arm (427-533). It is built here and not beside the module
+        // above because it needs the frame twice — for the 436, 442, 482 and 491
+        // alerts, and for the 524 root read and 526 send that
+        // `GroupNoticeDelivery` carries — and the delivery is the library's seam,
+        // not a second one of this file's. The inventory client is the arrival
+        // walk's, the one 485's `GetItem` has: a region naming no
+        // `[InventoryService] InventoryServerURI` has none, and the arm answers that
+        // read with the pin's null item rather than losing the notice.
+        let group_notices = GroupNoticeSend::new(
+            groups.clone(),
+            Arc::clone(&frame),
+            walk_inventory.clone(),
+            Arc::clone(delivery),
         );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
@@ -263,6 +374,15 @@ pub(super) async fn dispatch_circuits(
         // closure below captures its own handle for the same reason.
         let profile_staff = staff.clone();
         let capacity = config.agent_capacity;
+        // Q921: the caps registry the (173) for a *waiting* viewer goes through.
+        // The asker's (173) rides its own circuit and is written by
+        // `circuit_avatar_properties.rs` 338-361, but 201-212's loop raises the
+        // same event for every other client in `ClientsWaitingProps`, and those
+        // circuits are not the one the (169) arrived on — so the region needs the
+        // registry the terrain block is about to take. Copied out before `caps`
+        // moves two lines below, the way `circuit.set_caps_registry` copies it
+        // further up.
+        let profile_caps = caps.clone();
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
         // the groups connector, neither of which the frame thread can reach;
@@ -297,6 +417,21 @@ pub(super) async fn dispatch_circuits(
             config.scope_id,
             Arc::clone(&frame),
             arrivals,
+        );
+        // Q921: the (169) resident route's five handles. `profile_services` is
+        // Q861's four and the pin's `rpc`, `m_userManagementModule` and `Scene`
+        // through one connector; the four beside it are the ones
+        // `RequestAvatarProperties` (1629-1748) and `ProcessRequest` (112-220)
+        // reach and the writes do not — the groups connector 156-157 reads, the
+        // caps registry 201-212's loop raises the (173) on, the presence
+        // connector 1979 asks, and the frame both the NPC leg's `FindPresence`
+        // and the waiting viewers' feed go through.
+        let avatar_services = avatar_properties::Services::new(
+            profile_services.clone(),
+            Arc::clone(&frame),
+            groups.clone(),
+            profile_caps,
+            presence.clone(),
         );
         // The two wear posts' cap (Q571e1), per region as the god marks' is: the
         // posts are tasks of their own, the frame's request channel refuses for
@@ -368,6 +503,12 @@ pub(super) async fn dispatch_circuits(
                 );
             }
         }
+        let friendships = friendships_for_doors;
+        // The frame's live outfit map (Q917 FIX 1), so a viewer's wearables
+        // reply names the outfit its `AgentIsNowWearing` folded into and not
+        // the one it arrived in. The pin reads the presence's own list when the
+        // four second delay expires (`AvatarFactoryModule.cs` 1282-1284).
+        circuit.set_outfit_window(frame.outfit_window());
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(
@@ -391,6 +532,29 @@ pub(super) async fn dispatch_circuits(
             // pin gives the viewer no answer to read either.
             if let SceneCall::GroupChat(packet) = call {
                 return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
+            }
+            // Q943: a viewer's private message, the two typing indicators and
+            // object mail — `ImprovedInstantMessage` dialogs 0, 19, 20, 41 and
+            // 42, which `InstantMessageModule.OnInstantMessage` (141-190) admits
+            // and `GroupsMessagingModule` leaves to it. The pin raises the module
+            // on the client's own packet worker and runs it to completion there
+            // (`LLClientView.cs` 555, 786, 8546; `JobEngine.cs` 71, 225, 246);
+            // the circuit posts this fire-and-forget, so the delivery rides the
+            // region's lane and the recipient's place is taken before the packet
+            // is queued (`private_message_post`). The viewer reads no answer to
+            // this packet on either server: what it can read is the reply the
+            // pin's callback writes to the sender's own feed when the delivery
+            // fails, and that comes back on the feed and not as this answer.
+            if let SceneCall::PrivateMessage(packet) = call {
+                return match private_message.as_ref() {
+                    Some(lane) => private_message_post(lane, packet),
+                    // 54-64 left the module disabled, so 78-79 returned before
+                    // the subscription at 95 and no client ever raised
+                    // `OnInstantMessage`. The post is still answered `Applied`,
+                    // as the pin's handler is void and the viewer is owed no
+                    // answer to its own packet.
+                    None => SceneAnswer::Ready(Ok(SceneReply::Applied)),
+                };
             }
             // Q758: the (368), (237), (351) and (375) join the same bridge and
             // the same module test, each answering from the connector and not
@@ -451,6 +615,56 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::GroupNotice(notice) = call {
                 return group_notice_request(groups.clone(), Arc::clone(&frame), agent, notice);
             }
+            // Q759: the (339) create, the (341) update and the (370)
+            // accept-notices flags join the same bridge and the same module
+            // test. Of the three, the create alone is not the module's: it
+            // reads the staff gate for the `LevelGroupCreate` test
+            // (`GroupsModule.cs` 985-987), the way Q758's profile reads it for
+            // the god override above, and the other two are the connector's.
+            if let SceneCall::CreateGroup { name, settings } = call {
+                return group_create(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    agent,
+                    name,
+                    settings,
+                );
+            }
+            if let SceneCall::UpdateGroupInfo { group, settings } = call {
+                return group_update(groups.clone(), agent, group, settings);
+            }
+            if let SceneCall::SetGroupAcceptNotices {
+                group,
+                accept_notices,
+                list_in_profile,
+            } = call
+            {
+                return group_accept_notices(
+                    groups.clone(),
+                    agent,
+                    group,
+                    accept_notices,
+                    list_in_profile,
+                );
+            }
+            // Q942 (row P5.28a): a viewer's group notice, `im.dialog` 32, which the
+            // circuit decoded off the same `ImprovedInstantMessage` a chat session's
+            // four ride and which `GroupsModule.OnInstantMessage`'s `GroupNotice` arm
+            // (427-533) answers. The pin raises it from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) on the
+            // client's one async job queue, whose concurrency is 1 (`JobEngine.cs`
+            // 71, 75) and which runs one action to completion before it takes the
+            // next (246). Q942's FIX 1: the circuit queues this post on the one
+            // group worker the requests above ride, and the region answers it with a
+            // marked parts answer whose driver runs the arm to its end under the
+            // region's own count of places, so a (58) list request sent just after a
+            // notice cannot overtake it. The viewer reads no answer either: what it
+            // sees is the alerts 436, 442, 482 and 491 raise and the notice messages
+            // 526 sends.
+            if let SceneCall::GroupNoticeSend(packet) = call {
+                return group_notice_post(&group_notices, &group_notice_posts, agent, packet);
+            }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
             // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)
             // registers. The method table is the client's own at the pin and the
@@ -459,6 +673,43 @@ pub(super) async fn dispatch_circuits(
             // its own.
             if let SceneCall::RequestOnlineNotification(args) = call {
                 return presence_notifications(presence.clone(), args);
+            }
+            // Q914: the three friendship doors — the offer a viewer raises as an
+            // instant message whose dialog is 38, and the accept and the decline
+            // that answer it. All three packets are registered async at the pin
+            // (`LLClientView.cs` 8546-8548), so each reaches this closure from
+            // the circuit's one async engine and the region answers from a
+            // spawned task, the shape Q862's presence door and Q753's group chat
+            // set: the friends service is an HTTP call and D39 keeps the frame
+            // thread off it.
+            //
+            // The frame is what carries the two packets the doors send to a
+            // viewer other than the caller: `TerrainFrame::seated` is
+            // `FriendsModule.LocateClientObject` (574-587) and
+            // `TerrainFrame::send_instant_message` is `SendInstantMessage`
+            // (1167-1256). The caller's own (322) rides the answer.
+            if let SceneCall::FriendshipOffer(packet) = call {
+                return ferroan_region::friends::friendship_offer(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    packet,
+                );
+            }
+            if let SceneCall::FriendshipAccept { friend } = call {
+                return ferroan_region::friends::friendship_accept(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    agent,
+                    friend,
+                );
+            }
+            if let SceneCall::FriendshipDecline { friend } = call {
+                return ferroan_region::friends::friendship_decline(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    agent,
+                    friend,
+                );
             }
             // Q920: the (26) `AvatarPickerRequest`, a viewer's people search.
             // `UserManagementModule` subscribes `OnAvatarPickerRequest` at
@@ -534,21 +785,46 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::UpdateUserInfo(info) = call {
                 return profile_writes::update_user_info(profile_services.clone(), agent, info);
             }
-            // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
-            // answers below. The call reaches the fall-through only while the
-            // profiles module is registered, because at the pin the module's
-            // registration is what puts its handler on the client at all.
-            // `UserProfileModule.Initialise` (275-315) leaves `Enabled` false
-            // and returns with no `[UserProfiles]` section (281-286) and with a
-            // section whose `ProfileServiceURL` is empty or absent (290-295);
-            // `RegionLoaded` (363-380) returns at 365-366 while it is false and
-            // subscribes `OnNewClient` at 378 only when it is not; and
-            // `OnNewClient` registers `RequestAvatarProperties` at 428. A region
-            // with neither therefore has no subscriber, so
+            // Q921: the (399) `UserInfoRequest`, whose handler is
+            // `UserProfileModule.UserPreferencesRequest` (1515-1533) and not one
+            // of the four generic messages above, so it has no entry in
+            // `profile_bridge::HANDLERS`. It rides the same registered gate:
+            // the pin subscribes `OnUserInfoRequest` at 449 inside the same
+            // `Enabled` test those four are registered under. Unlike all four it
+            // does answer a region with no profile service —
+            // `HandleUserInfoRequest` (9549-9553) has an `else` that sends
+            // `(false, true, "")` when nothing is subscribed — and the handler
+            // below is that `else`, not a silence.
+            if matches!(call, SceneCall::UserInfoRequest) {
+                return user_preferences::user_preferences_request(profile_services.clone(), agent);
+            }
+            // Q885: the (169) `AvatarPropertiesRequest`, and Q921 answers it here
+            // rather than in `scene_call.rs`, because the resident route reads four
+            // connectors — the profile service, the account service, the groups
+            // module and the caps registry — and the frame holds none of them.
+            // What Q885's arm answered survives: its NPC leg is
+            // `avatar_properties.rs`'s, and both doors reach it through the one
+            // `scene_call::npc_profile_reply` builder.
+            //
+            // The gate is the module's **subscription** and not its registration,
+            // and on this call the two differ. `UserProfileModule.Initialise`
+            // (275-315) leaves `Enabled` false and returns with no `[UserProfiles]`
+            // section (281-286) and with a section whose `ProfileServiceURL` is
+            // empty or absent (290-295); `RegionLoaded` (363-380) returns at
+            // 365-366 while it is false, then asks for `IUserManagement` at 370
+            // and logs an error and sets `Enabled = false` at 371-376 when the
+            // region loads none, and subscribes `OnNewClient` at 378 only past
+            // both; and `OnNewClient` registers `RequestAvatarProperties` at 428.
+            // A region that configures a service and names no user-management
+            // module therefore has no subscriber, so
             // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
-            // invokes an empty delegate and the viewer hears nothing whatever
-            // the bot is. `registered()` is that same two-test state and the
-            // one Q860's four generic messages gate on above.
+            // invokes an empty delegate and the viewer hears nothing whatever the
+            // avatar is. `ProfilesClient::subscribed()` is that three-test state;
+            // `registered()` — the two-test state Q860's four generic messages
+            // gate on above and that Q885 gated this call on — is not, and
+            // `ProfilesClient::subscribed()`'s own doc records the widening as
+            // deliberate and as confined to the three arms that need it: this
+            // (169) at 529, the (174) at 549 and the (43) at 576.
             //
             // The pin does answer something when the section is *absent*, and
             // it is not this: `BasicProfileModule.Initialise` returns while the
@@ -563,8 +839,66 @@ pub(super) async fn dispatch_circuits(
             // so an absent section sends nothing here and the difference is
             // recorded as a divergence and a proposed split in `docs/found/Q885.md`
             // rather than ported.
-            if matches!(call, SceneCall::AvatarProperties { .. }) && !profiles.registered() {
-                return SceneAnswer::Ready(Ok(SceneReply::Missing));
+            if let SceneCall::AvatarProperties { target } = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_properties::avatar_properties_request(
+                    avatar_services.clone(),
+                    agent,
+                    target,
+                );
+            }
+            // Q921: the (174) `AvatarPropertiesUpdate`, the write the viewer's own
+            // profile page raises, and the one of the two Q921 arms whose subject
+            // is never a packet field — `AvatarPropertiesUpdate` (1759-1786) takes
+            // `remoteClient.AgentId` from the circuit and reads no id off the
+            // packet, so `agent` is both the writer and the avatar the refresh at
+            // 1785 asks about. The gate is the (169) arm's `subscribed()` for the
+            // reason it gives: 428 and 429 are two subscriptions in one
+            // `OnNewClient`, so the (169) and the (174) are never in different
+            // states, and the handler re-enters `RequestAvatarProperties` on the
+            // same client the packet arrived on.
+            if let SceneCall::AvatarPropertiesUpdate(update) = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_properties::avatar_properties_update(
+                    avatar_services.clone(),
+                    agent,
+                    update,
+                );
+            }
+            // Q921: the (43) `ClassifiedInfoRequest`, the second of the two viewer
+            // paths this row owes and the one whose subject is a classified rather
+            // than an avatar. `LLClientView.HandleClassifiedInfoRequest`
+            // (12289-12295) reads the packet's one field and invokes
+            // `UserProfileModule.ClassifiedInfoRequest` (609-686), which drains the
+            // two books at 57-58, answers from the cache at 631-648 or from
+            // `classifieds_info_query` at 650-684, and raises the (44) at 640-643
+            // or 682-684. The gate is the (169) and (174) arms' `subscribed()` for
+            // the reason they give: 435 subscribes `OnClassifiedInfoRequest` in the
+            // same `OnNewClient` as 428 and 429, so a region that configures a
+            // service and names no user-management module has no subscriber and the
+            // viewer hears nothing whatever the classified is.
+            //
+            // Unlike the (169) and the (174) it needs none of the frame, the
+            // groups module, the caps registry or the presence connector, but it
+            // does need `profile_services`: 650's `GetUserProfileServerURI` takes
+            // the **owner** the books named at 618 and not the asker, so the
+            // handler resolves a locality for an id the circuit never carried and
+            // posts 657 to whichever grid answered. That is the account service's
+            // URI, the scope and the owner's arriving `ProfileServerURI`, and the
+            // connector holds none of the three.
+            if let SceneCall::ClassifiedInfoRequest(classified) = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return classified_info::classified_info_request(
+                    profile_services.clone(),
+                    agent,
+                    classified,
+                );
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
@@ -848,34 +1182,61 @@ pub(super) async fn dispatch_circuits(
                 });
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
-            // consults the board and rides into `scene_call_with_address`, which
-            // carries it onto the presence the frame seats. Every other call
-            // takes the plain path, except the two wear arms below. The pin
-            // reads the address off the owner's `ControllingClient`
-            // (`LSLSystemAPI.cs` 15387), never off a forwarded-for header. The
-            // board cannot be empty here for want of a publish:
-            // `UseCircuitCode` publishes before any other packet is read, and
-            // `State::handle` drops every packet that is not one while the
-            // serve has no peer, so the arrival — dispatched from
-            // `send_arrival`, which the serve loop reaches only with a peer
+            // consults the board and carries it into `scene_call_arrival`, which
+            // puts it on the presence the frame seats. Every other call takes the
+            // plain path, except the two wear arms below. The pin reads the
+            // address off the owner's `ControllingClient` (`LSLSystemAPI.cs`
+            // 15387), never off a forwarded-for header. The board cannot be empty
+            // here for want of a publish: `UseCircuitCode` publishes before any
+            // other packet is read, and `State::handle` drops every packet that
+            // is not one while the serve has no peer, so the arrival — dispatched
+            // from `send_arrival`, which the serve loop reaches only with a peer
             // set — always reads a peer this serve opened, and the latest one
             // where a child re-opened the circuit from another endpoint.
             // Q571e1: `ScenePresence.CompleteMovement`'s attachment block
             // (2531–2546), which the pin runs on the scene's thread inside the
             // movement completion and whose one arrival the circuit raises as
-            // this call. The arrival posts first — `scene_call_with_address`
-            // posts it synchronously and the frame answers its requests in
-            // post order, so the walk reads the appearance the arrival
-            // installed — and the walk starts behind it, off this thread
-            // (D39). A walk the book refuses costs the arrival nothing: it is
-            // already posted.
-            if matches!(call, SceneCall::Arrive(..)) {
+            // this call.
+            // Q451's review FIX A: the presence this arrival seats is named with
+            // the agent's active group *inside* the arrival, as the pin's
+            // `ScenePresence` constructor names the client view's
+            // (`ScenePresence.cs` 1253) before the scene graph publishes the
+            // presence (`SceneGraph.cs` 732). The membership is read here, on
+            // this thread and not the frame's, and the group rides into the post,
+            // so there is no moment at which the presence is seated, announced
+            // and past `llTransferOwnership`'s presence gate
+            // (`LSLSystemAPI.cs` 10625-10626) with its group still nil. The
+            // answer the circuit gets is the arrival's own — the read adds no
+            // reply of its own and refuses nothing — and the circuit awaits it
+            // before it sends the arrival packet, so the viewer cannot act on
+            // the presence either.
+            // The walk (Q571e1) still starts behind the post: the seat posts
+            // synchronously and the frame answers its requests in post order, so
+            // the walk reads the appearance the arrival installed — but now the
+            // post itself waits on the membership, so the walk waits with it. A
+            // walk the book refuses costs the arrival nothing: it is already
+            // posted.
+            if let SceneCall::Arrive(pose, look_at) = call {
                 let viewer_address = scene_addresses.address(agent);
-                let answer = scene_call_with_address(&frame, agent, call, viewer_address);
-                if let Some(inventory) = walk_inventory.as_ref() {
-                    walks.start(Arc::clone(&frame), inventory.clone(), agent);
-                }
-                return answer;
+                let seat_frame = Arc::clone(&frame);
+                let seat_groups = groups.clone();
+                let seat_walks = walks.clone();
+                let seat_inventory = walk_inventory.clone();
+                return SceneAnswer::wait(async move {
+                    let active_group = arrival_active_group(seat_groups, agent).await;
+                    let answer = scene_call_arrival(
+                        &seat_frame,
+                        agent,
+                        pose,
+                        look_at,
+                        viewer_address,
+                        active_group,
+                    );
+                    if let Some(inventory) = seat_inventory.as_ref() {
+                        seat_walks.start(Arc::clone(&seat_frame), inventory.clone(), agent);
+                    }
+                    answer.reply().await
+                });
             }
             // The viewer's own two wear requests, which the pin subscribes at
             // `AttachmentsModule.cs` 997–998 and answers synchronously on its
@@ -916,6 +1277,7 @@ pub(super) async fn dispatch_circuits(
         owners,
         staff,
         attachment_walks,
+        friendships,
     };
     tracing::debug!(
         alias = ctx.owners.alias_enabled(),
@@ -1131,13 +1493,177 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
+        // Q917 FIX 6: the row writes this agent's previous session left queued,
+        // before the read of them. The pin stores the row inside the close and
+        // returns (`AvatarFactoryModule.cs` 148 into the synchronous 921 and 923),
+        // so a relog cannot read a row the session before it had not written;
+        // Ferroan hands that write to the save worker and acknowledges the removal
+        // at once, which leaves the worker inside the inventory read while this
+        // viewer is already back. The wait is here and not on the frame thread,
+        // and the count it waits on is the one the frame thread raised when it
+        // queued the job (`pending_writes`), so no service I/O reaches the frame
+        // and no second writer reaches the scene (D6).
+        // The answer says whether the deadline ran out. It does not refuse the
+        // admission — D6's own rule at `set_appearance.rs` 284 is that the login
+        // must not be refused on a service hiccup, and the pin seats the
+        // presence whatever the avatar service did (`LLLoginService.cs`
+        // 1070-1073) — but a row read after the deadline may be one the session
+        // before it had not finished writing, so everything taken from it is
+        // marked below as not having been read.
+        let mut queued_before = 0;
+        let mut settled_before = 0;
+        // Q917 FIX 6: two figures are taken around the read and the retained outfit
+        // after it, and none of the three is answered by the read itself.
+        //
+        // The retained outfit is taken **once**, below the read, and that one sample
+        // is the one the admission acts on. An earlier version took it before the
+        // read as well, and this paragraph argued the first sample was the one that
+        // saw the departing session's entry; the review's second run read the code
+        // instead of the paragraph and found the first sample was discarded either
+        // way — overwritten under `if stale` below, and unread when `stale` is false,
+        // both of its consumers being guarded by `stale`. It cost a lock on the
+        // window and a clone of every retained layer on each admission that met a
+        // queued write, which is the common case for a relogin. The question the
+        // first sample was argued to answer is the second one's together with the
+        // re-read below: the save worker settles its last job the moment the write's
+        // HTTP call returns (`appearance_save.rs`'s `run`, into `settled`) and
+        // `settled` takes a departed entry with it, so an entry still standing after
+        // a counter that moved is the stamped one (`outfit_window.rs`'s `resolve`
+        // stamps before it raises the counter), and an admission that finds none
+        // re-reads the row rather than concluding from the landing that the record
+        // is what the first read held.
+        //
+        // The count and the settle counter are both taken at the two ends of the
+        // read, and between them they say whether the row is a read of the record
+        // at all. A count above zero when the read starts is a write the service
+        // had not taken when the read was served; a count above zero when it ends
+        // is one queued inside the read's flight. Neither sees a write that
+        // **both** started and finished inside the read, because the depth stands
+        // at zero at either end — which is the review's point, and the reason the
+        // counter is sampled too. The counter is raised once by every row write the
+        // worker settles and never lowered, so a counter that moved across the read
+        // says a row was written inside it however short the gap was. A counter
+        // that did not move and a count of zero at both ends is the write having
+        // landed before the service copied the row, which the worker's own order
+        // guarantees — it raises the counter after `save`'s POST returned — so the
+        // row is the record's however long the wait above ran, and a crossing that
+        // ran out a moment before the write settled is not stale.
+        let mut retained = None;
+        if let Some(frame) = terrain.as_deref() {
+            // The wait is the bound `region.appearance-save-wait` describes and its
+            // own readout is raised inside the call. What it answers decides nothing
+            // at this site: the two figures the admission acts on are the two below,
+            // and the entry is sampled once and after the read.
+            ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
+                .await;
+            let writes = frame.pending_writes();
+            queued_before = writes.queued(agent.expect.agent_id);
+            settled_before = writes.settles(agent.expect.agent_id);
+        }
+        let (mut avatar, mut stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
             &agent.last_name,
         )
         .await;
+        let mut stale = queued_before > 0;
+        if let Some(frame) = terrain.as_deref() {
+            let writes = frame.pending_writes();
+            stale |= writes.queued(agent.expect.agent_id) > 0
+                || writes.settles(agent.expect.agent_id) != settled_before;
+        }
+        if stale && let Some(frame) = terrain.as_deref() {
+            // Q917 FIX 6: the one sample, and the one the lay-over below reads. An
+            // entry taken before the read would hold the asset leg the departing
+            // viewer's packet carried, which is the zero — `now_wearing::Wearing`
+            // has no asset field — and the write that would have named the asset
+            // (`SetAppearanceAssets` 921, ahead of the store at 923) can both start
+            // and finish inside the read, which the depth cannot see and the counter
+            // above can. Laying that clone over the reply is the review's finding:
+            // the returning presence carries the item with the zero asset. Sampled
+            // here the entry is either the stamped one or gone, and gone means the
+            // branch below reads the settled row rather than overwriting it with
+            // what the packet held.
+            retained = frame.outfit_window().retained(agent.expect.agent_id);
+        }
+        // Q917 finding 6, reading (b): the outfit the departing viewer left
+        // behind. The frame thread holds that entry while the write their
+        // departure queued is still in flight (`outfit_window.rs`'s `depart` and
+        // the save worker's `settled`), because the pin stores the row inside its
+        // own close and this region acknowledges the removal at once. A stale
+        // admission is the one that can meet it: the row read above is then one
+        // the session before it had not finished writing, and the retained entry
+        // is the only thing in the region that knows what the departing viewer
+        // wore. It is laid over that row slot by slot, so the slots the viewer
+        // changed — and the slots they took something off, which the retained
+        // entry holds nothing in — are the ones it answers and every other keeps
+        // what the service holds.
+        //
+        // A stale admission whose sample finds no entry to lay over
+        // reads the row **once more**, which is the review's other half: the write
+        // may have settled after the service copied the row, and the second read is
+        // the one that sees it land. One read and not a loop, because the bound above
+        // is already five seconds and the pin's own close writes the row
+        // synchronously — a second read is this port's repair and not its shape. An
+        // admission that is not stale reads once, as before: a count of zero at both
+        // ends *and* a counter that did not move is the write having landed, which is
+        // also what a refused or failed write leaves, so the stored row counts and
+        // the person is not held in clothes the service does not have for longer than
+        // the window.
+        if stale && retained.is_none() {
+            let (again, second) = ferroan_region::avatar::load(
+                &config.avatar_server_uri,
+                agent.expect.agent_id,
+                &agent.first_name,
+                &agent.last_name,
+            )
+            .await;
+            avatar = again;
+            stored = second;
+        }
+        let laid_over = if stale {
+            retained
+                .as_deref()
+                .map(|rows| ferroan_scene::outfit_window::lay_over(rows, &stored.wearables))
+        } else {
+            None
+        };
+        // Q917 FIX 6: the attachment rows go with the wearables. A write still
+        // in flight is the previous session's `setavatar`, and `AvatarService`
+        // deletes every stored row the written appearance does not carry
+        // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so a login that read
+        // them before it landed and wrote them back after it would take the
+        // attachments that session added. `None` is Q571g's "never read": the
+        // stored rows stand and the next save keeps them.
+        let mut stored_attachments = stored.attachments;
+        if stale {
+            stored_attachments = None;
+        }
+        // Q917 FIX 3: the baseline the viewer's first `AgentIsNowWearing` folds
+        // into. This region's own read of the row is the one that can fail, and a
+        // failure answers no rows, so the outfit is chosen here rather than posted
+        // as read: the admitted appearance the login packed when the read failed,
+        // and the constructor's own when neither answered. The pin never starts a
+        // presence with an empty list (`LLLoginService.cs` 1070-1073,
+        // `Scene.cs` 3436, `ScenePresence.cs` 1239), and an empty one takes the
+        // slots the viewer did not name down with the slot it did. A crossing that
+        // found the previous session's outfit retained answers with that instead,
+        // laid over this row slot by slot (`lay_over` above), so the slots the
+        // departing viewer changed are the slots this baseline holds.
+        let stored_wearables = laid_over.unwrap_or_else(|| {
+            ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref())
+        });
+        // Q917 FIX 3 and FIX 6: whether that baseline is a read of the row at
+        // all. A failed `getavatar` answers no rows, and a row read while a write
+        // was in flight may be one the session before it had not finished
+        // writing. In neither case does the pin's presence hold what the service
+        // holds, so the frame keeps the baseline beside the folded rows and the
+        // save a change queues takes every slot the viewer's own packets did not
+        // name from the row it reads at save time (`AvatarFactoryModule.cs`
+        // 1391-1396) rather than writing the constructor's defaults over the
+        // resident's stored pants.
+        let unreadable = stored.wearables.is_empty() || stale;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -1195,7 +1721,10 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
-            let feed = frame.new_feed();
+            // Q941: the seated viewer's feed, carrying this circuit's own
+            // session. `ChangePlacement`'s removal (681) writes it at
+            // `LLClientView.cs` 13574 and the frame has no other handle on it.
+            let feed = frame.new_feed_for(expect.session_id);
             let link = ferroan_scene::ViewerLink {
                 feed: Arc::clone(&feed),
                 seeds_sent: Arc::clone(&agent.seeds_sent),
@@ -1237,6 +1766,23 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"
                     );
+                }
+                // Q917: the outfit beside them, which the pin reads onto the
+                // presence's appearance as it is built and which every
+                // `AgentIsNowWearing` the viewer sends then folds into rather
+                // than replacing. It is posted after the attachments and before
+                // the arrival, in the same window and for the same reason, and
+                // the choice above has already been made, so a login the avatar
+                // service answered nothing for posts the constructor's layers
+                // and not an empty list. A refusal — the one failure on this
+                // path that is not a read — still leaves the viewer's first list
+                // folding into an empty set, the shape a failed `getavatar`
+                // leaves the attachment half in, and the next login posts it
+                // again.
+                if let Err(error) =
+                    frame.stored_wearables(expect.agent_id, stored_wearables, unreadable)
+                {
+                    tracing::warn!("ferroan-region: the stored outfit was not posted: {error}");
                 }
                 let events = {
                     let hop = hop.clone();
@@ -1328,6 +1874,30 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // Scene.CacheUserName. CreateAgent's service URLs are not kept, so
         // every arrival is a resident of this grid, as an empty HomeURI is.
         circuit.cache_arrival_name(expect.agent_id, &agent.first_name, &agent.last_name);
+        // FriendsModule.OnNewClient (352-373), whose last instruction is
+        // `CacheFriends(client)` (372) and whose comment at 365-371 says it must
+        // not be async: code after it can outrun the fill and read a still empty
+        // list, which is what makes the offer's duplicate test at 679-687 able to
+        // fire at all. The pin blocks the scene's event thread for the length of
+        // the call and so does this; a friends service that cannot be answered
+        // answers the empty array at `FriendsServicesConnector.cs` 149-154 and
+        // the login goes on. `FriendsModule` subscribes `OnInstantMessage` at 354
+        // before it and returns at 356-357 for an `INPC`, so a non-client agent is
+        // not cached here either; `cache_friends` runs for every arrival and the
+        // door's own `registered()` test is the gate the pin's module loader is.
+        //
+        // The two names go in beside the fill because the pin's `OnNewClient` is
+        // handed the `IClientAPI` and reads `client.Name` (`LLClientView.cs` 451)
+        // off it whenever a door asks — `AddFriendship` (755) and
+        // `OnDenyFriendRequest` (786) both do — and Ferroan's doors are reached
+        // from a closure the region gives the agent and not the circuit. The same
+        // two parts are the ones `Scene.CacheUserName` caches above and
+        // `attach_chat` joins below, and `Friendships` spends them at
+        // `client_closed`, so the module holds the client for as long as the
+        // region does.
+        ctx.friendships
+            .cache_friends(expect.agent_id, &agent.first_name, &agent.last_name)
+            .await;
         circuit.attach_chat(
             expect.agent_id,
             format!("{} {}", agent.first_name, agent.last_name),
@@ -1598,6 +2168,13 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // pin cannot reach: its `RezAttachments` runs to completion on the scene's
     // thread inside `CompleteMovement`, before any departure.
     attachment_walks.end(agent.expect.agent_id).await;
+    // FriendsModule.OnClientClosed (408-427)'s dictionary half, at the same
+    // moment: the serve is over and the presence has left the frame, so the
+    // refcount `CacheFriends` raised comes down and the list goes with the last
+    // client holding it. `m_OnlineFriendsCache`'s removal at 419 and the
+    // `StatusChange(agentID, false)` at 411-415 belong with the online notices,
+    // which Q914's first part does not port.
+    ctx.friendships.client_closed(agent.expect.agent_id);
     // The serve is over: the presence leaves the frame, so nothing reads a
     // ghost and a later login of this agent posts a fresh pose and filter.
     // A same-agent replacement waits for this generation to finish cleanup
@@ -2024,5 +2601,385 @@ mod tests {
             released.is_ok(),
             "the frame answered the batch's plan request within ten seconds"
         );
+    }
+
+    /// The captured Robust `CreateAgent` body, which `simulation.rs`'s own
+    /// admission tests post. [`serve_agent`] takes an `AcceptedAgent`, and the
+    /// only way to mint one is the region's admission, so the login here is the
+    /// capture and not a hand-built argument.
+    const CREATE_AGENT_REQUEST: &str =
+        include_str!("../../../fixtures/region-login/create-agent.request.json");
+
+    /// The grid's `VerifyUserPresence` answer, spelled as `simulation.rs`'s own
+    /// admission tests spell it.
+    fn served_presence_reply(user: Uuid) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><UserID>{user}</UserID></result></ServerResponse>"
+        )
+    }
+
+    /// One row of the pin's `Friends` table, written the way the store writes it:
+    /// both ids as the canonical text the join binds and `Flags` as the number in
+    /// text. One direction only, which is the shape the store's own `left join`
+    /// answers a missing reverse row from (`crates/ferroan-services/src/friends/
+    /// store.rs` 134 spells that row's `TheirFlags` as `-1`).
+    async fn seed_store_friend(pool: &ferroan_db::Pool, principal: Uuid, friend: Uuid) {
+        sqlx::query(
+            "insert into Friends (PrincipalID, Friend, Flags, Offered) values (?, ?, '1', '0')",
+        )
+        .bind(principal.to_string())
+        .bind(friend.to_string())
+        .execute(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the row went into the store");
+    }
+
+    /// A spawned task the case cannot leave running.
+    ///
+    /// `Drop` aborts and cannot join, because joining is async, so a failed
+    /// assertion unwinding through one of these stops the task **before** the
+    /// pool closes and before `ferroan_testkit::TempDir` takes the store with
+    /// it — the ordering `tests/friendships.rs` keeps for its own fixture, where
+    /// `Serving` is `Service`'s first field for the same reason. That file's type
+    /// is not reachable from the region's bin target, so this case carries its
+    /// own. The success path calls [`TaskGuard::stop`], which aborts *and* joins.
+    struct TaskGuard<T>(Option<tokio::task::JoinHandle<T>>);
+
+    impl<T> TaskGuard<T> {
+        /// Aborts the task and joins it, for a path that leaves the task running
+        /// and then stops: the session's wait below running out, and the two
+        /// listeners at the end of the case.
+        async fn stop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+
+        /// The handle, borrowed for an await that must **observe** the task
+        /// rather than cancel it. The guard keeps holding it, so a wait that runs
+        /// out and unwinds through here still aborts what it was watching.
+        fn handle(&mut self) -> &mut tokio::task::JoinHandle<T> {
+            self.0.as_mut().expect("the task is still held")
+        }
+    }
+
+    impl<T> Drop for TaskGuard<T> {
+        fn drop(&mut self) {
+            if let Some(handle) = &self.0 {
+                handle.abort();
+            }
+        }
+    }
+
+    /// **Q914's two ends of the pin's friends module, through the region's own
+    /// per-agent session.**
+    ///
+    /// `FriendsModule.OnNewClient` (352-373) ends with `CacheFriends(client)`
+    /// (372) and `OnClientClosed` (408-427) spends the refcount that call raised.
+    /// Both are calls in [`serve_agent`], and a test that reaches
+    /// [`Friendships`](ferroan_region::friends::Friendships) itself cannot see
+    /// either one: `crates/ferroan-region/tests/friendships.rs` calls
+    /// `cache_friends` and `client_closed` on the module directly, so deleting
+    /// the arrival fill or the departure release in the session leaves every one
+    /// of them green — and the entry's claim that the fill at arrival is what
+    /// keeps the offer's duplicate test at 679-687 able to fire is untested.
+    ///
+    /// So this case drives the whole path. The login is the captured Robust
+    /// `CreateAgent` posted to `SimulationState::router` with the grid's presence
+    /// answered by a stub, which is the admission `simulation.rs`'s own tests
+    /// drive; the region's ini names a `[FriendsService]`, so `config.friends` is
+    /// a real connector; the service behind it is the pin's own SQLite schema on
+    /// a loopback port, seeded with two rows for the captured agent before the
+    /// login; and the `DispatchCtx` is built the way `dispatch_circuits` builds
+    /// it, so the session that runs is the session the region runs.
+    ///
+    /// What is read is the module's cache at the two moments the pin has. The
+    /// first wait is the arrival fill: deleting `serve_agent`'s
+    /// `ctx.friendships.cache_friends(expect.agent_id, first, last)` reddens it, because
+    /// nothing else enters an agent — `begin` is `CacheFriends`'s own first half
+    /// and no door calls it. The absence after the serve ends is the departure
+    /// release: deleting `serve_agent`'s
+    /// `ctx.friendships.client_closed(agent.expect.agent_id)` reddens it. The last
+    /// two steps are the refcount's witness and not the list's, which the entry
+    /// above cannot otherwise make: the store gains a third row while the serve is
+    /// over and the cache holds nothing, so the departure fetched nothing to put
+    /// back, and the next arrival answers `true` and holds all three. `begin`
+    /// answers `false` and fetches nothing for an agent the cache still holds, so
+    /// `true` there is only available to an entry whose refcount was really spent
+    /// and whose list really went with it.
+    ///
+    /// The viewer never connects, which is the shape this witnesses best: the
+    /// circuit's deadline is the pin's zero default (`login_connect_wait`), so the
+    /// session parks in its `select` and the two ends are the only two moments the
+    /// case can read. Nothing else on the path reaches the grid: `settle` in
+    /// `main.rs` computes `failed_login` false for a session that never became
+    /// root on a zero wait and so answers `Ok(())` without a call, which is why
+    /// the case cannot hang on a neighbour.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_served_agent_is_cached_at_arrival_and_released_at_departure() {
+        use std::io::Write as _;
+
+        // --- the friends service: the pin's schema, one loopback port ---
+        let dir = ferroan_testkit::TempDir::new("q914-served-friends");
+        let store = dir.path().join("FriendsStore.db");
+        std::fs::copy(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/FriendsStore.db"),
+            &store,
+        )
+        .expect("the store fixture copied");
+        let connection = format!("Data Source={};Version=3;", store.display());
+        let mut service_config = ferroan_config::Config::default();
+        service_config.set(
+            "FriendsService",
+            "LocalServiceModule",
+            "OpenSim.Services.FriendsService.dll:FriendsService",
+        );
+        service_config.set(
+            "FriendsService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        service_config.set("FriendsService", "ConnectionString", &connection);
+        service_config.set("FriendsService", "Realm", "Friends");
+        let http = ferroan_services::FriendsHttp::open(&service_config)
+            .await
+            .expect("the friends service opened");
+        let pool = ferroan_db::Pool::connect(ferroan_db::Backend::Sqlite, &connection)
+            .await
+            .expect("the test's own connection to the store");
+        let friends_listener =
+            tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+                .expect("a loopback port");
+        let service_uri = format!(
+            "http://{}",
+            friends_listener.local_addr().expect("the bound address")
+        );
+        let friends_router = http.clone().into_router();
+        let mut serving_friends = TaskGuard(Some(tokio::spawn(async move {
+            axum::serve(friends_listener, friends_router)
+                .await
+                .expect("the friends service served")
+        })));
+
+        // --- the three friends the served agent holds, and a fourth ---
+        let captured: serde_json::Value =
+            serde_json::from_str(CREATE_AGENT_REQUEST).expect("the captured login is JSON");
+        let served = Uuid::parse_str(captured["agent_id"].as_str().expect("an agent id"))
+            .expect("the captured agent id");
+        let region = Uuid::parse_str(captured["destination_uuid"].as_str().expect("a region id"))
+            .expect("the captured region id");
+        // The name the arrival below hands the module, read off the same capture
+        // the region reads it from: `serve_agent` passes `agent.first_name` and
+        // `agent.last_name` to `cache_friends`, and these are the two cells of
+        // the login that become them.
+        let served_first = captured["first_name"]
+            .as_str()
+            .expect("a first name")
+            .to_owned();
+        let served_last = captured["last_name"]
+            .as_str()
+            .expect("a last name")
+            .to_owned();
+        let first = Uuid::from_u128(0x914_0201);
+        let second = Uuid::from_u128(0x914_0202);
+        let third = Uuid::from_u128(0x914_0203);
+        seed_store_friend(&pool, served, first).await;
+        seed_store_friend(&pool, served, second).await;
+
+        // --- the region, its admission and the circuit it serves on ---
+        let grid = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", grid.local_addr().expect("the bound address"));
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[Modules]\nFriendsModule=FriendsModule\n[Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n[FriendsService]\nFriendsServerURI={service_uri}\n"
+        ))
+        .expect("the server section");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Served Region]\nRegionUUID={region}\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n"
+        ))
+        .expect("the region section");
+        let config = RegionConfig::from_configs(&server, &regions).expect("the region config");
+        let circuit = ferroan_client::CircuitServer::bind()
+            .await
+            .expect("the region's circuit");
+        let caps = ferroan_client::CapsRegistry::new(&base).expect("the caps registry");
+        let (sender, mut admitted) = mpsc::channel(1);
+        let state = SimulationState::new(&config, caps.clone(), sender);
+        state.bind_circuit(circuit.clone());
+        let hop = ferroan_region::source_hop::HopEnv::from_region(
+            &config,
+            caps.clone(),
+            ferroan_region::source_hop::HopPresence::live(state.clone()),
+        );
+        let grid_names: Arc<dyn ferroan_client::NameSource> = ferroan_region::names::GridNames::new(
+            &config.user_account_server_uri,
+            config.scope_id,
+            &config.grid_user_server_uri,
+            config.grid_home.clone(),
+        );
+        let owners = ferroan_region::owners::RegionOwners::new(
+            &config,
+            ferroan_client::RegionNames::start(Arc::clone(&grid_names)),
+        );
+        let app = state.router().merge(caps.router()).route(
+            "/presence",
+            axum::routing::post(move || async move { served_presence_reply(served) }),
+        );
+        let mut serving_grid = TaskGuard(Some(tokio::spawn(async move {
+            axum::serve(
+                grid,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .expect("the grid served")
+        })));
+        let mut compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        compressed
+            .write_all(CREATE_AGENT_REQUEST.as_bytes())
+            .expect("the captured login compressed");
+        let answer = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .expect("a client")
+            .post(format!("{base}/agent/{served}/"))
+            .header("content-type", "application/json")
+            .header("x-content-encoding", "gzip")
+            .body(compressed.finish().expect("the gzip stream closed"))
+            .send()
+            .await
+            .expect("the captured login reached the region");
+        assert_eq!(
+            answer.status().as_u16(),
+            200,
+            "the region admitted the captured login"
+        );
+        let accepted = tokio::time::timeout(Duration::from_secs(20), admitted.recv())
+            .await
+            .expect("the admission answered within twenty seconds")
+            .expect("the dispatch queue was open");
+
+        // --- the session's own context, built as `dispatch_circuits` builds it ---
+        let cache = Arc::new(std::sync::Mutex::new(
+            ferroan_region::friends::FriendsCache::default(),
+        ));
+        let friendships = Arc::new(ferroan_region::friends::Friendships::new(
+            config.friends.clone(),
+            Arc::clone(&cache),
+            ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
+            config.id,
+        ));
+        assert!(
+            friendships.registered(),
+            "the region's own `[Modules]`, `[Friends]` and `[FriendsService]` opened \
+             the connector, which is the gate `OnNewClient` is only reached through"
+        );
+        let staff = ferroan_region::staff::StaffGate::from_config(&config);
+        let (stop_sender, stop) = watch::channel(false);
+        let ctx = DispatchCtx {
+            circuit: circuit.clone(),
+            clients: LifecycleClients {
+                grid_user: GridUserClient::new(&config.grid_user_server_uri),
+                presence: PresenceClient::new(&config.presence_server_uri),
+            },
+            config,
+            terrain: None,
+            stop: stop.clone(),
+            started: StartGate::new(),
+            hop,
+            owners,
+            staff,
+            attachment_walks: Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default()),
+            friendships: Arc::clone(&friendships),
+        };
+        let mut session = TaskGuard(Some(tokio::spawn(serve_agent(ctx, accepted))));
+
+        // --- arrival: the fill `OnNewClient` 372 runs ---
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let cached = loop {
+            let rows = friendships.cached_friends(served);
+            if rows.len() == 2 {
+                break rows;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the arrival never filled the friends cache: the session's \
+                 `cache_friends` is the only call that enters an agent, and \
+                 `begin` is `CacheFriends`'s own first half"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let mut held: Vec<String> = cached.iter().map(|row| row.friend.clone()).collect();
+        held.sort();
+        let mut wanted = vec![first.to_string(), second.to_string()];
+        wanted.sort();
+        assert_eq!(held, wanted, "the cache holds the store's two rows");
+        assert!(
+            cached.iter().all(|row| row.principal_id == served
+                && row.my_flags == 1
+                && row.their_flags == -1),
+            "every row is the served agent's own, read through the connector and \
+             not defaulted: {cached:?}"
+        );
+
+        // --- departure: the refcount `OnClientClosed` 418-424 spends ---
+        stop_sender.send(true).expect("the region's stop is live");
+        let waited = tokio::time::timeout(
+            Duration::from_secs(30),
+            std::pin::Pin::new(session.handle()),
+        )
+        .await;
+        if waited.is_err() {
+            // The wait ran out and the case is about to unwind through the guard,
+            // whose `Drop` can abort but cannot join. Abort and join here, so the
+            // session is not left holding the context, the cache entry and the
+            // circuit behind a store the temp directory is about to take, and let
+            // the `expect` below say what happened.
+            session.stop().await;
+        }
+        waited
+            .expect("the session ended when the region stopped")
+            .expect("the session task did not panic");
+        assert!(
+            !cache.lock().expect("the cache lock").is_cached(served),
+            "the entry is gone: `client_closed` spent the refcount `cache_friends` \
+             raised and the last client holding it takes the list with it"
+        );
+        assert!(
+            friendships.cached_friends(served).is_empty(),
+            "and the list went with the entry"
+        );
+
+        // --- the refcount, and not the list ---
+        seed_store_friend(&pool, served, third).await;
+        assert!(
+            friendships.cached_friends(served).is_empty(),
+            "the store changed while the serve was over and the cache stayed empty"
+        );
+        assert!(
+            friendships
+                .cache_friends(served, &served_first, &served_last)
+                .await,
+            "the next arrival fetched again, which `begin` answers `true` for only \
+             when the entry is not held"
+        );
+        assert_eq!(
+            friendships.cached_friends(served).len(),
+            3,
+            "and the list is the store's now, the third row and all"
+        );
+
+        // The two listeners first, so the store behind them is not being served
+        // while the pool closes and the temp directory is removed — the order
+        // `tests/friendships.rs`'s `Service::stop` keeps, and the one the guard
+        // above keeps on the paths that never reach here.
+        serving_grid.stop().await;
+        serving_friends.stop().await;
+        pool.close().await;
+        http.closer().close().await;
+        dir.assert_removed();
     }
 }

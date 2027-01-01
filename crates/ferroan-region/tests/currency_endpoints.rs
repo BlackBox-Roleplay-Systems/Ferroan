@@ -1203,11 +1203,11 @@ fn the_feature_key_matches_every_recorded_case() {
             features.add_open_sim_extra_feature(CURRENCY_BASE_URI, "http://preset.example/");
         }
         if let Some(value) = currency_base_uri(enabled, grid.as_deref(), &server_uri, &features) {
-            features.add_open_sim_extra_feature(CURRENCY_BASE_URI, &value);
+            features.add_open_sim_extra_feature(CURRENCY_BASE_URI, value.as_str());
         }
         let held = features
             .try_get_open_sim_extra_feature(CURRENCY_BASE_URI)
-            .map(str::to_owned);
+            .map(ferroan_llsd::Llsd::to_string_value);
         let recorded = case.value("published").expect("a recorded outcome");
         let recorded_count = case.number("extras_count").expect("a recorded count");
         if recorded == "none" {

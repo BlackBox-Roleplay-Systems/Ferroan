@@ -1009,6 +1009,22 @@ fn main() -> ExitCode {
         ["group-chat", "verify"] => {
             access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", false)
         }
+        // Q943: the packet a viewer's recipient receives for a private instant
+        // message, and the bytes of that packet, off the pin's own
+        // HandlerImprovedInstantMessage, InstantMessageModule,
+        // MessageTransferModule and LLClientView.SendInstantMessage.
+        ["private-message", "generate"] => access_oracle::run_into(
+            "private-message",
+            "PrivateMessageOracle",
+            "private-message",
+            true,
+        ),
+        ["private-message", "verify"] => access_oracle::run_into(
+            "private-message",
+            "PrivateMessageOracle",
+            "private-message",
+            false,
+        ),
         // Q767 (P5.28): notices. The create branch's four refusals and its
         // subject|message split, the fan-out filter, the delivered instant
         // message and its binary bucket, the list reply's rows, the grid
@@ -1195,6 +1211,12 @@ fn main() -> ExitCode {
         }
         ["estate-access", "verify"] => {
             access_oracle::run("estate-access", "EstateAccessOracle", false)
+        }
+        ["simulator-features", "generate"] => {
+            access_oracle::run("simulator-features", "SimulatorFeaturesOracle", true)
+        }
+        ["simulator-features", "verify"] => {
+            access_oracle::run("simulator-features", "SimulatorFeaturesOracle", false)
         }
         ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),

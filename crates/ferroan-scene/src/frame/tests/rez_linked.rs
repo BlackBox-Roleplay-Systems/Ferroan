@@ -499,6 +499,7 @@ fn scripted_two_part_asset(owner: Uuid) -> Vec<u8> {
         running: false,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     };
     let mut root = crate::xml::blank_part();
     root.uuid = Uuid::from_u128(0x5121);

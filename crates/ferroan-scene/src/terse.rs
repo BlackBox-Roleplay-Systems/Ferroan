@@ -81,7 +81,7 @@ use tokio::sync::Notify;
 use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
-use crate::avatars::{AvatarPacket, AvatarPackets};
+use crate::avatars::{AvatarPacket, AvatarPackets, PacketCategory};
 use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
@@ -542,6 +542,35 @@ impl AvatarBoard {
 /// packets C# writes straight onto the task outbox wait beside the queue
 /// and are taken first ([`ViewerFeed::take_avatar_packets`]).
 pub struct ViewerFeed {
+    /// `LLClientView.SessionId` (`LLClientView.cs` 404), the circuit's own
+    /// `CircuitExpect::session_id` (`ferroan-client`'s `circuit.rs` 507-521),
+    /// which the packet never carries and which the frame otherwise has no
+    /// handle on (Q941).
+    ///
+    /// It is here and not on the job because the one writer that needs it —
+    /// `ChangePlacement`'s `SendRemoveInventoryItems` (681), whose
+    /// `AgentData.SessionID` is 13574's `SessionId` — reads it off the seat's
+    /// feed. 676 and 679 resolve the presence and the client where they run,
+    /// and they run **before** 680's read, so the posting worker resolves the
+    /// seat through `TerrainFrame::placement_seat` before that read and
+    /// `crate::placement::PlacementNotice` carries this feed until the frame
+    /// writes: the feed of the seat that held the owner when the seat was
+    /// resolved, stamped when that seat attached. It is therefore **not** the
+    /// circuit Q912 FIX 6 captures for a reply. FIX 6 is about 1777's
+    /// `UpdateCreateInventoryItem`, which takes `remoteClient` and never
+    /// re-resolves it; `ChangePlacement` is not a reply and takes no
+    /// `remoteClient`. The two agree for one unbroken seat and part company the
+    /// moment an item moves for an owner other than the agent who raised the
+    /// packet — and a reconnection during 680's read parts them for the owner's
+    /// own agent too, the element keeping the resolved seat's session (Q941 FIX 3).
+    ///
+    /// The nil is the seam's and the tests': [`ViewerFeed::sharing`] builds one
+    /// with no circuit behind it, and the production feed is built by
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for), which
+    /// stamps the circuit's session at the region's attach site in
+    /// `circuit_dispatch.rs`. A writer that takes the session as an
+    /// argument cannot reach this field's default by accident.
+    session: Uuid,
     queue: Mutex<EntityUpdateQueue>,
     property_queue: Mutex<PropertyQueue>,
     objects: Arc<StoredScene>,
@@ -691,6 +720,7 @@ impl ViewerFeed {
     ) -> Self {
         Self {
             objects,
+            session: Uuid::nil(),
             queue: Mutex::new(EntityUpdateQueue::new()),
             property_queue: Mutex::new(PropertyQueue::default()),
             packets: Mutex::new(AvatarPackets::default()),
@@ -706,6 +736,21 @@ impl ViewerFeed {
             wind: Mutex::new(None),
             terrain_patches: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The feed with [`Self::session`] set to a circuit's own session (Q941).
+    ///
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for) is the
+    /// only production caller; [`Self::sharing`] leaves the field nil for the
+    /// feeds a test or a seam builds with no circuit behind them.
+    pub(crate) fn with_session(mut self, session: Uuid) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// `LLClientView.SessionId` (404), the circuit this feed serves (Q941).
+    pub fn session(&self) -> Uuid {
+        self.session
     }
 
     /// `Scene.TimeDilation`.
@@ -1099,6 +1144,33 @@ impl ViewerFeed {
         }
     }
 
+    /// Queue a whole reply under one hold of the feed, or none of it, and answer
+    /// with whether it was queued.
+    ///
+    /// [`Self::send_avatar_packet`] is the one-packet door: it refuses one packet
+    /// past [`crate::MAX_AVATAR_PACKETS`] and tells nobody, because a caller
+    /// sending one packet has nothing to lose but that packet. A reply whose
+    /// header and chunks go through it one at a time can land its header and lose
+    /// its chunks, which is a viewer told an asset is 601 bytes and handed nothing
+    /// — and for a transfer answer nothing ever comes to take the loss back, the
+    /// pin's family having no resend. This is the door for a reply that is one
+    /// message: the room is measured for the whole of it
+    /// ([`AvatarPackets::push_all`]) and the wake is given once.
+    ///
+    /// The kill side-effect of [`Self::send_avatar_packet`] is not here. A reply
+    /// carries no kill, and a caller that needs one sends it through the
+    /// one-packet door first.
+    ///
+    /// It answers nothing, as [`Self::send_avatar_packet`] does: a refusal is
+    /// reported by `region.avatar-packets` with the observed figure, and every
+    /// other refusal in the transfer family is the pin's own bare `return`, so
+    /// there is nothing left for the caller to do with the answer.
+    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) {
+        if self.packets().push_all(packets) {
+            self.wake.notify_one();
+        }
+    }
+
     /// `SendObjectPropertiesFamilyData` for the root local id.
     pub(crate) fn enqueue_family(&self, local_id: u32, request_flags: u32) {
         self.properties().enqueue_family(local_id, request_flags);
@@ -1166,10 +1238,53 @@ impl ViewerFeed {
         }
     }
 
-    /// The oldest `max` waiting avatar packets, in the order the frame sent
-    /// them. The rest stay for the next pass.
+    /// The oldest `max` waiting avatar packets, the task category's first, then
+    /// the land category's, then the asset's. The rest stay for the next pass.
+    ///
+    /// Three categories were never one order — the pin writes each packet
+    /// straight onto the outbox of its own category — so this hands over the
+    /// feed in [`PacketCategory::ALL`]'s order and not in the order the frame
+    /// sent them. A caller that wants one category and the others left where
+    /// they are wants [`Self::take_avatar_packets_on`].
     pub fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket> {
         self.packets().take(max)
+    }
+
+    /// The oldest `max` waiting avatar packets of one category, in the order the
+    /// frame sent them. The other two categories stay in their own queues.
+    ///
+    /// This is the door a circuit serves a category from: it asks one at a time
+    /// and in [`PacketCategory::ALL`]'s order, so a transfer answer's chunks
+    /// filling the asset queue cannot reach past a health update waiting behind
+    /// them (`docs/found/Q939.md`).
+    pub fn take_avatar_packets_on(
+        &self,
+        category: PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        self.packets().take_on(category, max)
+    }
+
+    /// Bytes of transfer answer this viewer's feed still carries, the figure
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) bounds
+    /// (Q939). It comes down as [`Self::take_avatar_packets`] gives the chunks
+    /// back, so what it measures is what is **outstanding** on this circuit and
+    /// not what the session has spent: a viewer who opens a notecard, has it
+    /// taken and opens another is charged only for the run still waiting.
+    pub fn transfer_outstanding(&self) -> usize {
+        self.packets().transfer_outstanding()
+    }
+
+    /// Slots this viewer's feed holds, which `region.avatar-packets` counts.
+    ///
+    /// Test-only, for the same reason [`AvatarPackets::queued`] is: a test that
+    /// **stages** a queue to one slot below the bound has to know the staging
+    /// took every slot it claimed. Nothing in the feed's own path reads the
+    /// figure — [`Self::send_avatar_packet`] asks the queue, and the queue
+    /// refuses.
+    #[cfg(test)]
+    pub fn packet_count(&self) -> usize {
+        self.packets().queued()
     }
 
     /// `SendEntityUpdate` for an avatar's terse flags. A full queue refuses
@@ -1598,6 +1713,51 @@ fn cull_dequeued(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q941: the `SessionId` 13574 writes into the removal is the circuit's own,
+    /// and a feed carries what its builder was handed. [`ViewerFeed::sharing`]
+    /// alone leaves the nil; the production builder
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for) stamps the
+    /// session over it, and the region's attach site in `circuit_dispatch.rs`
+    /// is what hands that builder the arriving circuit's `session_id`.
+    ///
+    /// **This is the feed's half of the carry and no more.** The body builds feeds
+    /// directly, so reverting the attach site to `new_feed()` leaves it green,
+    /// and so does every case in `circuit_dispatch.rs`'s own test module: its
+    /// three tests are the wear-post cap and none attaches a viewer. The
+    /// seat-to-removal half is witnessed one crate over, by `take_drive.rs`'s
+    /// `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply` and
+    /// `buy_drive.rs`'s `a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply`
+    /// and `a_refused_first_contents_add_tells_the_buyer_and_answers_no_item`,
+    /// which build the seat with `new_feed_for` and read the session back out of
+    /// 681's element. None of those three is seated by a login, so none witnesses
+    /// the attach site's own argument either; `main.rs`'s
+    /// `the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session`
+    /// walks a refused add over a production circuit with nothing in it naming a
+    /// session, and is the case reverting the attach site reddens.
+    #[test]
+    fn a_feed_carries_the_circuit_session_and_nothing_else_sets_it() {
+        let session = Uuid::from_u128(0x0941_0000_0000_0000_0000_0000_0000_0000);
+        let unbonded = || {
+            ViewerFeed::sharing(
+                AvatarBoard::default(),
+                Arc::default(),
+                Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            )
+        };
+        assert!(
+            unbonded().session().is_nil(),
+            "a feed with no circuit behind it carries the nil, and not a guess"
+        );
+        assert_eq!(
+            unbonded().with_session(session).session(),
+            session,
+            "the one builder that has a circuit hands its own session on"
+        );
+        // `with_session` takes `self` by value, so there is no feed that carries a
+        // session and is still the feed that was built without one: a carry is
+        // either whole or the builder was never called.
+    }
 
     #[test]
     fn a_still_root_packs_the_improved_terse_block() {
@@ -2447,6 +2607,11 @@ mod tests {
     /// waiting terse update.
     #[test]
     fn an_undrained_feed_refuses_past_its_bound_and_reports_it() {
+        // The lock is here because this test fires `region.avatar-packets` and
+        // `frame/tests/asset_transfer_replay.rs` measures that id's counter as a
+        // delta around one of its own answers: without it the two race and the
+        // delta is wrong.
+        let _lock = crate::parcels::limits_lock();
         let feed = ViewerFeed::new(AvatarBoard::default());
         feed.offer_terse(1, 7);
         for id in 0..crate::avatars::MAX_AVATAR_PACKETS as u32 {

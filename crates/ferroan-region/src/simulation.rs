@@ -323,12 +323,15 @@ pub struct SimulationState {
     /// does not stop these. Serve end and process shutdown abort them, then
     /// take whatever close the guard staged.
     admissions: Arc<Mutex<HashMap<Uuid, Vec<tokio::task::JoinHandle<()>>>>>,
-    /// The region's simulator features: the `OpenSimExtras` map a region module
-    /// publishes through (`SimulatorFeaturesModule.cs` 254–300). Shared by
-    /// every clone. `SampleMoneyModule.RegionLoaded` writes `currency-base-uri`
-    /// here at startup (Q709). The `SimulatorFeatures` capability that hands the
-    /// map to a viewer is P6.47 and does not exist yet, so nothing reads the map
-    /// outside the tests that drive the write.
+    /// The region's simulator features: `SimulatorFeaturesModule`'s `m_features`
+    /// map, filled with the default set at construction
+    /// (`SimulatorFeaturesModule.cs` 172–230) and read by the
+    /// `SimulatorFeatures` capability (`HandleSimulatorFeaturesRequest`, 318–358,
+    /// Q918, the phase 6 plan's P6.47). Shared by every clone.
+    /// `SampleMoneyModule.RegionLoaded` writes `currency-base-uri` here at
+    /// startup (Q709), and the capability's handler deep-copies the map, adds
+    /// the two PBR keys under the viewer's TPBR flag and rewrites
+    /// `destination-guide-url` for the agent before answering it.
     features: Arc<Mutex<ferroan_scene::features::SimulatorFeatures>>,
 }
 
@@ -704,7 +707,14 @@ impl SimulationState {
             roots: Arc::new(Mutex::new(HashMap::new())),
             prepared: Arc::new(Mutex::new(HashMap::new())),
             admissions: Arc::new(Mutex::new(HashMap::new())),
-            features: Default::default(),
+            // The pin's `Initialise` (78–89) reads `[SimulatorFeatures]` and
+            // then fills the defaults (88), so the store is built already
+            // filled and a module's `RegionLoaded` publishes on top of it.
+            features: {
+                let mut features = ferroan_scene::features::SimulatorFeatures::new();
+                features.add_default_features(&config.simulator_features);
+                Arc::new(Mutex::new(features))
+            },
             scene: None,
             environment: Arc::new(tokio::sync::Mutex::new(
                 ferroan_scene::EnvironmentModule::new(config.id, config.name.clone()),
@@ -6835,7 +6845,7 @@ mod tests {
 
     /// Attach a viewer for `agent` with `teleport_flags` on its link and seat it
     /// at `body`: the two things an opening circuit leaves. The link is what
-    /// `crates/ferroan-region/src/circuit_dispatch.rs` 954-973 builds and what
+    /// `crates/ferroan-region/src/circuit_dispatch.rs` 955-974 builds and what
     /// `AddNewAgent`'s `sp.TeleportFlags = (TPFlags)aCircuit.teleportFlags;`
     /// (`Scene.cs` 3439) records on a presence the scene creates, and the seat
     /// is what puts a fresh body's camera at the pose it was seated with
@@ -8538,7 +8548,12 @@ mod tests {
     // ---- the login fill (Q644) ----
 
     /// [`test_config`] with the `[Experience]` gate on and the remote
-    /// connector pointed at `base`, as the shipped includes select it.
+    /// connector pointed at `base`, as the shipped includes select it — and with
+    /// the friends connector beside it, because `[Modules] ExperienceServices`
+    /// is a `[Modules]` section and `FriendsModule.Initialise` (152-166) enables
+    /// the friends module on that section's presence, so `InitModule` (168-192)
+    /// has a connector to load or the region does not start. Nothing here opens
+    /// one: no case below reaches a friendship door.
     fn experience_test_config(base: &str, region: Uuid) -> RegionConfig {
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
@@ -8546,7 +8561,9 @@ mod tests {
              [GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n\
              [Experience]\nEnabled = true\n\
              [Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
-             [ExperienceService]\nExperienceServerURI={base}\n"
+             [ExperienceService]\nExperienceServerURI={base}\n\
+             [Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n\
+             [FriendsService]\nFriendsServerURI={base}\n"
         ))
         .unwrap();
         let regions = ferroan_config::Config::parse(&format!(

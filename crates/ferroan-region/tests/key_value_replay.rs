@@ -770,6 +770,7 @@ fn replay_part(
         // them; the key-value bodies read no permissions.
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     });
     part
 }

@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod asset_transfer;
 pub mod attachment_save;
 pub mod attachments;
 pub mod avatars;
@@ -162,6 +163,7 @@ pub mod money;
 mod motion;
 pub mod name_requests;
 pub mod notecard;
+pub mod now_wearing;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;
@@ -174,14 +176,21 @@ mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod outfit_window;
 pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
+pub mod pending_writes;
 mod persist;
 mod persist_mysql;
 mod persist_pgsql;
+// Q941's own module: `Scene.ChangePlacement`'s three viewer messages, which
+// `Scene.AddInventoryItem`'s fallback buys when it moves an item off a folder
+// the packet named. Its notice type rides `inventory_ops::OpDelivery`, so the
+// module is public and the enum's variant is not wider than the type it holds.
+pub mod placement;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
@@ -195,6 +204,7 @@ mod region_start;
 pub mod remote_data;
 pub mod remote_load;
 mod rez;
+pub mod rez_script;
 mod row_cell;
 mod script_clock;
 pub mod script_compile_target;
@@ -245,7 +255,7 @@ mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use arrival::{IncomingCreate, IncomingCreateOutcome};
-pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
+pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS, PacketCategory};
 pub use buy::{
     AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
     ITEM_NO_TRANSFER, SALE_TYPE_CONTENTS, SALE_TYPE_COPY, SALE_TYPE_NOT, SALE_TYPE_ORIGINAL,
