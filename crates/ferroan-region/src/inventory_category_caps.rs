@@ -1553,6 +1553,23 @@ mod tests {
     /// on the product side and this test records the header as a fact and compares
     /// the content type, which [`status`] does carry.
     ///
+    /// **Four of the head's six lines and three more recorded figures are facts
+    /// about the pin's listener and not about the answer**, and each is excepted
+    /// here by name, because [`CapAnswer`] carries `status`, `content_type`,
+    /// `body` and `content_range` and nothing else — no version phrase, no reason
+    /// phrase and no head list. `version` (`HTTP/1.1`) and `reason`
+    /// (`OK`, `BadRequest`, …) are the status line's other two terms, with nothing
+    /// in the answer to compare them against; `expected.threw`, named further
+    /// down, is the third. Of the six lines, `Date: «date»` is the listener's own
+    /// clock (`OSHttpServer/HttpResponse.cs` 254) folded to the fixture's existing
+    /// token, `Connection: close` and `Server: OSWebServer` are the status
+    /// switch's (268-289) and the server's, and `Retry-After: 60` is 1207's, above.
+    /// The other two **are** compared: `Content-Type` by name, and `Content-Length`
+    /// read out of the head below beside `bodyLength` and not instead of it.
+    /// `path` is the `«path»` token, and the two flags that say what it stands for
+    /// are asserted per case: Ferroan routes this cap by `exchange.name` and never
+    /// reads `exchange.path`, so a drawn path is a fact only the recording holds.
+    ///
     /// One mock and one client serve all seventeen, the way
     /// `every_recorded_folder_op_leaves_the_creator_unanswered` serves one worker
     /// fourteen folder ops, so the walk opens one listener and one task and not
@@ -1591,6 +1608,24 @@ mod tests {
             // 1203-1208: the agent the frame holds no presence for.
             let absent =
                 !fixture_flag(input, "present", &what) || fixture_flag(input, "deleted", &what);
+
+            // The cap path's two flags, asserted before the walk asks anything of
+            // them. `GetNewCapPath()` (166-169) is `"/" + UUID.Random()` and the
+            // path is read back out of the registry the constructor filled and not
+            // typed, so a registration that took the literal road would carry the
+            // path as text and leave the `«path»` token standing for nothing. The
+            // draw is witnessed by the recording's own two figures and not by a
+            // value on this side, because `create_category` routes on
+            // `exchange.name` and never reads `exchange.path`.
+            assert!(
+                fixture_flag(expected, "pathIsDrawn", &what),
+                "{what}: the bunch registered the cap under a drawn path"
+            );
+            assert_eq!(
+                fixture_number(expected, "pathVersion", &what),
+                4,
+                "{what}: the draw is a version 4, as 166-169's UUID.Random() is"
+            );
 
             let (frame, _feed) = if absent {
                 frame_with_viewer().await
@@ -1680,6 +1715,18 @@ mod tests {
                 usize::try_from(fixture_number(expected, "bodyLength", &what))
                     .unwrap_or_else(|error| panic!("{what}: the recorded body length: {error}")),
                 "{what}: the body's length in bytes, which is what the head named"
+            );
+            // The head's own line, read out of the head and not out of the
+            // fixture's restatement of it. The two agreeing is what the reply says,
+            // and a body the answer wrote in a length the head did not name fails
+            // here and not in `bodyLength` alone.
+            let head_length: usize = head_field(expected, "Content-Length", &what)
+                .parse()
+                .unwrap_or_else(|error| panic!("{what}: the head's Content-Length: {error}"));
+            assert_eq!(
+                answer.body.len(),
+                head_length,
+                "{what}: the length the head named, which is what the reply carried"
             );
 
             // The calls, in the order the handler made them. Without them a case that
