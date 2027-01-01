@@ -7,11 +7,12 @@
 //! [`TerrainFrame::object_duplicate_on_ray`] takes every block's local id in
 //! packet order and [`Scene::duplicate_on_ray`] runs the body once per block,
 //! as the client's loop over `ObjectData` does (`LLClientView.cs` 10089–10097,
-//! the fold that picks the rez group at 10085–10087). Every one of the fifty
-//! cases in `fixtures/link/cases.json` names a single block, so nothing there
-//! witnesses the loop; these do, once with two different sources and once with
-//! the same source named twice, which is what a viewer that sends a repeated id
-//! asks for and what a body that deduplicated the ids would refuse.
+//! the fold that picks the rez group at 10085–10087). Every one of the
+//! fifty-six cases in `fixtures/link/cases.json` names a single block, so
+//! nothing there witnesses the loop; these do, once with two different
+//! sources and once with the same source named twice, which is what a
+//! viewer that sends a repeated id asks for and what a body that
+//! deduplicated the ids would refuse.
 //!
 //! The nil ray target is the third, and the fixture reaches it too
 //! (`dup-ray-no-target`): `GetSceneObjectPart(UUID)` at `Scene.cs` 3908 takes
@@ -48,7 +49,9 @@ const RAY_END: [f32; 3] = [132.0, 64.0, 30.0];
 /// A metre cube's top face sits half a scale above its centre and
 /// `ScaleOffset / 2` (3943) pushes the copy out by half again, so the copy
 /// lands one scale above the target — the number `fixtures/link/cases.json`
-/// records for the six cases whose ray hits.
+/// records for the six metre-cube cases that hit. Of the fifteen ray cases
+/// twelve hit and three refuse, and the other six hits are the cases whose
+/// parts are not the cube, whose landings are not this number.
 const RAY_LANDED: [f32; 3] = [132.0, 64.0, 26.0];
 
 /// Where the two viewers stand, far enough from the target that nothing else
