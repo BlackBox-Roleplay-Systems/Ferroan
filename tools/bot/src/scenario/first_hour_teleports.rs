@@ -2846,6 +2846,14 @@ mod tests {
                     true,
                 )
                 .await;
+                // The one packet this region **sends** rather than answers a request
+                // with, and recorded because a test has to be able to say the region
+                // sent it: the `Unanswered` shape above is a `continue` inside the
+                // branch that writes this, and "no (254) went out" is the claim that
+                // branch makes. An empty recorder cannot make a claim of that form,
+                // which is why the assertion beside it needed this line and not only
+                // the two assertions on the requests the region received.
+                saw.record(ImprovedInstantMessage::ID, DEST);
                 continue;
             }
 
@@ -3239,8 +3247,10 @@ mod tests {
         );
         assert_eq!(
             stage.saw.count(),
-            4,
-            "out, offer, take and back are four requests"
+            5,
+            "out, the offer the region sent, take and back are five packets on the wire, \
+             four of them requests: the (254) is the one packet this region sends, and the \
+             recorder holds what the region put on the wire and not only what it received"
         );
         let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
         stage

@@ -1617,8 +1617,12 @@ pub(in crate::scenario) mod tests {
     }
 
     impl Saw {
-        /// Record one request the region answered: its message number and the id it
-        /// named, [`Uuid::nil`] for one that names none.
+        /// Record one packet the region put on the wire: its message number and the id
+        /// it named, [`Uuid::nil`] for one that names none. Every request the loopback
+        /// region answers is recorded here, and so is the one packet it **sends** that
+        /// a test asks about -- the offer's (254) -- because a claim of the form "the
+        /// region sent it" cannot be made from an empty recorder: the entries absent
+        /// from it look the same whether the region sent one or never had an arm to.
         pub(in crate::scenario) fn record(&self, id: MsgId, named: Uuid) {
             self.answered
                 .lock()
@@ -1634,7 +1638,8 @@ pub(in crate::scenario) mod tests {
                 .clone()
         }
 
-        /// How many requests the region answered that were not traffic.
+        /// How many packets the region put on the wire, which for a region that only
+        /// answers requests is the requests it answered that were not traffic.
         pub(in crate::scenario) fn count(&self) -> usize {
             self.entries().len()
         }
