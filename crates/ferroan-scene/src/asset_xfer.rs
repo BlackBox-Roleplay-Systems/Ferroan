@@ -61,9 +61,15 @@
 //! ([`IDLE_MS`], `asset-xfer.idle-ms`). Each reports through
 //! [`ferroan_diag`] rather than growing a buffer or a map without end.
 
+use ferroan_diag::{self, Kind};
 use uuid::Uuid;
 
 use crate::xfer_upload::{LAST_PACKET, XferIdSource};
+
+/// The route the three bounds report on, as [`crate::xfer_upload`]'s two do at
+/// its own `ROUTE`: the frame thread, which is where an upload lives and where
+/// the byte and open ceilings are reached.
+const ROUTE: &str = "scene";
 
 /// The largest number of bytes one asset upload may assemble
 /// (`asset-xfer.upload-bytes`, Q931).
@@ -100,11 +106,18 @@ pub const MAX_OPEN_UPLOADS: usize = 32;
 /// How long an upload with no traffic is kept, in milliseconds
 /// (`asset-xfer.idle-ms`, Q931).
 ///
-/// The terrain machine's own idle figure (`scene_terrain_upload.rs`
-/// `TERRAIN_UPLOAD_IDLE_MS`), reused so the two routes age the same way: the
-/// pin's uploader is freed by departure and by `RemoveXferUploader` and by
-/// nothing else, and Ferroan adds this only so an upload whose viewer vanished
-/// mid-transfer does not hold its bytes until the region stops.
+/// The figure is the pin's *terrain* route's and not its asset route's:
+/// `EstateManagementModule.TerrainUploadIdle` (`EstateManagementModule.cs`
+/// 1793) is `TimeSpan.FromMinutes(2)`, a static readonly and not a region
+/// setting, applied at 1830-1837 in `HandleUploadTerrain` against
+/// `LastActivity`. Nothing on the asset route ages an upload at all — the
+/// module's three files read a clock exactly once, at `AssetXferUploader.cs`
+/// 282, inside `if (m_dumpAssetToFile)` and only to name a debug dump — and the
+/// pin frees an uploader only by `RemoveXferUploader` (136-152) or
+/// `RemoveAgentAssetTransactions` (131-139), so a viewer that vanished
+/// mid-transfer holds its bytes until it reconnects. Ferroan reuses the terrain
+/// figure so the two routes age the same way; `scene_terrain_upload.rs`'s
+/// `TERRAIN_UPLOAD_IDLE_MS` is Ferroan's name for it and not the pin's.
 pub const IDLE_MS: i64 = 2 * 60 * 1000;
 
 /// The ten ids `defaultIDs` (40-54) holds: the viewer's own default texture and
@@ -559,21 +572,21 @@ impl AssetXferUploader {
         // otherwise replace the buffer with everything past the first four. The
         // pin's `else` has no inner `else`, so a first datagram of four bytes or
         // fewer stores nothing at all.
-        let mut refusal = None;
+        // Each refusal carries the length it would have reached, so the one
+        // readout below can report the observed figure and not only the ceiling.
+        let mut refused: Option<(Refusal, usize)> = None;
         if self.data.len() > 1 {
-            if self.data.len().saturating_add(data.len()) > MAX_UPLOAD_BYTES {
-                refusal = Some(Refusal::TooLarge {
-                    max: MAX_UPLOAD_BYTES,
-                });
+            let want = self.data.len().saturating_add(data.len());
+            if want > MAX_UPLOAD_BYTES {
+                refused = Some((Refusal::TooLarge { max: MAX_UPLOAD_BYTES }, want));
             } else {
                 self.data.extend_from_slice(data);
             }
         } else if data.len() > 4 {
             let rest = &data[4..];
-            if self.data.len().saturating_add(rest.len()) > MAX_UPLOAD_BYTES {
-                refusal = Some(Refusal::TooLarge {
-                    max: MAX_UPLOAD_BYTES,
-                });
+            let want = self.data.len().saturating_add(rest.len());
+            if want > MAX_UPLOAD_BYTES {
+                refused = Some((Refusal::TooLarge { max: MAX_UPLOAD_BYTES }, want));
             } else {
                 self.data.clear();
                 self.data.extend_from_slice(rest);
@@ -583,7 +596,17 @@ impl AssetXferUploader {
         // 169: the confirm goes out whatever happened to the bytes, and carries
         // the number the viewer sent with its high bit intact.
         let confirm = confirm_packet(xfer_id, packet_id);
-        if let Some(refusal) = refusal {
+        if let Some((refusal, want)) = refused {
+            // Ferroan's own ceiling and the readout the pin cannot give: the
+            // bytes are refused, the upload is not retired by this and the
+            // viewer is still confirmed.
+            ferroan_diag::refuse(
+                ferroan_diag::ASSET_XFER_UPLOAD_BYTES,
+                Kind::Hard,
+                MAX_UPLOAD_BYTES as u64,
+                want as u64,
+                ROUTE,
+            );
             return PacketReply::Refused { confirm, refusal };
         }
         // 171-175: the last-packet bit is the viewer's, high bit and all.
@@ -759,9 +782,22 @@ impl Uploaders {
         transaction: Uuid,
         now_ms: i64,
     ) -> Result<&mut AssetXferUploader, Refusal> {
+        // The pin's lazy age check, in the pin's place: `HandleUploadTerrain`
+        // (1830-1837) retires a held place whose client is gone or whose
+        // `LastActivity` is past `TerrainUploadIdle` when the *next* upload asks,
+        // so the room an abandoned upload held is freed before the ceiling counts
+        // and not after it refuses.
+        self.retire_stale(now_ms, Some(transaction));
         if !self.by_transaction.iter().any(|(id, _)| *id == transaction)
             && self.by_transaction.len() >= MAX_OPEN_UPLOADS
         {
+            ferroan_diag::refuse(
+                ferroan_diag::ASSET_XFER_OPEN,
+                Kind::Hard,
+                MAX_OPEN_UPLOADS as u64,
+                self.by_transaction.len() as u64,
+                ROUTE,
+            );
             return Err(Refusal::TooManyOpen {
                 max: MAX_OPEN_UPLOADS,
             });
@@ -824,12 +860,56 @@ impl Uploaders {
 
     /// [`IDLE_MS`]: the uploaders whose last datagram is older than the figure,
     /// as transaction ids. Ferroan's own; the pin frees them only on departure.
+    /// A query and nothing else — [`Self::retire_stale`] is the sweep.
     pub fn stale(&self, now_ms: i64) -> Vec<Uuid> {
         self.by_transaction
             .iter()
             .filter(|(_, uploader)| now_ms - uploader.last_activity_ms() > IDLE_MS)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// [`IDLE_MS`] as a sweep: retire every upload [`Self::stale`] names and
+    /// report each one under `asset-xfer.idle-ms` with the age that retired it.
+    ///
+    /// The pin has no counterpart. It retires an uploader by exactly two routes,
+    /// `RemoveXferUploader` (136-152) from the three completion paths and
+    /// `RemoveAgentAssetTransactions` (131-139) from `Scene.cs` 4096 on
+    /// departure, and nothing ages one: the module's three files read a clock
+    /// once, at 282, inside `if (m_dumpAssetToFile)` and only to name a debug
+    /// dump. So a viewer that vanished mid-transfer without a clean departure
+    /// holds its assembled bytes until it reconnects. This closes that, and is
+    /// not a substitute for departure, which still ends every upload at once.
+    ///
+    /// The sweep runs where the pin's own lazy check runs — `HandleUploadTerrain`
+    /// (1830-1837) ages the held place when the *next* upload asks rather than on
+    /// a timer — so [`Self::request_xfer_uploader`] retires before it counts,
+    /// which is what makes room under [`MAX_OPEN_UPLOADS`] rather than refusing
+    /// an upload that an abandoned one should have freed.
+    ///
+    /// `keep` is the transaction the caller is asking for, and it is never
+    /// retired whatever its age: `RequestXferUploader` (68-90) hands back the
+    /// uploader that is already there and leaves `StartUpload`'s own state check
+    /// (196-203) to refuse it, so retiring the asked-for one here would let a
+    /// viewer begin again on a transaction the pin refuses as `AlreadyStarted`.
+    pub fn retire_stale(&mut self, now_ms: i64, keep: Option<Uuid>) -> Vec<Uuid> {
+        let mut dropped = Vec::new();
+        self.by_transaction.retain(|(id, uploader)| {
+            let age = now_ms - uploader.last_activity_ms();
+            if age <= IDLE_MS || Some(*id) == keep {
+                return true;
+            }
+            ferroan_diag::drop_bound(
+                ferroan_diag::ASSET_XFER_IDLE_MS,
+                Kind::Hard,
+                IDLE_MS as u64,
+                age as u64,
+                ROUTE,
+            );
+            dropped.push(*id);
+            false
+        });
+        dropped
     }
 
     pub fn len(&self) -> usize {
@@ -1225,6 +1305,46 @@ mod tests {
         // one with traffic is not.
         assert_eq!(uploads.stale(IDLE_MS + 1).len(), MAX_OPEN_UPLOADS - 1);
         assert!(uploads.stale(0).is_empty());
+    }
+
+    /// [`IDLE_MS`] as the sweep the pin has no counterpart for, and the lazy
+    /// place the pin puts it in: `HandleUploadTerrain` (1830-1837) ages the held
+    /// place when the *next* upload asks rather than on a timer, so an abandoned
+    /// upload frees its room before [`MAX_OPEN_UPLOADS`] counts and not after it
+    /// refuses. The exemption is the second half — `RequestXferUploader` 68-90
+    /// hands back the uploader that is already there and `StartUpload` 196-203
+    /// refuses it, so retiring the asked-for one would let a viewer begin again
+    /// on a transaction the pin refuses as `AlreadyStarted`.
+    #[test]
+    fn an_abandoned_upload_frees_its_place_when_the_next_one_asks() {
+        let mut uploads = Uploaders::default();
+        for index in 0..MAX_OPEN_UPLOADS {
+            uploads
+                .request_xfer_uploader(Uuid::from_u128(u128::from(index as u8) + 1), 0)
+                .unwrap();
+        }
+
+        // At the ceiling and asked for at the same instant, so nothing is stale
+        // and the refusal stands.
+        assert!(matches!(
+            uploads.request_xfer_uploader(Uuid::from_u128(900), 0),
+            Err(Refusal::TooManyOpen { .. })
+        ));
+
+        // Two minutes later all 32 are abandoned, so the sweep runs first, frees
+        // the room and the upload is taken: one entry, not 33 and not a refusal.
+        let late_at = IDLE_MS + 1;
+        let late = Uuid::from_u128(901);
+        assert!(uploads.request_xfer_uploader(late, late_at).is_ok());
+        assert_eq!(uploads.len(), 1);
+
+        // The asked-for transaction survives its own age, and the same instant
+        // without the exemption retires it.
+        let after = late_at + IDLE_MS + 1;
+        assert!(uploads.retire_stale(after, Some(late)).is_empty());
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads.retire_stale(after, None), vec![late]);
+        assert!(uploads.is_empty());
     }
 
     /// `AgentUploads`: `GetUserTransactions` 108-123 creates on demand and
