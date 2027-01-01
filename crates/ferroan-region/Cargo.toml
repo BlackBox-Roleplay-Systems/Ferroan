@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 axum = "0.8"
+# `Util.ToDateTime(acc.Created).ToString("M/d/yyyy", invariant)` on the (169)
+# resident route (Q921), the same call `crates/ferroan-scene`'s NPC birth text
+# and `crates/ferroan-services`'s last-login renderings carry. Already in the
+# graph through `ferroan-scene`, so this adds the edge and no package to it.
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 ferroan-client = { path = "../ferroan-client" }
 ferroan-config = { path = "../ferroan-config" }
 ferroan-db = { path = "../ferroan-db" }

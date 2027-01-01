@@ -105,7 +105,7 @@ wearer's 1.9 m, because nothing else sizes a Ferroan character and 0.95 m of
 half-height would leave the newcomer 10 cm inside the one below it. The teleport
 word is read off the arriving agent's own viewer link, which the circuit attaches
 before it raises the arrival
-(`crates/ferroan-region/src/circuit_dispatch.rs` 1071), so the gate reads a real
+(`crates/ferroan-region/src/circuit_dispatch.rs` 1072), so the gate reads a real
 login and an agent with no viewer -- a created NPC -- reads 0 and casts nothing.
 An arrival the cast does not move is answered bit for bit as the terrain lift
 answered it: the landing height replaces the position only when a hit was
@@ -433,7 +433,7 @@ and its seat match from 20919 and 20940 to 21036 and 21057, `step_avatars` from 
 to 43124 and `open_stored_viewer_with_flags` from 43650 to 43770. The merge also made
 `ViewerLink::teleport_flags` an `Arc<AtomicU32>` -- one shared cell per admitted
 session rather than a word on the link, which is why the arm's own comment names
-`circuit_dispatch.rs` 1071 and not 990 -- and moved Q865's camera reset, the pin's
+`circuit_dispatch.rs` 1072 and not 990 -- and moved Q865's camera reset, the pin's
 `ScenePresence.cs` 1636, from above the lift to below it, because the pin writes `pos`
 over `m_pos` at 1615 and only then reaches 1636.
 

@@ -97,8 +97,22 @@ async fn store(assets: &AssetClient, job: &NotecardAsset) {
         upload_attempts: 0,
     };
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        // The pin discards the answer at 2286 but reads the post-store id at
+        // 2308, and `AssetServicesConnector.Store` puts that id on
+        // `asset.FullID` (`AssetBase.cs` 321-330 and 303-307). The item the
+        // frame already landed keeps the drawn id, so a service that answered a
+        // UUID of its own leaves the two apart. Queued as its own reference
+        // mismatch; meanwhile the difference is logged rather than dropped.
+        Ok(Some(stored)) if stored != asset.id => {
+            tracing::warn!(
+                "ferroan-region: the notecard asset service answered {} for the asset {} the item \
+                 names; OSSL_Api.cs 2308 reads the post-store id and this write does not yet",
+                stored,
+                asset.id
+            );
+        }
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: notecard asset {} was not stored; the item still points at it",
                 asset.id
@@ -122,8 +136,12 @@ mod tests {
 
     /// A mock asset service on a local listener: every POST records its
     /// decoded asset and answers the id the pin's service echoes. `refuse_first`
-    /// makes the first store answer a different id, the refusal `store` reads
-    /// as a failure. The server task runs until the test's runtime ends, as
+    /// makes the first store answer `UUID.Zero`, the reply `AssetService.cs`
+    /// 177-180 gives when its database would not take the document and
+    /// `AssetServicesConnector.Store` 362-365 reads as `string.Empty` — the
+    /// refusal `store` answers `Ok(None)` for. A different *valid* id is not a
+    /// refusal there: 368 compares and 372 assigns it, and the arm above logs
+    /// the difference. The server task runs until the test's runtime ends, as
     /// the buy and copy workers' mocks do.
     async fn mock_service(refuse_first: bool) -> (String, Arc<Mutex<Recorded>>) {
         let recorded = Arc::new(Mutex::new(Recorded::default()));
@@ -141,22 +159,23 @@ mod tests {
                             .unwrap();
                         let decoded = ferroan_services::decode_asset(&bytes).unwrap();
                         let first = {
-                            let mut guard = services
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
+                            let mut guard =
+                                services.lock().unwrap_or_else(|poison| poison.into_inner());
                             guard.attempts.push(decoded.asset.clone());
                             guard.attempts.len() == 1
                         };
                         let reply_id = if refuse_first && first {
-                            Uuid::new_v4()
+                            // The zero the pin's service answers when its
+                            // database would not take the document, not a
+                            // random id: a valid id is a replacement 372
+                            // assigns, which is the arm above that logs.
+                            Uuid::nil()
                         } else {
                             decoded.asset.id
                         };
                         (
                             axum::http::StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{reply_id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&reply_id.to_string()),
                         )
                     }
                 }),
@@ -212,10 +231,10 @@ mod tests {
         assert_eq!(stored.upload_attempts, 0);
     }
 
-    /// A refused store does not stop the worker: the first job's answer
-    /// carries a different id — the refusal `store` reads as a failure — and
-    /// the second job still posts, the drain continuing exactly as the pin's
-    /// ignored store answer lets it.
+    /// A refused store does not stop the worker: the first job's answer carries
+    /// `UUID.Zero`, the refusal `AssetClient::store` answers `Ok(None)` for and
+    /// this module logs, and the second job still posts, the drain continuing
+    /// exactly as the pin's ignored store answer lets it.
     #[tokio::test]
     async fn a_refused_store_does_not_stop_the_worker() {
         let (base, recorded) = mock_service(true).await;

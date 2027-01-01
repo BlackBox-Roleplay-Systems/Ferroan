@@ -2566,6 +2566,17 @@ pub(crate) struct StoredScene {
     /// and calls [`Self::set_script_editors_admins_only`] once at startup
     /// (Q846), as it does for the two above.
     script_editors_admins_only: AtomicBool,
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 96, 175-176), the one value
+    /// `CanCreateObjectInventory` tests (2463-2467): an LSL item may not be
+    /// put into an object's inventory at all, administrators included, which is
+    /// the defect
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records and not a reading of it. The region resolves the
+    /// `allowed_script_creators` key and calls
+    /// [`Self::set_script_creators_admins_only`] once at startup (Q897), as it
+    /// does for the three above.
+    script_creators_admins_only: AtomicBool,
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
@@ -3481,6 +3492,7 @@ impl StoredScene {
             propagate_permissions: AtomicBool::new(true),
             bypass_permissions: AtomicBool::new(true),
             script_editors_admins_only: AtomicBool::new(false),
+            script_creators_admins_only: AtomicBool::new(false),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             script_pending: Mutex::new(VecDeque::new()),
@@ -3595,6 +3607,22 @@ impl StoredScene {
     /// The resolved value the script edit gate reads.
     pub(crate) fn script_editors_admins_only(&self) -> bool {
         self.script_editors_admins_only.load(Ordering::Relaxed)
+    }
+
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 175-176), which `CanCreateObjectInventory` tests
+    /// at 2463-2467 and which refuses an LSL item into an object's inventory
+    /// without regard to who asks. The region resolves the
+    /// `allowed_script_creators` key and calls this once at startup, before
+    /// logins (Q897), as it does for the two above.
+    pub(crate) fn set_script_creators_admins_only(&self, admins_only: bool) {
+        self.script_creators_admins_only
+            .store(admins_only, Ordering::Relaxed);
+    }
+
+    /// The resolved value the new-script gate reads.
+    pub(crate) fn script_creators_admins_only(&self) -> bool {
+        self.script_creators_admins_only.load(Ordering::Relaxed)
     }
 
     fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {
@@ -4394,6 +4422,126 @@ impl StoredScene {
             }
         }
         items
+    }
+
+    /// The group-wide resume's read, `SceneObjectPartInventory.cs` 1999-2034 over
+    /// `SceneObjectGroup.Inventory.cs` 604-612 (Q897, P5.103a): every LSL item on
+    /// every part of the addressed part's group whose pending owner change is
+    /// still up, each with the local id of the part that **holds** it. The order
+    /// is the group's own — [`Self::group_parts`], root first — and inside a part
+    /// the inventory's enumeration order, which is the order the pin's
+    /// `m_scripts.Values` snapshot is taken in (2011).
+    ///
+    /// The part travels with the item because the pin's walk is per part and not
+    /// per group: `SceneObjectGroup.Inventory.cs` 609-611 calls
+    /// `parts[i].Inventory.ResumeScripts()` for every part, and that method is
+    /// `SceneObjectPartInventory.cs` 1999 over **its own** `m_scripts` (2011), so
+    /// the clear at 2030 lands on the row of the part that holds the item and
+    /// never on the addressed part's. A walk that handed back bare item ids would
+    /// have its caller clear against the addressed part, find no such row in a
+    /// linkset's root inventory, and leave every child part's script owed — posted
+    /// `changed(CHANGED_OWNER)` again by the next rez into the group.
+    ///
+    /// The flag is **read** here and **cleared** by
+    /// [`Self::clear_item_owner_changed`], and not by this walk, so the read and
+    /// the write are two calls the caller pairs per item. The pin clears at 2030
+    /// only for an item whose engine accepted the resume — `if
+    /// (!engine.ResumeScript(item.ItemID)) continue;` (2024) skips the clear, so
+    /// an item the engine does not hold keeps its pending change and is posted the
+    /// next time it is resumed. Ferroan's caller gates the same way (Q897 FIX 2),
+    /// reading `HasOrIsLoading` off the pair the script thread publishes in
+    /// `ferroan-scripting`'s `SharedRuntime` rather than commanding the thread
+    /// for it, because a command from the frame would put the frame's reply behind
+    /// a drive that may itself be waiting for the frame.
+    /// `frame/scene_rez_new_script.rs`'s `resume_group_scripts` records the gate,
+    /// its two residuals and their reasons.
+    ///
+    /// The LSL filter is `inv_type == INV_TYPE_LSL`, the reading
+    /// [`Self::clear_script_perms`] takes of the pin's `m_scripts` for the same
+    /// reason, and not the `asset_type` filter [`Self::group_script_items`] takes
+    /// of `PhloxEngine.cs` 1938-1956: the two pins read different collections and
+    /// this row ports the second.
+    ///
+    /// The disabled-region guard is the caller's and not this walk's: the pin's is
+    /// `m_scene.RegionInfo.RegionSettings.DisableScripts` at
+    /// `SceneObjectGroup.Inventory.cs` 605, above the parts, and the frame's live
+    /// counterpart is `Scene::scripts_enabled`.
+    pub(crate) fn owner_changed_scripts(&self, local_id: u32) -> Vec<(u32, Uuid)> {
+        let mut items = Vec::new();
+        let Some((_root, parts)) = self.group_parts(local_id) else {
+            return items;
+        };
+        for part in parts {
+            for item in &part.items {
+                if item.inv_type == crate::region_start::INV_TYPE_LSL && item.owner_changed {
+                    // `part.local_id` is the key [`Self::view`] and
+                    // [`Self::clear_item_owner_changed`] take: a stored part
+                    // carries its own store id, the reading the `by_local_id`
+                    // insert and `EditBack::root_local` already make.
+                    items.push((part.local_id, item.item_id));
+                }
+            }
+        }
+        items
+    }
+
+    /// The resume's own write, `item.OwnerChanged = false`
+    /// (`SceneObjectPartInventory.cs` 2030), for one item the script thread
+    /// accepted and nothing else's.
+    ///
+    /// `local_id` names the part that **holds** the item and not necessarily the
+    /// one a rez addressed: the pin's per-part walk clears on the holder's own
+    /// inventory (609-611 over 1999), so [`Self::owner_changed_scripts`] hands
+    /// each owed item back with its holder. The group's root is still resolved
+    /// from it through [`Self::group_local_ids`], root first, so a child's clear
+    /// stamps the same root the addressed part's would.
+    ///
+    /// The shape is [`Self::set_item_grant`]'s — the runtime part, the posed entry
+    /// for an admitted one, one stamp for the group's root — and the stamp is what
+    /// makes the next backup carry the cleared row. The word is runtime-only like
+    /// the two it sits beside (`xml_read.rs` 558 skips the column), so this clears
+    /// a fact the load never carried and no store keeps; the stamp is for the
+    /// parts' own bookkeeping and not for this field.
+    ///
+    /// `None` is a hidden or unknown part or an item the part no longer holds,
+    /// which the pin's walk never reaches: its snapshot at 2011 is taken under the
+    /// same read lock the parts are enumerated in. A caller that passed the
+    /// addressed part for a child's item would land here and silently keep the
+    /// word, which is the shape this pairing exists to prevent.
+    pub(crate) fn clear_item_owner_changed(&self, local_id: u32, item_id: Uuid) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        if !item.owner_changed {
+            return None;
+        }
+        item.owner_changed = false;
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex is
+        // not reentrant, as [`Self::set_item_grant`] scopes itself.
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
     }
 
     /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
@@ -11145,6 +11293,7 @@ impl StoredScene {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         });
         // The serial steps once per add (1093), and the wire reading of an
         // unset serial over items is the 1 the C# counter reaches after its
@@ -11185,6 +11334,136 @@ impl StoredScene {
             owner_id,
             group_id,
         })
+    }
+
+    /// `RezNewScript`'s item write (Q897, P5.103a): the addressed part's own
+    /// task inventory gains the script row
+    /// [`crate::rez_script::new_script_item`] built from the viewer's packet.
+    /// The pin's call is `part.Inventory.AddInventoryItem(taskItem, false)`
+    /// (`Scene.Inventory.cs` 2731), which is the public two-argument overload
+    /// at `SceneObjectPartInventory.cs` 1032-1035 over the body at
+    /// 1072-1108 — the same body [`Self::add_notecard_item_with_masks`] ports,
+    /// and the same figures come back: the part's own uuid in both parent
+    /// columns and its own group in place of the packet's (1078-1081), the name
+    /// [`crate::notecard::find_available_name`] chose (1074, over
+    /// 1011-1024), the serial stepped once (1093) and the group's changed flag
+    /// marked (1107).
+    ///
+    /// This is the **non-exclusive** add, and that is the whole reason it is
+    /// not [`Self::add_task_item`]: the pin reaches `AddInventoryItem` here and
+    /// `AddInventoryItemExclusive` (1041-1059), the method the exclusive add
+    /// ports, from a different act. The exclusive add removes the first item of
+    /// the same name before it adds, so reusing it would delete a Contents item
+    /// to make room for a new script — data loss the pin cannot produce.
+    ///
+    /// The answer is the name that landed, and `None` is every refusal: a
+    /// hidden or unknown part, the two names the pin drops the add over (the
+    /// exhausted suffix search and the empty request, 1075-1076), Ferroan's own
+    /// cap and a taken item id (1085, 1098-1099). The caller cannot tell the
+    /// refusals apart and does not have to — the pin's `AddInventoryItem` is
+    /// void, `RezNewScript` returns the part whatever the add did (2741) and
+    /// `CreateScriptInstance` then finds no task item and records the pin's
+    /// "TaskItem ID {0} could not be found" (500-509), which Ferroan's start
+    /// door answers as [`crate::RegionScriptOutcome::Stopped`] when its re-read
+    /// finds nothing. So the name is for the log line and nothing else.
+    ///
+    /// The `Scripted` bit rides the landing as it does in [`Self::add_task_item`],
+    /// for the reason that add's doc gives: the pin sets it in
+    /// `CreateScriptInstance` (492), which the frame defers to the region's
+    /// worker and the worker cannot write part state. The test is the add's own
+    /// gate for the part's script map — `item.InvType == (int)InventoryType.LSL`
+    /// (1088-1092) — and not the asset type [`Self::add_task_item`] reads, because
+    /// this is that method's body and 1088 is its own line; the two tests
+    /// coincide on every packet the viewer's "New Script" sends, which carries
+    /// `InvType` 10 and `AssetType` 10 together.
+    ///
+    /// Three things the pin runs here have no Ferroan counterpart, as the three
+    /// [`Self::add_task_item`] names have: `TriggerScriptChangedEvent(Changed.INVENTORY)`
+    /// with `AggregateInnerPerms` (1104-1106), `HasInventoryChanged` (1094) and
+    /// the part's script map itself (1090-1091), whose Ferroan reading is the
+    /// stored rows the start's re-read walks.
+    pub(crate) fn add_script_item(&self, local_id: u32, mut item: InventoryItem) -> Option<String> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        // The pin adds to the part the call addresses, so the row lands on that
+        // part and not the group's root (1078-1079 read `m_part.UUID`).
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        let names = addressed.items.iter().map(|item| item.name.as_str());
+        let name = crate::notecard::find_available_name(names, &item.name)?;
+        // Ferroan's own cap, the one the pin does not have, reported on the id
+        // [`Self::add_task_item`] reports on and with this act's own route.
+        let observed = addressed.items.len() as u64 + 1;
+        if observed > MAX_TASK_ITEMS {
+            refuse(
+                OBJECT_TASK_ITEMS,
+                Kind::Hard,
+                MAX_TASK_ITEMS,
+                observed,
+                "rez-script",
+            );
+            return None;
+        }
+        if addressed
+            .items
+            .iter()
+            .any(|held| held.item_id == item.item_id)
+        {
+            return None;
+        }
+        // `AddInventoryItem`'s overwrites (1078-1081).
+        item.parent_id = addressed.uuid;
+        item.parent_part_id = addressed.uuid;
+        item.name = name.clone();
+        item.group_id = addressed.group_id;
+        if item.inv_type == crate::region_start::INV_TYPE_LSL {
+            addressed.flags |= SCRIPTED;
+        }
+        addressed.items.push(item);
+        // The serial steps once per add (1093), and the wire reading of an
+        // unset serial over items is the 1 the C# counter reaches after its
+        // first step from zero, as the notecard add and the removals read it.
+        addressed.inventory_serial = Some(addressed.inventory_serial.unwrap_or(0).wrapping_add(1));
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let attachment = self.attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(name)
     }
 
     /// The `CopyBundleToInventory` preparation for one admitted group

@@ -939,18 +939,25 @@ fn pre_rez_group(
     }
 }
 
-/// `SceneObjectPartInventory.ChangeInventoryOwner` (234–261).
+/// `SceneObjectPartInventory.ChangeInventoryOwner` (234–261), including
+/// `item.OwnerChanged = true` (254): a rezzed object's contents carry the pending
+/// owner change into the group-wide resume `Scene.Inventory.cs` 2739 runs as
+/// `RezNewScript`'s own last act. [`crate::StoredScene::owner_changed_scripts`]
+/// is its reader and `frame/scene_rez_new_script.rs`'s `resume_group_scripts` the
+/// walk that acts on it.
 pub(crate) fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
     for item in &mut part.items {
         if owner != item.owner_id {
             item.last_owner_id = item.owner_id;
         }
         item.owner_id = owner;
+        item.owner_changed = true;
     }
 }
 
 /// `SceneObjectPart.ApplyNextOwnerPermissions` (5645–5657) with the
-/// inventory's (1820–1831).
+/// inventory's (1820–1831), whose `item.OwnerChanged = true` (1827) lands here
+/// for the same reader as [`change_inventory_owner`]'s 254 does.
 pub(crate) fn apply_next_owner_permissions(part: &mut ObjectPart) {
     part.base_mask &= part.next_owner_mask | PERM_EXPORT;
     part.owner_mask &= part.next_owner_mask;
@@ -960,6 +967,7 @@ pub(crate) fn apply_next_owner_permissions(part: &mut ObjectPart) {
         item.current_permissions &= item.next_permissions;
         item.base_permissions &= item.next_permissions;
         item.everyone_permissions &= item.next_permissions;
+        item.owner_changed = true;
     }
 }
 

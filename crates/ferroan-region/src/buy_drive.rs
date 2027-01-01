@@ -182,12 +182,26 @@ async fn copy_job(
         data,
         upload_attempts: 0,
     };
-    // `m_scene.AssetService.Store(asset)` (198): the result is ignored, as it
-    // is on the take path — a refusal or a transport failure leaves the item
-    // pointing at an asset the service never took.
+    // `m_scene.AssetService.Store(asset)` (198): a refusal or a transport
+    // failure leaves the item pointing at an asset the service never took. A
+    // service that answered a UUID of its own is a third case this write does
+    // not yet follow: the pin reads the post-store id at `BuySellModule.cs`
+    // 206, and `AssetServicesConnector.Store` puts that id on `asset.FullID`
+    // (`AssetBase.cs` 321-330 and 303-307) while the item below keeps the id
+    // `CreateAsset` drew. Queued as its own reference mismatch; meanwhile the
+    // difference is logged rather than dropped, so a grid running an old asset
+    // server leaves a record of the two ids.
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(stored)) if stored != asset.id => {
+            tracing::warn!(
+                "ferroan-region: the buy asset service answered {} for the asset {} the item names; \
+                 BuySellModule.cs 206 reads the post-store id and this write does not yet",
+                stored,
+                asset.id
+            );
+        }
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: buy asset {} was not stored; the item still points at it",
                 asset.id
@@ -733,6 +747,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
 
@@ -908,9 +923,7 @@ mod tests {
 
     /// The .NET serializer string document the asset service answers with.
     fn asset_reply(id: Uuid) -> String {
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-        )
+        crate::remote_asset::serializer_document(&id.to_string())
     }
 
     fn result_reply(success: bool) -> String {
