@@ -429,6 +429,50 @@ impl GridSendRoute {
         })
     }
 
+    /// One message, waiting for a place in the queue instead of being refused
+    /// when it is full.
+    ///
+    /// [`Self::send`] is a `try_send` and never waits, because both of its callers
+    /// run somewhere that must not stall: Q847's delivery thread, and the give's
+    /// hand-off on the frame. [`crate::group_notice_away`]'s wave is the third
+    /// caller and the only one that may wait, and the difference is the reason the
+    /// away queue exists: a notice to a large group is exactly the case that fills
+    /// [`GRID_SEND_QUEUE`] places, and a message refused there is dropped with
+    /// `im.grid-send-queue` reported against it — so a thousand members away would
+    /// refuse 960 of their own messages and put the region's whole outbound depth
+    /// behind the rest, which is the failure `GroupNoticeSender.cs` 36-42 describes
+    /// for the pin's transfer queue with the numbers swapped.
+    ///
+    /// The wait ends when the route's worker takes a job, or when the route closes
+    /// and the answer is [`GridSendError::WorkerGone`]; the route's own worker
+    /// drains this queue under a ten-second deadline per post, so a place arrives.
+    /// **No readout is written here.** A wait is not a refusal, and the message is
+    /// not lost to the bound: `enqueue` reports `im.grid-send-queue` for the
+    /// messages it turns away, and this answers nothing for the ones it holds.
+    ///
+    /// The sending end is cloned out from under the lock and the guard dropped
+    /// before the await, so a worker parked here does not hold the lock and
+    /// [`Self::close`] can still take the route's end from another task.
+    pub async fn send_waiting(&self, message: &OutboundMessage) -> Result<(), GridSendError> {
+        let sender = self
+            .tx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(mpsc::Sender::clone);
+        let Some(sender) = sender else {
+            // Closed, not full, and the same no-readout case `enqueue` makes.
+            return Err(GridSendError::WorkerGone);
+        };
+        sender
+            .send(GridSendJob {
+                message: message.clone(),
+                result: None,
+            })
+            .await
+            .map_err(|_| GridSendError::WorkerGone)
+    }
+
     /// How many messages reached `HandleUndeliverableMessage`.
     pub fn undelivered(&self) -> u64 {
         self.undelivered.load(Ordering::Acquire)
