@@ -2104,7 +2104,7 @@ impl SharedRuntime {
         if let Some(mark) = marks.get_mut(&id)
             // Q932: the figure moves on the word and not on the call. The
             // thread publishes at every drive's start
-            // (`thread.rs` 4628) whether or not anything changed, so a region
+            // (`thread.rs` 4660) whether or not anything changed, so a region
             // with running scripts publishes several times a frame and most of
             // those writes are the word the mark already stands. Counting the
             // call would put the figure in the hundreds every second and tell
