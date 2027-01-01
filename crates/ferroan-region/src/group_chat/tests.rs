@@ -454,7 +454,7 @@ impl Seams {
 }
 
 /// One limit's hit count, read the way the crate's other counter tests read
-/// theirs — `main.rs` 24369-24375 — as the metrics text's one line per
+/// theirs — `main.rs` 24370-24376 — as the metrics text's one line per
 /// (limit, action) pair. No serial lock is taken, and the reason holds per id
 /// rather than globally: each of the four this file reports is driven by
 /// exactly one test in this file, so no counter can move under a test running

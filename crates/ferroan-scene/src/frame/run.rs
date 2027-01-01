@@ -926,6 +926,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // the entry leg reads the stamp the pin's handler reads before it writes
     // it (`LandManagementModule.cs` 459-464).
     scene.ban_enforcement_movement(map.as_deref());
+    // Q721's review FIX 5: re-offer the `experience_permissions_denied` posts the
+    // script thread's shared command queue refused while it was full, before the
+    // parcel pass can add another. The pin has no counterpart - its `PostEvent`
+    // (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded queue
+    // and cannot refuse - so the list is Ferroan's own bounded state and the tick
+    // is where it drains.
+    scene.experience_denials_due();
     // `EventManagerOnClientMovement` after the avatar has moved. A teleport
     // only stores the new position; this is the send on the next tick.
     note_parcel_crossings(scene);
