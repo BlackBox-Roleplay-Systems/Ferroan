@@ -62,7 +62,10 @@ ferroan-physics = { path = "../ferroan-physics", features = ["test-support"] }
 # A dev-dependency feature and not a plain one, for the reason above.
 ferroan-scripting = { path = "../ferroan-scripting", features = ["test-hooks"] }
 ferroan-testkit = { path = "../ferroan-testkit" }
-tokio = { version = "1", features = ["macros", "rt"] }
+# `time` is for `pending_writes`' tests alone: the count itself is a lock and a
+# watch, and the wait it guards is bounded by its caller in the region rather
+# than here, so no ordinary build of this crate reaches a timer.
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
 
 [lints]
