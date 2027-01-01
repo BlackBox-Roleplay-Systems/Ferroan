@@ -3942,7 +3942,7 @@ pub(crate) enum Request {
     /// Q639): the gate, then the host store and the subscription, which a bot
     /// with no physics actor leaves unsatisfied for the navigation poll's lazy
     /// attach (823–836) to retry. `host` is the pin's `hostGroup`; the bridge
-    /// the subscription would attach to is Q842b1's. The answer is whether the
+    /// the subscription would attach to is Q842b's. The answer is whether the
     /// door ran.
     BotRegisterCollision {
         bot: Uuid,
@@ -12313,7 +12313,7 @@ impl TerrainFrame {
     /// unsatisfied: the record keeps its host and the navigation poll's lazy
     /// attach (823–836) retries it, so [`Scene::bot_state`]'s
     /// `collision_event_host` can be set while `collision_bridge` is still
-    /// false. The bridge itself is Q842b1's and nothing subscribes through it
+    /// false. The bridge itself is Q842b's and nothing subscribes through it
     /// yet.
     pub fn bot_register_collision_events(
         &self,

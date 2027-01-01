@@ -143,7 +143,7 @@
 //! (823–836). The doors themselves are the frame's scene methods in
 //! `frame/scene_bot_collision.rs`, which cite their pin lines there. The
 //! remembered collider UUIDs the delivery keeps (133–134) and the path event
-//! the record's list exists for are Q842b1's and this row's event half, and
+//! the record's list exists for are Q842b's and this row's event half, and
 //! are not here.
 //!
 //! Q638 (P5.47c) adds the outfit writes the create's read belonged to and the
@@ -606,7 +606,7 @@ pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
 /// teleport-fallback state Q635 adds (68, 75, 92–99, 111–114) and the four
 /// profile fields Q637 adds (69–72) and the collision registration Q639 adds
 /// (103, 125–126). The remembered collider state the same class carries beside
-/// them (133–134) belongs to the bridge's delivery, Q842b1's, and is not here.
+/// them (133–134) belongs to the bridge's delivery, Q842b's, and is not here.
 #[derive(Clone, Debug)]
 pub struct BotRecord {
     /// `BotData.BotID` (543): the NPC's agent id, which `CreateNPC` drew or
@@ -644,7 +644,7 @@ pub struct BotRecord {
     /// `BotDeregisterFromCollisionEvents` (1809–1815) clears it without
     /// comparing the group it was given.
     ///
-    /// The bridge itself is Q842b1's: nothing reads this id until then, and the
+    /// The bridge itself is Q842b's: nothing reads this id until then, and the
     /// delivery the pin's `OnBotCollision` (876–976) runs off it — the host's
     /// script-event mask (883–884), the three phase gates, the remembered
     /// collider UUIDs (133–134) — is that row's.
@@ -1582,7 +1582,7 @@ impl BotSession {
     ///
     /// The answer is whether the bridge is attached after the call, which is
     /// the pin's `data.CollisionHandler != null`. The attachment itself is
-    /// Q842b1's: the pin's `pa.OnCollisionUpdate += data.CollisionHandler`
+    /// Q842b's: the pin's `pa.OnCollisionUpdate += data.CollisionHandler`
     /// reaches an event Ferroan's stand-in actor does not carry, so what this
     /// writes is the state the bridge will subscribe through.
     pub(crate) fn subscribe_collision_bridge(&mut self, bot: Uuid, physical: bool) -> bool {

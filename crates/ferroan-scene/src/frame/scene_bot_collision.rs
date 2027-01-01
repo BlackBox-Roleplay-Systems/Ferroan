@@ -1,3 +1,34 @@
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2026 Legion Builds
+// Copyright (c) Contributors
+//
 // Copyright (c) Contributors, http://opensimulator.org/
 // See CONTRIBUTORS.TXT for a full list of copyright holders.
 //
@@ -23,15 +54,47 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
-//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs.
-//
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs
+//     (`BotData.CollisionEventHost` 103, `CollisionPhysActor` and
+//      `CollisionHandler` 125–126, `RemoveBot` 558–574 whose unsubscribe at
+//      564 this crate's `Scene::remove_bot` now runs, the lazy attach
+//      823–836 with its collect under `lock (m_bots)` at 825–833 and its
+//      subscribe outside at 834–836, `SubscribeBotCollision` 852–862 with its
+//      already-bridged answer at 854, the presence read at 855, the actor at
+//      856, the null-actor return at 857 and the two field writes with the
+//      `+=` at 859–861, `UnsubscribeBotCollision` 864–870 with the `-=` at
+//      867 and the two clears at 868–869, `BotRegisterForCollisionEvents`
+//      1801–1807 with the host write at 1805 and the subscribe at 1806,
+//      `BotDeregisterFromCollisionEvents` 1809–1815 with the host clear at
+//      1813 and the unsubscribe at 1814, over the gate
+//      `GetBotWithPermission` 276–282 over `GetBot` 267–274 and `GetBotSP`
+//      317–321)
+//   Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs
+//     (the two doors' declarations at 247 and 250, with their docs at 246
+//      and 249)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs
+//     (`CheckPermissions` 451–486, the predicate the gate runs, over
+//      `CreateNPC`, `DeleteNPC`, `GetNPC` and `GetOwner`)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//     (`PhysicsActor`, the seat test Ferroan reads off `Body::has_actor`)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The bodies follow their C# methods step by step, in the pin's order of
+// checks and with the pin's branches: the gate, then the record's host write
+// or clear, then the subscription with its two guards. The recording that
+// witnesses the two doors is `fixtures/npc/bot-collision.txt`, which
+// `tools/npc-oracle` writes by compiling `BotManager.cs`, `IBotManager.cs`,
+// `NPCModule.cs` and `INPCModule.cs`, with the small pin files its project
+// compiles beside them, from the reference checkout over the row's doubles.
+// The three notices above are the sources' own licence text, kept unchanged
+// as `docs/PORTING.md` asks; no line of C# code is copied into this file.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+//   the pin's two fields `CollisionPhysActor` and `CollisionHandler`
+//   (125–126) as one `bool`, which the pin sets and clears together
+//   (859–861, 868–869) and which has no handler list behind it here, and the
+//   seat test read off `Body::has_actor` (`motion.rs` 995–997) rather than
+//   `sp?.PhysicsActor`; both are divergences, named in the bodies' own docs
+//   and in `docs/found/Q639.md`.
 // SPDX-License-Identifier: MIT
 
 //! Q639's bot collision registration: the prim group a script registers a

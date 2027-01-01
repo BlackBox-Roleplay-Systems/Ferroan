@@ -12,7 +12,7 @@
 //! The pin's two doors answer void, so what one order witnesses is the record's
 //! fields and the actor's own subscription, and this crate holds the first and
 //! not the second: [`crate::bot::BotRecord`]'s `collision_event_host` (103) and
-//! `collision_bridge` (125–126), the bridge being the state Q842b1's delivery
+//! `collision_bridge` (125–126), the bridge being the state Q842b's delivery
 //! will subscribe through. Every state line below is read off those two and off
 //! the seat's [`Body::has_actor`](crate::motion::Body), which is the pin's
 //! `sp?.PhysicsActor != null` (855–857) read the way `scene_bot_collision.rs`
