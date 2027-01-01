@@ -1376,6 +1376,49 @@ mod tests {
         assert!(packets.is_empty());
     }
 
+    /// The upload's answer is queued on the asset category, and a task ask is not
+    /// answered by it (Q931).
+    ///
+    /// [`PacketCategory::of`] is the scene's half of the reading the circuit makes
+    /// again when it picks an outbox, and 6044's `Asset` is the one line no other
+    /// test in the item feeds through a queue: with the arm deleted the packet
+    /// lands in the task queue, an ask for the asset category answers empty and an
+    /// ask for the task category answers with it, and every other test in the
+    /// crate still passes. This one does not. It reaches the answer through
+    /// `push`'s own call to `of` at 1122 and not by calling `of` and asserting on
+    /// the answer alone.
+    ///
+    /// The message's fields are the template's defaults and are not what this
+    /// witnesses; the circuit's two (334) tests hold the bytes.
+    #[test]
+    fn the_upload_answer_is_queued_on_the_asset_category() {
+        let answer = AvatarPacket::AssetUploadComplete(
+            ferroan_protocol::msgs::AssetUploadComplete::default(),
+        );
+        let mut packets = AvatarPackets::default();
+        assert!(packets.push(AvatarPacket::Health(1.0)));
+        assert!(packets.push(answer));
+
+        let asset = packets.take_on(PacketCategory::Asset, 1);
+        assert_eq!(
+            asset.len(),
+            1,
+            "the asset ask reaches the upload's answer, which 6044 writes on the \
+             `Asset` category and not on the task outbox the eight deviations ride"
+        );
+        assert!(
+            matches!(asset[0], AvatarPacket::AssetUploadComplete(_)),
+            "and it is the answer and not the health packet queued ahead of it: {asset:?}"
+        );
+        assert_eq!(
+            packets.take_on(PacketCategory::Task, 1),
+            [AvatarPacket::Health(1.0)],
+            "the task ask reaches the health packet; with the arm deleted this is \
+             the answer and the asset ask above answers empty"
+        );
+        assert!(packets.is_empty());
+    }
+
     /// Whether `camera_normal` takes the dividing branch the fixture recorded.
     fn divides_on_this_host() -> bool {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

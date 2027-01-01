@@ -33528,3 +33528,104 @@ async fn the_forced_zerocode_survives_when_the_coding_is_shorter() {
          sixteen zero bytes as `00 10`"
     );
 }
+
+/// The (334) joins the asset outbox, and a dry asset bucket holds it while the
+/// task packet fed beside it leaves (Q931).
+///
+/// The two tests above hold the (334)'s bytes and its coding, and neither can
+/// see **which outbox** the packet joined: `fed_run` hands back the circuit's
+/// raw datagrams and `of_id` filters them by message number, and a packet the
+/// catch-all arm routed to the task bucket still leaves on it — so deleting
+/// `avatar_bucket`'s `AssetUploadComplete` arm leaves both green, and the
+/// recording's replay in `ferroan-scene` never reads the classification and is
+/// green with it too. This is the test that does not. The shape is
+/// Q939's dry-bucket pair: the asset channel is dried under the packet, so a
+/// circuit charging the (334) to `ASSET` holds it where the pin's own
+/// `DequeueOutgoing` keeps a packet whose bucket has no credit at the head for
+/// the next pass (`LLUDPClient.cs` 638-660), and serves the health packet
+/// beside it; one charging it to the task bucket — the catch-all's answer —
+/// leaves it in the first pass. The refill is the other half of the hold: a
+/// held answer is a delay and not a loss.
+#[tokio::test(start_paused = true)]
+async fn the_upload_answer_is_held_by_a_dry_asset_bucket_as_the_outbox_holds_it() {
+    use ferroan_protocol::msgs::{AssetUploadComplete, HealthMessage};
+
+    let mut message = AssetUploadComplete::default();
+    message.asset_block.uuid =
+        Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").expect("the generator's sample id");
+    message.asset_block.type_ = 0x2a;
+    message.asset_block.success = true;
+
+    let source = Arc::new(BlockFeed::default());
+    // The health packet first, as Q939's pair puts it: the pass serves the task
+    // packet and holds the answer behind it.
+    source.packets.lock().unwrap().extend([
+        crate::AvatarPacket::Health(1.0),
+        crate::AvatarPacket::AssetUploadComplete(message),
+    ]);
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    // The bot's blob with the task channel at its floor, as Q939's pair sets it,
+    // and the asset channel where the bot leaves it: the spend below dries the
+    // asset channel alone, so the health packet beside the (334) has credit.
+    let mut blob = ferroan_bot::throttle::initial_throttle_bytes();
+    blob[16..20].copy_from_slice(&8000.0f32.to_le_bytes());
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+
+    // Credit first, so the spend has something to take: a bucket that was never
+    // dripped holds none, and a spend against none proves nothing.
+    state.advance_throttle(Duration::from_millis(200));
+    assert!(
+        state
+            .throttle
+            .try_spend(ASSET, 5_000, state.throttle_clock.now_secs()),
+        "the asset bucket must take the spend and go negative, or the pass below \
+         proves nothing"
+    );
+    state.maintain(&io).await.unwrap();
+
+    let left = |id: ferroan_protocol::MsgId| {
+        io.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+            .count()
+    };
+    assert_eq!(
+        left(HealthMessage::ID),
+        1,
+        "the task packet leaves while the asset bucket is dry: the two buckets are \
+         independent, and a health message is not held behind the upload's answer"
+    );
+    assert_eq!(
+        left(AssetUploadComplete::ID),
+        0,
+        "6044 writes the upload's answer on the `Asset` category, so a dry asset \
+         bucket holds it; a circuit routing it to the task outbox — the catch-all's \
+         answer — leaves it here"
+    );
+    assert_eq!(
+        state.pending_asset.len(),
+        1,
+        "and it waits in the asset bucket, which is where 6044's category puts it"
+    );
+
+    // Refill, and the answer leaves without the region sending it again.
+    state.advance_throttle(Duration::from_secs(1));
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        left(AssetUploadComplete::ID),
+        1,
+        "the refill lets it out: a held answer is a delay and not a loss"
+    );
+    assert!(state.pending_asset.is_empty(), "and the bucket drained");
+}
