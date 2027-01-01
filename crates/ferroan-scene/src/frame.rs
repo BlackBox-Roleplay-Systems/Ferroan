@@ -23688,10 +23688,42 @@ impl Scene {
     /// [`take_or_hold_departed_outfit`](Self::take_or_hold_departed_outfit) took
     /// with the presence, and both answer the look they arrived in rather than
     /// nothing.
+    ///
+    /// The records answer the same way and from the presence's other live half:
+    /// its own [`crate::frame::scene_detach::AppearanceAttachments`] model,
+    /// which `AttachmentsModule`'s wear (1414) and ground take-off (859) write
+    /// and the look never sees again (Q899 FIX 3). A hat the viewer attached is
+    /// attached in the model and not in the snapshot, and a hat the viewer took
+    /// off is still in the snapshot, so without the overlay the take-off
+    /// reappears in the saved outfit and in every bot cloned from the owner.
+    ///
+    /// Two gates stand in front of it. The presence must be a **viewer**,
+    /// because nothing rezzes or writes an NPC's records until Q899b and an
+    /// overlay would erase the ones its seat look carries — the rejection
+    /// `docs/found/Q899.md`'s third bullet records, and the half of it this
+    /// answers: the seat keeps the rejection until Q899b gives it records of its
+    /// own. And the model must have been **read**, which `attachments_unread` is
+    /// the recorded mark of its not being. On the leg the login's `getavatar`
+    /// failed (Q571g) the region posted no rows, so the model holds nothing the
+    /// arrival did not drain, while the look holds the admitted appearance the
+    /// region fell through to (`crates/ferroan-region/src/avatar.rs`'s
+    /// `login_attachments`, whose `None` leg is this one) — the same
+    /// `AvatarData` the pin packs its own presence from at `LLLoginService.cs`
+    /// 1070–1073 over `AvatarService.cs` 57–60, and the same one
+    /// `AvatarServerPostHandler.cs` 106 answers. There the look is the closer of
+    /// the two and not the model, and the pin reaches no such leg at all: a
+    /// failed read throws, its `catch` at 691–696 logs the agent out, and the
+    /// wear the delta records is one Ferroan alone can make.
     fn owned_appearance(&self, owner: Uuid, look: &AvatarLook) -> crate::npc::NpcAppearance {
         let mut appearance = crate::bot::look_appearance(look);
         if let Some(rows) = self.now_wearing.get(owner) {
             appearance.outfit.wearables = rows;
+        }
+        if self.viewers.contains_key(&owner)
+            && let Some(avatar) = self.presences.get(&owner)
+            && !avatar.attachments_unread
+        {
+            appearance.outfit.attachments = avatar.appearance_attachments.get_attachments();
         }
         appearance
     }

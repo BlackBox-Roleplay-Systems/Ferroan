@@ -41,9 +41,10 @@ presence's model plus the copy the look was built with, so a wear or a take-off
 after the arrival moves the model and not the snapshot. What the snapshot is for
 is the door that reads a look rather than a presence — the outfit save and the
 bot doors — and for those the pin's own source is the appearance the look was
-copied from; the wearable half of that stopped being true on this branch's review
-round (Q899 FIX 2, below), where the two owner doors read the window's live rows
-instead. `TerrainFrame::presence_look` is the region's door onto that snapshot,
+copied from; both halves of that stopped being true on this branch's review
+round (Q899 FIX 2 and FIX 3, below), where the two owner doors read the window's
+live rows and the presence's own attachment model instead.
+`TerrainFrame::presence_look` is the region's door onto that snapshot,
 added in Q899's first-pass review so the arrival's own read has a witness: it
 answers the look a presence carries — an NPC's seat, else its viewer's link, in
 `Scene::presence_look`'s order and without `Scene::root_look`'s `!IsChildAgent`
@@ -51,7 +52,7 @@ test — and `TerrainFrame::stored_attachment_rows` answers the presence's live
 model beside it, the two being one read's halves and not kept in step. Q899b is
 the row that rezzes an NPC's records and keeps the two together;
 [docs/found/Q899.md](../../../docs/found/Q899.md) records why the overlay was
-rejected.
+rejected, and what the gate that lets it in leaves open.
 
 The two owner doors read the presence and not the snapshot, and they did not
 before (Q899 FIX 2). The review's claim was that the copy at `src/bot.rs`'s
@@ -78,11 +79,30 @@ wearables reply already takes at the pin's null-presence leg
 own outfit is deliberately
 not changed: 1638 reads `sp.Appearance`, the bot's own presence, and
 [`frame/scene_bot_outfits_tags.rs`]'s `save_bot_outfit` already reads that bot's
-seat look. The attachment half is still the snapshot and stays so until Q899b,
-which is why the overlay [docs/found/Q899.md](../../../docs/found/Q899.md)'s
-third bullet records as rejected belongs to that half and not to this one.
+seat look.
 
-The three cases are `src/frame/tests/outfit_save_q899.rs`, on a hand-built `Scene`
+The attachment half is the same read off the second live half, and it landed on
+the same round (Q899 FIX 3). `AttachmentsModule`'s wear (1414) and the ground
+take-off (859) write the presence's own `AppearanceAttachments` model — the same
+object the pin's 1610 copies — and the look never sees those writes again, so a
+hat the viewer attached was not attached in the saved outfit and a hat the viewer
+took off came back in it. `Scene::owned_appearance` now lays the model's records
+over the snapshot's, and two gates stand in front of it. The presence must be a
+**viewer**: nothing rezzes or writes an NPC's model until Q899b, so an NPC seat's
+model is empty and an unguarded overlay would erase the records its seat look
+carries, which is the rejection
+[docs/found/Q899.md](../../../docs/found/Q899.md)'s third bullet records and the
+half of it FIX 3 answers — the seat keeps the rejection until Q899b gives it
+records of its own. And the model must have been **read**, `attachments_unread`
+being the recorded mark of its not being: on Q571g's leg the region posted no
+rows, the model holds nothing the arrival did not drain, and the look holds the
+admitted appearance `login_attachments` (`crates/ferroan-region/src/avatar.rs`)
+fell through to — the same `AvatarData` the pin packs its own presence from at
+`LLLoginService.cs` 1070–1073 over `AvatarService.cs` 57–60 — so there the look
+is the closer of the two and not the model. What that leg leaves open is
+[docs/found/Q899.md](../../../docs/found/Q899.md)'s bullet of 2027-01-01.
+
+FIX 2's three cases are `src/frame/tests/outfit_save_q899.rs`, on a hand-built `Scene`
 rather than a `TerrainFrame` because both doors and the fold are `Scene` methods,
 so the three writes the pin makes across one session happen in one thread with no
 queue between them and the store is read back off the scene. Every case also
@@ -101,3 +121,28 @@ slot 4 and as wide as the seeded row. Reducing `owned_appearance` to the look
 alone fails all three with this row's own figures — the two replacement cases
 with `[14141414-1414-1414-1414-141414141414]` against `[21212121-2121-2121-2121-212121212121]`
 and the clear with the shirt still in it — so none is vacuous.
+
+FIX 3's four cases are the same file's other half, on the same hand-built `Scene`
+and carrying the same look-snapshot assertion.
+`a_hat_the_viewer_attached_is_in_the_stored_outfit` and
+`a_hat_the_viewer_took_off_is_gone_from_the_stored_outfit` drive the packet the
+circuit posts (112 and 114) over a hat admitted on land its owner holds, and the
+stored records are compared field by field against the snapshot's, which differ
+on the point, the item and the asset at once: every record the model holds has a
+nil asset, because `StoredAttachment` carries none and the scene holds no
+inventory rows for `1409`'s `GetItem` to read
+([docs/found/Q571c.md](../../../docs/found/Q571c.md)), while the snapshot's carry
+one. The take-off case arrives through the region's post rather than a session
+wear, so the record it lifts is the one `load` drained and not one the packet
+wrote, and `839`'s membership test reads the presence's own list, which the case
+seats as `frame/tests/detach.rs`'s scene seats its own.
+`an_npc_seat_saves_the_records_its_own_look_carries` clones a bot from an owner
+whose model holds a record and then saves the **bot's** outfit — the only cheap
+state where `root_look` answers a seat look and no viewer link exists, so the
+viewer gate is the whole of what stands between the two.
+`a_hat_worn_after_a_failed_login_read_leaves_the_admission_in_the_stored_outfit`
+drives the `None` post, which is what gives the gate's second condition a witness
+and not only a reason. Removing the overlay fails the first three with the
+snapshot's record against the model's and the take-off's stored one record against
+none; removing the viewer gate fails the NPC case with `[]`; and removing the
+unread gate fails the fourth with the model's record against the admission's.
