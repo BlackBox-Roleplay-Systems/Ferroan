@@ -23478,9 +23478,7 @@ impl Scene {
         // `GetBotWithPermission` (276–282): an id the session does not hold
         // answers nothing, one the NPC module does not hold answers nothing,
         // and one the caller has no permission for answers nothing.
-        let Some(record) = self.bots.record(bot).cloned() else {
-            return None;
-        };
+        let record = self.bots.record(bot).cloned()?;
         // The membership step, `NPCModule.cs` 453–465: `CheckPermissions` reads
         // `m_avatars`, and an id it does not hold answers false at 462–465
         // before any permission clause runs — the `npcID == callerID` test at
