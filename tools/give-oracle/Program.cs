@@ -929,6 +929,13 @@ static class Program
     const string CategoryFolderId = "00000000-0000-4000-8000-0000000000E1";
     const string CategoryParentId = "00000000-0000-4000-8000-0000000000E2";
 
+    // The parent 1257's double check reads back, and not `CategoryParentId` over:
+    // 1261-1267 build the reply over the row the service answered, so two shared
+    // constants would leave a reply over the row 1252 constructed byte-identical and
+    // the `parent_id` term witnessing nothing. `E3` is the next free id in the run and
+    // the same length as `E2`, so the recorded body's length does not move.
+    const string CategoryReadParentId = "00000000-0000-4000-8000-0000000000E3";
+
     /// <summary>
     /// Q948 review FIX 1: the two documents 1225-1250 refuses for a reason its own
     /// four terms cannot spell — a map with no <c>type</c> key at all, and one whose
@@ -4083,9 +4090,9 @@ static class Program
     /// halves and <paramref name="NoInventoryService"/> is 1197's. The rest are the
     /// service's answers, and <paramref name="ReadName"/> /
     /// <paramref name="ReadType"/> / <paramref name="ReadParentId"/> are what 1257's
-    /// double check reads back — the last two differing from the request's on
-    /// purpose, so a reply built over the row 1252 constructed rather than over the
-    /// row the service answered fails.
+    /// double check reads back — all three differing from the request's on purpose,
+    /// so a reply built over the row 1252 constructed rather than over the row the
+    /// service answered fails.
     ///
     /// There is no alert and no create update in this block, and the dialog module
     /// is therefore not seeded: 1190 takes an <c>IOSHttpRequest</c> and an
@@ -4112,7 +4119,7 @@ static class Program
         bool ReadThrows = false,
         string ReadName = "the stored folder",
         short ReadType = (short)FolderType.Snapshot,
-        string ReadParentId = CategoryParentId);
+        string ReadParentId = CategoryReadParentId);
 
     static readonly CategoryCase[] Categories =
     [

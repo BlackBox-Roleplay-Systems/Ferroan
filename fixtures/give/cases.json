@@ -13213,7 +13213,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13230,7 +13230,7 @@
           "Connection: close",
           "Server: OSWebServer"
         ],
-        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e2\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e3\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "bodyLength": 247,
         "calls": [
           "addFolder",
@@ -13268,7 +13268,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13285,7 +13285,7 @@
           "Connection: close",
           "Server: OSWebServer"
         ],
-        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e2\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e3\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "bodyLength": 247,
         "calls": [
           "addFolder",
@@ -13323,7 +13323,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13340,7 +13340,7 @@
           "Connection: close",
           "Server: OSWebServer"
         ],
-        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e2\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e3\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "bodyLength": 247,
         "calls": [
           "addFolder",
@@ -13378,7 +13378,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13432,7 +13432,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13486,7 +13486,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13541,7 +13541,7 @@
         "readThrows": true,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13596,7 +13596,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13640,7 +13640,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13684,7 +13684,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13727,7 +13727,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13770,7 +13770,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "not llsd at all",
@@ -13813,7 +13813,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Carray\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/array\u003E\u003C/llsd\u003E",
@@ -13856,7 +13856,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13899,7 +13899,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13942,7 +13942,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
@@ -13985,7 +13985,7 @@
         "readThrows": false,
         "readName": "the stored folder",
         "readType": 15,
-        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+        "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
         "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cstring\u003E6\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
