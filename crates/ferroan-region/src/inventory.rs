@@ -2094,16 +2094,17 @@ mod tests {
                 );
             }
 
-            let (_, client) = stub_inventory_with(
-                format!(
-                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>{spelling}</RESULT>\
+            let (_, client) = stub_inventory_with(format!(
+                "<?xml version=\"1.0\"?><ServerResponse><RESULT>{spelling}</RESULT>\
                      </ServerResponse>"
-                ),
-            )
+            ))
             .await;
-            let got = client.get_asset_permissions(owner, asset).await.unwrap_or_else(|error| {
-                panic!("{id}: the stub serves a document the reader carries: {error}")
-            });
+            let got = client
+                .get_asset_permissions(owner, asset)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("{id}: the stub serves a document the reader carries: {error}")
+                });
             assert_eq!(
                 got,
                 if ok { want as u32 } else { 0 },
@@ -2132,7 +2133,12 @@ mod tests {
         );
         assert_eq!(
             witnessed,
-            ["nbsp-leading", "nbsp-trailing", "nel-leading", "figure-space-trailing"],
+            [
+                "nbsp-leading",
+                "nbsp-trailing",
+                "nel-leading",
+                "figure-space-trailing"
+            ],
             "the four spellings that tell the two parsers apart were all compared"
         );
         assert!(
