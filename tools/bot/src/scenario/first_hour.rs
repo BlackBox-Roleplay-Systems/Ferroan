@@ -4487,6 +4487,22 @@ mod tests {
                 "{id} is a fetch step and has no circuit to be answered on"
             );
         }
+        // [`crate::first_hour::Step::door`] is a free-text column and nothing else
+        // in the crate cross-checks it against what an arm sends, so the door Q922
+        // wrote for this step -- `RequestMultipleObjects`, which is
+        // `script-out-of-object`'s -- would have stayed wrong with every test green.
+        // The column is what a reader of the table is told the viewer sent, so a
+        // wrong one publishes a wrong claim about a packet that never left. Pinned
+        // here, where the nine's doors are already the subject, rather than in a
+        // test of its own.
+        assert_eq!(
+            crate::first_hour::Step::find("open-object-contents")
+                .expect("the step is in the list")
+                .door,
+            "RequestTaskInventory",
+            "open-object-contents is recorded as knocking a door the pin does not \
+             answer 289 on"
+        );
     }
 
     /// A fetch witness has three outcomes, and a wrong answer is not one of them.
