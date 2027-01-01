@@ -1867,8 +1867,14 @@ mod tests {
             "{error}"
         );
 
-        // Both refusals above reported, and nothing else in this crate reports this
-        // id: the delta is two and not one, which is what a deleted call costs.
+        // Both refusals above reported, and the delta is two and not one, which is what
+        // a deleted call costs. What holds it is [`bound_guard`] above and not another
+        // reporter: `an_oversized_file_costs_one_byte_over_the_bound` 33 lines below
+        // reports this same id through `read_within` and asserts a delta of one on this
+        // counter, and the two tests are kept out of each other's window by that guard:
+        // without it the other's report could land here and make the delta three, which
+        // would read as a deleted call and not as a race. `parse` and `read_within`
+        // are this crate's only two reporters of the id.
         let after = refuse_count(&ferroan_diag::metrics(), limit);
         assert_eq!(after, before + 2, "both refusals above reported");
         let line = bound_refusal_readout(limit);
