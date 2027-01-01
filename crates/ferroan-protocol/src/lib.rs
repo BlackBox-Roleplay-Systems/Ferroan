@@ -764,11 +764,132 @@ pub fn string_to_bytes_uncapped_within(text: &str, max: usize) -> Vec<u8> {
     out
 }
 
+/// The count `OpenMetaverse.Utils.StringToBytes(text)` sizes its array from,
+/// read out of the pinned source and not fitted to a recording.
+/// `docs/REFERENCES.md` line 14 names `OpenSim-NGC/libopenmetaverse` at
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, and there
+/// `OpenMetaverse.Types/UtilsConversions.cs` states it: the one-argument
+/// overload at 1976-1988 takes its count from `osUTF8GetBytesCount` 2398-2446,
+/// which is the text's whole UTF-8 length **less one when the text's last code
+/// unit is a NUL** (2439-2443).
+///
+/// A NUL is the only byte a code unit can end with and every UTF-8 continuation
+/// byte is at or above `0x80`, so the last code unit is a NUL if and only if the
+/// last byte is, and the count reads off `ends_with('\0')` and not off a
+/// character walk.
+///
+/// [`string_to_bytes_uncapped`] and [`string_to_bytes_uncapped_within`] answer
+/// the empty array for an input whose **first** character is a NUL and size their
+/// array from the input's whole length, which is this count plus one when the
+/// text carries no trailing NUL and one more than it otherwise. The two rules
+/// part on a leading NUL — `"\0after"` allocates seven zero bytes at the pin and
+/// nothing in those two — and on a trailing one, where `"abc\0"` allocates five
+/// here and four at the pin. Both fixtures that witness the uncapped form,
+/// `fixtures/dialog-bytes` and `fixtures/alert-bytes`, record no leading- and no
+/// trailing-NUL row, so the difference is unmeasured there and those two helpers
+/// are left as they are. The fields whose text a profile service answers go
+/// through [`string_to_bytes_utils_within`], which is this rule.
+pub fn string_to_bytes_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    bytes.len() - usize::from(text.ends_with('\0'))
+}
+
+/// `OpenMetaverse.Utils.StringToBytes(text)` at the pin, cut to `max` bytes
+/// **before** it is allocated: [`string_to_bytes_count`]'s rule with a width a
+/// caller has decided to enforce, in the shape
+/// [`string_to_bytes_uncapped_within`] takes.
+///
+/// A count of zero allocates nothing (1982-1983), which an empty text and a text
+/// of one NUL both reach; the array is `count + 1` (1984); the copy stops at the
+/// text's first NUL (`osUTF8Getbytes` 2050-2052) and one zero goes at `[count]`
+/// (1986). A text whose first code unit is a NUL is **not** the empty answer
+/// 1982-1983 gives — it allocates that array too, all zeros — so it is cut and
+/// reported like any other text past the width.
+///
+/// The cut takes the array's tail and that terminator with it, on a byte
+/// boundary: a `Variable 2` count is exact, so no multi-byte sequence is ever
+/// split in a way the reader cannot see, which is not true of a `Variable 1`
+/// field's 254 bytes.
+///
+/// The bound is the caller's and not the reference's — the reference caps
+/// nothing — and a caller that enforces it reports the cut under its own limit
+/// id; this function reports nothing. The two callers are `ferroan-client`'s
+/// `EMail` of the (400) and the `Desc` of the (44), both `Variable 2` fields
+/// whose text a profile service answers and both past no width a viewer can
+/// hold.
+pub fn string_to_bytes_utils_within(text: &str, max: usize) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let count = string_to_bytes_count(text);
+    if count == 0 {
+        return Vec::new();
+    }
+    // `stop` never passes `count`: a text with no NUL counts its whole length
+    // and one that ends with a NUL counts one less than the index of that NUL.
+    let stop = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(count)
+        .min(count);
+    let length = (count + 1).min(max);
+    let copy = stop.min(length);
+    let mut out = vec![0u8; length];
+    out[..copy].copy_from_slice(&bytes[..copy]);
+    out
+}
+
 /// Helper: decode a (possibly NUL-terminated) string field. Bytes after the
 /// first NUL are dropped; invalid UTF-8 is replaced.
 pub fn field_str(b: &[u8]) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+/// Helper: decode a string field the way `Utils.BytesToString` reads one —
+/// libopenmetaverse `OpenMetaverse.Types/UtilsConversions.cs` 1894-1902 at
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, the same range
+/// `notice/q616-region-info-write.md` and `tools/region-write-oracle`'s
+/// `param260` rows already cite, and the assembly the pin links is
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 (version 1.2.0.0). It is the reader the
+/// packet handlers apply to every text field they hand a module,
+/// `HandleCreateGroupRequest` (`LLClientView.cs` 12070-12086 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) among them; TB394 records one
+/// such read, the (260) `upload filename` parameter at 11252-11255.
+///
+/// This is **not** [`field_str`], and the difference is the whole point. The
+/// reference drops at most **one trailing** NUL and decodes everything before
+/// it, so an embedded NUL stays in the string and the bytes after it survive.
+/// [`field_str`] cuts at the **first** NUL, which is `Util.CleanString`'s rule
+/// (`OpenSim.Framework/Util.cs` 2323-2331) and a different function answering
+/// a different question. A field with no trailing NUL is decoded whole by both.
+///
+/// Measured, not inferred: `tools/group-bytes-oracle` runs the assembly the pin
+/// binds and `fixtures/group-bytes/group-bytes.txt` records its answer at each
+/// edge — empty, a lone NUL, `"abc"`, `"abc\0"`, `"a\0bc"`, `"a\0bc\0"` (the
+/// interior NUL and the text after it both kept, the trailing one dropped), a
+/// multi-byte character with and without its terminator, and two fields whose
+/// bytes are not UTF-8. The lossy conversion is the reference's
+/// `Encoding.UTF8.GetString`, which replaces each undecodable byte with U+FFFD;
+/// `ff fe` therefore decodes to two of them, not to one.
+///
+/// The rule is not new to the workspace, and this is its first port and not its
+/// consolidation. Four other named helpers already carry the same rule —
+/// `bytes_to_string` in `ferroan-client`'s `estate_owner_message.rs` and in
+/// `ferroan-scene`'s `payloads.rs` and `oar/assets.rs`, and `message_str` in
+/// `ferroan-client`'s `circuit.rs` — and several more sites write it inline.
+/// What is new here is that the rule is `pub`, that it is documented against the
+/// range and that a fixture answers it. Gathering the others into it would mean
+/// editing shipped code belonging to other items, which is not this row's, so
+/// they are named in the crate README's *String rules* and left alone. The same
+/// reasoning is already recorded in `docs/found/Q759.md`, for the
+/// character-boundary cut this row made a third copy of.
+///
+/// One same-named helper is **not** this rule, and it is the confusion this
+/// paragraph exists to head off: `ferroan-services`' `asset/fservice.rs`
+/// `bytes_to_string` cuts at the **first** NUL, which is [`field_str`]'s rule and
+/// `Util.CleanString`'s, while documenting itself as `Utils.BytesToString`.
+pub fn bytes_to_string(b: &[u8]) -> String {
+    let bytes = b.strip_suffix(&[0]).unwrap_or(b);
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// Helper: read a variable-length field the way `Util.FieldToString` reads it

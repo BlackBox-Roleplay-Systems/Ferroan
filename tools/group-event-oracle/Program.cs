@@ -26,6 +26,19 @@
 // `NewGroupData` loop (338-345) and `EndEventToBytes` (68-73) — and the element
 // order, key names and branch test are read off that source, not off the
 // assembly. Ordinary `cargo xtask check` does not run it.
+//
+// The same run writes a second recording, `avatar-groups-reply.txt`, for the one
+// other place in the pin that puts these rows on the caps queue:
+// `LLClientView.SendAvatarGroupsReply` (4176-4214 at the same pin), which
+// `UserProfileModule.ProcessRequest` raises third for a resident's page
+// (186-187, 198-199 and 210-211). It is **not** the handler above and not the
+// (173) packet: the message is `AvatarGroupsReply`, `AgentData` carries two keys
+// and not one, there is no `NewGroupData`, and the row map takes `GroupTitle`
+// and drops `AcceptNotices` and `Contribution` — the pin's own comment at
+// 4183-4184 says viewers ignore both. Its row order therefore differs from
+// `events.txt`'s, and a recording of one cannot stand in for the other. What the
+// two share is the assembly, so the `ulong` powers rule is measured twice and
+// not reasoned about once.
 using System.Globalization;
 using System.Text;
 using OpenMetaverse;
@@ -66,22 +79,74 @@ UUID insignia = new("00000000-0000-0000-0000-00000000000c");
         [
             // The member's two rows exactly as fixtures/group-memberships/
             // active-membership.json records them: both insignia nil, both
-            // contributions zero, West's powers zero.
-            new(east, 33554440UL, true, UUID.Zero, 0, "East", true),
-            new(west, 0UL, true, UUID.Zero, 0, "West", true),
+            // contributions zero, West's powers zero. The empty title is the
+            // seeded store's own — `active-membership.json` carries no role
+            // name for either — and the handler above never writes it.
+            new(east, 33554440UL, true, UUID.Zero, 0, "East", true, ""),
+            new(west, 0UL, true, UUID.Zero, 0, "West", true, ""),
         ]
     ),
     (
         "wide-powers",
         member,
-        [new(east, 0x1_0000_0000UL, true, insignia, 42, "Test Group", true)]
+        [new(east, 0x1_0000_0000UL, true, insignia, 42, "Test Group", true, "")]
     ),
     (
         "markup-name",
         member,
-        [new(west, 7UL, false, insignia, -42, "A & B <c> \"d\" 'e'", false)]
+        [new(west, 7UL, false, insignia, -42, "A & B <c> \"d\" 'e'", false, "")]
     ),
-    ("empty-name", member, [new(west, 0UL, false, UUID.Zero, 0, "", false)]),
+    ("empty-name", member, [new(west, 0UL, false, UUID.Zero, 0, "", false, "")]),
+};
+
+// The two viewers `SendAvatarGroupsReply` is called for. `member` is the
+// recipient — the pin's `m_agentId`, the id the event is enqueued to (4213) and
+// the `AgentData.AgentID` it writes (4187) — and `nonmember` is the avatar the
+// page is about, the sender's `avatarID` argument (4176) and the
+// `AgentData.AvatarID` beside it (4188). The two are different in three of the
+// four cases and the same in one, which is the whole of `notSameAvatar` (4191).
+UUID recipient = member;
+UUID about = nonmember;
+
+(string Name, UUID Recipient, UUID About, Row[] Rows)[] replyCases =
+{
+    // The viewer's own page: `avatarID == m_agentId`, so `notSameAvatar` (4191)
+    // is false and the filter at 4199-4200 drops nothing. East lists in the
+    // profile and West does not, so the two rows together are what the filter
+    // costs: `others-page` feeds the same two rows to a viewer looking at this
+    // one's page and only East survives.
+    (
+        "own-page",
+        recipient,
+        recipient,
+        [
+            new(east, 33554440UL, true, UUID.Zero, 0, "East", true, "Member"),
+            new(west, 0UL, true, UUID.Zero, 0, "West", false, ""),
+        ]
+    ),
+    (
+        "others-page",
+        recipient,
+        about,
+        [
+            new(east, 33554440UL, true, UUID.Zero, 0, "East", true, "Member"),
+            new(west, 0UL, true, UUID.Zero, 0, "West", false, ""),
+        ]
+    ),
+    // 156-157's `GetMembershipData` answering an empty array rather than null:
+    // the sender is called and takes 4192-4193's `AddEmptyArray`. A null answer
+    // never reaches it, because 186-187, 198-199 and 210-211 all test
+    // `agentGroups is not null` first.
+    ("no-rows", recipient, about, []),
+    // The two elements this event has that `events.txt` does not measure for the
+    // same row: `GroupTitle` at 4202, and the powers past 32 bits at 4201 whose
+    // carry lands in the fifth big-endian byte.
+    (
+        "wide-powers-title",
+        recipient,
+        about,
+        [new(east, 0x1_0000_0000UL, true, insignia, 42, "Test Group", true, "Owner")]
+    ),
 };
 
 Directory.CreateDirectory(args[0]);
@@ -105,6 +170,25 @@ using (var writer = new StreamWriter(
     }
 }
 Console.WriteLine($"wrote {path}: {cases.Length} cases, structured-data {version}");
+
+string replyPath = Path.Combine(args[0], "avatar-groups-reply.txt");
+using (var writer = new StreamWriter(
+           File.Open(replyPath, FileMode.Create, FileAccess.Write, FileShare.Read),
+           new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+{
+    writer.Write($"env structured-data={version}\n");
+    foreach ((string name, UUID rcpt, UUID subj, Row[] rows) in replyCases)
+    {
+        byte[] bytes = EncodeAvatarGroupsReply(rcpt, subj, rows);
+        string outHex = bytes.Length == 0 ? "-" : Convert.ToHexString(bytes);
+        writer.Write(
+            $"case {name} in={CanonicalReply(rcpt, subj, rows)} out={outHex}\n"
+        );
+    }
+}
+Console.WriteLine(
+    $"wrote {replyPath}: {replyCases.Length} cases, structured-data {version}"
+);
 
 return 0;
 
@@ -167,6 +251,88 @@ static byte[] Encode(UUID agent, Row[] rows)
     return OSUTF8Cached.GetArrayAndRelease(sb);
 }
 
+// `LLClientView.SendAvatarGroupsReply` (4176-4214) between `StartEvent`
+// (48-56) and `EndEventToBytes` (68-73), transcribed call for call. The null
+// `IEventQueue` test at 4177-4179 is the caller's and not the encoder's, so it
+// is not here: Ferroan's equivalent is `State::send_avatar_groups_reply`
+// returning before it asks the registry, and the client's test drives that arm
+// with no registry of its own.
+static byte[] EncodeAvatarGroupsReply(UUID recipient, UUID about, Row[] rows)
+{
+    osUTF8 sb = OSUTF8Cached.Acquire();
+    // StartEvent (48-56), with 4185's message name.
+    LLSDxmlEncode2.AddMap(sb);
+    LLSDxmlEncode2.AddElem("message", "AvatarGroupsReply", sb);
+    LLSDxmlEncode2.AddMap("body", sb);
+
+    // 4187-4189: one agent map holding **two** keys, where the handler above
+    // writes one. `m_agentId` is the recipient and `avatarID` the page's subject.
+    LLSDxmlEncode2.AddArrayAndMap("AgentData", sb);
+    LLSDxmlEncode2.AddElem("AgentID", recipient, sb);
+    LLSDxmlEncode2.AddElem("AvatarID", about, sb);
+    LLSDxmlEncode2.AddEndMapAndArray(sb);
+
+    bool notSameAvatar = !about.Equals(recipient);
+    if (rows.Length == 0)
+    {
+        // 4192-4193.
+        LLSDxmlEncode2.AddEmptyArray("GroupData", sb);
+    }
+    else
+    {
+        // 4195-4210.
+        LLSDxmlEncode2.AddArray("GroupData", sb);
+        foreach (Row m in rows)
+        {
+            if (notSameAvatar && !m.ListInProfile)
+            {
+                continue;
+            }
+            LLSDxmlEncode2.AddMap(sb);
+            LLSDxmlEncode2.AddElem("GroupPowers", m.Powers, sb);
+            LLSDxmlEncode2.AddElem("GroupTitle", m.Title, sb);
+            LLSDxmlEncode2.AddElem("GroupID", m.Group, sb);
+            LLSDxmlEncode2.AddElem("GroupName", m.Name, sb);
+            LLSDxmlEncode2.AddElem("GroupInsigniaID", m.Insignia, sb);
+            LLSDxmlEncode2.AddEndMap(sb);
+        }
+        LLSDxmlEncode2.AddEndArray(sb);
+    }
+
+    // EndEventToBytes (68-73).
+    LLSDxmlEncode2.AddEndMap(sb); // close body
+    LLSDxmlEncode2.AddEndMap(sb); // close event
+    return OSUTF8Cached.GetArrayAndRelease(sb);
+}
+
+// The case's input in the form the Rust tests rebuild, for the second recording:
+// the recipient's 32 hex digits, a `|`, the avatar the page is about, a `|`, and
+// then one `|`-separated row of **eight** comma-separated fields — the seven
+// `Canonical` writes and the title's UTF-8 hex after them, `-` when the title is
+// empty. Two ids and not one because 4191's `notSameAvatar` is the difference
+// between the first two cases, and the title because 4202 is the element this
+// event has that `events.txt`'s rows do not.
+static string CanonicalReply(UUID recipient, UUID about, Row[] rows)
+{
+    var text = new StringBuilder();
+    text.Append(Hex32(recipient)).Append('|').Append(Hex32(about));
+    foreach (Row m in rows)
+    {
+        byte[] name = Encoding.UTF8.GetBytes(m.Name);
+        byte[] title = Encoding.UTF8.GetBytes(m.Title);
+        text.Append('|');
+        text.Append(Hex32(m.Group)).Append(',');
+        text.Append(m.Powers.ToString(CultureInfo.InvariantCulture)).Append(',');
+        text.Append(m.Accept ? '1' : '0').Append(',');
+        text.Append(Hex32(m.Insignia)).Append(',');
+        text.Append(m.Contribution.ToString(CultureInfo.InvariantCulture)).Append(',');
+        text.Append(name.Length == 0 ? "-" : Convert.ToHexString(name)).Append(',');
+        text.Append(m.ListInProfile ? '1' : '0').Append(',');
+        text.Append(title.Length == 0 ? "-" : Convert.ToHexString(title));
+    }
+    return text.ToString();
+}
+
 // The case's input in the form the Rust tests rebuild: the agent's 32 hex
 // digits, then one `|`-separated row of seven comma-separated fields — group,
 // powers, accept notices, insignia, contribution, the name's UTF-8 hex (`-`
@@ -210,6 +376,11 @@ static string Hex32(UUID value)
 // `ulong` for the powers (whose `AddElem` overload writes `<binary>`), an `int`
 // for the contribution and a `string` for the name, which the packet branch
 // would cut through `Util.StringToBytes256` (4239) and the event does not.
+// `Title` is `GroupMembershipData.GroupTitle` (`GroupData.cs` 69), the one field
+// the two recordings do not share: `Encode` never writes it, exactly as
+// `EventQueueGetHandlers.GroupMembershipData` does not, and only
+// `EncodeAvatarGroupsReply` does (4202). `events.txt`'s canonical form therefore
+// carries seven fields and `avatar-groups-reply.txt`'s eight.
 sealed record Row(
     UUID Group,
     ulong Powers,
@@ -217,5 +388,6 @@ sealed record Row(
     UUID Insignia,
     int Contribution,
     string Name,
-    bool ListInProfile
+    bool ListInProfile,
+    string Title
 );

@@ -142,7 +142,7 @@ use ferroan_physics::{
     CharacterTransform, CharacterWork, DEFAULT_AVATAR_SIZE, Intent, MarkerRequest,
     PHYS_NUMBER_COLLISIONS, SceneCharacterState, arrival_landing, desired_velocity,
     jump_latch_after_drain, keep_in_region, marker_descriptor, movement_sends_latch,
-    stand_half_for, startup_physics_warning, terrain_height_at, try_compute_unbury,
+    stand_half_for, terrain_height_at, try_compute_unbury,
 };
 
 /// The centimetres `ArrivalCentreZ` lifts an arriving character above its
@@ -194,11 +194,19 @@ const UNPLACED: u32 = 0;
 /// Who writes an avatar's position on this region's frame thread.
 ///
 /// D38 keeps the analytic stand-in until P3.76 removes it, and D110 keeps
-/// `[Startup] physics` an engine key Ferroan logs and ignores, so neither writer
-/// can be chosen by the other today. Q153c gives the key a second meaning on the
-/// region's own ini: it picks the locomotion writer. The stand-in is not a
-/// selectable engine, and the switch goes away with P3.76
-/// (docs/decisions/D-Q153c-avatar-pose-owner.md).
+/// `[Startup] physics` an engine key Ferroan logs and ignores for its prims, so
+/// neither writer can be chosen by the other today. Q153c gives the key a second
+/// meaning on the region's own ini: it picks the locomotion writer. Q924 amends
+/// both decisions for what that second meaning reads — the value is no longer
+/// "exactly `Jolt`" but one of the names the pin's modules answer to whose
+/// `AddAvatar` builds a real character body, and `[Ferroan] AvatarPhysics` is
+/// the key of Ferroan's own that forces the stand-in back for one release. The
+/// rule and its two tables live in [`super::physics_selection`], and the
+/// decision is [D-Q924](../../../../docs/decisions/D-Q924-avatar-physics-on-by-default.md);
+/// Q153c's own is
+/// [D-Q153c](../../../../docs/decisions/D-Q153c-avatar-pose-owner.md). The
+/// stand-in is not a selectable engine, and both the switch and the way back to
+/// it go away with P3.76.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PoseOwner {
     /// D38's stand-in: [`super::Body::step_physics`] integrates `walk` and
@@ -213,29 +221,12 @@ pub(crate) enum PoseOwner {
 }
 
 impl PoseOwner {
-    /// The one decision, made once when the scene opens and never per frame.
-    ///
-    /// `region_ini` is whether `config` is the operator's ini and not a test
-    /// rig's synthetic one. The rigs' [`super::default_jolt_config`] already
-    /// carries `physics = Jolt`, because that is the production default, so
-    /// reading the key alone would move every frame in the workspace onto
-    /// characters and change the evidence of every row that stepped the
-    /// stand-in. "The default stays the stand-in" (D38) means a switch only the
-    /// region's own ini can throw.
-    #[must_use]
-    pub(crate) fn resolve(region_ini: bool, config: &Config) -> Self {
-        if !region_ini {
-            return Self::StandIn;
-        }
-        let value = config.get("Startup", "physics").unwrap_or("");
-        match startup_physics_warning(value) {
-            None => Self::Characters,
-            // The same warning `Physics::start` logs through
-            // `ferroan_physics::load`: a value that is not exactly `Jolt`
-            // leaves the region on the stand-in, as D110 says it does today.
-            Some(_) => Self::StandIn,
-        }
-    }
+    // Q924 removed `PoseOwner::resolve` and left the rule in
+    // `super::physics_selection::select`, which answers the owner, the start's
+    // line and the Ferroan-own key out of one reading of the config. A wrapper
+    // here would be a second way in and the lib build would call it dead: the
+    // region's one production caller needs all three, and every caller that
+    // wants the owner alone is a test.
 
     /// Whether the character leg runs. One reader, so a call site cannot half
     /// apply the owner: the reconcile and the feed are gated on this and so is
@@ -258,48 +249,70 @@ impl PoseOwner {
     /// to nobody and the harness would read an absence that meant nothing.
     ///
     /// The caller hands this the region's own `region_ini` and the line is
-    /// written only when it is `true`, so the decision stays [`Self::resolve`]'s
-    /// and this only reports it. Every rig opens through a door that passes
-    /// `false`, which is how the gate silences them: a rig's config already
-    /// carries the production default for `[Startup] physics`, and a line from a
-    /// test frame would say nothing about a region and would drown the one that
-    /// does.
-    pub(crate) fn log_resolved(self, region_ini: bool) {
+    /// written only when it is `true`, so the decision stays
+    /// [`super::physics_selection::select`]'s and this only reports it. Every
+    /// rig opens through a door that passes `false`, which is how the gate
+    /// silences them: a rig's config already carries the production default for
+    /// `[Startup] physics`, and a line from a test frame would say nothing about
+    /// a region and would drown the one that does.
+    ///
+    /// Q924 widened the tails and left the two phrases alone. The tail used to
+    /// name the value `Jolt`, which stopped being true when the rule became the
+    /// pin's three collision engines, and the stand-in arm now has two tails
+    /// because an operator who wrote the Ferroan-own key has to be able to see
+    /// that it took. The review of that round found the generic stand-in tail's
+    /// second clause false for `POS`: the pin's `POSScene` registers the scene,
+    /// adds prims, tests the avatar's overlap against them inside `Simulate` and
+    /// restores the avatar's Z (`POSScene.cs` 89, 148, 170 and 225 at Pin10,
+    /// measured in `fixtures/walk/pos-cbcd-drop.json`), so `physics = POS` does
+    /// name an engine whose avatars collide with prims - and Ferroan's stand-in
+    /// ignores them anyway, the exception `D-Q924` records. The tail now names
+    /// the writer and what it does and claims nothing about the pin's engine.
+    /// The harness reads the phrases and no more:
+    /// `pose_owner_log_ok` compares the prefix and `the_pose_owner_witness_is_the_line_the_region_writes`
+    /// counts the two occurrences of the bracketed tag in this file, so a third
+    /// arm writing its own tag reddens that test and has to bring a third
+    /// constant here with it.
+    ///
+    /// `operator` is [`super::physics_selection::select`]'s own reading of
+    /// `[Ferroan] AvatarPhysics`, handed in rather than read again so that the
+    /// line and the rule cannot disagree.
+    pub(crate) fn log_resolved(
+        self,
+        region_ini: bool,
+        operator: super::physics_selection::OperatorKey,
+    ) {
         if !region_ini {
             return;
         }
-        match self {
-            Self::Characters => tracing::info!(
-                "ferroan-scene: [POSE OWNER] characters - the region ini's [Startup] physics is Jolt"
+        match (self, operator) {
+            (Self::Characters, _) => tracing::info!(
+                "ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics \
+                 names an engine whose avatars collide, and Ferroan runs Jolt in its place"
             ),
-            Self::StandIn => tracing::info!(
-                "ferroan-scene: [POSE OWNER] stand-in - the region ini's [Startup] physics is absent or not Jolt"
+            (Self::StandIn, super::physics_selection::OperatorKey::StandIn) => tracing::info!(
+                "ferroan-scene: {POSE_OWNER_STAND_IN} - [Ferroan] AvatarPhysics = standin \
+                 keeps D38's walking stand-in for an avatar"
             ),
-        }
-    }
-
-    /// The line this owner logs once when the scene opens, and `None` for the
-    /// stand-in (Q842c).
-    ///
-    /// [`Self::resolve`] admits [`Self::Characters`] only for the region's own
-    /// ini and only for the exact value `Jolt`, so the line is derived from the
-    /// same decision and not from a second reading of the key: a region that
-    /// logs it is a region whose characters write the pose, and one that runs
-    /// the stand-in logs nothing. That is what makes it a witness. The live
-    /// harness reads the bytes back out of a Ferroan region's log to check that
-    /// a `--physics jolt` run reached the region
-    /// (`xtask/src/live.rs`, `FERROAN_JOLT_SELECTION`, which holds the same
-    /// bytes and names this constant); the pin's own witness is a different
-    /// line, `[JOLT SCENE] enabled (physics = Jolt).`, which only the C#
-    /// module logs.
-    #[must_use]
-    pub(crate) const fn startup_line(self) -> Option<&'static str> {
-        match self {
-            Self::Characters => Some(JOLT_SELECTION_LINE),
-            Self::StandIn => None,
+            (Self::StandIn, _) => tracing::info!(
+                "ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics \
+                 leaves D38's walking stand-in writing an avatar's position, which ignores \
+                 prims (D-Q924)"
+            ),
         }
     }
 }
+
+/// The two phrases a Ferroan region writes at start, and the whole of the
+/// contract `xtask/src/live.rs` reads back out of the region's log (Q830, Q924).
+/// Constants and not literals inside the arms because the harness holds each
+/// phrase as its own constant, greps this file for both with `include_str!`, and
+/// counts the occurrences of the bracketed tag: the two crates are separate and
+/// a name in a comment is not a binding, so the literal has to be here for that
+/// grep to find. Three arms write two phrases - the two stand-in tails differ
+/// after the tag - and the count is what says so.
+const POSE_OWNER_CHARACTERS: &str = "[POSE OWNER] characters";
+const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
 
 /// The one line a region logs when its own ini put the frame on Jolt, and the
 /// bytes the live harness holds as the Ferroan side of a `--physics jolt` run
@@ -311,6 +324,13 @@ impl PoseOwner {
 /// subscriber and requires the emitted bytes to be this constant, so it catches
 /// a line that stops being emitted or is emitted on the wrong door rather than
 /// a change of wording: it imports the constant, so a reword keeps it green.
+///
+/// Q924: the line names the value `Jolt` in its own text, so it is a witness for
+/// that value and for no other, and [`super::physics_selection::select`] hands
+/// it out for that value alone. A region that reached the characters on `ubODE`
+/// or `BulletSim` logs no selection line; the substitution is already announced
+/// by `ferroan-physics`' D110 warning, which names the value and says Ferroan
+/// runs Jolt in its place, and by the characters phrase above.
 pub(crate) const JOLT_SELECTION_LINE: &str =
     "[Startup] physics = Jolt; the Jolt characters write an avatar's position";
 
@@ -1108,7 +1128,7 @@ pub(crate) const STEP_LOG_KEY: &str = "PhysicsStepLog";
 
 /// Whether this region writes the record, from the region's own ini alone.
 ///
-/// The `region_ini` gate is [`PoseOwner::resolve`]'s and for the same reason:
+/// The `region_ini` gate is [`super::physics_selection::select`]'s and for the same reason:
 /// every rig in the workspace opens a frame through a door that passes `false`,
 /// so a config a test built cannot put a region's readout on, and the record is
 /// written on a real region's log and on no test's.

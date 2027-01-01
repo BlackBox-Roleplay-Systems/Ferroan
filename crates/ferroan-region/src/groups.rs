@@ -142,6 +142,7 @@ use crate::{
     grid::GridError,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ferroan_client::CreateWriteSlots;
 use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap, FormOptions, parse_xml_response, post_form_with_client_text};
 use ferroan_services::{
@@ -164,15 +165,26 @@ pub struct GroupsClient {
     /// `GroupsModule.NoticesEnabled`, read only once a connector answered
     /// every setup gate, as the C# module reads it after its gates.
     notices_enabled: bool,
+    /// `GroupsModule.m_levelGroupCreate`, the second of the two settings
+    /// `Initialise` reads after its gates (61-92). `CreateGroup` (985-987)
+    /// compares the requester's staff level against it and refuses below it.
+    /// The field initialiser is `0` (57), and `Initialise` returns at three
+    /// points before it reads the key — no `[Groups]` section (65-69),
+    /// `Enabled` false (73-76) and `Module` not `Name` (78-83) — so a
+    /// configuration that registers no module keeps the initialiser.
+    level_group_create: i32,
 }
 
 impl Default for GroupsClient {
-    /// The shipped default: no connector registered, and notices on
-    /// (`RegionServerDefaults.ini`).
+    /// The shipped default: no connector registered, notices on and the create
+    /// gate at zero — `LevelGroupCreate` is commented out at
+    /// `RegionServerDefaults.ini` 2756, so the shipped configuration takes the
+    /// read's own default of 0.
     fn default() -> Self {
         Self {
             source: None,
             notices_enabled: true,
+            level_group_create: 0,
         }
     }
 }
@@ -198,6 +210,16 @@ struct Remote {
 #[derive(Clone)]
 struct Local {
     service: Arc<GroupsService>,
+    /// The region's shared places for the durable group creates it has begun
+    /// (Q759's seventh FIX). One `Arc` for every clone of this client, so every
+    /// circuit of the region spends from the same figure and not from one each:
+    /// a circuit's worker retains its create's driver only while that driver
+    /// holds one of these places, and the figure is what bounds what a busy store
+    /// can retain across the circuits that have gone away. It lives here and not
+    /// on the client beside [`create_writes_here`](GroupsClient::create_writes_here)
+    /// so the two cannot disagree — a source that is not local has no places to
+    /// spend, and one that is has exactly this budget.
+    writes: Arc<CreateWriteSlots>,
 }
 
 /// The agent's active group as `GroupsModule.SendDataUpdate` copies it: the
@@ -239,6 +261,22 @@ fn ban_time_of(text: &str) -> i32 {
     parse_i32(text).unwrap_or(0)
 }
 
+/// `[Groups] key` as the module's `Initialise` reads it —
+/// `groupsConfig.GetInt(key, default)` (`GroupsModule.cs` 89) — through the
+/// same signed-32-bit text the region's other `[Groups]` readers take. Absent
+/// answers `default`; a text the parse refuses stops startup, as
+/// `boolean_or` does for the section's two booleans and `economy_int` does for
+/// `[Economy]`. The parse is `csharp_int`'s, so the six whitespace characters,
+/// trailing NULs and optional sign .NET allows are allowed here too.
+fn groups_int(config: &Config, key: &'static str, default: i32) -> Result<i32, RegionConfigError> {
+    match config.get("Groups", key) {
+        None => Ok(default),
+        Some(text) => {
+            parse_i32(text).ok_or_else(|| value("Groups", key, "expected a signed 32-bit integer"))
+        }
+    }
+}
+
 impl GroupsClient {
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         if config.get("Modules", "Setup_GroupsModule") == Some("disabled")
@@ -272,6 +310,7 @@ impl GroupsClient {
             return Ok(Self {
                 source: Some(Source::PendingLocal),
                 notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
+                level_group_create: groups_int(config, "LevelGroupCreate", 0)?,
             });
         }
         if connector == Some(crate::hg_groups::NAME) {
@@ -332,6 +371,7 @@ impl GroupsClient {
                 http,
             })),
             notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
+            level_group_create: groups_int(config, "LevelGroupCreate", 0)?,
         })
     }
 
@@ -351,6 +391,11 @@ impl GroupsClient {
                         .await
                         .map_err(RegionConfigError::Groups)?,
                 ),
+                // Q759's seventh FIX: one budget for the whole region's local
+                // store, held inside the source every clone of this client
+                // shares, so the creates of every circuit spend from the same
+                // figure and not from one each.
+                writes: Arc::new(CreateWriteSlots::new()),
             })),
             source => source,
         };
@@ -418,6 +463,75 @@ impl GroupsClient {
     /// `GroupsModule.NoticesEnabled`, true unless the configuration says false.
     pub fn notices_enabled(&self) -> bool {
         self.notices_enabled
+    }
+
+    /// Whether a create made through this client writes into the store this
+    /// process owns, and so is work this region has begun by the time the
+    /// service answers (Q759's fifth FIX).
+    ///
+    /// True for the local connector alone. `GroupsService.CreateGroup`
+    /// (`GroupsService.cs` 169-215) stores the group row and then writes its
+    /// three roles and its founder's membership as five further separate
+    /// statements, each its own call into the store, with no transaction around
+    /// them — the pin's `SQLiteGroupsData` has none either — so a driver
+    /// cancelled between two of them leaves the name taken with no founder in
+    /// it. The remote connector posts one request to another grid, whose own
+    /// engine runs its own `CreateGroup` to completion whatever this region does
+    /// with the request, so there is no half-written state here to protect and
+    /// waiting on it would retain a task per disconnected viewer.
+    ///
+    /// `PendingLocal` answers false: the service has not opened, so
+    /// [`create_group`](Self::create_group) answers an error and writes nothing.
+    /// A caller reads this only after [`registered`](Self::registered), which
+    /// both connectors that can write answer true.
+    ///
+    /// Since the seventh FIX the bridge itself asks
+    /// [`create_write_slots`](Self::create_write_slots) rather than this, because
+    /// the answer it needs is the budget and not the yes; the two agree by
+    /// construction, each matching `Source::Local` alone, and
+    /// `only_a_local_creates_driver_is_marked_as_holding_writes` holds the boolean
+    /// half while `every_circuit_spends_from_one_regions_shared_create_places`
+    /// holds the budget half.
+    pub fn create_writes_here(&self) -> bool {
+        matches!(self.source, Some(Source::Local(_)))
+    }
+
+    /// The region's shared places for the durable group creates it has begun, or
+    /// `None` when a create made through this client does not write into the
+    /// store this process owns (Q759's seventh FIX).
+    ///
+    /// `Some` exactly when [`create_writes_here`](Self::create_writes_here) is
+    /// true, and the same `Arc` for every clone of this client: the region holds
+    /// one budget inside its local source and the circuits each hold a clone of
+    /// the client, so every circuit of the region spends from that one figure and
+    /// not from one each. That is what the figure is for. A circuit's worker
+    /// retains a create's driver only while the driver is inside the durable
+    /// write, and a driver cannot be inside it without holding one of these
+    /// places, so the workers a busy store retains for the circuits that have
+    /// gone away are bounded by this budget and not by the count of circuits that
+    /// left — `client.group-requests`' eight is per circuit and never sees their
+    /// combined total.
+    ///
+    /// The driver takes a place immediately before `GroupsService.CreateGroup`
+    /// and gives it back when that call returns, so everything in front of the
+    /// write — the duplicate-name read, the level gate and the wait for the place
+    /// itself — stays cancellable with the driver and writes nothing.
+    pub fn create_write_slots(&self) -> Option<Arc<CreateWriteSlots>> {
+        match &self.source {
+            Some(Source::Local(local)) => Some(Arc::clone(&local.writes)),
+            None | Some(Source::PendingLocal) | Some(Source::Remote(_)) => None,
+        }
+    }
+
+    /// `GroupsModule.m_levelGroupCreate` (`GroupsModule.cs` 57, read at 89),
+    /// the staff level `CreateGroup` (986) requires. Zero in every
+    /// configuration that registers no module, because the C# field
+    /// initialiser is zero and `Initialise` returns before 89 in each of those
+    /// cases — so the shipped `[Groups] Enabled` false and an unknown
+    /// `Module` both leave the gate at zero rather than at a default read
+    /// from the file.
+    pub fn level_group_create(&self) -> i32 {
+        self.level_group_create
     }
 
     /// The agent's active group, or `None` when no principal row, no active
@@ -4583,6 +4697,46 @@ mod tests {
         // Past the gates, junk notices text refuses the region's startup.
         let mut config = local_ini(&connection(&db), &connection(&user));
         config.set("Groups", "NoticesEnabled", "not-a-bool");
+        assert!(GroupsClient::from_config(&config).is_err());
+    }
+
+    #[tokio::test]
+    async fn level_group_create_follows_the_config() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
+        // Absent: `RegionServerDefaults.ini` 2756 carries the key commented
+        // out, so the shipped configuration reads the default.
+        let mut config = local_ini(&connection(&db), &connection(&user));
+        let client = GroupsClient::open(&config).await.unwrap();
+        assert!(client.registered());
+        assert_eq!(client.level_group_create(), 0);
+        client.close().await;
+        config.set("Groups", "LevelGroupCreate", "5");
+        let client = GroupsClient::open(&config).await.unwrap();
+        assert_eq!(client.level_group_create(), 5);
+        client.close().await;
+        // The remote connector reads the same key through the same read.
+        let mut config = groups();
+        config.set("Groups", "GroupsServerURI", "http://groups.invalid");
+        config.set("Groups", "LevelGroupCreate", "7");
+        assert_eq!(
+            GroupsClient::from_config(&config)
+                .unwrap()
+                .level_group_create(),
+            7
+        );
+        // The gates short-circuit before the key is read, as they do for
+        // notices: a disabled module with junk text neither registers nor
+        // errors, and keeps the field initialiser's zero.
+        config.set("Groups", "Enabled", "false");
+        config.set("Groups", "LevelGroupCreate", "not-a-number");
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert!(!client.registered());
+        assert_eq!(client.level_group_create(), 0);
+        // Past the gates, junk text refuses the region's startup.
+        let mut config = local_ini(&connection(&db), &connection(&user));
+        config.set("Groups", "LevelGroupCreate", "not-a-number");
         assert!(GroupsClient::from_config(&config).is_err());
     }
 

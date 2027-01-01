@@ -78,9 +78,11 @@ carries the culture answer in as many words.
   returned bool and the offset vector; `roundTrips`, 8 `UIntsToLong` /
   `RegionHandleToWorldLoc` pairs. Every row goes through the seven-argument overload at
   `Util.cs` 484–496, the one `EntityTransferModule.RequestTeleportLandmark` 1660 calls.
-- `sourceText` — the three rows, each `kind: "source-text"`. Each records the pinned file,
-  the 1-based line, the verbatim source line, a SHA-256 of the whole file, the string
-  literals the line holds and the sentence composed from them.
+- `sourceText` — six rows, five `kind: "source-text"` and one `kind: "source-category"`.
+  Each records the pinned file, the 1-based line, the verbatim source line, a SHA-256 of the
+  whole file, the string literals the line holds and the sentence composed from them. The
+  category row holds no literal: `SendRegionHandle`'s line names a `ThrottleOutPacketType`
+  member, so its `sentence` is that member's name and its `stringLiterals` is empty.
 
 ## The culture answer
 
@@ -97,14 +99,15 @@ a legacy comma-decimal position decodes as 105 rather than 10.5. The full answer
 
 ## What the oracle does not cover
 
-Neither call site is executed. `llTeleportAgent` needs a script host, a `TaskInventory` and
+No call site is executed. `llTeleportAgent` needs a script host, a `TaskInventory` and
 a `World`; `RequestTeleportLandmark` needs a scene, a `ScenePresence`, a grid service and
-an `IClientAPI`. None of those can be stood up in a console oracle, so all three
-`sourceText` rows are read out of the pinned text and labelled `kind: "source-text"` — a
-recording against the reference and not a behavioural one. What they witness is the text
+an `IClientAPI`; `HandleTeleportLandmarkRequest` and `SendRegionHandle` need a client with
+a live packet pool and socket. None of those can be stood up in a console oracle, so all six
+`sourceText` rows are read out of the pinned text and labelled with the kind that says so —
+a recording against the reference and not a behavioural one. What they witness is the text
 and its position: the extractor requires its marker to occur exactly once in the file, and
-a pin move that rewrites, moves or duplicates a sentence changes a recorded byte and fails
-`verify`.
+a pin move that rewrites, moves or duplicates a sentence or a category changes a recorded
+byte and fails `verify`.
 
 Two things about the landmark door are deliberately not here. The hypergrid leg's
 `"HG "` name prefix and `" @ "` description suffix
@@ -129,7 +132,14 @@ host locales (`POSIX`, `en_US.utf8` and `C.utf8`) produced byte-identical files.
 `Program.cs` is new Ferroan code and reimplements no decision the pin makes: every recorded
 byte comes out of `AssetLandmark`, `Util`, `Culture` or the reflection call into the pin's
 own private method. No file of the pin's is copied into this repository. The build does
-copy three pinned `.cs` files — `LSLSystemAPI.cs`, `EntityTransferModule.cs` and
-`HGEntityTransferModule.cs` — into the build output under `.scratch/` as `Content`, because
-the `sourceText` section reads their text at run time; `.scratch/` is gitignored and the
-copies never leave it.
+copy four pinned `.cs` files — `LSLSystemAPI.cs`, `EntityTransferModule.cs`,
+`HGEntityTransferModule.cs` and `LLClientView.cs` — into the build output under `.scratch/`
+as `Content`, because the `sourceText` section reads their text at run time; `.scratch/` is
+gitignored and the copies never leave it.
+
+One row's marker spans two lines. `OutPacket(reply, ThrottleOutPacketType.Land);` is not
+unique in `LLClientView.cs` — `SendParcelInfo` delivers on the same category at 3868 — so
+the category row's marker is that line beside the `RegionHandle` assignment above it and
+its `anchor` names the line the recording is about. The extractor takes the marker's
+uniqueness and the anchor's line as two separate requirements, and fails the build if the
+anchor is not inside the marker it was given.
