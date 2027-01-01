@@ -277,6 +277,7 @@ use crate::inventory_rez;
 use crate::inventory_transfer;
 use crate::item_delete::ItemDelete;
 use crate::link;
+use crate::materials_store::MaterialRef;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
@@ -9623,6 +9624,101 @@ impl TerrainFrame {
     /// The admitted groups retained by the simulation service.
     pub fn stored_groups(&self) -> Arc<Vec<ObjectGroup>> {
         Arc::clone(&self.objects.groups)
+    }
+
+    /// Whether an admission records the material ids its parts name (Q923).
+    ///
+    /// The region pushes its `[Materials] enable_materials` reading here once at
+    /// startup, as it does for the store's other configured flags, and the default
+    /// is off: a region that built no capability over the ids has nothing to hand
+    /// them to, and recording them anyway would fill the queue and report a drop
+    /// on every rez for work nobody will do.
+    pub fn set_materials_tracking(&self, on: bool) {
+        self.objects.set_materials_tracking(on);
+    }
+
+    /// Take the material references the parts admitted since the last take named,
+    /// in the order the admissions named them (Q923).
+    ///
+    /// The pin raises `OnObjectAddedToScene` on the scene-load thread and its
+    /// materials module fetches every asset each new part names there
+    /// (`Scene.cs` 2843, `MaterialsModule.cs` 99 and 217 at Pin10
+    /// `7dbaf74dd6`), so it holds no queue: it holds the work. Ferroan admits on
+    /// the frame thread and reads the asset service on the region's tokio side, so
+    /// the references wait on the store's queue and this is the door the
+    /// capability's read path takes them through — destructively, because two
+    /// readers taking the same id would resolve it twice and the store's
+    /// `decode_asset` raises a refcount rather than skipping an id it already
+    /// holds.
+    ///
+    /// A reference the admitted part's own `OpenSim`/`Materials` attribute carried
+    /// (`MaterialsModule.cs` 348, whose 322 assignment stores the material without
+    /// a fetch) comes back **with** that material attached; one a face named
+    /// comes back without it and the read path fetches it.
+    ///
+    /// Empty until [`Self::set_materials_tracking`] is on and something has been
+    /// admitted since the last take.
+    pub fn pending_material_ids(&self) -> Vec<MaterialRef> {
+        self.objects.take_material_ids()
+    }
+
+    /// Take the references whose admitted part carried the material with it, and
+    /// leave the bare ones queued (Q923).
+    ///
+    /// The other half of [`Self::pending_material_ids`], and the half a region
+    /// with no asset service needs: 348 runs before 352 and 322 stores the
+    /// embedded value twenty lines before 392's get, so the material a part's own
+    /// `OpenSim`/`Materials` attribute carried is in the collection whether or not
+    /// a service is there to answer anything. A bare reference names an asset only
+    /// the service can answer, so taking it whole would move it to a list that
+    /// cannot resolve it either; the bare ids stay in the queue, still keyed by id,
+    /// and the first-material-wins rule at 311-312 keeps working over them.
+    ///
+    /// Destructive on the references it takes and on nothing else. Empty until
+    /// [`Self::set_materials_tracking`] is on and something has been admitted since
+    /// the last take.
+    pub fn take_carried_material_ids(&self) -> Vec<MaterialRef> {
+        self.objects.take_carried_material_ids()
+    }
+
+    /// Note that a bound cut material ids past a cursor (Q923's third finding).
+    ///
+    /// The store notes one itself when its admission queue refuses an id. This is
+    /// the other caller: the region start's collection bound cuts inside
+    /// `ferroan_region::materials::fill_stored_objects`, which walks the groups the
+    /// frame holds and never touches the queue, so the start hands the last id it
+    /// took back here and the read path walks from it.
+    pub fn note_material_cut(&self, cursor: Uuid) {
+        self.objects.note_material_cut(cursor);
+    }
+
+    /// The cursor a bound left behind, or `None` when nothing is cut (Q923).
+    ///
+    /// A readout of the mark [`Self::note_material_cut`] sets and
+    /// [`Self::next_material_ids`] moves: `None` says no read will walk, because
+    /// every bound that could have cut has been answered or the scene names fewer
+    /// ids than the walk's limit.
+    pub fn materials_cut(&self) -> Option<Uuid> {
+        self.objects.materials_cut()
+    }
+
+    /// The references the scene names after the cursor a bound left, or `None`
+    /// when the mark is clear (Q923's third finding).
+    ///
+    /// One full circle of the scene from the cursor, up to `limit` references, and
+    /// the mark is written back: a walk that reached `limit` leaves it set with the
+    /// cursor moved, and a walk that went all the way round without reaching it
+    /// clears it. `limit` is the region's own carrying bound, so a walk never hands
+    /// back more references than the capability will carry.
+    ///
+    /// The scene it walks is the whole of it — the loaded groups and every runtime
+    /// part — because the ids a bound cut are not recorded anywhere and the scene
+    /// is the only place they can be read from again. Each part contributes the
+    /// references [`Self::pending_material_ids`] would read for an admitted one,
+    /// attribute before faces, so an id the collection bound cut on the attribute's
+    /// side comes back with its material and needs no fetch.
+    pub fn next_material_ids(&self, limit: usize) -> Option<Vec<MaterialRef>> {
+        self.objects.next_material_ids(limit)
     }
 
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part

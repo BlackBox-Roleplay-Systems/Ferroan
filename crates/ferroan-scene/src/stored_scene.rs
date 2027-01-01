@@ -122,6 +122,8 @@ use crate::client_flags::LinksetPermissions;
 use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::linkset_store::{self, LinksetStore};
+use crate::materials::FaceMaterial;
+use crate::materials_store::MaterialRef;
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
@@ -129,7 +131,9 @@ use crate::object_owner::OwnerPlan;
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity, Vehicle};
+use crate::{
+    DynAttrs, KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity, Vehicle,
+};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -2569,6 +2573,91 @@ pub(crate) enum ObjectItemRead {
 /// falls back below.
 pub(crate) const MAX_PENDING_SCRIPT_ENDS: usize = 64;
 
+/// The most material ids the admitted parts may leave for the capability to
+/// resolve (Q923).
+///
+/// A Ferroan bound and not a port. The pin's `EventManager_OnObjectAddedToScene`
+/// (`Scene.cs` 2843 at Pin10 `7dbaf74dd6`) fires on the scene-load thread and
+/// `MaterialsModule` fetches each named asset there, in the order the parts
+/// arrive, so the pin holds no queue: it holds the work. Ferroan's admission
+/// happens on the frame thread and the asset service on the region's tokio side,
+/// so the ids have to wait for something, and what waits for them is bounded
+/// here rather than by however many objects a resident rezzes in one second.
+///
+/// The queue is drained by the capability's read path
+/// (`ferroan_region::materials::MaterialsCaps`), which resolves what it can and
+/// leaves the rest for the next read, so a hit costs one admission burst's
+/// materials their place until the region catches up rather than failing the
+/// admission. `ferroan_diag::drop_bound` reports the depth the queue was at and
+/// the count that would have gone past it.
+pub(crate) const MAX_PENDING_MATERIAL_IDS: usize = 256;
+
+/// The material references waiting for the capability's read path (Q923).
+///
+/// The queue is keyed by id and holds the material an admitted part carried
+/// itself, which is what makes [`MAX_PENDING_MATERIAL_IDS`] a bound on *ids* and
+/// not on queue entries: a linkset whose forty prims all name the same material
+/// costs one slot, and the figure then says how many distinct assets the region
+/// owes, which is the number the capability's own continuation bound is sized
+/// against. A plain sequence would make the same region look full after one
+/// linkset.
+///
+/// The two fields travel under one lock and are written together, so an id
+/// [`Self::order`] names is an id [`Self::held`] holds. `held` answers `None` for
+/// an id whose only path is an asset get and `Some` of a record for one a part
+/// brought with it, and the difference is the pin's 348 and 392. A material
+/// attaches to an id the queue holds only while that id carries none: 348 runs
+/// before 352, so a part's own attribute is the first thing that can store an id,
+/// and every assignment into `m_Materials` in the pin is guarded by a
+/// `ContainsKey` test that skips, so a second material for one id never replaces
+/// the first. [`MaterialRef::fold`] states the rule and
+/// [`StoredScene::note_material_ids`] applies it over the queue.
+#[derive(Default)]
+struct PendingMaterials {
+    order: VecDeque<Uuid>,
+    held: HashMap<Uuid, Option<FaceMaterial>>,
+}
+
+/// The one id and the one flag a cut bound leaves behind (Q923's third finding).
+///
+/// A bound that cuts ids rather than carrying them — the start's collection bound,
+/// [`MAX_PENDING_MATERIAL_IDS`] refusing an admission, the capability's own
+/// carrying bound — leaves the ids it dropped with no list of their own and no
+/// path back, which is the review's reproduction: a region naming one thousand and
+/// twenty five references never shows the last one, because the start's walk stops
+/// at the bound and nothing ever goes back for it. What stands in for a remainder
+/// list is this: the mark is *set* while ids are outstanding that the scene names
+/// and the capability has not been given, and the cursor is the last id that was
+/// given, in the order the scene names them. A read with nothing else to resolve
+/// walks the scene again from the cursor and takes the next ids.
+///
+/// One `Option` carries both, because the two cannot disagree: the mark is set
+/// exactly when there is a cursor. A walk that reaches its limit again leaves the
+/// cursor where it stopped; a walk that goes all the way round without reaching it
+/// clears it, and then no read walks again until some bound cuts once more.
+///
+/// [`Self::generation`] is what makes that clearing rule safe against a cut made
+/// *while* the walk runs (Q923's second finding). A walk reads the mark, scans the
+/// whole scene — one texture entry and one attribute decoded per part, and every
+/// runtime part's blob cloned to gather it — and only then writes its own result
+/// back. The frame thread admits on another thread inside that span, and an
+/// admission the queue refuses sets the mark; a walk that wrote unconditionally
+/// would then erase it, and the refused id is in neither the queue nor the walk,
+/// so nothing goes back for it. Every cut counts one, and a walk writes only while
+/// the count is the one it read, so the refusal's own mark survives. The count is
+/// never read by anyone but the walk and is not part of the mark's meaning: two
+/// writers agreeing on a cursor leave the same mark whether or not it moved.
+#[derive(Default)]
+struct MaterialCut {
+    cursor: Option<Uuid>,
+    /// How many cuts have written this mark (Q923's second finding). Bumped by
+    /// every writer that sets a cursor and read by the one that may clear it, so a
+    /// walk that finds it moved leaves the mark alone. `wrapping_add` and not `+ 1`
+    /// because the workspace builds with overflow checks on in release and a panic
+    /// here would be a panic in a region that has cut `2^64` times.
+    generation: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct StoredScene {
     pub(crate) groups: Arc<Vec<ObjectGroup>>,
@@ -2648,6 +2737,28 @@ pub(crate) struct StoredScene {
     /// frame's loop drains the list, releases what the frame thread owns and
     /// posts the rest to the script thread (D39).
     script_pending: Mutex<VecDeque<ScriptEnd>>,
+    /// The material ids the parts admitted since the last drain name, waiting
+    /// for the capability's read path to resolve them (Q923). [`Self::note_material_ids`]
+    /// fills it at each successful admission and [`Self::take_material_ids`]
+    /// empties it for the region; its own lock, so the frame thread writes it
+    /// and the region reads it without a request round trip, the way
+    /// `TerrainFrame::stored_groups` already lets the region read the startup
+    /// snapshot.
+    materials_pending: Mutex<PendingMaterials>,
+    /// The mark and cursor a bound left when it cut material ids rather than
+    /// carrying them (Q923's third finding). [`Self::note_material_ids`] sets it
+    /// when [`MAX_PENDING_MATERIAL_IDS`] refuses an id, the region's start sets it
+    /// when the collection bound cuts, and
+    /// [`Self::next_material_ids`] reads and moves it. Its own lock, for the same
+    /// reason as the queue above: the frame thread writes it and the region's read
+    /// path walks it.
+    materials_cut: Mutex<MaterialCut>,
+    /// Whether an admission records the ids its parts name at all (Q923). The
+    /// region's `[Materials] Enabled` switch decides it and the start pushes it
+    /// once, as it does for `script_editors_admins_only` above; off is the
+    /// default, so a region that built no capability over this store records
+    /// nothing and reports no drop for the queue it never fills.
+    materials_tracking: AtomicBool,
     /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
     /// take refusal tests read it to prove a refused call copies no group.
     #[cfg(test)]
@@ -3555,6 +3666,9 @@ impl StoredScene {
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             script_pending: Mutex::new(VecDeque::new()),
+            materials_pending: Mutex::new(PendingMaterials::default()),
+            materials_cut: Mutex::new(MaterialCut::default()),
+            materials_tracking: AtomicBool::new(false),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -6943,6 +7057,45 @@ impl StoredScene {
         })
     }
 
+    /// The material references one admitted part carries (Q923), in the order
+    /// `GetStoredMaterialsInPart` reads them, and empty when the part names
+    /// none.
+    ///
+    /// 348 runs before 352, so the part's own `OpenSim`/`Materials` attribute is
+    /// read first and every material it carries is a reference *with* a material
+    /// attached — the record the pin puts in `m_Materials` at 322 and never
+    /// fetches an asset for, because 386 has already found the id in the
+    /// collection by the time a face asks. The texture's ids come after and carry
+    /// no material: 392 is the only thing that can resolve one.
+    ///
+    /// A blob that will not decode contributes the references its attribute
+    /// carries and no faces, which is what the pin's `Shape.Textures` leaves it
+    /// with (`new TextureEntry(UUID.Zero)`, naming no material), and not a
+    /// refusal: 341-346's two bails are a null shape and a null entry, and
+    /// neither can happen to a part that reached this door. An element whose
+    /// material is the pin's no-op (315-319) is dropped here rather than carried,
+    /// because it can never be adopted and never be fetched, and a queue slot
+    /// spent on it is one the bound cannot give to an id that resolves.
+    fn admitted_materials(part: &ObjectPart) -> Vec<MaterialRef> {
+        let mut refs: Vec<MaterialRef> = Vec::new();
+        let mut seen: HashMap<Uuid, usize> = HashMap::new();
+        for (id, map) in crate::materials_store::legacy_entries(part.dyn_attrs.as_ref()) {
+            let mut face = FaceMaterial::from_osd_map(&map);
+            if face.is_noop() {
+                continue;
+            }
+            face.id = id;
+            MaterialRef::fold(&mut refs, &mut seen, MaterialRef::carried(id, face));
+        }
+        let Ok(entry) = TextureEntry::from_bytes(&part.shape.texture) else {
+            return refs;
+        };
+        for id in crate::materials_store::texture_material_ids(&entry) {
+            MaterialRef::fold(&mut refs, &mut seen, MaterialRef::named(id));
+        }
+        refs
+    }
+
     pub(crate) fn insert_runtime(
         &self,
         part: ObjectPart,
@@ -6952,6 +7105,11 @@ impl StoredScene {
     ) {
         let _recount = PhysicalRecount(&self.physical_parts);
         let local_id = part.local_id;
+        // Q923: the pin raises the object-added event for this part once it is
+        // in the scene and the materials module reads the references the part
+        // carries there, so they are taken before the part moves into the
+        // runtime layer below and handed over after it is in.
+        let materials = Self::admitted_materials(&part);
         let temporary = part.flags & TEMPORARY_ON_REZ != 0;
         let window = self.persist_sample();
         let mut runtime = self.runtime();
@@ -7004,6 +7162,7 @@ impl StoredScene {
             },
         );
         mark_physics_dirty(&mut runtime.physics_dirty, local_id, PhysicsDirty::Flags);
+        self.note_material_ids(materials);
     }
 
     /// The live store one arriving root carries, seeded from the `LinksetData`
@@ -7111,6 +7270,20 @@ impl StoredScene {
             return false;
         }
         let ids: Vec<u32> = members.iter().map(|member| member.part.local_id).collect();
+        // Q923: every part of the linkset joins the scene here, and the pin
+        // raises the object-added event for each one it admits, so each names
+        // its own material references. Taken before the loop below moves the
+        // parts. Two members naming one id arrive as two references and are not
+        // folded here — the collection below is a `flat_map` and keeps both — and
+        // they do not have to be: `note_material_ids`' queue rule is what makes
+        // them one entry, and it is 311-312's first-wins applied inside the
+        // linkset, the first reference taking the slot and a material-bearing one
+        // attaching to a slot still bare and leaving one that already carries a
+        // material alone.
+        let materials: Vec<MaterialRef> = members
+            .iter()
+            .flat_map(|member| Self::admitted_materials(&member.part))
+            .collect();
         let mut runtime = self.runtime();
         for id in &ids {
             runtime.dissolve(*id);
@@ -7247,6 +7420,7 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut runtime, root, window);
         mark_physics_dirty(&mut runtime.physics_dirty, root, PhysicsDirty::Flags);
+        self.note_material_ids(materials);
         true
     }
 
@@ -7265,6 +7439,10 @@ impl StoredScene {
         if id == 0 || self.hidden(id) {
             return false;
         }
+        // Q923: the part is in the scene once this returns true, and the pin
+        // raises the object-added event for it there, so the references the part
+        // carries are taken before `member.part` moves into the runtime layer.
+        let materials = Self::admitted_materials(&member.part);
         let mut runtime = self.runtime();
         runtime.dissolve(id);
         // The store is not retired (Q440), and this seeds one only where the
@@ -7348,6 +7526,7 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut runtime, id, window);
         mark_physics_dirty(&mut runtime.physics_dirty, id, PhysicsDirty::Flags);
+        self.note_material_ids(materials);
         true
     }
 
@@ -12609,6 +12788,431 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
             .iter()
             .copied()
+            .collect()
+    }
+
+    /// Whether an admission records the material ids its parts name (Q923).
+    ///
+    /// The region pushes this once at startup, from the same `[Materials]
+    /// Enabled` reader the capability grant reads, and the default is off: a
+    /// region that built no capability over this store has nothing to hand the
+    /// ids to, and recording them anyway would fill the queue and report a drop
+    /// on every rez for work nobody will do.
+    pub(crate) fn set_materials_tracking(&self, on: bool) {
+        self.materials_tracking.store(on, Ordering::Release);
+    }
+
+    /// Record the material ids the admitted parts name, for the capability's
+    /// read path to resolve (Q923).
+    ///
+    /// The pin raises `OnObjectAddedToScene` on a successful add (`Scene.cs`
+    /// 2843 at Pin10 `7dbaf74dd6`) and `MaterialsModule` subscribes at 99 and
+    /// reads each new part's texture entry at 217, fetching every asset it names
+    /// on the scene-load thread (`GetStoredMaterialsInPart` 339-372 through
+    /// `GetStoredMaterialInFace` 377-435). Ferroan admits on the frame thread
+    /// and reads the asset service on the region's tokio side, so the references
+    /// wait here and [`Self::take_material_ids`] hands them over on the next
+    /// read.
+    ///
+    /// A reference carries the material itself when the part brought one, and the
+    /// queue attaches it to an id it already holds **only while that id carries no
+    /// material**. Two materials for one id do not replace one another: every
+    /// assignment into `m_Materials` in the pin is guarded by a `ContainsKey` test
+    /// that skips — 311-312 over the attribute this reads, 386-390 over a face,
+    /// 685-692 over the PUT and 841-848 over `AddNewMaterial` — so 322 is reached
+    /// only when the collection does not hold the id, and the collection ends with
+    /// the **first** material stored for it and not the last. The other half is
+    /// 348 running before 352: a part's own attribute is the first thing that can
+    /// store an id, so a face naming the same id after it finds the id held and
+    /// raises a refcount instead of fetching, and a material attaching to a bare
+    /// slot here is what that ordering means over a queue. [`MaterialRef::fold`]
+    /// states the rule, and the three doors apply it before this queue sees the
+    /// references.
+    ///
+    /// A refused admission records nothing: the three doors call this once they
+    /// know the part is in, and a part that was hidden or had no local id is not
+    /// in the scene and the pin raises no event for it either.
+    ///
+    /// The queue is keyed by id and bounded by [`MAX_PENDING_MATERIAL_IDS`], so
+    /// the bound counts distinct assets and not the references a burst of parts
+    /// named; a hit reports `drop_bound` and the part stays admitted, because the
+    /// alternative is refusing a rez over a material the viewer can ask for again
+    /// on its next read.
+    fn note_material_ids(&self, entries: Vec<MaterialRef>) {
+        if entries.is_empty() || !self.materials_tracking.load(Ordering::Acquire) {
+            return;
+        }
+        let mut pending = self
+            .materials_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut refused = 0usize;
+        let mut cut_cursor: Option<Uuid> = None;
+        for MaterialRef { id, embedded } in entries {
+            if let Some(previous) = pending.held.get_mut(&id) {
+                // 311's skip over a queue rather than over the collection. The
+                // guard is `previous.is_none()` and the write is the whole
+                // reference, which covers both halves of the rule in one
+                // statement: a bare reference writes `None` over `None` and
+                // changes nothing, and a material-bearing one attaches to a slot
+                // that is still bare and leaves one that already carries a
+                // material alone. An id already held costs no slot, which is what
+                // keeps the bound a bound on distinct ids and not on the
+                // references the parts named.
+                if previous.is_none() {
+                    *previous = embedded;
+                }
+                continue;
+            }
+            if pending.order.len() >= MAX_PENDING_MATERIAL_IDS {
+                // Q923's third finding: a refusal is a bound cutting an id, so it
+                // leaves the mark the same way the start's collection bound does,
+                // with the last id the queue took as the cursor. The refused id
+                // itself is not the cursor, because it was never taken; it is not
+                // lost either, because the walk reads the scene and not this
+                // queue, so it names the refused id again on the next round.
+                if refused == 0 {
+                    cut_cursor = pending.order.back().copied();
+                }
+                refused += 1;
+                continue;
+            }
+            pending.held.insert(id, embedded);
+            pending.order.push_back(id);
+        }
+        let depth = pending.order.len();
+        drop(pending);
+        if refused > 0 {
+            // The mark is written after the queue's lock is dropped rather than
+            // inside it: the walk takes the cut's lock and never the queue's, and
+            // one order of acquisition between the two is worth more than one
+            // fewer statement.
+            //
+            // The generation counts this cut even when there is no cursor to write,
+            // so a walk already scanning the scene defers to it whatever the refusal
+            // left behind. `cut_cursor` is `Some` whenever `refused` is, because the
+            // bound is on `order` and a refusal is found at depth, so the two
+            // branches agree today; the bump is outside the `if` so a caller that
+            // ever cut with an empty queue still stops a walk erasing it.
+            let mut guard = self
+                .materials_cut
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if cut_cursor.is_some() {
+                guard.cursor = cut_cursor;
+            }
+            guard.generation = guard.generation.wrapping_add(1);
+            drop(guard);
+            ferroan_diag::drop_bound(
+                ferroan_diag::MATERIALS_PENDING_ADMISSIONS,
+                Kind::Hard,
+                MAX_PENDING_MATERIAL_IDS as u64,
+                (depth + refused) as u64,
+                "RenderMaterials",
+            );
+        }
+    }
+
+    /// Take every recorded reference, in the order the admissions named them, for
+    /// the capability's read path (Q923). Empty when nothing has been admitted
+    /// since the last take, or when tracking is off.
+    ///
+    /// Destructive on both fields at once, because two readers taking one id
+    /// would resolve it twice and the read path is the only place that can reach
+    /// the store: an id handed over without the material its part brought would
+    /// be handed over as an asset get for a record the region already holds.
+    pub(crate) fn take_material_ids(&self) -> Vec<MaterialRef> {
+        let mut pending = self
+            .materials_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.order.is_empty() {
+            return Vec::new();
+        }
+        let mut taken = Vec::with_capacity(pending.order.len());
+        // The two fields are split out of the guard rather than reached through
+        // it: a `drain` on the order holds the guard mutably for the length of
+        // the loop, and the map is written inside that loop.
+        let PendingMaterials { order, held } = &mut *pending;
+        for id in order.drain(..) {
+            // Both fields are written together under this lock, so an id the
+            // order names is an id the map holds; `flatten` answers `None` for a
+            // pair that ever came apart rather than failing inside a read path.
+            let embedded = held.remove(&id).flatten();
+            taken.push(MaterialRef { id, embedded });
+        }
+        taken
+    }
+
+    /// Take the recorded references whose part carried the material with it, and
+    /// leave the bare ones queued (Q923's third finding).
+    ///
+    /// [`Self::take_material_ids`] empties the queue whole, which is right for a
+    /// region with an asset service: every reference it takes has somewhere to go,
+    /// and an id handed back would be handed out twice. A region with **no** asset
+    /// service cannot answer a bare reference at all — 392's get is the only path
+    /// to one — so taking it whole would either lose it or move it to a list that
+    /// cannot resolve it either. This takes only the references a part's own
+    /// `OpenSim`/`Materials` attribute carried (348 before 352, stored at 322
+    /// before 392 gets), which need no service, and leaves the bare ids where they
+    /// are: in the queue, still keyed by id, so a later part naming one with a
+    /// material still attaches it to the slot 311-312's skip would have kept.
+    ///
+    /// Destructive on the ids it takes and on nothing else. The queue's two fields
+    /// travel under this one lock and an id the order keeps keeps its map entry, or
+    /// the next admission of that id would push it a second time.
+    pub(crate) fn take_carried_material_ids(&self) -> Vec<MaterialRef> {
+        let mut pending = self
+            .materials_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.order.is_empty() {
+            return Vec::new();
+        }
+        let mut taken = Vec::new();
+        let mut kept: VecDeque<Uuid> = VecDeque::with_capacity(pending.order.len());
+        // The two fields are split out of the guard rather than reached through it,
+        // as `take_material_ids` does: a `drain` on the order holds `pending` mutably
+        // for the length of the loop, and the map is written inside that loop.
+        let PendingMaterials { order, held } = &mut *pending;
+        for id in order.drain(..) {
+            match held.remove(&id) {
+                Some(Some(embedded)) => {
+                    taken.push(MaterialRef {
+                        id,
+                        embedded: Some(embedded),
+                    });
+                }
+                Some(bare) => {
+                    held.insert(id, bare);
+                    kept.push_back(id);
+                }
+                // An id the order names and the map does not hold cannot happen:
+                // both are written and removed under this lock. The silence is the
+                // one `take_material_ids`'s `flatten` gives a pair that ever came
+                // apart.
+                None => {}
+            }
+        }
+        *order = kept;
+        taken
+    }
+
+    /// Note that a bound cut the ids past a cursor, so the region's read path
+    /// knows to walk the scene again (Q923's third finding).
+    ///
+    /// [`Self::note_material_ids`] calls this itself when
+    /// [`MAX_PENDING_MATERIAL_IDS`] refuses an id. The other caller is the region
+    /// start, whose collection bound cuts inside
+    /// `ferroan_region::materials::fill_stored_objects` and hands the last id it
+    /// took back here, because that walk runs over the groups the frame holds and
+    /// not over this queue.
+    pub(crate) fn note_material_cut(&self, cursor: Uuid) {
+        let mut guard = self
+            .materials_cut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.cursor = Some(cursor);
+        guard.generation = guard.generation.wrapping_add(1);
+    }
+
+    /// The cursor a cut bound left behind, or `None` when nothing is outstanding
+    /// that the scene names and the capability has not been given (Q923).
+    pub(crate) fn materials_cut(&self) -> Option<Uuid> {
+        self.materials_cut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .cursor
+    }
+
+    /// The references the scene names after the cursor a bound left, or `None`
+    /// when the mark is clear and there is nothing to walk (Q923's third finding).
+    ///
+    /// The walk takes one full circle of the scene beginning at the cursor, up to
+    /// `limit` ids, and writes the mark back: a walk that reached `limit` leaves it
+    /// set with the cursor moved to the last id it took, and a walk that went all
+    /// the way round without reaching `limit` clears it. Clearing is what stops a
+    /// region whose references are all missing from walking on every read for the
+    /// life of the region — the mark is set only by a bound cutting, and a scene
+    /// naming fewer ids than `limit` can never be cut by a walk.
+    ///
+    /// The write is conditional (Q923's second finding): it lands only while no cut
+    /// has been made since the walk read the mark, and a cut made during the scan
+    /// leaves the mark as that cut set it. The scan is as long as the scene and the
+    /// frame thread admits over it, so an unconditional write could erase a refusal
+    /// this very walk never saw — the refused id would then be on no list and behind
+    /// no mark. A cut after the write is not at risk, because the cut sets the mark
+    /// and the next read walks from it.
+    ///
+    /// A region naming `limit` or more distinct ids is the case the mark cannot
+    /// clear, and the cost is disclosed rather than bounded away: every read that
+    /// finds nothing else to resolve walks again. What that walk costs divides in
+    /// two, and only the second half is bounded. `limit` bounds the references it
+    /// hands back and therefore the fetches they cost, and `MAX_CONTINUATION_FILL`
+    /// bounds the time those fetches may take; the scan that produces them is
+    /// bounded by neither, because [`Self::scene_material_ids`] decodes one texture
+    /// entry and one attribute per part of the whole scene, clones every runtime
+    /// part's blob to gather it, and runs before the fetch loop's clock starts.
+    /// Nothing here adds a bound of its own; the circle is as long as the scene is,
+    /// and the scene is as long as `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`
+    /// allow.
+    pub(crate) fn next_material_ids(&self, limit: usize) -> Option<Vec<MaterialRef>> {
+        // The cursor and the count are read under one hold, because the guard at
+        // the end of this function compares the two: read apart, a cut landing
+        // between them would hand the walk a cursor older than the count it then
+        // tested, which is the one interleaving the guard exists to refuse.
+        let (start, generation) = {
+            let guard = self
+                .materials_cut
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (guard.cursor, guard.generation)
+        };
+        let start = start?;
+        let refs = self.scene_material_ids();
+        let count = refs.len();
+        let begin = refs
+            .iter()
+            .position(|held| held.id == start)
+            .map_or(count, |at| at + 1);
+        let mut taken: Vec<MaterialRef> = Vec::new();
+        if count > 0 && limit > 0 {
+            // `begin` is at most `count`, so `begin + steps` never wraps a `usize`
+            // and `steps < count` is what keeps one circle free of duplicates. The
+            // clone is the price of moving out of a slice by index; it runs at most
+            // `limit` times on a path that a region reaches only when a bound cut.
+            let mut steps = 0usize;
+            while steps < count && taken.len() < limit {
+                taken.push(refs[(begin + steps) % count].clone());
+                steps += 1;
+            }
+        }
+        let cursor = if limit > 0 && taken.len() >= limit {
+            taken.last().map(|held| held.id)
+        } else {
+            None
+        };
+        // The mark is written back only while no cut has been made since the read
+        // above (Q923's second finding). The scan between the two is the length of
+        // the scene, and the frame thread admits over it: an admission the queue
+        // refuses sets the mark, and an unconditional write here would replace that
+        // mark with this walk's own result. The refused id is then in neither the
+        // queue — the queue turned it away — nor the walk, which copied the runtime
+        // parts before the part that named it was admitted, and nothing goes back
+        // for it. Leaving the refusal's mark alone hands it to the next read, which
+        // walks from it and names the id again, because the scene is where a cut id
+        // is still readable from.
+        //
+        // This write does not count as a cut and does not move the generation: it is
+        // the mark's own progress, and only one walk runs at a time (the region's
+        // pass lock), so there is no second writer for it to disagree with.
+        let mut guard = self
+            .materials_cut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if guard.generation == generation {
+            guard.cursor = cursor;
+        }
+        Some(taken)
+    }
+
+    /// The references the scene names, in a stable order (Q923's third finding).
+    ///
+    /// The order is the startup fill's own — the groups as the scene holds them,
+    /// the parts of each group in their own order, and then the runtime parts — so
+    /// that a cursor is a position in it and not a coincidence. `RuntimeObjects`
+    /// keeps its parts in a `HashMap`, whose order is not stable between runs, so
+    /// that half is sorted by local id; local ids come from one region-wide
+    /// allocator and are never reused, which makes the sort a total order over the
+    /// runtime layer.
+    ///
+    /// Each part contributes what [`Self::admitted_materials`] reads for it — the
+    /// `OpenSim`/`Materials` attribute at 348 before the texture's faces at 352 —
+    /// which is what makes the mark of Q923's third finding cover an id the bound
+    /// cut on the attribute's side: a walk that hands it back carries the material
+    /// with it and 322's assignment resolves it without a fetch.
+    ///
+    /// Every texture and every attribute is decoded here, so this costs one
+    /// `TextureEntry::from_bytes` per part of the scene and one attribute parse
+    /// per part that carries one, and it runs on the region's tokio side under the
+    /// read path's own pass lock. The runtime lock is taken only to gather the
+    /// blobs and is dropped before any of them is decoded: the frame thread admits
+    /// on the other side of that lock, and a decode over a region's whole prim
+    /// count must not hold it. The clones are bounded the same way the ids are —
+    /// a part with no attribute clones a `None`, which costs nothing.
+    fn scene_material_ids(&self) -> Vec<MaterialRef> {
+        fn gather(
+            refs: &mut Vec<MaterialRef>,
+            seen: &mut HashMap<Uuid, usize>,
+            texture: &[u8],
+            attrs: Option<&DynAttrs>,
+        ) {
+            for (id, map) in crate::materials_store::legacy_entries(attrs) {
+                let mut face = FaceMaterial::from_osd_map(&map);
+                if face.is_noop() {
+                    continue;
+                }
+                face.id = id;
+                MaterialRef::fold(refs, seen, MaterialRef::carried(id, face));
+            }
+            let Ok(entry) = TextureEntry::from_bytes(texture) else {
+                return;
+            };
+            for id in crate::materials_store::texture_material_ids(&entry) {
+                MaterialRef::fold(refs, seen, MaterialRef::named(id));
+            }
+        }
+
+        let mut refs: Vec<MaterialRef> = Vec::new();
+        let mut seen: HashMap<Uuid, usize> = HashMap::new();
+        for group in self.groups.iter() {
+            for part in &group.parts {
+                gather(
+                    &mut refs,
+                    &mut seen,
+                    &part.shape.texture,
+                    part.dyn_attrs.as_ref(),
+                );
+            }
+        }
+        let gathered: Vec<(Vec<u8>, Option<DynAttrs>)> = {
+            let runtime = self.runtime();
+            let mut local_ids: Vec<u32> = runtime.parts.keys().copied().collect();
+            local_ids.sort_unstable();
+            local_ids
+                .into_iter()
+                .filter_map(|local_id| runtime.parts.get(&local_id))
+                .map(|prim| (prim.part.shape.texture.clone(), prim.part.dyn_attrs.clone()))
+                .collect()
+        };
+        for (texture, attrs) in &gathered {
+            gather(&mut refs, &mut seen, texture, attrs.as_ref());
+        }
+        refs
+    }
+
+    /// The references the store is still holding, without taking any (Q923).
+    ///
+    /// Test-only. [`Self::take_material_ids`] is destructive, and a test that
+    /// admits a part after a take has to show the id is recorded *again* — a
+    /// read that empties the queue to look at it is the very thing being
+    /// watched. Nothing in a production build reaches it.
+    #[cfg(test)]
+    pub(crate) fn pending_material_ids(&self) -> Vec<MaterialRef> {
+        let pending = self
+            .materials_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        pending
+            .order
+            .iter()
+            .map(|id| MaterialRef {
+                id: *id,
+                // A peek, so the pair is read as the take would read it: an id
+                // the map holds without a material is a reference to fetch, and
+                // one it does not hold cannot exist under this lock.
+                embedded: pending.held.get(id).cloned().flatten(),
+            })
             .collect()
     }
 
@@ -24419,6 +25023,710 @@ mod item_running_tests {
             scene.take_physics_dirty(),
             vec![(root, PhysicsDirty::Flags)],
             "the worn write did not stamp the root"
+        );
+    }
+}
+
+#[cfg(test)]
+mod materials_pending_tests {
+    use super::*;
+
+    /// The gate that makes the pending-admission report's witness specific (Q923's
+    /// third finding). `ferroan_limit_hits_total` is process-global and monotonic
+    /// and every test in this binary shares one diag state, so a delta read across
+    /// a `before` and an `after` is satisfied by whichever *other* test crossed the
+    /// bound in between. Two tests here admit past [`MAX_PENDING_MATERIAL_IDS`]
+    /// with tracking on — this module's own two bound witnesses — and `note_material_ids`
+    /// reports the id once per crossing, so without the gate one's report can land
+    /// inside the other's delta and the answer is two rather than one. Every test
+    /// that can cross the bound holds this gate for its length; the rest name a
+    /// handful of ids, never report and are left free to run in parallel.
+    /// `script_end_tests` holds `HIGH_WATER_GATE` for the same reason over the same
+    /// counter's `high-water` action.
+    static PENDING_ADMISSIONS_GATE: Mutex<()> = Mutex::new(());
+
+    /// Take the gate. A poisoned lock is the previous holder's panic and not this
+    /// test's defect, so it is taken through the poison, as `HIGH_WATER_GATE`'s is.
+    fn hold_pending_admissions_gate() -> MutexGuard<'static, ()> {
+        PENDING_ADMISSIONS_GATE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// A plain part at a known position and rotation, the shape the admission
+    /// doors are handed. `inertia_tests` holds its own copy of this helper and
+    /// the two modules are siblings, so the new one carries its own.
+    fn case_part(position: [f32; 3], rotation: [f32; 4], flags: u32) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.group_position = position;
+        part.rotation = rotation;
+        part.flags = flags;
+        part
+    }
+
+    /// A texture entry whose default face names one material, the shape a rezzed
+    /// or a loaded part carries and [`StoredScene::admitted_materials`] reads
+    /// (Q923). `GetStoredMaterialsInPart` reads the default at 355-358 and then
+    /// every present face at 361-364, so this is the one-id case of what it walks.
+    fn texture_naming(material: Uuid) -> Vec<u8> {
+        let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            material_id: Some(material),
+            ..Default::default()
+        });
+        entry.to_bytes()
+    }
+
+    /// A scene holding no stored groups, with local ids handed out from 1.
+    ///
+    /// The stored groups are the region start's business and not the admission
+    /// doors': `admit` builds them straight into the store and the ids they name
+    /// reach the capability through `materials::fill_stored_objects`, so a scene
+    /// built here records nothing until something is admitted through one of the
+    /// three doors.
+    fn empty_scene() -> StoredScene {
+        let mut next = 0u32;
+        StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                next += 1;
+                next
+            },
+        )
+    }
+
+    /// One rezzed part naming one material, the shape `Scene::add_prim` and the
+    /// two inventory paths hand [`StoredScene::insert_runtime`].
+    fn rezzed(
+        local_id: u32,
+        material: Uuid,
+    ) -> (ObjectPart, Result<StoredPrimUpdate, PrimUpdateError>) {
+        let mut part = case_part([128.0, 128.0, 26.0], [0.0, 0.0, 0.0, 1.0], 0);
+        part.uuid = Uuid::from_u128(u128::from(local_id) + 0x5730_0000_0000_0000);
+        part.local_id = local_id;
+        part.shape.texture = texture_naming(material);
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, false);
+        assert!(
+            update.is_ok(),
+            "the rez built no update, and a door handed a failure proves nothing \
+             about what it recorded"
+        );
+        (part, update)
+    }
+
+    /// The id the tests below name materials with, one apart from the others so a
+    /// queue that took the wrong one says so.
+    fn material_no(n: u128) -> Uuid {
+        Uuid::from_u128(0x9230_0000_0000_0000_0000_0000_0000_0000 + n)
+    }
+
+    /// One element of a part's `OpenSim`/`Materials` attribute: the `{ID, Material}`
+    /// map 299-304 reads.
+    ///
+    /// The material carries a normal map, so 315-319's no-op test does not skip it
+    /// and 322 is reached; `marker` is the uuid it carries, which is what makes two
+    /// elements for one id tellably different materials and what the witnesses
+    /// below read back.
+    fn legacy_element(id: Uuid, marker: u32) -> ferroan_llsd::Llsd {
+        let mut face = ferroan_llsd::Map::new();
+        face.insert(
+            "NormMap".to_owned(),
+            ferroan_llsd::Llsd::Uuid(Uuid::from_u128(
+                u128::from(marker) + 0x4d41_524b_0000_0000_0000_0000_0000,
+            )),
+        );
+        let mut element = ferroan_llsd::Map::new();
+        element.insert("ID".to_owned(), ferroan_llsd::Llsd::Uuid(id));
+        element.insert("Material".to_owned(), ferroan_llsd::Llsd::Map(face));
+        ferroan_llsd::Llsd::Map(element)
+    }
+
+    /// A part's `OpenSim`/`Materials` attribute holding one element, the store
+    /// 280-291 reads: the namespace map, then the store map `SetStore` writes
+    /// (`DAMap.cs` 228-247), then the array inside **that** map. Built through
+    /// `dyn_attrs_from_llsd`, the parser every load route uses, so this helper
+    /// cannot hold a shape a production part cannot have — the three-level form of
+    /// it did, and [`legacy_entries`](crate::materials_store::legacy_entries)
+    /// documents what that cost.
+    fn legacy_attribute(id: Uuid, marker: u32) -> DynAttrs {
+        let mut inner = ferroan_llsd::Map::new();
+        inner.insert(
+            "Materials".to_owned(),
+            ferroan_llsd::Llsd::Array(vec![legacy_element(id, marker)]),
+        );
+        let mut store = ferroan_llsd::Map::new();
+        store.insert("Materials".to_owned(), ferroan_llsd::Llsd::Map(inner));
+        let mut namespaces = ferroan_llsd::Map::new();
+        namespaces.insert("OpenSim".to_owned(), ferroan_llsd::Llsd::Map(store));
+        crate::payloads::dyn_attrs_from_llsd(ferroan_llsd::Llsd::Map(namespaces))
+            .expect("the namespace, the store and the array the parser keeps")
+    }
+
+    /// One rezzed part that names one material through its texture **and** carries
+    /// that material in its own `OpenSim`/`Materials` attribute — the shape 348
+    /// reads before 352 does, and the one Q923's first finding is about.
+    fn rezzed_carrying(
+        local_id: u32,
+        material: Uuid,
+        marker: u32,
+    ) -> (ObjectPart, Result<StoredPrimUpdate, PrimUpdateError>) {
+        let (mut part, _) = rezzed(local_id, material);
+        part.dyn_attrs = Some(legacy_attribute(material, marker));
+        // The update is rebuilt rather than kept: `rezzed` built it from the part
+        // as it was, and a door handed an update that does not describe the part
+        // it admits proves nothing about what it recorded.
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, false);
+        assert!(
+            update.is_ok(),
+            "the rez built no update, and a door handed a failure proves nothing \
+             about what it recorded"
+        );
+        (part, update)
+    }
+
+    /// The marker one reference carries, read out of the material it holds.
+    fn marker_of(reference: &MaterialRef) -> u32 {
+        let face = reference
+            .embedded
+            .as_ref()
+            .expect("the reference carries no material");
+        u32::try_from(face.normal_map_id.as_u128() - 0x4d41_524b_0000_0000_0000_0000_0000)
+            .expect("a test marker stays below u32::MAX")
+    }
+
+    /// Q923 FIX 1's witness on the frame side: an admission records the material
+    /// ids the part's texture entry names, and a read takes them.
+    ///
+    /// The pin raises `OnObjectAddedToScene` on a successful add (`Scene.cs` 2843
+    /// at Pin10 `7dbaf74dd6`), `MaterialsModule` subscribes at 99 and reads the
+    /// new part's texture entry at 217, fetching every asset it names — so a
+    /// resident who rezzes and then asks sees the material. Ferroan has no event
+    /// bus (`frame/scene_admin_xml.rs` 128-129) and reads the asset service on the
+    /// region's tokio side, so the ids wait here and the capability's read hands
+    /// them over; `docs/found/Q923.md` records what that moves.
+    #[test]
+    fn an_admission_records_the_material_ids_its_part_names() {
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        let (part, update) = rezzed(7, material_no(1));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert_eq!(
+            scene.pending_material_ids(),
+            vec![MaterialRef::named(material_no(1))],
+            "the admitted part names one material and the read took nothing"
+        );
+        // The destructive door is the one the capability's read path reads, so the
+        // take is witnessed through `take_material_ids` and not through a second
+        // read of the non-destructive one above, which would answer the same id
+        // twice and say nothing about the take.
+        assert_eq!(
+            scene.take_material_ids(),
+            vec![MaterialRef::named(material_no(1))],
+            "the door `resolve_pending` reads through answered nothing"
+        );
+        assert!(
+            scene.pending_material_ids().is_empty(),
+            "the take is destructive, and a second read took the id a second \
+             time and would resolve the same asset twice"
+        );
+        // The take clears the queue with the map, so an id a later admission names
+        // again is recorded a second time and not dropped as a repeat of an id the
+        // queue no longer holds.
+        let (part, update) = rezzed(9, material_no(1));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert_eq!(
+            scene.pending_material_ids(),
+            vec![MaterialRef::named(material_no(1))],
+            "the same id admitted after a take was dropped as a repeat"
+        );
+    }
+
+    /// A solo admission — a group of one, which is what a rez out of an inventory
+    /// item leaves — records the same ids as the runtime door.
+    #[test]
+    fn a_solo_admission_records_the_material_ids_its_part_names() {
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        let (part, update) = rezzed(11, material_no(2));
+        let member = LinkMember {
+            part: part.clone(),
+            update: Arc::new(update),
+            flags: FULL_UPDATE,
+        };
+        assert!(scene.commit_solo(member, (Uuid::nil(), None)));
+        assert_eq!(
+            scene.pending_material_ids(),
+            vec![MaterialRef::named(material_no(2))],
+            "the delink door admits a part and the pin raises the event for it"
+        );
+    }
+
+    /// A refused admission records nothing, because the pin raises no event for a
+    /// part that did not join the scene.
+    #[test]
+    fn a_refused_admission_records_no_material_id() {
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        let (part, update) = rezzed(0, material_no(3));
+        let member = LinkMember {
+            part,
+            update: Arc::new(update),
+            flags: FULL_UPDATE,
+        };
+        assert!(
+            !scene.commit_solo(member, (Uuid::nil(), None)),
+            "a part with no local id is not admitted"
+        );
+        assert!(
+            scene.pending_material_ids().is_empty(),
+            "the part was refused and the queue took its material anyway"
+        );
+    }
+
+    /// Tracking is off until the region start pushes the module's switch onto the
+    /// store, so a region whose `[Materials] enable_materials` is off records
+    /// nothing and reports nothing under a bound nobody will drain.
+    #[test]
+    fn an_admission_records_nothing_while_tracking_is_off() {
+        let scene = empty_scene();
+        let (part, update) = rezzed(7, material_no(4));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert!(
+            scene.pending_material_ids().is_empty(),
+            "the module is off, the capability was never granted and there is \
+             nothing to hand the id to"
+        );
+        scene.set_materials_tracking(true);
+        let (part, update) = rezzed(8, material_no(5));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert_eq!(
+            scene.pending_material_ids(),
+            vec![MaterialRef::named(material_no(5))],
+            "the switch went on and the next admission is recorded, while the \
+             first stays unrecorded as `AddRegion` 93-94 leaves it"
+        );
+    }
+
+    /// How many times `materials.pending-admissions` has been reported as a
+    /// drop, read out of the `ferroan_diag::metrics()` text. The form is
+    /// `hit_count`'s at `crates/ferroan-region/src/materials.rs` 1477, which
+    /// names one bound and one action and reads no other; the action is `drop`
+    /// and not `refuse` because the bound reports through `drop_bound`: the
+    /// admission stands and the id is the one that is lost.
+    fn pending_drop_hits(metrics: &str) -> u64 {
+        let prefix = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+            ferroan_diag::MATERIALS_PENDING_ADMISSIONS
+        );
+        metrics
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The queue counts distinct material ids and not queue entries, and a hit
+    /// leaves the admission standing.
+    ///
+    /// The dedup is what makes [`MAX_PENDING_MATERIAL_IDS`] a bound on assets: a
+    /// linkset whose forty prims all name one material costs one slot, and a plain
+    /// sequence would make the same region look full after one linkset. The bound
+    /// cuts ids and not admissions, because the alternative is refusing a rez over
+    /// a material the viewer can ask for again on its next read — and the hit is
+    /// reported, so a region that keeps crossing it says so.
+    ///
+    /// The report is counted as an exact delta and not looked for with a
+    /// `contains`: a delta of one is this crossing and not this crossing plus
+    /// another test's, which is what [`PENDING_ADMISSIONS_GATE`] buys — the first
+    /// form of this claim read "nothing else in the binary crosses this bound",
+    /// and that stopped being true the moment
+    /// `the_id_the_queue_refused_is_the_first_one_the_walk_hands_back` joined the
+    /// module, because that witness crosses the same bound to reach the mark a
+    /// refusal leaves. Tracking being off by default keeps every other test in the
+    /// binary out, but not this module's own two. Counting the delta is also what
+    /// makes the name's "once" a measurement rather than a hope — one admission
+    /// that refuses one id reports once, and the function the three doors call
+    /// aggregates a whole admission's refusals into that one report instead of
+    /// reporting per id.
+    #[test]
+    fn the_pending_queue_is_bounded_by_distinct_ids_and_reports_once() {
+        let _gate = hold_pending_admissions_gate();
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        // The bound as a local id, because the doors are handed ids; the queue's
+        // own length is read back as a `usize` and cast there. `MAX_PENDING_MATERIAL_IDS`
+        // is a literal far below `u32::MAX`, so the narrowing cannot overflow.
+        let limit = MAX_PENDING_MATERIAL_IDS as u32;
+        for index in 0..limit {
+            let (part, update) = rezzed(index + 1, material_no(u128::from(index) + 1));
+            scene.insert_runtime(part, update, FULL_UPDATE, false);
+        }
+        assert_eq!(
+            scene.pending_material_ids().len(),
+            limit as usize,
+            "the queue holds fewer than the bound after {limit} admissions"
+        );
+
+        // The bound is full. One more distinct id is refused and the admission
+        // still stands, and the report names the count that crossed.
+        let before = ferroan_diag::metrics();
+        let (part, update) = rezzed(limit + 1, material_no(9_000));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        let after = ferroan_diag::metrics();
+        assert!(
+            scene.view(limit + 1).is_some(),
+            "the admission past the bound was refused rather than standing"
+        );
+        let held = scene.pending_material_ids();
+        assert_eq!(
+            held.len(),
+            limit as usize,
+            "the bound held {} ids and not the {} the queue would have taken",
+            held.len(),
+            limit + 1
+        );
+        assert!(
+            !held
+                .iter()
+                .any(|reference| reference.id == material_no(9_000)),
+            "the id past the bound was queued anyway"
+        );
+        let crossed = pending_drop_hits(&after).saturating_sub(pending_drop_hits(&before));
+        assert_eq!(
+            crossed, 1,
+            "the admission crossed the bound and the series moved {crossed} times, \
+             where the report is one per admission and not one per refused id"
+        );
+
+        // A repeat of an id already held costs no slot, and one of an id the queue
+        // refused is still refused rather than taking the place the bound freed.
+        let (part, update) = rezzed(limit + 2, material_no(1));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        let (part, update) = rezzed(limit + 3, material_no(9_000));
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert_eq!(
+            scene.pending_material_ids().len(),
+            limit as usize,
+            "a repeat id took a slot, or the refused id took the place the take \
+             freed without its own attempt at the bound"
+        );
+    }
+
+    /// Q923's third finding through the admission queue: the id the queue refused
+    /// is the first one the read path's walk hands back.
+    ///
+    /// The review's reproduction is one thousand and twenty four references whose
+    /// assets are absent in front of one whose asset is there, cut by the start's
+    /// collection bound. Through the admission queue the same shape arrives at
+    /// [`MAX_PENDING_MATERIAL_IDS`]'s bound instead, so this is two hundred and
+    /// fifty six absent references in front of one good one: the queue takes the
+    /// first two hundred and fifty six, refuses the last, and the mark the refusal
+    /// leaves names the last id the queue took rather than the one it turned away.
+    ///
+    /// These parts are runtime admissions, which `TerrainFrame::stored_groups` does
+    /// not hold, so the walk reading them back is also the witness that the walk
+    /// covers the runtime layer and not only the loaded groups. The scene names
+    /// two hundred and fifty seven ids and the walk's limit is the region's own
+    /// carrying bound, so the circle ends without reaching it, the mark clears, and
+    /// the next read does not walk — which is what keeps a region whose references
+    /// are all missing from walking on every read for the life of the region.
+    ///
+    /// The gate is held here too, and this test is the reason it exists: crossing
+    /// the bound reports `materials.pending-admissions`, and the sibling bound
+    /// witness counts that series as a delta, so two ungated crossings in one
+    /// binary answer two where each one's own crossing answers one.
+    #[test]
+    fn the_id_the_queue_refused_is_the_first_one_the_walk_hands_back() {
+        let _gate = hold_pending_admissions_gate();
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        let limit = MAX_PENDING_MATERIAL_IDS as u32;
+        for index in 0..limit {
+            let (part, update) = rezzed(index + 1, material_no(u128::from(index) + 1));
+            scene.insert_runtime(part, update, FULL_UPDATE, false);
+        }
+        let refused = material_no(9_000);
+        let (part, update) = rezzed(limit + 1, refused);
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+
+        assert_eq!(
+            scene.materials_cut(),
+            Some(material_no(u128::from(limit))),
+            "the refusal left no mark, or a mark that is not the last id the queue \
+             took: the refused id was never taken and a walk starting after it \
+             would skip every id the queue holds"
+        );
+
+        let taken = scene.take_material_ids();
+        assert_eq!(
+            taken.len(),
+            MAX_PENDING_MATERIAL_IDS,
+            "the queue did not hold the bound after {limit} admissions"
+        );
+        assert!(
+            !taken.iter().any(|reference| reference.id == refused),
+            "the id past the bound was queued anyway, so there is no cut to witness"
+        );
+
+        // The region's carrying bound, `ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS`
+        // at 993 of that crate's `materials.rs`, which is what `resolve_pending`
+        // passes. The two crates do not share the figure and cannot: the scene is
+        // the lower layer.
+        const WALK_LIMIT: usize = 1024;
+        let walked = scene
+            .next_material_ids(WALK_LIMIT)
+            .expect("the mark was set, so the read path walks");
+        assert_eq!(
+            walked.first().map(|reference| reference.id),
+            Some(refused),
+            "the walk started somewhere other than after the cursor, and the id the \
+             queue refused is not the first one back"
+        );
+        assert_eq!(
+            walked.len(),
+            MAX_PENDING_MATERIAL_IDS + 1,
+            "the walk took {} ids where one full circle of a scene naming {} is {}",
+            walked.len(),
+            MAX_PENDING_MATERIAL_IDS + 1,
+            MAX_PENDING_MATERIAL_IDS + 1
+        );
+        assert_eq!(
+            scene.materials_cut(),
+            None,
+            "the walk went all the way round without reaching its limit and the mark \
+             was left set, so the next read walks the same scene again"
+        );
+        assert!(
+            scene.next_material_ids(WALK_LIMIT).is_none(),
+            "a read walked a scene whose mark is clear"
+        );
+    }
+
+    /// A part whose texture blob will not decode records nothing, as 344's shape
+    /// leaves it — and the pin's own null there is unreachable, so this is the
+    /// figure Ferroan's `TextureEntry::from_bytes` answers for a blob that is not
+    /// one.
+    #[test]
+    fn an_unreadable_texture_records_no_material_id() {
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        let (mut part, update) = rezzed(7, material_no(6));
+        part.shape.texture = vec![0xff, 0xfe, 0xfd];
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        assert!(
+            scene.view(7).is_some(),
+            "the part was refused over a texture that will not decode"
+        );
+        assert!(
+            scene.pending_material_ids().is_empty(),
+            "an unreadable texture named a material"
+        );
+    }
+
+    /// Q923's first finding: two parts naming one id with different embedded
+    /// materials, in both admission orders.
+    ///
+    /// The queue is keyed by id, so two parts carrying one id cost one slot and one
+    /// reference comes back, and which material rides with it is the question the
+    /// pin answers. 311-312 tests `m_Materials.ContainsKey(id)` before 322 assigns,
+    /// and so does every other assignment into the collection in the module —
+    /// 386-390 over a face, 685-692 over the PUT and 841-848 over `AddNewMaterial`
+    /// — so 322 is reached only when the collection does not hold the id, and the
+    /// collection ends with the **first** material stored for it. Both halves below
+    /// therefore carry marker 1, the one the part admitted first brought, and a
+    /// rule that let a later material replace an earlier one would answer with the
+    /// opposite part in both orders.
+    ///
+    /// The other half of the rule is 348 running before 352: a part's own attribute
+    /// is the first thing that can store an id, so a face naming the same id after
+    /// it finds the id held at 386 and raises a refcount instead of fetching. The
+    /// third admission below names the id through its texture alone and brings
+    /// nothing, and the material the first part brought is still the one the
+    /// reference carries.
+    #[test]
+    fn the_first_part_to_carry_an_id_is_the_one_the_queue_keeps() {
+        // Both orders, which differ only in which local id came first: the first
+        // half admits local id 11 and then 12, the second 12 and then 11.
+        for (first, second) in [(11u32, 12u32), (12, 11)] {
+            let scene = empty_scene();
+            scene.set_materials_tracking(true);
+            let id = material_no(77);
+            let (part, update) = rezzed_carrying(first, id, 1);
+            scene.insert_runtime(part, update, FULL_UPDATE, false);
+            let (part, update) = rezzed_carrying(second, id, 2);
+            scene.insert_runtime(part, update, FULL_UPDATE, false);
+
+            let held = scene.pending_material_ids();
+            assert_eq!(
+                held.len(),
+                1,
+                "two parts naming one id cost {} slots, where the queue is keyed by \
+                 id and the bound counts distinct assets",
+                held.len()
+            );
+            assert_eq!(
+                marker_of(&held[0]),
+                1,
+                "the part admitted first (local id {first}) carried marker 1 and the \
+                 one admitted second (local id {second}) carried marker 2, so the \
+                 reference must carry marker 1 in both orders: 311-312 skips an id \
+                 the collection already holds and 322 is reached only when it does \
+                 not"
+            );
+
+            // A reference that names the id and brings nothing never displaces one
+            // that brought something.
+            let (part, update) = rezzed(13, id);
+            scene.insert_runtime(part, update, FULL_UPDATE, false);
+            let taken = scene.take_material_ids();
+            assert_eq!(
+                taken.len(),
+                1,
+                "the bare admission cost a second slot for an id the queue already \
+                 held"
+            );
+            assert_eq!(
+                marker_of(&taken[0]),
+                1,
+                "the third part named the id through its texture alone and the \
+                 material the first part brought was dropped, which reads the order \
+                 of 348 and 352 the other way round"
+            );
+        }
+    }
+
+    /// Q923's second finding: a cut made while the walk scans the scene.
+    ///
+    /// `next_material_ids` reads the mark, scans the whole scene and only
+    /// then writes its own result back, and the frame thread admits parts on another
+    /// thread inside that span. An admission the `MAX_PENDING_MATERIAL_IDS` queue
+    /// refuses sets a mark, and an unconditional write-back replaces it with the
+    /// walk's own result: the refused id is in neither the queue — the queue turned
+    /// it away — nor the walk, which copied the runtime parts before the part naming
+    /// it was admitted, and nothing goes back for it. The review measured 28 of 60
+    /// trials losing the last admitted id with the mark clear; on the unfixed tip of
+    /// this branch one trial of four lost 296 of 300.
+    ///
+    /// Two halves are asserted. A lost id implies a surviving mark — which holds
+    /// because a refusal happens only after the scan gathered the runtime parts, so
+    /// the generation the walk read has moved by the time it writes and the guard
+    /// refuses the write. And the surviving mark **names the ids back**, because a
+    /// cut is recoverable only if the scene still names what no list holds: a second
+    /// walk from the mark has to hand over every lost id.
+    ///
+    /// The loop runs until a trial loses an id and not for a fixed count, because
+    /// the race is timing and a fixed four could pass without ever forming it, and a
+    /// test that witnesses nothing is worse than no test. The bound is there so a
+    /// machine where the race never forms fails loudly rather than running forever.
+    #[test]
+    fn a_cut_made_while_the_walk_scans_is_not_erased_by_it() {
+        const PARTS: u32 = 4000;
+        const SHARED: u128 = 500;
+        const ADMISSIONS: u32 = 300;
+        const TRIALS: usize = 24;
+        const LIMIT: usize = 1024;
+        // Not a bound witness by name, and it holds the gate all the same, because
+        // the setup fills the queue to `MAX_PENDING_MATERIAL_IDS` and the admissions
+        // below name 300 ids the queue does not hold, so every one of them is refused
+        // and reported -- 300 reports a trial, over 24 trials. The gate's own rule is
+        // that every test which can cross the bound holds it, and the two bound
+        // witnesses measure a delta of that same counter while holding it: a report
+        // from here landing inside either delta reads two crossings where there was
+        // one, and the failure would land on the sibling and not on this test.
+        let _gate = hold_pending_admissions_gate();
+        let started = std::time::Instant::now();
+        let mut trials_that_lost = 0usize;
+        let mut lost_total = 0usize;
+        for trial in 0..TRIALS {
+            let scene = Arc::new(empty_scene());
+            scene.set_materials_tracking(true);
+            for index in 0..PARTS {
+                let material = material_no(u128::from(index) % SHARED);
+                let (part, update) = rezzed(index + 1, material);
+                scene.insert_runtime(part, update, FULL_UPDATE, false);
+            }
+            assert_eq!(
+                scene.pending_material_ids().len(),
+                MAX_PENDING_MATERIAL_IDS,
+                "the setup did not fill the queue, so the admissions below would \
+                 be taken rather than refused and nothing would be cut"
+            );
+            let walker = {
+                let scene = Arc::clone(&scene);
+                std::thread::spawn(move || scene.next_material_ids(LIMIT))
+            };
+            let mut admitted = Vec::with_capacity(ADMISSIONS as usize);
+            for index in 0..ADMISSIONS {
+                let material = material_no(SHARED + u128::from(index));
+                let (part, update) = rezzed(PARTS + index + 1, material);
+                scene.insert_runtime(part, update, FULL_UPDATE, false);
+                admitted.push(material);
+            }
+            let taken = walker.join().expect("the walk panicked");
+            let seen: std::collections::HashSet<Uuid> = taken
+                .iter()
+                .flatten()
+                .map(|reference| reference.id)
+                .collect();
+            let queued: std::collections::HashSet<Uuid> = scene
+                .pending_material_ids()
+                .iter()
+                .map(|reference| reference.id)
+                .collect();
+            let lost: Vec<Uuid> = admitted
+                .iter()
+                .copied()
+                .filter(|id| !seen.contains(id) && !queued.contains(id))
+                .collect();
+            if lost.is_empty() {
+                continue;
+            }
+            trials_that_lost += 1;
+            lost_total += lost.len();
+            let cut = scene.materials_cut();
+            assert!(
+                cut.is_some(),
+                "trial {trial}: {} admitted ids are in neither the walk's list nor \
+                 the queue and the mark is clear, so nothing goes back for them",
+                lost.len()
+            );
+            let walked_again = scene.next_material_ids(LIMIT);
+            let named: std::collections::HashSet<Uuid> = walked_again
+                .iter()
+                .flatten()
+                .map(|reference| reference.id)
+                .collect();
+            let still_lost: Vec<Uuid> = lost
+                .iter()
+                .copied()
+                .filter(|id| !named.contains(id))
+                .collect();
+            assert!(
+                still_lost.is_empty(),
+                "trial {trial}: the mark survived but the walk from it did not name \
+                 {} of the {} lost ids back, the first of them {:?}",
+                still_lost.len(),
+                lost.len(),
+                &still_lost[..still_lost.len().min(4)]
+            );
+            break;
+        }
+        println!(
+            "a cut during the walk: {} of {TRIALS} trials lost ids, {lost_total} ids \
+             in all, {:?} for the trials that ran",
+            trials_that_lost,
+            started.elapsed()
+        );
+        assert!(
+            trials_that_lost > 0,
+            "no trial in {TRIALS} lost an id, so the race never formed and this \
+             witnesses nothing: the scan has to be long enough to still be running \
+             when the frame thread admits past the bound"
         );
     }
 }

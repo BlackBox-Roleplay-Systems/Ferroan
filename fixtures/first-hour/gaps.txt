@@ -37,5 +37,48 @@
 # line used to name as its closer, as P5.119. A listed step that begins to pass
 # fails the compare, so a line the run witnesses cannot stay; the run and both
 # determinations are in `docs/found/Q936.md`.
+#
+# `instant-message` was the file's other row and is not one any more, and the
+# paragraph that described it is kept below rather than deleted because the pin's
+# chain in it is still the answer to "why is this not a gap". Q922 wrote the row
+# because the reference region answers `MessageFromAgent`, dialog 0, and Ferroan
+# did not. Q943 closed part of that door: it is P5.119, taken out of P6.52, and it
+# gives the five `InstantMessageDialog` values a viewer sends for its own purposes
+# a path of their own -- `MessageFromAgent` (0) among them -- in
+# `crates/ferroan-region/src/private_message.rs` with one arm of the circuit's
+# switch beside the three it had. It landed on main in #1215 `d1d88cd404`, and
+# Q967 merged origin/main before its final checks, so the row went stale **under**
+# this item and not by anything this item wrote. The evidence is the walk's own two
+# legs on one unchanged tree: the Ferroan leg recorded
+# `instant-message PASS the region answered ImprovedInstantMessage`, the same note
+# the reference leg carries, where Q922's leg recorded MISSING. What retired the
+# row is the rule at the top of this file -- a step named here that begins to PASS
+# on the Ferroan side fails the compare, so the list can only shrink -- and not a
+# judgement that the door is finished: Q943 delivers to the recipient and the
+# viewer reads no answer to its own packet, so what the walk sees on the
+# recipient's circuit is the delivery and not a reply, and P6.52's remainder is
+# still unbuilt.
+#
+# The chain Q922 recorded, kept as it stood: the walker sends `MessageFromAgent`,
+# dialog 0, to the second viewer, which is the pin's first accepted case at
+# `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`, wired at
+# 110-113), and the module hands it to `m_TransferModule.SendInstantMessage`
+# (165-189) -- which is what the reference leg recorded, on the *recipient's*
+# circuit, since the walk waits on both. Ferroan relayed nothing while the row
+# stood: the circuit posted only the inventory offer, Q665's four dialogs and
+# Q753's group-chat four (`crates/ferroan-client/src/circuit.rs`,
+# `ImprovedInstantMessage::ID`) and every other dialog fell through as the pin's
+# own `switch` falls through for dialogs no module claims. The item that was named
+# to close it is P6.52, the viewer IM module, a row of
+# `docs/plans/PHASE6-VOICE-SEARCH-IM.md` 372; phase 6 has no TASKS.md row and no
+# Qid yet, so the column named the plan row rather than inventing an issue. It is
+# not Q847, which is the region's door for a script's `llInstantMessage` and a
+# different packet path, and not Q369, which is that call's binding.
+#
+# `look-at-profile` was re-measured by Q967 and the refusal stands: the compare
+# still exits 1 on the reference-side MISSING, on the ground above and not on
+# anything this item changed. Q922 reached the same result and left the grid as
+# the shared set-up ships it rather than reconfigure it to hide a fact about the
+# pin (`docs/found/Q922.md`), and Q967 did the same.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
 end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
