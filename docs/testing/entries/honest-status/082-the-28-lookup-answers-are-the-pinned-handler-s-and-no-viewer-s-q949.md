@@ -25,17 +25,20 @@ which is what subscribes the two modules' `OnNewClient`; the request enters at
 the client's `m_asyncPacketProcess`, 309 is synchronous and queues on the throttle module's
 engine — and the answer is read off that server's outbox with the throttle category the
 pinned send path chose, beside the calls the three services actually received. Each case is
-settled in two waits on the engine the packet's own work runs on: the queue first waited down
-to nothing, then a sentinel queued behind it and waited on, because a sentinel that never
-fires is the difference between a measured silence and a job still running, and on the
-throttle module's two-worker engine a sentinel queued ahead of an empty queue can be taken by
-the second worker and fire before the job has run. What the rig cannot see is in the fixture's
-`method` field and in `LookupOutcomes.cs`'s file header: the MTU split, the sequence number
-and the appended acks, which are inside the `LLUDPServer.SendPacket` the override replaces;
-the cross-region leg past `TeleportAgentToDifferentRegion`'s first guard (795-816), which
-needs a destination search, a caps URL and a second region; and the pin's log lines, `JobEngine`'s
-own "Job ... failed" line being the one that would name a swallowed throw and the call log
-carrying that instead.
+settled in two waits on the engine the packet's own work runs on: the queue first waited down to
+nothing, then a sentinel queued behind it and waited on, because a sentinel that never fires is
+the difference between a measured silence and a job still running. The order is the point.
+`QueueJob` spawns a second worker while the thread count is below both the concurrency and the
+queue length, and the throttle module's engine runs two where the client's runs one, so a sentinel
+queued behind the pin's own job on door 309 can be taken by that second worker and fire before the
+job has run. Queued behind an empty queue it cannot: the spawn condition fails and the worker that
+exists takes the sentinel after the job it was already running. What the rig cannot see is in the
+fixture's `method` field and in `LookupOutcomes.cs`'s file header: the MTU split, the sequence
+number and the appended acks, which are inside the `LLUDPServer.SendPacket` the override replaces;
+the cross-region leg past `TeleportAgentToDifferentRegion`'s first guard (795-816), which needs a
+destination search, a caps URL and a second region; and the pin's log lines, `JobEngine`'s own
+"Job ... failed" line being the one that would name a swallowed throw and the call log carrying
+that instead.
 
 Two of the replay's seven disclosures are the ones a reader should reach for first, and the
 rest are named with their row or their reason in the module's own header. **The cross-region
