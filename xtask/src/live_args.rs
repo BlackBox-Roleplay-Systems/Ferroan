@@ -160,8 +160,8 @@ impl Physics {
 
     /// True when the run selected nothing and so inherits the pin's own engine
     /// (Q954). Only the Linux harness and the tests call it, which is the same
-    /// reason [`Physics::is_jolt`] is gated: its one caller, `start_region_with`,
-    /// is Linux-only.
+    /// reason [`Physics::is_jolt`] is gated: both of its callers, `start_region_with`
+    /// in `grid.rs` and `start_region_with_proxy` in `live.rs`, are Linux-only.
     ///
     /// This is the `Default`, so it is what every harness invocation with no
     /// `--physics` flag carries, and it is the selection Q924's login evidence

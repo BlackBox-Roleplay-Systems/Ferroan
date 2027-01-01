@@ -1797,6 +1797,28 @@ fn start_region_with_proxy(
                 tracked.forget()?;
                 return Err(error);
             }
+            // Q954's FIX 2: the shipped selection's C# half on the host path too.
+            // `start_region_with` in `grid.rs` has had this arm since the round's
+            // first half, and this one asked BasicPhysics and Jolt and then accepted
+            // a shipped start on no evidence at all - so `docs/LIVE.md`'s "every
+            // non-Ferroan start with no flag" was true of the grid and not of the
+            // host path, which is `live up`, `live record-twice` and `live assets`
+            // (each passing `Physics::Shipped` outright) and a standalone `live run`
+            // with no flag. No `!spec.ferroan` guard and none needed: `region_binary`
+            // is the published C# region and this path spawns nothing else, which is
+            // why the two arms above carry none either. `ODEModule.cs` 70 is what the
+            // gate refuses - the module logs `[ubODE] Native ode library version not
+            // supported` and returns without reaching `m_Enabled = true` at 90 - so
+            // a region can reach "logins enabled" on the shipped setting with no
+            // physics module loaded at all. It sits between the Basic arm whose
+            // shape it copies and the Jolt one, the order `grid.rs` reads in.
+            if physics.is_shipped()
+                && let Err(error) = require_shipped_physics(&log, &publish, "Ferroan Test", &window)
+            {
+                stop_child(&mut child);
+                tracked.forget()?;
+                return Err(error);
+            }
             if physics.is_jolt()
                 && let Err(error) = require_jolt_physics(&log, &publish, "Ferroan Test", &window)
             {
@@ -4319,6 +4341,103 @@ mod tests {
         let text = physics_log_text_within(&log, cwd, &bare, room).expect("the capture alone fits");
         assert_eq!(text, capture, "{text}");
         dir.assert_removed();
+    }
+
+    /// The host's standalone start asks the C# region which engine it started too,
+    /// and the arm sits where `grid.rs`'s does.
+    ///
+    /// Q954's FIX 2. `start_region_with` in `grid.rs` had the shipped arm and
+    /// `start_region_with_proxy` here did not, so `live up`, `live record-twice`
+    /// and `live assets` - each of which passes `Physics::Shipped` outright - and a
+    /// standalone `live run` with no flag were each accepted on no evidence of the
+    /// engine at all, while `docs/LIVE.md` said the check reads "every non-Ferroan
+    /// start with no flag". `ODEModule.cs` 70 is the case it exists for: the module
+    /// logs `[ubODE] Native ode library version not supported` and returns without
+    /// reaching `m_Enabled = true` at 90, and the scene still opens and still says
+    /// "logins enabled", so the wait above the ready branch is answered by a region
+    /// with no physics module loaded.
+    ///
+    /// What neither of the two tests above drives is the arm: the predicate is
+    /// driven over temporary folders and this is a count over the production half,
+    /// because `start_region_with_proxy` is Linux-only, refuses to run before
+    /// `cargo xtask live build` and spawns the region. The run that does is a
+    /// standalone `live run`, `live up`, `live record-twice` or `live assets` on the
+    /// host with no flag. The witness is not gated on Linux although the arm it
+    /// reads is, for the reason `grid.rs`'s gives: it is a count over this file's
+    /// text, so on the two platforms CI also builds it guards the same sentence.
+    #[test]
+    fn the_standalone_start_asks_which_engine_the_region_started() {
+        let source = include_str!("live.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let squashed: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+        // The whole arm, condition and the three statements together: a mutation
+        // that keeps the condition and drops the call, that keeps the call and
+        // drops `stop_child` or `tracked.forget()`, or that swaps `is_shipped` for
+        // `is_jolt` each moves one of the counts below.
+        let arm = "ifphysics.is_shipped()\
+                   &&letErr(error)=require_shipped_physics(&log,&publish,\"FerroanTest\",&window)\
+                   {stop_child(&mutchild);tracked.forget()?;returnErr(error);}";
+        assert_eq!(
+            squashed.matches(arm).count(),
+            1,
+            "the host start no longer asks the C# region it spawned, under one \
+             condition and with the child cleaned up on a refusal"
+        );
+        // The call and not the definition, which the arguments tell apart: a second
+        // caller in this file would be a second rule for what a host start owes.
+        assert_eq!(
+            squashed.matches("require_shipped_physics(&log").count(),
+            1,
+            "the shipped witness is called from {} places in this file's production \
+             half and not one",
+            squashed.matches("require_shipped_physics(&log").count()
+        );
+        assert_eq!(
+            squashed.matches("is_shipped()").count(),
+            1,
+            "the selection is read somewhere this witness does not look, so a start \
+             may ask a different question than the one below"
+        );
+        // The three arms in the order `grid.rs` reads them, inside
+        // `start_region_with_proxy` and before the `finish_start` that ends the
+        // ready branch. `is_jolt()` appears twice in the production half - the
+        // library overlay above the spawn and this gate's neighbour - so the
+        // ordering is read off each arm's own text and not off a count.
+        let function = squashed
+            .find("fnstart_region_with_proxy(")
+            .expect("the function the arm is installed in");
+        let basic = squashed
+            .find("ifphysics.is_basic()&&letErr(error)=require_basic_physics(")
+            .expect("the Basic arm this one copies");
+        let shipped = squashed
+            .find("ifphysics.is_shipped()&&letErr(error)=require_shipped_physics(")
+            .expect("the shipped arm");
+        let jolt = squashed
+            .find("ifphysics.is_jolt()&&letErr(error)=require_jolt_physics(")
+            .expect("the Jolt arm");
+        let finish = squashed
+            .find("letmutstarted=finish_start(")
+            .expect("the call that ends the ready branch");
+        assert!(
+            function < basic && basic < shipped && shipped < jolt && jolt < finish,
+            "the shipped witness is no longer inside `start_region_with_proxy`, \
+             between the Basic arm it copies and the `finish_start` that ends the \
+             ready branch, so it is not the host start's own gate"
+        );
+        // The window the arm reads comes from the snapshot taken above the spawn,
+        // over the published folder and an empty extra list: the host start sets no
+        // `LOGDIR`, so `Program.cs` 126-128 takes `"."` and the dated file lands in
+        // `publish`, which `physics_log_dirs` reaches as the working directory.
+        let snapshot = "letwindow=snapshot_region_logs(&log,&publish,&[])?;";
+        assert_eq!(
+            squashed.matches(snapshot).count(),
+            1,
+            "the host start's window is no longer taken above the spawn over the \
+             published folder with no extra directory, so the arm reads a window \
+             measured somewhere else"
+        );
     }
 
     /// The source that writes the two phrases, read at compile time so a rename
