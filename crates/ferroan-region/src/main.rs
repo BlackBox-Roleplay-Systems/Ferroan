@@ -2972,6 +2972,19 @@ impl SceneFeed {
                 ferroan_scene::AvatarPacket::TransferPacket(packet) => {
                     out.push(ferroan_client::AvatarPacket::TransferPacket(packet));
                 }
+                // The upload's closing answer (Q931). The frame built it whole
+                // from the three arguments `SendAssetUploadCompleteMessage`
+                // (`LLClientView.cs` 6037-6045) takes — the asset's type, the
+                // success flag and the stored asset's full id — and it carries
+                // no `AgentData`, so as the two above there is no session for
+                // the circuit to stamp and the conversion hands it over as it
+                // does `InitiateDownload`. The coding override the pin's
+                // `Header.Zerocoded = true` (6043) needs against a template
+                // marking 334 `Unencoded` is the circuit's, as it is for
+                // `XferConfirm` above.
+                ferroan_scene::AvatarPacket::AssetUploadComplete(packet) => {
+                    out.push(ferroan_client::AvatarPacket::AssetUploadComplete(packet));
+                }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }

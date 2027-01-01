@@ -571,6 +571,31 @@ pub enum AvatarPacket {
     ///
     /// The packet carries no `AgentData`, so there is no session to stamp.
     TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
+    /// `SendAssetUploadCompleteMessage` (Q931): the (334) a wearable's upload
+    /// ends with. C# takes the type, the success flag and the stored asset's
+    /// full id and writes the three into the one `AssetBlock`
+    /// (`LLClientView.cs` 6037-6045, the assignments at 6040-6042), forces
+    /// `Header.Zerocoded = true` (6043) and `OutPacket`s on the `Asset` category
+    /// (6044). The template marks 334 `Unencoded`
+    /// (`message_template.msg` 7394-7401), so — as with `XferConfirm` above and
+    /// unlike `RequestXfer` — this is the one of the upload family whose coding
+    /// the pin overrides and the circuit has to override with it: zero-coded, and
+    /// reliable from `OutPacket`'s default.
+    ///
+    /// Whether the zero-code bit survives the datagram is `SendPacketData`'s
+    /// decision and not this variant's: the coding is kept only while it is not
+    /// longer (`LLUDPServer.cs` 767-784), and the captured
+    /// `fixtures/oracle/packet/AssetUploadComplete.bin` — flag 64 on a 22-byte
+    /// payload — is one where it is not, so that packet leaves plain. The pin
+    /// writes it on the `Asset` category (6044) and `avatar_bucket` answers it
+    /// task through its catch-all, so the circuit writes it on the task outbox
+    /// too, among the eight `Asset`-category packets `AvatarBucket` records as
+    /// deviations. It has no row of its own yet, and `AvatarBucket`'s own note
+    /// still names it among the packets this circuit does not encode at all; an
+    /// arm moving it, or the row, belongs to those records and not to this
+    /// variant. The packet carries no `AgentData`, so there is no session to
+    /// stamp.
+    AssetUploadComplete(ferroan_protocol::msgs::AssetUploadComplete),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
