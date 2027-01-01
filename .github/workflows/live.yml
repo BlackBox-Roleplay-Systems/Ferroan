@@ -199,6 +199,7 @@ jobs:
           cargo xtask terrain-formats verify
           cargo xtask region-write verify
           cargo xtask estate-access verify
+          cargo xtask materials-cap verify
           cargo xtask map-refresh verify
           cargo xtask estate-delta verify
           cargo xtask telehub verify
