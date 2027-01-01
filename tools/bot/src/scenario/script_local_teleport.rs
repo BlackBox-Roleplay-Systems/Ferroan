@@ -531,11 +531,11 @@ mod tests {
             .unwrap_or_else(|| {
                 panic!("{} names no source for its one script", json_path.display())
             });
-        // The loader's own rule for this field (`xtask/src/scripted_objects.rs`
-        // refuses a source that is a path), kept here so a name cannot carry
-        // this reader out of the set's folder.
+        // The loader's own rule for this field -- `xtask/src/scripted_objects.rs`
+        // refuses a source that is a path, on either separator -- kept here so a
+        // name cannot carry this reader out of the set's folder.
         assert!(
-            source.ends_with(".lsl") && !source.contains('/'),
+            source.ends_with(".lsl") && !source.contains('/') && !source.contains('\\'),
             "{source:?} is not a bare .lsl file name beside set.json"
         );
         let source_path = folder.join(source);
