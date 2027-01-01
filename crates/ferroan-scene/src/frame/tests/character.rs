@@ -6512,7 +6512,7 @@ fn the_jump_key_lifts_the_avatar_off_the_ground() {
     let slack = f64::from(Q981_GRAVITY) / (8.0 * rate * rate) + 0.001;
     let analytic = f64::from(speed) * f64::from(speed) / (2.0 * f64::from(Q981_GRAVITY));
     let mut checked = 0usize;
-    for index in launch..land {
+    for (index, beat) in beats.iter().enumerate().take(land).skip(launch) {
         let beats_after = u32::try_from(index + 1 - launch).expect("a beat count");
         let t = f64::from(beats_after) * beat_seconds;
         if t >= cut {
@@ -6521,9 +6521,9 @@ fn the_jump_key_lifts_the_avatar_off_the_ground() {
         let seconds = t as f32;
         let expected = ground + speed * seconds - 0.5 * Q981_GRAVITY * seconds * seconds;
         assert!(
-            (beats[index].z - expected).abs() < 0.002,
+            (beat.z - expected).abs() < 0.002,
             "beat {index}, {t:.3} s after the launch: z {} where the path gives {expected:.6}",
-            beats[index].z
+            beat.z
         );
         checked += 1;
     }
