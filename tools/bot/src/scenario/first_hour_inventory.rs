@@ -10,9 +10,9 @@
 //! witnesses, and both halves belong beside the packets that feed them. The
 //! chain runs in the walk's own step order, which is the brief's order and not
 //! this file's: `create-folder` makes the folder the item steps write into,
-//! `create-notecard` and `create-script` make the two items the copy step reads,
-//! and `copy-item` makes the item the rename, the move and the delete act on. A
-//! step whose predecessor left nothing records
+//! `create-notecard` makes the item `rename-item` renames, `create-script` makes
+//! the item `copy-item` copies, and `copy-item` makes the item `move-item` moves
+//! and `delete-item` deletes. A step whose predecessor left nothing records
 //! `super::first_hour::Knock::Unready` and not a
 //! `super::first_hour::Verdict::Missing`, for the reason that variant gives: no
 //! packet went out, so there is no answer to be missing.
