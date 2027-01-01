@@ -19143,6 +19143,31 @@ fn answer(
             // `Request::Arrive` drains it into the presence the arrival builds.
             // One posted for an agent that never arrives leaves with its
             // departure, which takes the viewer and the presence beside it.
+            //
+            // That second sentence is the whole of Q898, split off Q899 by
+            // the manager on 1 January: **the drain is the only reader of this
+            // map**, so a read that succeeds while the owner is already seated
+            // waits here for another arrival and the live presence keeps the
+            // list it was seeded with. The leg that reaches it is the
+            // appearance save's late read -- the login's `getavatar` failed,
+            // `crates/ferroan-region/src/appearance_save.rs` 326 reads the
+            // service again, 387 folds the session's changes into the rows it
+            // read, and the completion at 183 reports the wearable resolutions
+            // and nothing of the attachment half -- and the review of
+            // `codex-review-auto-20270101-1621.md` measured what those rows
+            // answer once the owner is seated: the saved outfit and the clone
+            // held the admitted point 6 and not the service's point 4 after a
+            // wear, and point 6 still there after a removal. Neither is worse
+            // than origin/main's, whose copy of this arm is byte-identical to
+            // it (`ce5da3e5be`, `frame.rs` 19021–19028) and whose map has the
+            // one reader too -- its drain at `frame.rs` 15761 against this
+            // branch's 15815. Q988 applies a successful answer to the presence
+            // that is there now, replays the session's own wears and removals
+            // over it, and binds the answer to the session and not only to the
+            // agent id. The pin reaches no such leg to be compared against --
+            // a failed read throws into the `catch` at `LLLoginService.cs`
+            // 691–696 that logs the agent out -- while `AttachmentsModule.cs`
+            // 1414 and 859 write the presence the session is already on.
             scene.pending_attachments.insert(agent, rows);
         }
         #[cfg(test)]
