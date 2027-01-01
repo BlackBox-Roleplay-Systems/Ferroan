@@ -7,11 +7,12 @@ over TLS — and handed to the pin's `UrlModule` through a subclass that opens i
 two protected server fields (`UrlModule.cs` 91-92) before `SetupSceneModules`
 runs `Initialise` and `AddRegion`, so the module registers its `/lslhttp/` and
 `/lslhttps/` routes on the recorder's sockets and the simulator's own are never
-bound. A prim with a fixed owner and a fixed LSL script is rez'd beside them,
-the script asks for its two plain addresses and its secure one, and the
-recording is thirty-seven requests put on those sockets by a raw `TcpClient` and
-the answers the listener read back off the wire — status line, headers and body
-every one, plus what the script said.
+bound. Two prims are rez'd beside them, each with the same fixed owner and its
+own copy of one fixed LSL script — the same source twice, the second made for
+the last two cases alone — and each script asks for its two plain addresses and
+its secure one, so the recording is thirty-eight requests put on those sockets
+by a raw `TcpClient` and the answers the listener read back off the wire —
+status line, headers and body every one, plus what the script said.
 
 ```
 cargo xtask url-listener generate
@@ -32,8 +33,8 @@ Nothing in a run depends on a certificate left on the host by whoever ran it.
 `fixtures/url-listener/answers.txt` is one compact text file. Its header names
 the pin, the runtime, the culture and the time zone the run was pinned to, the
 loopback address it bound, the three placeholder rules and the one normalisation
-they do not cover. Then one line naming the three addresses the script was
-granted, and thirty-seven cases of seven lines each: `case`, `port` (`h` the plain
+they do not cover. Then one line naming the four addresses the two scripts were
+granted, and thirty-eight cases of seven lines each: `case`, `port` (`h` the plain
 socket, `s` the TLS one), `req` the request head, `body` the payload after it,
 `ans` the answer's bytes, `end` how the answer's stream ended (`eof` the peer
 closed it, `cap` the recorder gave up — its 20 s or 120 s deadline, or the
@@ -59,8 +60,9 @@ released address under GET and under the two methods the ordinary dispatcher
 answers differently, and the answer to a code no script was ever granted; a hit
 over TLS; plain HTTP on the TLS port and TLS on the plain port; a well-formed
 plain request for the granted secure path and a well-formed TLS request for the
-granted plain path; a body over the script VM's memory ceiling; and, last, the
-at-limit upload sent complete.
+granted plain path; a body over the script VM's memory ceiling; the small request
+that confirms the second script is live; and, last, the at-limit upload sent
+complete.
 
 A request the script answers gives the recording two lines and not one, and the
 second is the reason the first is enough to tell two listeners apart. It reads
@@ -80,18 +82,27 @@ tells the two apart.
 
 The order is not free. The release case releases one of the recorder's two plain
 addresses and every case after it would answer 404 from the other, so it runs
-after every case that uses one; and the last two cases each send a body past the
-script VM's ceiling, which stops the script outright, so both run after every
-case that needs the script to answer. `body-over-script-memory` is the first of
-the two and records what a live script does with a body it cannot hold — `500`
-and the said line `Script error: … Out of memory`. `body-at-limit-upload` is last
-and records what the wire does with a complete upload of exactly the parser's
-bound, which is not a refusal: the 400 is witnessed one byte over it, and here all
-78,905,344 bytes go out and the request completes. Its own `said` is `-`, because
-the case before it has already stopped the script and the pin waits its 25 s for
-an answer that cannot come. That is recorded as it stands and not reordered,
-because reordering would move the out-of-memory line out of the case named for it
-and leave the name witnessing a script that was already dead. The address the
+after every case that uses one; and the last three cases each send a body over
+the script VM's memory ceiling, which stops the script it reaches, so all three
+run after every case that needs the script to answer. `body-over-script-memory`
+is the first of the three and records what a live script does with a body it
+cannot hold — `500` and the said line `Script error: … Out of memory`, naming the
+**first** script's item. The other two go to the **second** script, in the second
+prim, and between them they are the reason that prim exists.
+`at-limit-script-answer` sends one small `GET` to the second script first, and
+the recorder refuses the recording when the script does not answer: a second
+script that never compiled, was never rez'd, or was killed by the case above
+reddens the run instead of quietly recording the ambiguity this pair exists to
+remove. Its answer carries the second object's own key, name and position under
+`X-SecondLife-*`, which is the fixture saying which of the two objects spoke and
+not the run's logs saying it. `body-at-limit-upload` is last: all 78,905,344
+bytes go out and the request completes, which is not a refusal — the 400 is
+witnessed one byte over the bound — and its `said` is the out-of-memory stop
+line for the second script, a line only a running script can produce. Sent to
+the first, which the case above has already stopped, that upload would record the
+same silence a listener that never posted the body at all records, and the
+fixture could not tell the two apart; sent to one that is running, the silence
+is a fact about the body and not about the listener. The address the
 script releases is decided *inside* the script,
 which compares the request's `x-script-url` with the addresses it was granted
 and releases the other one, and the recorder refuses the recording if it ever
