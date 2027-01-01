@@ -347,13 +347,20 @@ pub fn pack(look: &crate::avatars::AvatarLook, imported: &Imported) -> Vec<u8> {
     entries.insert("te8".to_owned(), Llsd::Binary(look.texture.clone()));
     // 845-853, between the `te8` and the `visualparams` as the pin writes them:
     // both keys only when `m_cacheitems` is not null, and each only when its own
-    // array is not empty. `Imported::default` has no cache, so a look built here
-    // writes neither and the row is the shape `fixtures/outfit` recorded.
+    // array is not empty. The `filter` is the second half of 848's and 851's
+    // `baked != null && baked.Count > 0` and the `Some` is the first half, because
+    // `BakedToOSD` answers an empty array and not a null there (131-152): the
+    // count is the caller's test and not [`baked_to_osd`]'s. `Imported::default`
+    // has no cache, so a look built here writes neither and the row is the shape
+    // `fixtures/outfit` recorded.
     if let Some(cache) = &imported.baked_cache {
-        if let Some(rows) = baked_to_osd(cache, 0, BAKES_COUNT_PV7) {
+        if let Some(rows) = baked_to_osd(cache, 0, BAKES_COUNT_PV7).filter(|rows| !rows.is_empty())
+        {
             entries.insert("bakedcache".to_owned(), Llsd::Array(rows));
         }
-        if let Some(rows) = baked_to_osd(cache, BAKES_COUNT_PV7, BAKE_INDICES.len()) {
+        if let Some(rows) =
+            baked_to_osd(cache, BAKES_COUNT_PV7, BAKE_INDICES.len()).filter(|rows| !rows.is_empty())
+        {
             entries.insert("bc8".to_owned(), Llsd::Array(rows));
         }
     }
@@ -1196,6 +1203,58 @@ mod tests {
                 .imported,
             read.imported,
             "and the round trip carries both slots back"
+        );
+    }
+
+    /// 848's and 851's test is `baked != null && baked.Count > 0`, and the two
+    /// halves are not the same: `BakedToOSD` answers a null only for `start >
+    /// end` (136–137) and an **empty array** for a run whose slots the cache does
+    /// not hold (142–143), so a row this module writes refuses the key on the
+    /// count and not on the null. `Imported::baked_cache`'s own doc and the
+    /// comment at 845–853 both promise it and `pack` did not do it until this
+    /// case: a cache holding none of `BAKE_INDICES`' eleven slots answered two
+    /// empty runs and wrote `<array></array>` under each key, which is a shape
+    /// the pin never wrote.
+    ///
+    /// The cache is eight nil pairs and not `GetDefaultCacheItem`'s forty-five,
+    /// because 1010 always allocates the forty-five and no row `unpack` reads can
+    /// be short of them; the shape is the one a caller that built an `Imported`
+    /// by hand reaches, and 142–143's skip is the pin's own leg for it.
+    #[test]
+    fn a_cache_holding_none_of_the_bake_slots_writes_neither_cache_key() {
+        let short: Vec<BakedCacheRecord> = (0..8)
+            .map(|index| BakedCacheRecord {
+                texture_index: index,
+                cache_id: Uuid::nil(),
+                texture_id: Uuid::nil(),
+            })
+            .collect();
+        let saved = pack(
+            &look(),
+            &Imported {
+                serial: 0,
+                baked_cache: Some(short),
+            },
+        );
+        let written = String::from_utf8_lossy(&saved);
+        assert!(
+            !written.contains("<key>bakedcache</key>"),
+            "848 refuses the empty run the six slots 8, 9, 10, 11, 19 and 20 answer"
+        );
+        assert!(
+            !written.contains("<key>bc8</key>"),
+            "and 851 does the same for the five slots 40 through 44"
+        );
+        assert!(
+            written.contains("<key>te8</key>") && written.contains("<key>visualparams</key>"),
+            "while the two keys 845–853 sits between are still written, so the row is \
+             not short of keys for some other reason"
+        );
+        let reread = unpack(&saved).expect("the row this module wrote reads");
+        assert!(
+            reread.imported.baked_cache.is_none(),
+            "and the read answers the null 1007's branch leaves, because `bc8` is read \
+             only inside it (1023) and neither key came back"
         );
     }
 
