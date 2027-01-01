@@ -37,7 +37,14 @@ internal static class Bytes
     /// <summary>The mark that introduces a run count. ASCII text never holds it.</summary>
     private const char RunMark = '×';
 
-    /// <summary>A run this long or longer is written as its byte, the mark and its count.</summary>
+    /// <summary>
+    /// A run longer than this many bytes is written as its byte, the mark and its
+    /// count; a run of exactly this many is written byte by byte, because
+    /// <see cref="Escape"/> takes the run branch on <c>run &gt; RunThreshold</c>
+    /// and not on <c>&gt;=</c>. The class summary above states the same rule as
+    /// "more than 32", and the two agreed until this line was read against the
+    /// comparison it describes.
+    /// </summary>
     private const int RunThreshold = 32;
 
     /// <summary>The bytes as one line of the fixture's text.</summary>
