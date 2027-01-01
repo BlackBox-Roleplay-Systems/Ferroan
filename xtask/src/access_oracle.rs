@@ -30,7 +30,10 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
 /// `revoke.json` — and all four take the same fixture directory and the same
 /// revision. Each is its own file because each file's case count and byte size
 /// are quoted in documents of its own, and regenerating one would make those
-/// quotes stale.
+/// quotes stale. Q763 does the same for `GroupMembersOracle`:
+/// `group-roles roles-generate|verify` writes and checks
+/// `fixtures/group-roles/roles.json` from the build and the revision
+/// `group-members members-generate|members-verify` already binds.
 pub fn run_into_doc(
     name: &str,
     project: &str,

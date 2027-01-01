@@ -5253,6 +5253,20 @@ pub(crate) enum Request {
     OffRegionUndelivered {
         giver: Uuid,
     },
+    /// One grid inventory offer's bulk update and the offer itself, posted by the
+    /// region's offer worker once the recipient's copy has been read (Q907). The
+    /// frame seats the update and then the message, in that order, and drops
+    /// `guard` — the [`FramePermit`] `im.grid-inflight` gave the offer — after the
+    /// send, as [`Request::InstantMessageSend`] does. `update` is `None` when the
+    /// read answered nothing the pin would send: 447-448 and 459-460 return before
+    /// 469 for `InventoryOffered`, and 485-486 and 493-495 skip the bulk update and
+    /// still reach 504 for `TaskInventoryOffered`.
+    OfferDelivered {
+        recipient: Uuid,
+        update: Option<inventory_transfer::OfferUpdate>,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
+    },
     /// One answer a viewer inventory edit's worker made (Q912): the
     /// `UpdateInventoryItem` (266) block's bulk element, a copy's or a link's
     /// new item's create-update, or the create-failure alert 1781 raises, posted
@@ -8451,6 +8465,53 @@ impl TerrainFrame {
             reply,
         })?;
         Ok(answer)
+    }
+
+    /// One grid inventory offer's whole delivery, as a single post (Q907):
+    /// `InventoryTransferModule.OnGridInstantMessage` 451 or 461's
+    /// `SendBulkUpdateInventory` followed by 469's or 504's `SendInstantMessage(im)`,
+    /// with the recipient's own copy's bulk update first and the offer second, or
+    /// the offer alone when the read answered nothing the pin would send.
+    ///
+    /// One post and not two because the order is the observable. The pin writes the
+    /// bulk update to the agent's own event queue or feed and then writes the
+    /// message to the same client, so a viewer is told of the copy before it is
+    /// offered; two posts from the region would race, the element going through the
+    /// event-queue door and the message through this frame's, and only one channel
+    /// holds both. [`Self::request`] is one unbounded ordered channel, so one
+    /// request applied on the frame thread is the order the pin writes, and
+    /// [`Self::deliver_offer`] below is the only place that order is written.
+    ///
+    /// `permit` is the message's own slot at the frame, the one `im.grid-inflight`
+    /// gave and [`Self::send_instant_message_inbound`] carries, and it straddles
+    /// both halves here: the region's offer worker holds it across the service read
+    /// and posts it with the delivery, so the count covers the read and the walk
+    /// and not only the post. It is `Option` because the pin's own silent returns
+    /// at 431, 436, 447 and 459 post nothing and a caller that took the message
+    /// without a slot — a drive with no admission behind it — still owes the
+    /// viewer nothing it cannot give. Every exit drops it: the frame consumes the
+    /// request, `TerrainFrame::stop` drops the requests already queued, and a
+    /// stopped channel's `Err` consumes the request it was handed.
+    ///
+    /// No presence gate is re-checked here, unlike [`Self::iar_bulk_update`]'s.
+    /// The handler's presence search answered that the recipient is seated before
+    /// the offer was raised, and the pin re-checks nothing between the read and
+    /// the two writes either; a recipient who leaves in between takes
+    /// [`Scene::send`]'s missing-viewer branch, which drops the packet, and the
+    /// element reaches an event queue nobody polls, exactly as it does at the pin.
+    pub fn offer_delivered(
+        &self,
+        recipient: Uuid,
+        update: Option<inventory_transfer::OfferUpdate>,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        permit: Option<FramePermit>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::OfferDelivered {
+            recipient,
+            update,
+            message,
+            guard: permit.map(|permit| Box::new(permit) as Box<dyn Send>),
+        })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -17382,6 +17443,20 @@ fn answer(
                 AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
             );
         }
+        Request::OfferDelivered {
+            recipient,
+            update,
+            message,
+            guard,
+        } => {
+            scene.deliver_offer(recipient, update, message);
+            // Given back here and not before, for the reason
+            // `Request::InstantMessageSend`'s comment gives: the frame has
+            // consumed the offer whether or not the recipient had a viewer to
+            // seat it on, and the slot `im.grid-inflight` holds for the whole
+            // message covers the read and the walk as well as the post (Q907).
+            drop(guard);
+        }
         // The answer is seated on the circuit it was admitted with and the value
         // is then dropped, and that drop frees the job's place in the bound —
         // here and not when the worker took the job, as `MoveJobDone`'s is. An
@@ -25349,6 +25424,54 @@ impl Scene {
             element.as_bytes(),
             "the mover is not told the move landed",
         );
+    }
+
+    /// One grid inventory offer's two writes, in the pin's order (Q907):
+    /// `InventoryTransferModule.OnGridInstantMessage` 451 or 461's
+    /// `SendBulkUpdateInventory` and then 469's or 504's
+    /// `user.ControllingClient.SendInstantMessage(im)`, both to the recipient's own
+    /// client. `update` is `None` when the arm's read answered nothing the pin
+    /// would send, and the offer goes alone — which is `TaskInventoryOffered`'s
+    /// shape at 485-486 and 493-495, where a null read skips the bulk update and
+    /// the message is still posted at 504.
+    ///
+    /// The two halves take the pin's own two doors, because `SendBulkUpdateInventory`
+    /// (`LLClientView.cs` 2843-2853) splits the node by type: an item rides to the
+    /// agent's event queue as one LLSD element, which is
+    /// [`Self::emit_event`] under the name `SendBulkUpdateInventoryItem`
+    /// (`EventQueueGetHandlers.cs` 466-516) gives it, and a folder rides the
+    /// recursive walk's packets out through the circuit, which is
+    /// [`Self::iar_bulk_update`]'s own delivery and the same
+    /// `ferroan_scene::iar::folder_packets` the IAR push uses. Neither door is
+    /// gated on presence: the handler's search answered that the recipient is
+    /// seated before the offer was raised, and the pin re-checks nothing between
+    /// the read and the two writes, so a recipient who left takes `send`'s
+    /// missing-viewer branch here as an unpolled event queue does at the pin.
+    ///
+    /// The guard is the caller's and is dropped by the request's dispatch arm after
+    /// this returns, so the slot `im.grid-inflight` holds for the offer straddles
+    /// both writes and is not spent by either.
+    fn deliver_offer(
+        &self,
+        recipient: Uuid,
+        update: Option<inventory_transfer::OfferUpdate>,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    ) {
+        if let Some(update) = update {
+            match update {
+                inventory_transfer::OfferUpdate::Element(element) => self.emit_event(
+                    recipient,
+                    &element,
+                    "the recipient is offered a copy they cannot see",
+                ),
+                inventory_transfer::OfferUpdate::Packets(packets) => {
+                    for packet in packets {
+                        self.send(&recipient, AvatarPacket::BulkUpdate(Box::new(packet)));
+                    }
+                }
+            }
+        }
+        self.send(&recipient, AvatarPacket::InstantMessage(message));
     }
 
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
