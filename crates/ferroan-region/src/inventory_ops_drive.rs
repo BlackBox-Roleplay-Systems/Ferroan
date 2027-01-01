@@ -7336,7 +7336,10 @@ mod tests {
                 type_code,
                 name: label,
             }]),
-            "move" => FolderOp::Move(vec![FolderMove { folder_id, parent_id }]),
+            "move" => FolderOp::Move(vec![FolderMove {
+                folder_id,
+                parent_id,
+            }]),
             "purge" => FolderOp::Purge(folder_id),
             other => panic!("{what}: the recording carries an unknown folder operation {other}"),
         };
@@ -7757,9 +7760,13 @@ mod tests {
             if let Some(row) = stored.first() {
                 let answer = match fixture_text(&case["input"], "storeAnswer", &what).as_str() {
                     "keep" => AssetAnswer::Echo,
-                    "replace" => AssetAnswer::Replaced(fixture_uuid(&fixture_text(row, "storedId", &what))),
+                    "replace" => {
+                        AssetAnswer::Replaced(fixture_uuid(&fixture_text(row, "storedId", &what)))
+                    }
                     "empty" => AssetAnswer::Zero,
-                    other => panic!("{what}: the recording carries an unknown store answer {other}"),
+                    other => {
+                        panic!("{what}: the recording carries an unknown store answer {other}")
+                    }
                 };
                 mock.answer_asset_with(answer);
             }
@@ -7785,7 +7792,10 @@ mod tests {
                 // the divergence `every_recorded_link_replays` asserts for its own
                 // synthetic case, over the create's call site.
                 assert!(!pin_spent, "{what}: the pin made no call at all");
-                assert!(gate_admits, "{what}: and Ferroan's gate admits an object type");
+                assert!(
+                    gate_admits,
+                    "{what}: and Ferroan's gate admits an object type"
+                );
                 assert!(
                     folder_admits(&client, actor, job.item.folder_id, job.item.inv_type).await,
                     "{what}: and 173-183's read admits the folder the pin's would have"
@@ -7819,7 +7829,8 @@ mod tests {
             }
 
             // 173-183's read, which `create_job` makes before the switch.
-            let folder_ok = folder_admits(&client, actor, job.item.folder_id, job.item.inv_type).await;
+            let folder_ok =
+                folder_admits(&client, actor, job.item.folder_id, job.item.inv_type).await;
             if !folder_ok {
                 // 181-184: a null row or one the caller does not own, and the pin
                 // returns before 185's transaction branch and before 199's presence
@@ -7842,8 +7853,13 @@ mod tests {
                 continue;
             }
 
-            let end = perform_create(&job, facts, &client, (!stored.is_empty()).then_some(&assets))
-                .await;
+            let end = perform_create(
+                &job,
+                facts,
+                &client,
+                (!stored.is_empty()).then_some(&assets),
+            )
+            .await;
 
             assert_eq!(
                 mock.timeline(),
@@ -7891,7 +7907,11 @@ mod tests {
 
             if let Some(row) = stored.first() {
                 let held = mock.stored_asset();
-                assert_eq!(held.name, fixture_text(row, "name", &what), "{what}: 209-210");
+                assert_eq!(
+                    held.name,
+                    fixture_text(row, "name", &what),
+                    "{what}: 209-210"
+                );
                 assert_eq!(
                     held.description,
                     fixture_text(row, "description", &what),
