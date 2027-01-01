@@ -223,13 +223,15 @@
 //! # Bounds
 //!
 //! No new limit. Both uploads are bounded by `BODY_LIMIT` inside the two POST
-//! helpers, every size this file sends is a compile-time constant, and the one new
-//! bound is a **time** one: `crate::login`'s HTTP client waits 90 s for a reply,
-//! which is six times [`first_hour::STEP_WAIT`], so an exchange that posts over HTTP
-//! is wrapped in a timeout of the walk's own wait. An exchange that overruns it
-//! records MISSING — the request went out and nothing came back inside the wait,
-//! which is the one verdict a gaps line can excuse — and an HTTP failure is not a
-//! silence and is recorded as one.
+//! helpers, every size this file sends is a compile-time constant but the shirt
+//! step's asset, which the third paragraph below names and [`shirt_asset_request`]
+//! bounds at `MAX_DATAGRAM`'s 4096, and the one new bound is a **time** one:
+//! `crate::login`'s HTTP client waits 90 s for a reply, which is six times
+//! [`first_hour::STEP_WAIT`], so an exchange that posts over HTTP is wrapped in a
+//! timeout of the walk's own wait. An exchange that overruns it records MISSING —
+//! the request went out and nothing came back inside the wait, which is the one
+//! verdict a gaps line can excuse — and an HTTP failure is not a silence and is
+//! recorded as one.
 //!
 //! A step that waits on circuits is bounded by its own waits' deadlines and not by
 //! that wrapper: [`wait_on`] runs to [`first_hour::STEP_WAIT`] and `change-clothes`
