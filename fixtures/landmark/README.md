@@ -14,23 +14,27 @@ calls the pin's `AssetLandmark(AssetBase)` constructor, every scalar row calls t
 private `TryParseScalar` by reflection beside a hand-written copy of the same two
 `float.TryParse` calls, and every compare row calls one of the pin's three
 `Util.CompareRegionHandles` overloads. The only rows that are not executed are the six
-under `sourceText`, and each is labelled with the `kind` that says so.
+under `sourceText`, and each is labelled with the `kind` that says so; the 28 under
+`lookupOutcomes` are the only ones that run a handler rather than a method.
 
 The Rust side replays every section: `crates/ferroan-scene/src/landmark_oracle_tests.rs`,
 declared from `landmark_asset.rs`, runs with the ordinary test suite and needs no reference
 checkout. Floats are compared as the IEEE-754 bit patterns the file carries and not as its
 decimals, because .NET spells an infinity `Infinity` and a subnormal in a notation Rust's
 `Display` does not; the region handle is compared as a decimal too, being an exact integer.
-One part is not replayed through a port — `compareRegionHandles`'s 20 cases and its three
-overload signatures, whose port is `ferroan_client::teleport::compare_region_handles` in
-ferroan-client, which ferroan-scene does not depend on — and a test in that file names the
-section and discloses it rather than the replay dropping it in silence. The section's eight
-handle round trips are replayed, through `inventory_edits::long_to_uints`, this crate's port
-of `Util.RegionHandleToWorldLoc`.
+Two sections have a reader in another crate, and the scene's file discloses the second rather
+than the replay dropping it in silence. `lookupOutcomes` is read by
+`crates/ferroan-client/src/lookup_outcome_replay.rs`, because a lookup outcome is a circuit
+fact and ferroan-scene holds no circuit. `compareRegionHandles`'s 20 cases and its three
+overload signatures have no reader here at all: their port is
+`ferroan_client::teleport::compare_region_handles` in ferroan-client, which ferroan-scene does
+not depend on, and a test in that file names the section and discloses it. The section's eight
+handle round trips are replayed, through `inventory_edits::long_to_uints`, this crate's port of
+`Util.RegionHandleToWorldLoc`.
 
 ## What the file holds
 
-`round.json` is `pin`, `runtime`, `method` and six sections. `method` is a long string and
+`round.json` is `pin`, `runtime`, `method` and seven sections. `method` is a long string and
 it is part of the recording: it says what was measured, how, and what the measurement
 answered about the culture question. `runtime` is the one field `verify` exempts, and only
 in its patch number.
@@ -43,6 +47,7 @@ in its patch number.
 | `scalars` | 22 | one row per literal text, each carrying the invariant half, the current-culture half and the reflected `TryParseScalar`, under two worlds |
 | `compareRegionHandles` | 3 + 20 + 8 | the three overload signatures, 20 `(handle, position, region, size)` verdicts and 8 handle round trips |
 | `sourceText` | 6 | the five teleport sentences — including the two the viewer's own handler gives — and the region handle's delivery category, all read out of the pinned text |
+| `lookupOutcomes` | 28 | one case per arranged service answer, the first that runs a pinned handler and not a pinned method |
 
 ## decode
 
@@ -203,6 +208,67 @@ drives both a grid with no such region and the connector's outage through to tha
 sentence, the pin returning null for both. `landmark-region-not-found-hypergrid` and
 `llTeleportAgent-miss` stay recordings: neither has a Ferroan call site yet.
 
+## lookupOutcomes
+
+Q949's section, and the first of the seven that runs a handler rather than a method. Q916's
+rows recorded the sentences and the source lines but not the service answer that produced
+them: a row said what the viewer was told, and the replay took its input from that. Each of
+the 28 cases here holds the answer instead — the asset, the user-asset-server asset, the grid
+row and the grid user, each of found, absent, null, of another type, malformed or throwing —
+beside what the pinned handler then did with it.
+
+The rig is the presence oracle's: a real `LLClientView` over a `TestLLUDPServer` that is never
+started, on a `SceneHelpers` scene carrying the pin's own `EntityTransferModule`,
+`ServiceThrottleModule` and `LocalSimulationConnectorModule`, with both viewers announced
+through the scene's own `EventManager`. The request enters at `LLClientView.ProcessInPacket`
+and the dispatch is the server's — 65 is `Async` and runs on the client's
+`m_asyncPacketProcess`, 309 is synchronous and queues on the throttle module's engine. The
+answer is read off that server's outbox as the packet the pin put there, with its throttle
+category and its bytes, beside the calls the three services actually received.
+[LookupOutcomes.cs](../../tools/landmark-oracle/LookupOutcomes.cs)'s file header carries the
+rig's seams and its reasons, including the one bound send-only socket it needs and why.
+
+| door | cases | what runs |
+| --- | --- | --- |
+| `teleportLandmarkRequest` (65) | 23 | `HandleTeleportLandmarkRequest` (`LLClientView.cs` 10709-10755), `FindAssetInUserAssetServer` (10763-10774) and, behind them, `EntityTransferModule.RequestTeleportLandmark` (1643-1668), `TeleportHome` (1679-1757), `Scene.RequestTeleportLocation` (5430-5451), `Teleport` (612-694) and `TeleportAgentWithinRegion` (702-777) |
+| `regionHandleRequest` (309) | 5 | `ServiceThrottleModule.OnRegionHandleRequest` (107-134) |
+
+Eight of the 23 are the home request, which is a 65 with a nil `LandmarkID`, and the split is
+the `landmarkId` word on the request rather than a door of its own. The outcomes are 6 replies,
+12 failure sentences and 10 silences.
+
+A case holds the request's own bytes and its words, the door's number, the presence the
+handler finds (`root`, `root-transit`, `absent`) and the view's `IsActive`; under `answer` the
+four legs and the two throw words, the row and the user record each carrying its handle, its
+location and its size as the pin's own types spell them; the calls in order, with arguments;
+`sent`, each packet with `type` as 65536 plus the message number, its `category` and
+`categoryName`, its `length` and its `bytes`; `buffers`, for the one packet that reaches
+neither outbox; and the `outcome`. `assetServerUri` sits on the case and not inside `answer`,
+because it is the circuit's own `ServiceURLs` and not a service's answer.
+
+Three things are not observable on this rig and are recorded as such. The MTU split, the
+sequence number and the appended acks are inside `LLUDPServer.SendPacket`, which the override
+replaces. The cross-region leg stops at `TeleportAgentToDifferentRegion`'s first guard
+(795-816), because going further needs a destination search, a caps URL and a second region;
+cases 2 and 19 therefore carry the leg's arguments and the sentence and `MapBlock` buffer it
+reached, and not its answer. And the pin's log lines are not captured — `JobEngine`'s own
+"Job ... failed" line is the one that would name a swallowed throw, and the call log carries
+that instead.
+
+One consequence decides what the replay can witness. `RequestTeleportLandmark` 1660 chooses
+between the landmark's offset and the landmark's position by asking whether the handle's world
+location falls inside the grid row's box, and for a region whose handle packs its own world
+location the two answers send the same position: inside a 256-metre box the offset *is* the
+position. The branches converge at the packet, and only a row wider than a region separates
+them, which is what case 1's 512-metre row is for. `compareRegionHandles`'s own 20 cases carry
+the measurement this door cannot make.
+
+The Rust side replays this section from
+`crates/ferroan-client/src/lookup_outcome_replay.rs`, declared beside `circuit_tests.rs`
+because a circuit test is what a lookup outcome is: each case is driven through the real
+`handle` over the same door, with its lookup input taken from the recorded answer alone, and
+its packets, service calls and seat reads compared against the recording. The module's header
+names the seven things that side cannot witness and why.
 ## Determinism
 
 No timestamps, no paths and no random ids appear anywhere in the file. The probe sets

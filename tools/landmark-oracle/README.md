@@ -2,10 +2,11 @@
 
 Records what the pinned landmark code answers, and nothing else: `AssetLandmark`'s text
 decode, its private `TryParseScalar` under the culture the pin forces, all three
-`Util.CompareRegionHandles` overloads and the handle-to-world round trips, and the two
-sentences a failed landmark teleport produces together with their hypergrid twin. It does
-not run Ferroan, does not start a region and does not open a script host. Ordinary
-`cargo xtask check` does not run it.
+`Util.CompareRegionHandles` overloads and the handle-to-world round trips, the two
+sentences a failed landmark teleport produces together with their hypergrid twin, and — the
+seventh section, added with Q949 — what each of 28 arranged service answers makes a pinned
+handler do. It does not run Ferroan, does not start a region and does not open a script host.
+Ordinary `cargo xtask check` does not run it.
 
 ```sh
 cargo xtask landmark generate   # write fixtures/landmark/round.json from the pin
@@ -34,7 +35,7 @@ contains ".NET 10.".
 ## What the fixture records
 
 [`fixtures/landmark/round.json`](../../fixtures/landmark/README.md) is `pin`, `runtime` and
-`method` plus six sections. The `method` field states what was measured and how, and
+`method` plus seven sections. The `method` field states what was measured and how, and
 carries the culture answer in as many words.
 
 - `utf8` — `Util.UTF8` (`Source/OpenSim.Framework/Util.cs` 253) is `Encoding.UTF8`, so the
@@ -83,6 +84,14 @@ carries the culture answer in as many words.
   whole file, the string literals the line holds and the sentence composed from them. The
   category row holds no literal: `SendRegionHandle`'s line names a `ThrottleOutPacketType`
   member, so its `sentence` is that member's name and its `stringLiterals` is empty.
+- `lookupOutcomes` — 28 cases, and the first of the seven that runs a handler rather than a
+  method. Each arranges the four answers a landmark or map lookup can meet — the asset, the
+  user-asset-server asset, the grid row and the grid user, each of found, absent, null, of
+  another type, malformed or throwing — hands a real packet 65 or 309 to a real
+  `LLClientView`, and records what the pinned handler then did: the packets off the server's
+  outbox with their throttle category, `length` and `bytes`, the `MapBlock` buffer that
+  reaches no outbox, and the calls the three services received with their arguments. The
+  rig, its two wait orders and its three blind spots are `LookupOutcomes.cs`'s file header.
 
 ## The culture answer
 
@@ -99,15 +108,16 @@ a legacy comma-decimal position decodes as 105 rather than 10.5. The full answer
 
 ## What the oracle does not cover
 
-No call site is executed. `llTeleportAgent` needs a script host, a `TaskInventory` and
-a `World`; `RequestTeleportLandmark` needs a scene, a `ScenePresence`, a grid service and
-an `IClientAPI`; `HandleTeleportLandmarkRequest` and `SendRegionHandle` need a client with
-a live packet pool and socket. None of those can be stood up in a console oracle, so all six
-`sourceText` rows are read out of the pinned text and labelled with the kind that says so —
-a recording against the reference and not a behavioural one. What they witness is the text
-and its position: the extractor requires its marker to occur exactly once in the file, and
-a pin move that rewrites, moves or duplicates a sentence or a category changes a recorded
-byte and fails `verify`.
+A `sourceText` row is not a behavioural one even where its call site can be run, because it
+carries the sentence's own line number and a SHA-256 of the whole file and a run carries
+neither. Three of the six call sites are run beside their rows under `lookupOutcomes`
+(Q949) — `RequestTeleportLandmark`, `HandleTeleportLandmarkRequest` and `SendRegionHandle` —
+and the two that are not are `llTeleportAgent`'s, which needs a script host, a `TaskInventory`
+and a `World`, and the hypergrid sibling's, which no Ferroan call site reaches. All six rows
+are therefore read out of the pinned text and labelled with the kind that says so. What they
+witness is the text and its position: the extractor requires its marker to occur exactly once
+in the file, and a pin move that rewrites, moves or duplicates a sentence or a category
+changes a recorded byte and fails `verify`.
 
 Two things about the landmark door are deliberately not here. The hypergrid leg's
 `"HG "` name prefix and `" @ "` description suffix
@@ -129,9 +139,15 @@ host locales (`POSIX`, `en_US.utf8` and `C.utf8`) produced byte-identical files.
 
 ## New code
 
-`Program.cs` is new Ferroan code and reimplements no decision the pin makes: every recorded
-byte comes out of `AssetLandmark`, `Util`, `Culture` or the reflection call into the pin's
-own private method. No file of the pin's is copied into this repository. The build does
+`Program.cs` and `LookupOutcomes.cs` are new Ferroan code and reimplement no decision the
+pin makes: every recorded byte comes out of `AssetLandmark`, `Util`, `Culture`, the pin's own
+handlers or the reflection call into its private `TryParseScalar`. `LookupOutcomes.cs` does
+reach into the pin further than the rest — it installs the three stub services by reflection
+into the four fields the handlers read, because `SceneBase.RegisterModuleInterface` refuses
+to replace a list that is already non-empty and `RequestModuleInterface` answers the first
+entry, and it seeds one bound send-only socket so the region handshake completes — but it
+seeds nothing the pin decides. No file of the pin's is copied into this repository. The build
+does
 copy four pinned `.cs` files — `LSLSystemAPI.cs`, `EntityTransferModule.cs`,
 `HGEntityTransferModule.cs` and `LLClientView.cs` — into the build output under `.scratch/`
 as `Content`, because the `sourceText` section reads their text at run time; `.scratch/` is
