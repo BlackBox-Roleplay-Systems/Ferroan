@@ -1588,6 +1588,11 @@ pub(crate) fn harness(
         // servers started, and every standalone run keeps the empty list
         // because `--scripted` is refused outside grid mode.
         scripted_witnesses: Vec::new(),
+        // Q937 FIX 3: no second shirt was seeded here. `grid.rs`'s `run_bot`
+        // replaces this with the two ids the run's own seed chose before any
+        // region started, and a standalone run keeps `None` because the seed is
+        // part of the grid harness and of no other mode.
+        shirt: None,
     })
 }
 

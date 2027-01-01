@@ -24,7 +24,17 @@
 //!   answer is the set it seated at login and the row is expected to PASS on the pin
 //!   and **FAIL** on Ferroan. That is a wrong answer and not a silence, so no gaps
 //!   line can list it; Q917 is the item that closes the door and the report of this
-//!   round says so.
+//!   round says so. Since Q937 FIX 3 the item it puts on is not one this module
+//!   uploads at all: the grid harness seeds a real second shirt before any region
+//!   starts -- the pin's own `LLWearable` document stored as a clothing asset, and
+//!   that asset added as a wearable-type item into the Clothing folder the
+//!   inventory service was asked for, both under ids of the run's own -- and the
+//!   step wears that. The review's reason is that the pin copies an item's asset id
+//!   without reading its type (`AvatarFactoryModule.cs` 966-970), so a texture item
+//!   let a region answer the exact expected pair while the shirt slot pointed at an
+//!   image; the seeded asset is clothing type 5, so the pair the second probe
+//!   compares is a pair of wearable ids and not of an id and a texture.
+//!   [`Uploaded`] says why the item has to be real in both directions.
 //! * `upload-texture` and `upload-mesh` — an upload is a CAPS exchange and not a
 //!   circuit packet, so neither is [`super::knock`]'s question. Both live here,
 //!   against `NewFileAgentInventory`, and both answer through [`Knock::Heard`]
@@ -121,6 +131,12 @@
 //! `docs/found/Q937.md` as a gap this walk found and could not knock on, and it
 //! wants a row of its own: the lane found it and this review did not put it in
 //! scope.
+//!
+//! Q937 FIX 3 took this road away from the **clothes** step and left it to the
+//! shirt step: the clothes step now wears a shirt the grid seeded through the
+//! inventory service's `ADDITEM`, which is no upload at all and so needs no wearable
+//! branch in `upload_kind`. Q976 owns the shirt step's item and its wearable bytes,
+//! which is why the shirt step still uploads and the clothes step no longer does.
 //!
 //! The relabelling is the reference's own and not a trick: `Scene.Inventory.cs`
 //! 1127 assigns `item.InvType = itemUpd.InvType` **before** the wearable rule at
@@ -228,10 +244,25 @@
 //! through [`crate::session::Session::send`] like every other packet here, and the
 //! two packets the step reads are region replies decoded by the same
 //! `IncomingPacket::decode` every other reader in the walk uses, so no new bound is
-//! added for either and no file is added under `docs/limits/`. What this module adds
-//! is the two deadlines of its own waits, each [`first_hour::STEP_WAIT`] like every
-//! other step's.
+//! added for either. What this module adds is the two deadlines of its own waits,
+//! each [`first_hour::STEP_WAIT`] like every other step's. The shirt step's item is
+//! still made by an upload, so that paragraph is about the shirt step and not about
+//! the clothes step: Q937 FIX 3 took the clothes step's item out of this module and
+//! gave it to the grid.
 //!
+//! **What the grid seeds, and the two bounds it adds.** The clothes step's item now
+//! comes from `xtask/src/grid.rs`, which seeds it after the two accounts exist and
+//! before any region starts: the pin's `newshirt.dat` read out of the reference
+//! checkout, its name line and one parameter value changed, posted to `/assets`
+//! under an id of the run's own, and then `ADDITEM`'d into the Clothing folder the
+//! inventory service was asked for under another id of the run's own. Both are
+//! outside input on the **harness** side and not on this one, so the two bounds
+//! they add live with the harness: `live.shirt-document-bytes` on the pin file
+//! read, and `live.provision-reply-bytes` on every provisioning reply the harness
+//! reads -- the latter closing a `read_to_end` that had no bound at all -- and each
+//! has its own file under `docs/limits/`. Nothing in this module grew: the step
+//! reads `Harness.shirt`, which is two uuids, and posts and decodes exactly what it
+//! posted and decoded before.
 //! The event-queue poll this step used to run was the module's one reader of a size
 //! that came from outside, and the bound on that was [`crate::caps`]'s own:
 //! `MAX_EVENT_BODY` (8 MiB, `caps.rs` 95) cutting the reply and reporting through
@@ -252,7 +283,7 @@ use ferroan_protocol::msgs::{
 use ferroan_protocol::{IncomingPacket, Msg, MsgId};
 use uuid::Uuid;
 
-use super::super::{Harness, post_bytes_llsd, post_llsd, textures_folder};
+use super::super::{Harness, SeededShirt, post_bytes_llsd, post_llsd, textures_folder};
 use super::{Built, Heard, Knock, NO_REASON, Read, SLICE, name_of, note_known};
 use crate::first_hour::{self, Step};
 use crate::login::LoginResponse;
@@ -278,40 +309,52 @@ pub(super) fn handled(id: &str) -> bool {
 }
 
 /// What a run hands every step here: the HTTP client the walk was given, the
-/// folder an upload goes into, and the one capability the uploads read through.
+/// folder an upload goes into, the one capability the uploads read through, and
+/// the second shirt the grid seeded (Q937 FIX 3).
 ///
-/// Built once in [`super::run`], from the owner's own login reply and the seed
-/// capabilities that `Session::run_until_ready` collected while logging in.
+/// Built once in [`super::run`], from the owner's own login reply, the seed
+/// capabilities that `Session::run_until_ready` collected while logging in, and
+/// [`Harness::shirt`] the grid harness filled in before any region started.
 pub(super) struct Context {
     http: reqwest::Client,
     /// The agent's `Textures` folder, from the login reply's inventory skeleton.
     textures: Option<Uuid>,
     /// The `NewFileAgentInventory` capability the seed named, absolute.
     upload_cap: Option<String>,
+    /// The seeded second shirt: the inventory item `change-clothes` wears and
+    /// the asset the region must resolve it to. `None` when the run seeded no
+    /// shirt, which only a test does.
+    shirt: Option<Uploaded>,
 }
 
 impl Context {
-    /// Read the two things a run can only learn from its own login: the folder and
-    /// the capability.
+    /// Read the two things a run can only learn from its own login — the folder
+    /// and the capability — and carry the third the grid seeded for it.
     pub(super) fn new(
         http: reqwest::Client,
         login: &LoginResponse,
         caps: &HashMap<String, String>,
+        shirt: Option<&SeededShirt>,
     ) -> Self {
         Self {
             http,
             textures: textures_folder(login),
             upload_cap: caps.get(UPLOAD_CAP).cloned(),
+            shirt: shirt.map(|seeded| Uploaded {
+                item: seeded.item,
+                asset: seeded.asset,
+            }),
         }
     }
 
-    /// A context with neither a folder nor a capability.
+    /// A context with neither a folder nor a capability and no seeded shirt.
     ///
     /// For [`super`]'s own tests, which knock on `copy-object` and never on one of
     /// the four and so only need the argument [`super::knock`] takes. Every step
     /// here then records [`Knock::Unready`] rather than knocking on a door it has
     /// nothing to work with, which is what a real run does when the login reply
-    /// names no Textures folder or the seed names no capability.
+    /// names no Textures folder, the seed names no capability, or the grid seeded
+    /// no second shirt.
     ///
     /// Test-only, and reached as `q937::Context::unready`: a module path names a
     /// free item, so the associated form is the one that resolves.
@@ -321,6 +364,25 @@ impl Context {
             http,
             textures: None,
             upload_cap: None,
+            shirt: None,
+        }
+    }
+
+    /// A context with the two things a login can say and one seeded shirt.
+    ///
+    /// For this module's own tests, which knock on one of the four steps and so
+    /// need a seeded shirt but not a login reply to read the folder and the
+    /// capability out of.
+    #[cfg(test)]
+    pub(super) fn seeded(http: reqwest::Client, shirt: SeededShirt) -> Self {
+        Self {
+            http,
+            textures: None,
+            upload_cap: None,
+            shirt: Some(Uploaded {
+                item: shirt.item,
+                asset: shirt.asset,
+            }),
         }
     }
 }
@@ -342,24 +404,22 @@ pub(super) async fn knock(
 ) -> Knock {
     match step.id {
         "change-clothes" => {
-            // The item is made by an upload here and not drawn, for the reason
-            // [`Uploaded`] gives: the step's second probe compares the asset the
-            // region resolved for the item, and an id the region has never heard of
-            // is one it cannot resolve (`AvatarFactoryModule.cs` 966-996). The
-            // upload is the same set-up [`shirt`] makes and [`upload`] measures, and
-            // the item is made here rather than inside `clothes` so that this
-            // module's own tests can hand a region the replies that name it.
-            let worn = match setup_item(
-                harness,
-                context,
-                "the clothes step could not get an item to wear",
-            )
-            .await
-            {
-                Ok(worn) => worn,
-                Err(knock) => return knock,
+            // The item is the shirt the grid seeded before the walk began and not
+            // one this step uploads (Q937 FIX 3). The upload this arm used to make
+            // posted the harness image and declared both the inventory type and the
+            // asset type as texture, and the pin copies an item's asset id without
+            // reading the type (`AvatarFactoryModule.cs` 966-970), so a region
+            // could answer the exact pair this step checks while the shirt slot
+            // pointed at an image. The seeded asset is clothing type 5 and is built
+            // from the pin's own `LLWearable` document, so the pair being compared
+            // is a pair of wearable ids and not of an id and a texture.
+            // `Unready` is the one verdict a run with no seed can get, and a live
+            // first-hour run always seeds one: `grid.rs` seeds before any region
+            // starts and fails the run rather than leaving the step to find out.
+            let Some(worn) = context.shirt.as_ref() else {
+                return Knock::Unready(NO_SEEDED_SHIRT);
             };
-            clothes(owner, chat, built, &worn).await
+            clothes(owner, chat, built, worn).await
         }
         "upload-texture" => upload(harness, context, false).await,
         "upload-mesh" => upload(harness, context, true).await,
@@ -371,6 +431,14 @@ pub(super) async fn knock(
 // ---------------------------------------------------------------------------
 // change clothes
 // ---------------------------------------------------------------------------
+
+/// Why the clothes step could not knock on its door: the grid seeded no second
+/// shirt, which is a fact about the run and not about the region, so like the two
+/// upload reasons below it is a [`Knock::Unready`] and not a MISSING the gaps list
+/// could excuse. A live first-hour run cannot reach it, because `grid.rs` seeds the
+/// shirt after the accounts exist and before any region starts, and a seed that
+/// failed stops the run with its own reason rather than becoming a row.
+const NO_SEEDED_SHIRT: &str = "the grid harness seeded no second shirt for this walk to wear";
 
 /// The fixture's wire entry (`incoming_hex`): what a viewer's bake pass sends, 142
 /// bytes. The post carries it verbatim, and an appearance carrying it back is an
@@ -764,8 +832,9 @@ fn worn_read(walker: Uuid, worn: &Uploaded, packet: &IncomingPacket) -> Read {
 ///
 /// Three answers and one silence:
 ///
-/// * The item in [`WORN_SLOT`] carrying the asset the walk's own upload stored:
-///   [`Read::Answer`]. The pair matches, and this is the only case that answers.
+/// * The item in [`WORN_SLOT`] carrying the asset the walk was given -- the seeded
+///   shirt's own, since Q937 FIX 3: [`Read::Answer`]. The pair matches, and this is
+///   the only case that answers.
 /// * The item in [`WORN_SLOT`] carrying **no** asset: [`Read::Other`], and so a wait
 ///   that runs out and a row that is MISSING and not FAIL. `MergeNowWearing` writes
 ///   `UUID.Zero` for an item the slot did not already hold (1402-1405), so a nil asset
@@ -803,7 +872,7 @@ fn resolved_read(walker: Uuid, worn: &Uploaded, packet: &IncomingPacket) -> Read
     }
     Read::Wrong(format!(
         "the region stored the item and resolved it to the asset {} and not to {}, which is the \
-         one its own upload stored",
+         one the item's own inventory row carries",
         layer.asset_id, worn.asset
     ))
 }
@@ -821,6 +890,13 @@ fn resolved_read(walker: Uuid, worn: &Uploaded, packet: &IncomingPacket) -> Read
 /// [`WORN_NOTE_LAYERS`], with the total said beside it so a reader knows what was
 /// left out; `AvatarWearable.Add` keeps at most five layers per slot, so three is
 /// most of one and the count is the rest.
+///
+/// The "not in it" branch names the item the step was looking for as well as the
+/// listing, which costs one more uuid against the 240 above. It is worth it on both
+/// sides of the compare: a row from the reference region and a row from a Rust region
+/// can then be read against each other without the reader having to know which item
+/// either step asked for, and a listing of a slot holding nothing says only that the
+/// region answered and not that it answered about the wrong wearable.
 fn not_stored(listed: &[(u8, Uuid, Uuid)], worn: &Uploaded) -> Read {
     let in_wrong_slot = listed
         .iter()
@@ -839,8 +915,9 @@ fn not_stored(listed: &[(u8, Uuid, Uuid)], worn: &Uploaded) -> Read {
             WORN_SLOT
         ),
         None => format!(
-            "the region answered what it has stored as worn and the item is not in it: {} layers, \
-             the {} slot holding [{}]",
+            "the region answered what it has stored as worn and the item {} is not in it: {} \
+             layers, the {} slot holding [{}]",
+            worn.item,
             listed.len(),
             WORN_SLOT,
             slot_layers.join(", ")
@@ -1485,8 +1562,13 @@ const SHIRT_DESCRIPTION: &[u8] = b"edited and saved by the first-hour walk\0";
 /// cannot leave the other standing for a name nothing posts.
 const SHIRT_NAME_TEXT: &str = "Q937 shirt";
 
-/// An inventory item the walk made itself by uploading, beside the asset the region
-/// stored on it.
+/// An inventory item the walk wears, beside the asset the region stored on it.
+///
+/// Two sources, and since Q937 FIX 3 the clothes step has the second one. The
+/// shirt step uploads its own and relabels it a wearable, which is why the pair is
+/// this shape at all; the clothes step takes the pair the grid seeded before the
+/// walk began -- an item the account's own inventory already holds, in the
+/// Clothing folder, and an asset built from the pin's own `LLWearable` document.
 ///
 /// Both ids are the region's and neither is drawn, and that is the whole point of the
 /// pair. A step that invents an item id asks the region to wear something it has never
@@ -1497,15 +1579,22 @@ const SHIRT_NAME_TEXT: &str = "Q937 shirt";
 /// asset a drawn item would have. A comparison against the resolved pair is only a
 /// comparison when the item is real.
 ///
-/// The item is a **texture** and not a wearable-type item, and the type is not read by
-/// any line of the pin this pair feeds: `SetAppearanceAssets` takes `baseItem.AssetID`
+/// **What the item is, and why the clothes step stopped uploading one.** Its item
+/// is a **texture**: [`setup_upload`] posts the harness image and [`exchange`]
+/// declares both the inventory and the asset type as texture. No line of the pin
+/// this pair feeds reads the type -- `SetAppearanceAssets` takes `baseItem.AssetID`
 /// (970) without looking at `AssetType` or `InvType`, `MergeNowWearing` copies the
-/// item id and the asset it is given (1402-1405) and `AvatarWearable.Add` stores both.
-/// What the slot makes worn is the slot. The other route -- offering
-/// `inventory_type: "wearable"` and `asset_type: "clothing"` to the capability, which
-/// `BunchOfCaps.cs` 718-730 does serve -- is refused by Ferroan at
-/// `crates/ferroan-region/src/fetch_caps.rs` 962-965, which would end this step at the
-/// offer hop and destroy the measurement the row exists to make.
+/// item id and the asset it is given (1402-1405) and `AvatarWearable.Add` stores
+/// both, so what the slot makes worn is the slot -- and the region could therefore
+/// answer the exact expected pair while the shirt slot pointed at an image. That is
+/// the asset half a texture item cannot witness, and it is why the clothes step
+/// wears a seeded shirt instead: the pair it compares is a pair of wearable ids.
+/// The other route -- offering `inventory_type: "wearable"` and
+/// `asset_type: "clothing"` to the capability, which `BunchOfCaps.cs` 718-730 does
+/// serve -- is refused by Ferroan at `crates/ferroan-region/src/fetch_caps.rs`
+/// 962-965, which would end the step at the offer hop and destroy the measurement
+/// the row exists to make. `ADDITEM` through the inventory service needs neither,
+/// and the shirt step keeps the upload route because Q976 owns its item.
 struct Uploaded {
     /// The inventory item's id, which the region resolves against its own inventory
     /// at `AvatarFactoryModule.cs` 966 and which the 383 names.
@@ -1515,13 +1604,15 @@ struct Uploaded {
     asset: Uuid,
 }
 
-/// The set-up an upload-shaped step does before its own packet: put the harness's
-/// texture through the CAPS the seed named, and hand back the folder it went into and
-/// the two LLSD maps the capability answered with.
+/// The set-up [`shirt`] does before its own packet: put the harness's texture through
+/// the CAPS the seed named, and hand back the folder it went into and the two LLSD
+/// maps the capability answered with. [`knock`]'s clothes step used to make this
+/// set-up too, for the item it wore; Q937 FIX 3 gave that step a seeded shirt
+/// instead, and this is now the shirt step's alone.
 ///
 /// `what` is the step's own words for the failure, because the shape of the failure is
-/// the same in all three and only its subject differs: a capability the seed did not
-/// name, a post that errored, and the walk's own wait running out.
+/// the same in every step that does one and only its subject differs: a capability the
+/// seed did not name, a post that errored, and the walk's own wait running out.
 ///
 /// The timeout is [`first_hour::STEP_WAIT`] and its expiry is a [`Knock::Heard`]
 /// carrying nothing, which [`super::resolve`] reads as MISSING -- the reason
@@ -1559,43 +1650,6 @@ async fn setup_upload(
         }
     };
     Ok((folder, upload))
-}
-
-/// The item an upload-shaped step needs before its own packet: [`setup_upload`]'s
-/// completion read by the same reader the upload steps use, and the two ids the
-/// region stored for it.
-///
-/// A refusal comes back as the [`Knock::Heard`] [`offer_read`] wrote, so the step ends
-/// in the words a refused upload ends in and its own packet has not gone out yet.
-async fn setup_item(harness: &Harness, context: &Context, what: &str) -> Result<Uploaded, Knock> {
-    let (_, upload) = setup_upload(harness, context, what).await?;
-    // The set-up is read by the same reader the upload steps use, so a refusal of
-    // the item this step needs is recorded in the same words as a refusal of an
-    // upload.
-    let heard = offer_read(&upload, false);
-    let Some(complete) = upload.complete.as_ref() else {
-        return Err(Knock::Heard(heard));
-    };
-    let item = complete.get("new_inventory_item").as_uuid();
-    let asset = complete.get("new_asset").as_uuid();
-    if complete.get("state").as_str() != "complete" || item.is_nil() {
-        return Err(Knock::Heard(heard));
-    }
-    if asset.is_nil() {
-        // [`offer_read`] does not check this, and the upload steps do not need it: an
-        // upload that completed is an upload that completed, and its row says so.
-        // This step needs the asset **beside** the item, and handing back a row that
-        // says the set-up succeeded when it produced nothing to compare the resolved
-        // pair against would be a PASS for a step that never ran.
-        return Err(Knock::Heard(Heard {
-            wrong: Some(format!(
-                "the region completed the set-up upload and named the item {item} with no asset \
-                 for it"
-            )),
-            ..Default::default()
-        }));
-    }
-    Ok(Uploaded { item, asset })
 }
 
 /// Upload an item, relabel it as a wearable, and **save it the way a viewer saves
@@ -3725,6 +3779,7 @@ mod tests {
             home_console: None,
             login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
             scripted_witnesses: Vec::new(),
+            shirt: None,
         }
     }
 
@@ -3952,7 +4007,7 @@ mod tests {
         );
         let mut caps = HashMap::new();
         caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
         let harness = shirt_harness();
         let mut built = Built::default();
         let heard =
@@ -4092,7 +4147,7 @@ mod tests {
         );
         let mut caps = HashMap::new();
         caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
         let harness = shirt_harness();
         let mut built = Built::default();
         let heard =
@@ -4181,7 +4236,7 @@ mod tests {
         );
         let mut caps = HashMap::new();
         caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
         let harness = shirt_harness();
         let mut built = Built::default();
         let heard =
@@ -4271,7 +4326,7 @@ mod tests {
         );
         let mut caps = HashMap::new();
         caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
         let harness = shirt_harness();
         let mut built = Built::default();
         let heard =
@@ -4347,7 +4402,7 @@ mod tests {
         );
         let mut caps = HashMap::new();
         caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
         let harness = shirt_harness();
         let mut built = Built::default();
         let heard =
@@ -4396,25 +4451,95 @@ mod tests {
     // the clothes step, end to end
     // -----------------------------------------------------------------------
 
-    /// The item the set-up upload made for this step, and the asset it stored on it.
+    /// The item the grid seeded for this step, and the asset it stored on it.
     ///
-    /// Fixed ids, and different from the shirt step's three, for the two reasons
-    /// [`SHIRT_ITEM`] and [`SETUP_ASSET`] give: the completion the CAPS stand-in
-    /// answers with is built before the step runs, so the region's replies have to
-    /// name the item the completion named and not one of the test's choosing; and the
-    /// item and the asset have to be different ids, because [`resolved_read`]
-    /// compares the pair and an item whose asset is itself answers a comparison that
-    /// means nothing.
+    /// Since Q937 FIX 3 these are not an upload's product but the seed's, and the
+    /// first of the two reasons [`SHIRT_ITEM`] and [`SETUP_ASSET`] give -- the
+    /// completion the CAPS stand-in answers with is built before the step runs --
+    /// does not apply to this step any more. What is left of it still holds: a
+    /// region's replies have to name the item the seed named and not one of the
+    /// test's choosing. And the item and the asset still have to be different ids,
+    /// because [`resolved_read`] compares the pair and an item whose asset is itself
+    /// answers a comparison that means nothing.
     const CLOTHES_ITEM: Uuid = Uuid::from_u128(0x5154);
     const CLOTHES_ASSET: Uuid = Uuid::from_u128(0x5155);
 
-    /// The [`Uploaded`] a completed set-up answers with, which is the pair the region
-    /// below then has to resolve back.
+    /// The pair the account's own shirt already holds when the walk starts, and what
+    /// the two negatives below hand a region instead of the seeded pair.
+    ///
+    /// The asset is exact. It is `DEFAULT_SHIRT_ASSET` at `AvatarWearable.cs` 91, and
+    /// the same value `UserAccountService.CreateDefaultAppearanceEntries` stores on
+    /// the new account's shirt item at 931 -- which is why
+    /// `the_capture_puts_the_pin_s_shirt_asset_in_the_slot_this_step_asks_about` can
+    /// read it off a reference region's own reply and off this constant from two
+    /// directions, and `the_default_shirt_pair_is_the_pin_s_own` ties the two
+    /// together.
+    ///
+    /// The item is `DEFAULT_SHIRT_ITEM` at 90, the id the pin pairs with that asset at
+    /// 250, and it is **not** necessarily this account's shirt item: 930 builds that
+    /// one with `new InventoryItemBase(UUID.Random(), principalID)` and draws its id
+    /// per account. So the item-half negative witnesses that the step rejects a pair
+    /// it was not given, with the pin's own default-shirt item as the id it was not
+    /// given, and not that it rejects this particular account's row.
+    const PIN_DEFAULT_SHIRT_ITEM: Uuid = Uuid::from_u128(0x77c4_1e39_38f9_f75a_0000_5859_89bf_0000);
+    const PIN_DEFAULT_SHIRT_ASSET: Uuid =
+        Uuid::from_u128(0x0000_0000_38f9_1111_024e_2222_2211_1110);
+
+    /// The [`SeededShirt`] the harness hands this step, which is the pair
+    /// [`clothes_region`] then has to resolve back.
+    fn seeded_shirt() -> SeededShirt {
+        SeededShirt {
+            item: CLOTHES_ITEM,
+            asset: CLOTHES_ASSET,
+        }
+    }
+
+    /// The [`Uploaded`] the seed describes, which is what the context carries and what
+    /// a region's own answers are compared against. The same two ids in two shapes,
+    /// because the two sides of the step take them differently: the harness carries a
+    /// `SeededShirt` and [`Context::new`] maps it onto this.
     fn uploaded() -> Uploaded {
         Uploaded {
             item: CLOTHES_ITEM,
             asset: CLOTHES_ASSET,
         }
+    }
+
+    /// The pin's default-shirt pair is transcribed correctly, and the asset is the one
+    /// [`PIN_DEFAULT_WEARABLES`] already puts in the slot this step asks about.
+    ///
+    /// Two `from_u128` literals of thirty-two hex digits each are exactly the kind of
+    /// constant a transcription test exists for: a digit slipped into either one still
+    /// compiles, still parses, and is still a different wearable from the account's
+    /// own, so both negatives below stay green while asserting against an id no pin
+    /// carries.
+    ///
+    /// The asset has a second witness in this file already -- the capture test reads
+    /// the same value out of a reference region's reply -- so the assertion here is
+    /// against the table, and the literal is what says the table's own SHIRT row was
+    /// transcribed and not copied out of the capture. The item has no second witness:
+    /// `fixtures/bakes/README.md` 15 rewrites each wearable item id per run, so
+    /// `AvatarWearable.cs` 90 is the only source and the literal is the whole claim.
+    #[test]
+    fn the_default_shirt_pair_is_the_pin_s_own() {
+        assert_eq!(
+            PIN_DEFAULT_SHIRT_ASSET.to_string(),
+            "00000000-38f9-1111-024e-222222111110"
+        );
+        assert_eq!(
+            PIN_DEFAULT_SHIRT_ITEM.to_string(),
+            "77c41e39-38f9-f75a-0000-585989bf0000"
+        );
+        let (_, name, asset) = *PIN_DEFAULT_WEARABLES
+            .iter()
+            .find(|(_, name, _)| *name == "SHIRT")
+            .unwrap_or_else(|| panic!("the table carries no SHIRT row"));
+        assert_eq!(
+            Uuid::parse_str(asset)
+                .unwrap_or_else(|error| panic!("the table's {name} asset: {error}")),
+            PIN_DEFAULT_SHIRT_ASSET,
+            "the table's {name} row and the pin's DEFAULT_SHIRT_ASSET disagree"
+        );
     }
 
     /// The posts of one kind, counted by the sequence the sender's circuit gave each
@@ -4539,8 +4664,8 @@ mod tests {
     }
 
     /// The clothes step end to end, driven through [`knock`] and not through
-    /// [`clothes`]: the set-up upload's two CAPS hops, and then the three posts on the
-    /// circuit in the viewer's order.
+    /// [`clothes`]: the three posts on the circuit in the viewer's order, and the item
+    /// they name coming from the grid's seed and not from an upload.
     ///
     /// FIX 3 rewrote this step and nothing drove it. Every other test of the step
     /// pre-seeds the region's replies with [`to_circuit`] and calls [`clothes`] with a
@@ -4552,29 +4677,23 @@ mod tests {
     /// stand-in records what arrives; the same shape closes it here, and the order is
     /// read off the record rather than intended by the test.
     ///
-    /// Driving [`knock`] and not [`clothes`] is the other half of it. This is the only
-    /// test that runs the set-up upload, the extraction of the item and the asset from
-    /// the completion, and the arm that calls them, and the negative below is the one
-    /// that runs [`setup_item`]'s nil-asset branch.
+    /// Driving [`knock`] and not [`clothes`] is the other half of it, and since FIX 3
+    /// it is the only test that runs the arm which reads the seed. The context is built
+    /// by [`Context::seeded`] and carries **no** Textures folder and **no** upload
+    /// capability, so an arm that still made its item by an upload would return
+    /// [`Knock::Unready`] on [`NO_TEXTURES_FOLDER`] and post none of the three; the
+    /// record below is of a step that had nothing to upload with and wore the seeded
+    /// pair anyway. [`Context::new`]'s own mapping of a [`SeededShirt`] onto the
+    /// context is witnessed separately by `the_context_carries_the_pair_the_grid_seeded`.
     #[tokio::test]
     async fn the_clothes_step_wears_then_posts_then_asks_the_region_twice() {
-        let (listener, url, uploader) = cap_listener().await;
-        let (hops, server) = serve_cap(
-            listener,
-            vec![
-                offer_reply(&uploader),
-                completion_reply(CLOTHES_ITEM, CLOTHES_ASSET),
-            ],
-        );
         let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
         // Taken before `chat` is borrowed mutably by the step, and it is the address
         // the rebroadcast has to reach: the other viewer's circuit, which the pin's
         // rebroadcast is the only traffic on.
         let observer = chat.local_addr().unwrap();
         let (region, region_task) = clothes_region(sim_owner, sim_chat, &uploaded(), observer);
-        let mut caps = HashMap::new();
-        caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::seeded(reqwest::Client::new(), seeded_shirt());
         let harness = shirt_harness();
         let mut built = Built::default();
         let Some(step) = Step::find("change-clothes") else {
@@ -4583,7 +4702,6 @@ mod tests {
         let heard =
             unwrap_heard(knock(&harness, &mut owner, &mut chat, step, &mut built, &context).await);
         region_task.abort();
-        server.abort();
 
         // The row is the second probe's, and it is a 382 and not the rebroadcast: the
         // look is a precondition and the claim is what the region **kept**.
@@ -4600,16 +4718,28 @@ mod tests {
             "a circuit failed and ended the wait early"
         );
 
-        // The set-up is the two hops `BunchOfCaps` serves, and no more.
-        assert_eq!(hops.lock().unwrap().len(), 2, "an offer and a body");
+        // The item came from the seed and from nothing else: the context carries the
+        // pair the harness hands the walk, and no folder and no capability with it. An
+        // arm that still uploaded one had nowhere to upload it to, so the three posts
+        // below can only have come from the seed.
+        assert_eq!(context.textures, None, "a folder came back with the seed");
+        assert_eq!(
+            context.upload_cap, None,
+            "a capability came back with the seed"
+        );
+        assert_eq!(
+            context.shirt.as_ref().map(|worn| (worn.item, worn.asset)),
+            Some((CLOTHES_ITEM, CLOTHES_ASSET)),
+            "the context did not carry the seeded pair the region resolved"
+        );
 
         let arrived = region.lock().unwrap();
         let wearing = distinct_posts::<AgentIsNowWearing>(&arrived);
         let bakes = distinct_posts::<AgentSetAppearance>(&arrived);
         let asked = distinct_posts::<AgentWearablesRequest>(&arrived);
 
-        // One wearing, of the one item the completion named, into the one slot the
-        // step's readers ask about. The three are the pin's and not this test's:
+        // One wearing, of the one item the grid seeded, into the one slot the step's
+        // readers ask about. The three are the pin's and not this test's:
         // `HandlerAgentIsNowWearing` passes `WearableData[i].WearableType` through
         // unmapped (`LLClientView.cs` 9364, 9374-9375) and `AvatarWearable.SHIRT` is 4
         // (`AvatarWearable.cs` 50-55), which
@@ -4629,7 +4759,7 @@ mod tests {
         );
         assert_eq!(
             wearing[0].wearable_data[0].item_id, CLOTHES_ITEM,
-            "the 383 names an item the set-up upload never made"
+            "the 383 names an item the grid never seeded"
         );
         assert_eq!(
             wearing[0].wearable_data[0].wearable_type, WORN_SLOT,
@@ -4698,48 +4828,44 @@ mod tests {
         );
     }
 
-    /// A set-up upload that completed and named an item with no asset beside it ends
-    /// the step in that fact, and nothing goes out on the circuit.
+    /// A walk the grid seeded no second shirt for ends `Unready` in the seed's own
+    /// words, and nothing goes out on the circuit.
     ///
-    /// [`setup_item`] refuses this pair and [`knock`]'s arm returns the refusal before
-    /// [`clothes`] is called, so the claim is an absence: no 383, no bake and no 381.
-    /// The reason the branch exists is the second probe. The step compares the asset
-    /// the region resolved for the item against the asset its own upload stored, and a
-    /// completion that named no asset left nothing to compare against -- a row that
-    /// said the set-up succeeded would be a PASS for a step that never ran.
+    /// [`knock`]'s arm returns the reason before [`clothes`] is called, so the claim is
+    /// an absence: no 383, no bake and no 381. The reason the branch exists is the
+    /// second probe. The step compares the asset the region resolved for the item
+    /// against the asset the seed stored on it, and a walk that was seeded nothing left
+    /// nothing to compare against -- a row that said the clothes step ran would be a
+    /// PASS for a step that never ran. [`Knock::Unready`] and not
+    /// [`Knock::Untried`] is the right shape because the walk does do the step and the
+    /// region would have answered it: the grid seeded the shirt, and only this run's
+    /// seed is missing.
     ///
-    /// [`offer_read`] does not check the asset and the upload steps do not need it, so
-    /// this is the only place the nil case is read, and without a test it is the only
-    /// branch of [`setup_item`] no build can reach.
+    /// A live first-hour run cannot reach this branch. `grid.rs` seeds after the two
+    /// accounts exist and before any region starts, and a seed that failed stops the
+    /// run with its own reason rather than becoming a row. [`Context::unready`] is the
+    /// test-only door, and the brief's alternative -- a MISSING the gaps list could
+    /// excuse -- is the thing it refuses.
     #[tokio::test]
-    async fn the_clothes_step_posts_nothing_when_the_set_up_named_no_asset() {
-        let (listener, url, uploader) = cap_listener().await;
-        let (hops, server) = serve_cap(
-            listener,
-            vec![
-                offer_reply(&uploader),
-                completion_reply(CLOTHES_ITEM, Uuid::nil()),
-            ],
-        );
+    async fn the_clothes_step_is_unready_when_the_grid_seeded_no_shirt() {
         let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
         let observer = chat.local_addr().unwrap();
         let (region, region_task) = clothes_region(sim_owner, sim_chat, &uploaded(), observer);
-        let mut caps = HashMap::new();
-        caps.insert(UPLOAD_CAP.to_owned(), url);
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::unready(reqwest::Client::new());
         let harness = shirt_harness();
         let mut built = Built::default();
         let Some(step) = Step::find("change-clothes") else {
             panic!("the walk's own table names no change-clothes step");
         };
-        let heard = match knock(&harness, &mut owner, &mut chat, step, &mut built, &context).await {
-            Knock::Heard(heard) => heard,
+        let reason = match knock(&harness, &mut owner, &mut chat, step, &mut built, &context).await
+        {
+            Knock::Unready(reason) => reason,
             // `Knock` derives no `Debug`, so the other four arms are named together
-            // rather than printed, as [`unwrap_heard`] does. A completion that named
-            // no asset is a row's worth of wrong answer, and a step that did not run,
-            // was not tried, was unready or was refused is none of those.
-            Knock::Sent(_) | Knock::Untried(_) | Knock::Unready(_) | Knock::Refused(_) => {
-                panic!("the step ended on an arm that carries no row")
+            // rather than printed, as [`unwrap_heard`] does. The one that matters is
+            // [`Knock::Untried`]: a walk with no builder for the door is the shape a
+            // run with no seed could be mistaken for.
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Heard(_) | Knock::Refused(_) => {
+                panic!("the step knocked on a door it had nothing to work with")
             }
         };
         // Read before the task is stopped, so that the record below is of a region
@@ -4747,25 +4873,11 @@ mod tests {
         // been told to stop.
         let arrived = region_read(region.clone()).await;
         region_task.abort();
-        server.abort();
 
         assert_eq!(
-            heard.answer, None,
-            "the step recorded a row for a set-up that named no asset"
+            reason, NO_SEEDED_SHIRT,
+            "the step ended on another unready reason and not on the seed's"
         );
-        assert_eq!(
-            heard.error, None,
-            "a circuit failed and ended the wait early"
-        );
-        let wrong = heard
-            .wrong
-            .as_deref()
-            .expect("the nil-asset branch records a wrong answer and not silence");
-        assert!(
-            wrong.contains(&CLOTHES_ITEM.to_string()) && wrong.contains("no asset"),
-            "the note says {wrong:?} and not what the region did"
-        );
-        assert_eq!(hops.lock().unwrap().len(), 2, "an offer and a body");
 
         // And the circuit carries none of the step's three posts. `arrived` was read
         // above, before the task was stopped, and [`region_read`] waited for the
@@ -4791,9 +4903,165 @@ mod tests {
         ] {
             assert_eq!(
                 count, 0,
-                "the step posted {count} {name} after a set-up that named no asset"
+                "the step posted {count} {name} on a walk the grid seeded no shirt for"
             );
         }
+    }
+
+    /// The region answers the second probe with the asset the account already wore,
+    /// and the step says so. FIX 3's **asset** half.
+    ///
+    /// The seeded item is real and the region stores it, so [`resolved_read`] finds the
+    /// layer and reads the asset beside it -- and the asset is
+    /// [`PIN_DEFAULT_SHIRT_ASSET`], the one `UserAccountService.CreateDefaultAppearanceEntries`
+    /// stores on the new account's own shirt at 931 and the one a region that resolved
+    /// the slot from what it already had would name back. Before FIX 3 the step could
+    /// not tell the two apart: its item was a texture whose asset id the pin copies
+    /// without reading its type (`AvatarFactoryModule.cs` 966-970), so a region
+    /// answering with any asset at all was answering with *an* asset and the comparison
+    /// had no reference. This is the half of the pair that only a real seeded asset can
+    /// show, and it is the reason the grid seeds an asset and not only an item.
+    ///
+    /// Both ids are asserted beside `wrong`, because a note that named only the asset
+    /// the region resolved to cannot be read against a note from the other server: the
+    /// reader cannot tell which of the two ids is the one the seed stored.
+    ///
+    /// [`first_hour::STEP_WAIT`] runs out rather than the wrong reply ending the wait,
+    /// because a [`Read::Wrong`] leaves a wait running by design -- the same reason
+    /// `the_second_probe_is_the_one_that_compares_the_pair`'s sub-cases do -- so this
+    /// costs that wait and `answer` is asserted beside `wrong` and `error`.
+    #[tokio::test]
+    async fn the_clothes_step_rejects_the_asset_the_account_already_wore() {
+        let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
+        to_circuit_at(
+            &sim_chat,
+            &chat,
+            &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS),
+            1,
+        )
+        .await;
+        // The first probe: the seeded item, with no asset beside it yet.
+        to_circuit_at(
+            &sim_owner,
+            &owner,
+            &worn_update(
+                ORACLE_AGENT,
+                ORACLE_SESSION,
+                1,
+                &[(WORN_SLOT, CLOTHES_ITEM, NIL_ASSET)],
+            ),
+            1,
+        )
+        .await;
+        // The second: the same item, resolved -- to the shirt the account already wore.
+        to_circuit_at(
+            &sim_owner,
+            &owner,
+            &worn_update(
+                ORACLE_AGENT,
+                ORACLE_SESSION,
+                2,
+                &[(WORN_SLOT, CLOTHES_ITEM, PIN_DEFAULT_SHIRT_ASSET)],
+            ),
+            2,
+        )
+        .await;
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), &uploaded()).await);
+        assert_eq!(
+            heard.answer, None,
+            "the region resolved the slot to the account's old asset and the step called it the \
+             seeded one, wrong {:?} and error {:?}",
+            heard.wrong, heard.error
+        );
+        let wrong = heard
+            .wrong
+            .unwrap_or_else(|| panic!("the wrong reply was recorded and not named"));
+        assert!(
+            wrong.contains(&PIN_DEFAULT_SHIRT_ASSET.to_string()),
+            "the note does not name the asset the region resolved to \
+             ({PIN_DEFAULT_SHIRT_ASSET}): {wrong}"
+        );
+        assert!(
+            wrong.contains(&CLOTHES_ASSET.to_string()),
+            "the note does not name the asset the seed stored on the item \
+             ({CLOTHES_ASSET}): {wrong}"
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+    }
+
+    /// The region answers both probes with the item the account already wore, and the
+    /// step says so. FIX 3's **item** half.
+    ///
+    /// [`clothes`] asks the first probe for the seeded item and the region names the
+    /// pin's default-shirt item in the slot instead, so [`worn_read`] finds no layer
+    /// naming what it asked for and hands [`not_stored`] the listing. The note carries
+    /// the slot's own contents -- the old item among them -- and the item the step was
+    /// looking for beside them. Nothing was ever resolved, because nothing the region
+    /// held was the item the viewer said it was wearing.
+    ///
+    /// The step ends on the **first** probe's words: [`clothes`] sends the second only
+    /// after the first answers, and this one never does. Both replies are seeded
+    /// anyway, because a real region answers both probes the same way here and a
+    /// stand-in that answered the second differently would be answering a question the
+    /// step never asks.
+    ///
+    /// [`PIN_DEFAULT_SHIRT_ITEM`] is the pin's `DEFAULT_SHIRT_ITEM` (`AvatarWearable.cs`
+    /// 90, used at 250) and not necessarily this account's shirt item -- 930 builds
+    /// that one with `new InventoryItemBase(UUID.Random(), principalID)`. What this
+    /// negative witnesses is that the step rejects a pair it was not given, and not
+    /// that it rejects this particular account's row.
+    #[tokio::test]
+    async fn the_clothes_step_rejects_the_item_the_account_already_wore() {
+        let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
+        to_circuit_at(
+            &sim_chat,
+            &chat,
+            &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS),
+            1,
+        )
+        .await;
+        for sequence in [1, 2] {
+            to_circuit_at(
+                &sim_owner,
+                &owner,
+                &worn_update(
+                    ORACLE_AGENT,
+                    ORACLE_SESSION,
+                    sequence,
+                    &[(WORN_SLOT, PIN_DEFAULT_SHIRT_ITEM, PIN_DEFAULT_SHIRT_ASSET)],
+                ),
+                sequence,
+            )
+            .await;
+        }
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), &uploaded()).await);
+        assert_eq!(
+            heard.answer, None,
+            "the region held the account's old item and the step called it the seeded one, wrong \
+             {:?} and error {:?}",
+            heard.wrong, heard.error
+        );
+        let wrong = heard
+            .wrong
+            .unwrap_or_else(|| panic!("the first probe's listing was not named"));
+        assert!(
+            wrong.contains(&PIN_DEFAULT_SHIRT_ITEM.to_string()),
+            "the note does not name the item the slot holds \
+             ({PIN_DEFAULT_SHIRT_ITEM}): {wrong}"
+        );
+        assert!(
+            wrong.contains(&CLOTHES_ITEM.to_string()),
+            "the note does not name the item the step asked for ({CLOTHES_ITEM}): {wrong}"
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
     }
 
     #[test]
@@ -5785,7 +6053,7 @@ mod tests {
         // `EventQueueGet` is deliberately **not** in the map: no step here reads it
         // any more, the shirt step's answer being a 267 on the circuit and not a
         // bulk update on the queue.
-        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
         assert_eq!(
             context.upload_cap.as_deref(),
             Some("http://127.0.0.1:50401/caps/NewFileAgentInventory"),
@@ -5795,6 +6063,43 @@ mod tests {
         assert!(
             crate::caps::SEED_CAPS.contains(&UPLOAD_CAP),
             "the seed is never asked for {UPLOAD_CAP}, so both uploads can only ever record Unready on it"
+        );
+    }
+
+    /// [`Context::new`] carries the pair the grid seeded, and carries nothing when the
+    /// grid seeded none.
+    ///
+    /// This is the one test of that mapping. The live wiring -- `super::run` handing
+    /// `Harness.shirt` in -- cannot be driven without a region, so the end-to-end test
+    /// builds its context with [`Context::seeded`] and walks the pair through the arm
+    /// beside it; what that leaves unwitnessed is this line, where a `SeededShirt`
+    /// becomes an [`Uploaded`]. The two halves are deliberately built by different
+    /// constructors, so a mapping that dropped the asset or swapped the two ids reddens
+    /// here and `the_clothes_step_wears_then_posts_then_asks_the_region_twice` reddens
+    /// on the arm, and neither can pass on the other's behalf.
+    ///
+    /// The `None` half is the same line read the other way, and it is the one
+    /// `the_clothes_step_is_unready_when_the_grid_seeded_no_shirt` depends on: a run
+    /// that seeded nothing must reach the arm with nothing in the context rather than
+    /// with a shirt of zeros in it.
+    #[test]
+    fn the_context_carries_the_pair_the_grid_seeded() {
+        let caps = HashMap::new();
+        let context = Context::new(
+            reqwest::Client::new(),
+            &login_with_textures(),
+            &caps,
+            Some(&seeded_shirt()),
+        );
+        assert_eq!(
+            context.shirt.as_ref().map(|worn| (worn.item, worn.asset)),
+            Some((CLOTHES_ITEM, CLOTHES_ASSET)),
+            "the grid seeded a shirt and the context did not carry the pair"
+        );
+        let bare = Context::new(reqwest::Client::new(), &login_with_textures(), &caps, None);
+        assert!(
+            bare.shirt.is_none(),
+            "a run the grid seeded no shirt for got one anyway"
         );
     }
 }

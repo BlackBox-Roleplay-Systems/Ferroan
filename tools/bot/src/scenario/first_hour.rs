@@ -792,10 +792,17 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
             return Err(error);
         }
     };
-    // The two things Q937's uploads need, both of which only the owner's own login
-    // can say: which folder an upload goes into, and which URL serves it. The
-    // observer's is not consulted, because a step's viewer is the one that does it.
-    let context = q937::Context::new(http.clone(), &owner_login, owner.caps());
+    // The three things Q937's steps need: which folder an upload goes into and
+    // which URL serves it, both of which only the owner's own login can say, and
+    // the two ids of the second shirt the grid seeded before the walk began
+    // (Q937 FIX 3). The observer's is not consulted, because a step's viewer is
+    // the one that does it.
+    let context = q937::Context::new(
+        http.clone(),
+        &owner_login,
+        owner.caps(),
+        harness.shirt.as_ref(),
+    );
 
     let walked = walk(harness, &mut owner, &mut chat, &mut draws, &context).await;
     let owner_logout =
@@ -3843,6 +3850,7 @@ mod tests {
             home_console: None,
             login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
             scripted_witnesses: Vec::new(),
+            shirt: None,
         }
     }
 
