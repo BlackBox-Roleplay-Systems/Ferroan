@@ -33682,11 +33682,8 @@ async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
     );
 }
 
-// ---- Q929: the viewer's own gesture toggles ----
+// ---- Q972: the parts of a scene answer, forwarded as each arrives ----
 
-/// One recorded post beside the agent it was posted for. The same pair
-/// [`LurePost`] holds, under its own name because a gesture test reading
-/// `LurePost` would read as a mistake rather than as a reuse.
 /// **A parts answer is forwarded while its driver still runs.** Q972's FIX 2 on
 /// the circuit's side, and the mutation witness for [`presence_answer`]'s parts
 /// arm: with that arm gone the answer falls to `SceneAnswer::reply`, which on
@@ -33838,6 +33835,11 @@ async fn a_parts_answer_is_forwarded_while_its_driver_still_runs() {
     );
 }
 
+// ---- Q929: the viewer's own gesture toggles ----
+
+/// One recorded post beside the agent it was posted for. The same pair
+/// [`LurePost`] holds, under its own name because a gesture test reading
+/// `LurePost` would read as a mistake rather than as a reuse.
 type GesturePost = (Uuid, SceneCall);
 
 /// A circuit whose scene records every post beside the agent it was posted for,
