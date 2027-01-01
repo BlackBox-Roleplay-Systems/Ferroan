@@ -1358,25 +1358,72 @@ impl Friendships {
     /// at the seam the pin's own order draws: 812's `client.SendTerminateFriend`
     /// runs **before** 819 looks for the friend, so a caller that has to put
     /// 812's packet on the wire before the friend's leg can start needs the seam
-    /// and not the whole. [`friendship_terminate`] runs the two separately and
-    /// sends 812's reply between them; this method is what a test calls, and it
-    /// is the two halves in the pin's order, so neither the answer's pair nor
-    /// [`Outcome`] moves.
+    /// and not the whole. [`friendship_terminate`] is that caller: it runs the
+    /// same two halves and sends 812's reply between them.
+    ///
+    /// **The two entry points are one body and not two spellings of the order.**
+    /// [`Self::terminate_at_seam`] holds 804-832 once and [`Seam`] says whether
+    /// the payload 812 produces is handed back or sent, so a swap of the two
+    /// halves moves both entry points together — and the recording's comparison,
+    /// which drives the wrapper, reads the order this method runs. This is what a
+    /// test calls, and the pair it answers is the two halves in the pin's order,
+    /// so neither it nor [`Outcome`] moves.
     pub async fn terminate(
         &self,
         frame: &TerrainFrame,
         agent: Uuid,
         friend: Uuid,
     ) -> (Outcome, Option<Uuid>) {
+        self.terminate_at_seam(frame, agent, friend, Seam::Returned)
+            .await
+    }
+
+    /// 804-832 in **one** body, the pin's whole door with 812's payload going
+    /// wherever [`Seam`] says.
+    ///
+    /// This is the only spelling of the door's order, and the reason is the
+    /// review's check 4: [`Self::terminate`] and [`friendship_terminate`] were
+    /// each a copy of it, the copy the recording's comparison drives being the
+    /// wrapper's, so a swap of the two halves inside the other one moved nothing
+    /// any recorded case read. The two entry points now differ in one place and
+    /// one place only — whether the payload crosses [`Seam::Parts`]'s channel at
+    /// 812's position or comes back as the return value.
+    ///
+    /// Both [`tracing::debug!`] lines run on either arm. Each names a fact about
+    /// the door rather than about the caller, neither is read back, and the
+    /// wrapper's own copy of them is what made the two bodies drift apart in the
+    /// first place.
+    async fn terminate_at_seam(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+        seam: Seam<'_>,
+    ) -> (Outcome, Option<Uuid>) {
+        // 804-812, and `None` is the gate alone: a region that never subscribed
+        // the handler has no friend's leg worth running, so it answers `Missing`
+        // and stops.
         let Some(friend) = self.terminate_asker(agent, friend).await else {
+            if let Seam::Parts(parts) = seam {
+                let _ = parts.send(Ok(SceneReply::Missing)).await;
+            }
+            tracing::debug!(
+                "ferroan-region: the termination of {friend} by {agent} found no friends module"
+            );
             return (Outcome::NoService, None);
         };
-        // 819-831: the friend's leg. The payload rides it either way, because
-        // 812 has already gone out.
-        (
-            self.terminate_friend(frame, agent, friend).await,
-            Some(friend),
-        )
+        // 812: the asker's own circuit builds the (300) from this payload, and it
+        // is available here — before 819 looks for the friend.
+        if let Seam::Parts(parts) = seam {
+            let _ = parts.send(Ok(SceneReply::TerminateFriend(friend))).await;
+        }
+        // 819-831: the friend's leg, which the asker's answer no longer waits on.
+        // The payload rides it either way, because 812 has already gone out.
+        let outcome = self.terminate_friend(frame, agent, friend).await;
+        tracing::debug!(
+            "ferroan-region: the termination of {friend} by {agent} ended in {outcome:?}"
+        );
+        (outcome, Some(friend))
     }
 
     /// 804-812: the **asker's** half of [`Self::terminate`], the pin's method
@@ -1481,9 +1528,13 @@ impl Friendships {
     /// call and [`Self::grant_asker`] and [`Self::grant_friend`] are the same
     /// door at the seam its own order draws: 919's `SendChangeUserRights` runs
     /// **before** 926 looks for the friend, under the pin's own comment at 918.
-    /// [`friendship_grant_rights`] runs the two separately and sends 919's reply
-    /// between them; this method is what a test calls, and it is the two halves
-    /// in the pin's order, so neither the answer's pair nor [`Outcome`] moves.
+    /// [`friendship_grant_rights`] is that caller: it runs the same two halves
+    /// and sends 919's reply between them. **One body and not two spellings of
+    /// the order**, for the reason [`Self::terminate_at_seam`] gives, and with
+    /// one difference the termination does not have: these two halves cannot be
+    /// swapped at all, because 926 takes 915's `myFlags` out of the asker's half.
+    /// Its order is therefore witnessed by where 919's part crosses and not by a
+    /// swap, and [`Self::grant_at_seam`] is the body both entry points run.
     pub async fn grant_rights(
         &self,
         frame: &TerrainFrame,
@@ -1491,19 +1542,57 @@ impl Friendships {
         friend: Uuid,
         rights: i32,
     ) -> (Outcome, Option<(Uuid, i32)>) {
+        self.grant_at_seam(frame, agent, friend, rights, Seam::Returned)
+            .await
+    }
+
+    /// 893-940 in **one** body, the pin's whole door with 919's payload going
+    /// wherever [`Seam`] says, and the same arrangement
+    /// [`Self::terminate_at_seam`] gives the termination.
+    ///
+    /// The three stops of the asker's half are the only ones that answer
+    /// [`SceneReply::Missing`], and none of them runs the friend's leg; 919 runs
+    /// unconditionally once 905 has found a row, so the payload is the same pair
+    /// of values however the friend's leg answered.
+    async fn grant_at_seam(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+        rights: i32,
+        seam: Seam<'_>,
+    ) -> (Outcome, Option<(Uuid, i32)>) {
+        // 893-919. The outcome is read only when the pair is `None`, where it is
+        // the pin's own of three stops and none of them runs the friend's leg.
         let (outcome, asker) = self.grant_asker(agent, friend, rights).await;
         let Some((friend, rights, old_rights)) = asker else {
             // 919 was not reached, so the outcome is the pin's own stop and the
             // payload is `None` for all three of them.
+            if let Seam::Parts(parts) = seam {
+                let _ = parts.send(Ok(SceneReply::Missing)).await;
+            }
+            tracing::debug!(
+                "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {outcome:?}"
+            );
             return (outcome, None);
         };
-        // 926-940: the friend's leg. 919 rides the answer on either branch, so
-        // the payload is the same pair of values however it answered.
-        (
-            self.grant_friend(frame, friend, agent, old_rights, rights)
-                .await,
-            Some((friend, rights)),
-        )
+        // 919: the requester's own circuit builds the (321) from this pair, and it
+        // is available here — before 926 looks for the friend.
+        if let Seam::Parts(parts) = seam {
+            let _ = parts
+                .send(Ok(SceneReply::ChangeUserRights { friend, rights }))
+                .await;
+        }
+        // 926-940: the friend's leg, which the requester's answer no longer waits
+        // on. 919 rides the answer on either branch, so the payload is the same
+        // pair of values however it answered.
+        let delivered = self
+            .grant_friend(frame, friend, agent, old_rights, rights)
+            .await;
+        tracing::debug!(
+            "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {delivered:?}"
+        );
+        (delivered, Some((friend, rights)))
     }
 
     /// 893-919: the **requester's** half of [`Self::grant_rights`], the pin's
@@ -2168,6 +2257,34 @@ pub fn friendship_decline(
 /// `client.generic-requests` and already reported.
 const FRIENDSHIP_ANSWER_PARTS: usize = 1;
 
+/// Where 812's or 919's payload goes, and the **one** difference between the
+/// pin's whole door and the circuit's arm that runs it.
+///
+/// [`Friendships::terminate`] and [`friendship_terminate`] are the same door, and
+/// they were two spellings of its order: the first ran
+/// [`Friendships::terminate_asker`] and then [`Friendships::terminate_friend`],
+/// the second ran the same two with a `parts.send` between them. The order FIX 2
+/// is about was therefore written down twice, and the copy the recording's
+/// comparison drives was the wrapper's — a swap of the two halves inside the
+/// other one left all sixteen recorded cases green. [`Friendships::terminate_at_seam`]
+/// and [`Friendships::grant_at_seam`] are the only spelling of either door, and
+/// this enum is the whole of what the two entry points differ in.
+#[derive(Clone, Copy)]
+enum Seam<'a> {
+    /// [`Friendships::terminate`] and [`Friendships::grant_rights`]: the payload
+    /// is the method's return value and nothing crosses a channel. This is the
+    /// arm a test calls, the cases in `tests/friendships.rs` that call the doors
+    /// directly doing so; the region's own caller is [`friendship_terminate`] and
+    /// [`friendship_grant_rights`], which take the other arm.
+    Returned,
+    /// [`friendship_terminate`] and [`friendship_grant_rights`]: the payload
+    /// crosses the parts channel **at the seam**, which is FIX 2 and the whole
+    /// reason the second entry point exists — 812's and 919's `Send` runs before
+    /// the pin looks for the friend, so the asker's packet must not wait behind
+    /// that leg.
+    Parts(&'a mpsc::Sender<SceneResult>),
+}
+
 /// The login-scene closure's arm for one termination: [`Friendships::terminate`]
 /// at its two halves, whose answer is the (300) the asker's own circuit writes at
 /// 812.
@@ -2189,6 +2306,11 @@ const FRIENDSHIP_ANSWER_PARTS: usize = 1;
 /// the review held the friend's final cache read at the service and watched the
 /// requester's socket receive nothing during the hold and the echo after the
 /// release.
+///
+/// The body is [`Friendships::terminate_at_seam`] with [`Seam::Parts`], which is
+/// the one thing this arm and [`Friendships::terminate`] differ in: the door's
+/// order is written once, in that method, and the recording's comparison walks it
+/// through here.
 ///
 /// [`SceneAnswer::Parts`] is the shape the group create uses for the same reason
 /// at three parts, and this driver sends one. [`SceneAnswer::parts`] and not
@@ -2223,26 +2345,9 @@ pub fn friendship_terminate(
     let (parts, answers) = mpsc::channel::<SceneResult>(FRIENDSHIP_ANSWER_PARTS);
     SceneAnswer::parts(
         async move {
-            // 804-812, and `None` is the gate alone: a region that never
-            // subscribed the handler has no friend's leg worth running, so it
-            // answers `Missing` and stops.
-            let Some(friend) = module.terminate_asker(agent, friend).await else {
-                let _ = parts.send(Ok(SceneReply::Missing)).await;
-                tracing::debug!(
-                    "ferroan-region: the termination of {friend} by {agent} found no friends module"
-                );
-                return;
-            };
-            // 812: the asker's own circuit builds the (300) from this payload,
-            // and it is available here — before 819 looks for the friend.
-            let _ = parts.send(Ok(SceneReply::TerminateFriend(friend))).await;
-            // 819-831: the friend's half, which the asker's answer no longer
-            // waits on. The payload has already gone out, so this leg decides
-            // nothing the circuit reads.
-            let outcome = module.terminate_friend(&frame, agent, friend).await;
-            tracing::debug!(
-                "ferroan-region: the termination of {friend} by {agent} ended in {outcome:?}"
-            );
+            module
+                .terminate_at_seam(&frame, agent, friend, Seam::Parts(&parts))
+                .await;
         },
         answers,
     )
@@ -2266,7 +2371,8 @@ pub fn friendship_terminate(
 /// half are the only ones that answer [`SceneReply::Missing`], and none of them
 /// runs the friend's leg.
 ///
-/// The difference from the termination is the count of guards, not of parts: both
+/// The body is [`Friendships::grant_at_seam`] with [`Seam::Parts`], as above. The
+/// difference from the termination is the count of guards, not of parts: both
 /// doors answer once, and `GrantRights` has three returns before 919 where
 /// `RemoveFriendship` has one.
 ///
@@ -2288,30 +2394,9 @@ pub fn friendship_grant_rights(
     let (parts, answers) = mpsc::channel::<SceneResult>(FRIENDSHIP_ANSWER_PARTS);
     SceneAnswer::parts(
         async move {
-            // 893-919. The outcome is read only when the pair is `None`, where
-            // it is the pin's own of three stops and none of them runs the
-            // friend's leg.
-            let (outcome, asker) = module.grant_asker(agent, friend, rights).await;
-            let Some((friend, rights, old_rights)) = asker else {
-                let _ = parts.send(Ok(SceneReply::Missing)).await;
-                tracing::debug!(
-                    "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {outcome:?}"
-                );
-                return;
-            };
-            // 919: the requester's own circuit builds the (321) from this pair,
-            // and it is available here — before 926 looks for the friend.
-            let _ = parts
-                .send(Ok(SceneReply::ChangeUserRights { friend, rights }))
+            module
+                .grant_at_seam(&frame, agent, friend, rights, Seam::Parts(&parts))
                 .await;
-            // 926-940: the friend's half, which the requester's answer no longer
-            // waits on.
-            let delivered = module
-                .grant_friend(&frame, friend, agent, old_rights, rights)
-                .await;
-            tracing::debug!(
-                "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {delivered:?}"
-            );
         },
         answers,
     )
