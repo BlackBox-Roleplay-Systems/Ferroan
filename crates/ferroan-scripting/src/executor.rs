@@ -7175,8 +7175,8 @@ unsafe extern "C" {
 // SAFETY: these functions are the C API in `ferroan_executor.h`. They exist
 // only under the crate's `conformance` feature; the default build declares
 // neither them nor the native implementations. Ownership, lifetime, threading
-// and bounds are stated at the calls in `run_conformance`,
-// `set_conformance_coroutine_finally` and `lane_wire_probe`.
+// and bounds are stated at the calls in `run_conformance` and
+// `set_conformance_coroutine_finally`.
 #[cfg(feature = "conformance")]
 unsafe extern "C" {
     fn ferroan_executor_conformance(
@@ -7192,6 +7192,17 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_conformance_coroutine_finally(set: c_int);
+}
+
+// SAFETY: the lane's wire probe — the same C API and the same feature — in its
+// own block for one reason: nothing outside the crate's tests calls it, and a
+// library build with the feature on and `cfg(test)` off refuses an unused
+// declaration. The shim compiles the entry whenever `FERROAN_CONFORMANCE` is
+// defined, so in that build it is an exported symbol nothing links against and
+// not a missing one. Ownership, lifetime, threading and bounds are stated at
+// the call in `lane_wire_probe`.
+#[cfg(all(feature = "conformance", test))]
+unsafe extern "C" {
     fn ferroan_lane_wire_probe(
         leg: c_int,
         components: *const f32,
@@ -7207,15 +7218,17 @@ unsafe extern "C" {
 ///
 /// Test-only, and it exists because no function registered on the lane takes a
 /// vector or a rotation until the two rez calls are bound: no script can drive
-/// that arm, so nothing else can produce these bytes. `leg` is 0 for a vector
-/// and 1 for a rotation, as the shim's entry states.
+/// that arm, so nothing else can produce these bytes. It is compiled only
+/// alongside the crate's own tests, and its declaration with them, because a
+/// library build under the feature has no caller and the dead-code lint refuses
+/// one. `leg` is 0 for a vector and 1 for a rotation, as the shim's entry states.
 ///
 /// `None` is the shim refusing the call — a leg it does not know, a component
 /// count of zero or past four, or an output buffer too small — and not a wire
 /// the arm could have packed. The caller's own buffer bound is the widest kind's
 /// sixteen component bytes beside its kind byte, so the cap passed here is that
 /// figure and not an arbitrary number.
-#[cfg(feature = "conformance")]
+#[cfg(all(feature = "conformance", test))]
 pub(crate) fn lane_wire_probe(leg: i32, components: &[f32]) -> Option<Vec<u8>> {
     const OUT_CAP: usize = 1 + 4 * std::mem::size_of::<f32>();
     if components.is_empty() || components.len() > 4 {
