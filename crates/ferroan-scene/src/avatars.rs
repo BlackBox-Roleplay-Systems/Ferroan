@@ -31,11 +31,16 @@
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (RemoveClient's kill)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendEntityFullUpdateImmediate, CreateAvatarUpdateBlock's live values,
-//      SendKillObject)
+//      SendKillObject, SendTerminateFriend, SendChangeUserRights,
+//      SendAgentOnline, SendAgentOffline)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Camera constraints also follow ScenePresence.cs 2640–2742 (checkCameraCollision,
 // UpdateCameraCollisionPlane, RayCastCameraCallback) at Pin9
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The four friendship variants also follow LLClientView.cs SendTerminateFriend
+// 4167-4174, SendChangeUserRights 13438-13452, SendAgentOnline 3446-3462 and
+// SendAgentOffline 3464-3478 at Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -780,6 +785,76 @@ pub enum AvatarPacket {
     /// the shape [`AvatarPacket::Xfer`] and Q856's `ReplyTaskInventory` already
     /// use. The packet carries no `AgentData`, so there is no session to stamp.
     TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
+    /// `LLClientView.SendTerminateFriend` (Q972, 4167-4174): the (300) a
+    /// friendship ends with, and one of the four variants Q972 adds to this enum
+    /// for the two doors that end or amend one. `FriendsModule.RemoveFriendship`
+    /// (804-832)
+    /// deletes both directions (806), re-reads the asker's list (810) and writes
+    /// one to the asker at 812; `LocalFriendshipTerminated` (1012-1026) finds the
+    /// friend with `LocateClientObject` (1014), writes the second at 1018 and
+    /// re-reads the friend's list at 1020. 4170-4172 stamp the **sending**
+    /// viewer's own `m_agentId` and `SessionId` and name the other party at
+    /// `ExBlock.OtherID`, and 4173 writes it on the `Task` category.
+    ///
+    /// This variant is the **friend's** copy, the one that reaches a viewer other
+    /// than the caller and so rides the frame's feed; the asker's own rides the
+    /// answer, as [`AvatarPacket::AvatarPropertiesReply`] rides the answer of the
+    /// (169) that asked for it. The region writes `AgentData.AgentID` as the
+    /// friend's id and `ExBlock.OtherID` as the asker's and leaves
+    /// `AgentData.SessionID` nil for the friend's circuit to stamp from its own
+    /// session — the [`AvatarPacket::RegionInfo`] arm's shape, one field of a
+    /// packet the frame does not hold. The template marks 300 `NotTrusted
+    /// Unencoded` and the packet class sets no header field, so the circuit's
+    /// arm needs no override: `fixtures/oracle/packet/TerminateFriendship.bin`
+    /// is the 58-byte datagram this shape gives, flagged `0x40`, reliable and
+    /// plain.
+    TerminateFriendship(ferroan_protocol::msgs::TerminateFriendship),
+    /// `LLClientView.SendChangeUserRights` (Q972, 13438-13452): the (321) a
+    /// rights change is announced with, and the one packet of the family that
+    /// carries **no session**. `FriendsModule.GrantRights` (891-946) stores the
+    /// new rights (908), reads `friend.MyFlags` and writes the new value over it
+    /// in the cached row (915-916), then writes this to the requester at 919
+    /// under the pin's own comment "Always send this back to the original
+    /// client"; `LocalGrantRights` (1028-1054) writes the same packet to the
+    /// friend at 1044, and only when the XOR of the two rights is not zero
+    /// (1043). 13442 stamps the **requester** on both circuits and 13444-13450
+    /// fill the one `Rights` block with the friend and the new value, so the two
+    /// packets are byte-identical and the region builds both from the same three
+    /// ids and ints.
+    ///
+    /// [`AvatarPacket::OnlineNotification`] and [`AvatarPacket::OfflineNotification`]
+    /// come first in a batch where both are owed, because 1035-1041 runs before
+    /// 1043-1044, and `TerrainFrame::send_viewer_packets` carries the batch as
+    /// one post so that order survives. The template marks 321 `Trusted Unencoded`,
+    /// so the circuit writes it reliable and plain with no override, and
+    /// `ChangeUserRights.AgentData` carries no `SessionID`: there is nothing to
+    /// stamp. `fixtures/oracle/packet/ChangeUserRights.bin` is the 47-byte
+    /// datagram this shape gives.
+    ChangeUserRights(ferroan_protocol::msgs::ChangeUserRights),
+    /// `LLClientView.SendAgentOnline` (Q972, 3446-3462): the (322)
+    /// `LocalGrantRights` (1028-1054) raises for the friend when the CanSeeOnline
+    /// bit moved and the new rights set it (1037-1038), naming the **requester**
+    /// as its one `AgentBlock`. [`AvatarPacket::OfflineNotification`] is 3464-3478
+    /// and the same walk for the other branch (1039-1040). Each stamps
+    /// `Header.Reliable` itself (3460, 3476) and writes on the `Task` category
+    /// (3461, 3477).
+    ///
+    /// These are the **friend's** copies. The circuit's own `SendAgentOnline` —
+    /// the one `PresenceModule.OnRequestOnlineNotification` (142) and
+    /// `AddFriendship`'s 757 write — is reached through the answer as a
+    /// `ScenePresenceNotifications` and built there from a list of ids rather
+    /// than from a packet, which is why two builders of one wire form exist and
+    /// neither is a copy of the other. The packet carries no `AgentData`, so
+    /// there is no session to stamp; the template marks 322 `Trusted Unencoded`
+    /// and the circuit's arm needs no override.
+    OnlineNotification(ferroan_protocol::msgs::OnlineNotification),
+    /// `LLClientView.SendAgentOffline` (3464-3478), the (323) beside
+    /// [`AvatarPacket::OnlineNotification`] and for the same reason: 1039-1040
+    /// takes it when the bit moved and the new rights cleared it. The template
+    /// marks 323 `Trusted Unencoded`, and
+    /// `fixtures/oracle/packet/OfflineNotification.bin` is the 27-byte datagram
+    /// one id gives.
+    OfflineNotification(ferroan_protocol::msgs::OfflineNotification),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

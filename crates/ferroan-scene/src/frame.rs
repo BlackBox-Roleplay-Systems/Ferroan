@@ -6728,6 +6728,22 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<i32>>,
     },
+    /// The packets a region module wrote for one viewer, in the order it wrote
+    /// them, with no answer (Q972). [`Self::ViewerAlert`] carries one alert and
+    /// [`Self::AvatarProfileSend`] one pair; a friendship door writes up to
+    /// three packets for the friend it reached, and the order among them is the
+    /// observable — `FriendsModule.LocalGrantRights` (1028-1054 at Pin10) raises
+    /// the (322) or (323) first and then the (321) — so the batch is one post
+    /// and not one per packet, for the reason [`Request::OfferDelivered`] gives.
+    ///
+    /// Every packet in the batch is built for `to`: the region builds them and
+    /// the circuit only frames them. A viewer the scene holds no feed for takes
+    /// none of them, as `Scene::send` does for every packet, and the module
+    /// gates on the seat before it posts rather than reading this back.
+    ViewerPackets {
+        to: Uuid,
+        packets: Vec<AvatarPacket>,
+    },
     Wake,
     /// `BotManager.WanderWithin` (`BotManager.cs` 1311–1337, Q635): the gate,
     /// `StopAllMovement`, the wander state and its option read (1324–1333),
@@ -7901,6 +7917,38 @@ impl TerrainFrame {
     /// stopped frame refuses the question.
     pub fn viewer_alert(&self, agent: Uuid, alert: ViewerAlert) -> Result<(), TerrainError> {
         self.request(Request::ViewerAlert { agent, alert })
+    }
+
+    /// The packets one module wrote for one viewer, as a single post (Q972).
+    ///
+    /// [`Self::viewer_alert`] carries one alert and [`Self::send_avatar_profile`]
+    /// one pair, and each of those writes to the one viewer it names. A
+    /// friendship door writes to two: `LocalGrantRights` (`FriendsModule.cs`
+    /// 1028-1054 at Pin10) writes the (322) or (323) for the moved CanSeeOnline
+    /// bit and then the (321), and `RemoveFriendship` (804-832) and `GrantRights`
+    /// (891-946) each write to the friend as well as to the caller. One post and
+    /// not one per packet because the frame's request channel is one unbounded
+    /// ordered channel, so a batch applied on the frame thread is the order the
+    /// pin's `OutPacket` calls ran in, where three posts from the module would
+    /// race each other — the reason Q907's [`Self::offer_delivered`] writes its
+    /// bulk update and its message from one.
+    ///
+    /// Every packet is built for `to`, its `AgentData.AgentID` that viewer's own
+    /// id where it carries one, because the region builds them and the circuit
+    /// only frames them; the one exception is `LLClientView.SendChangeUserRights`
+    /// (13438-13452), which stamps the **requester** on both circuits, and the
+    /// module writes it that way on both. A recipient with no feed takes none of
+    /// them, which is what `Scene::send` does for every packet, and the module
+    /// reads the seat first and posts only for one that is there.
+    ///
+    /// No answer, because none of the doors that post a batch waits on the
+    /// delivery, and a stopped frame refuses the question.
+    pub fn send_viewer_packets(
+        &self,
+        to: Uuid,
+        packets: Vec<AvatarPacket>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::ViewerPackets { to, packets })
     }
 
     /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
@@ -19301,6 +19349,18 @@ fn answer(
                 scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
             }
         },
+        Request::ViewerPackets { to, packets } => {
+            // Q972: the batch a friendship door wrote for one viewer, in the
+            // order it wrote it. One post and not one per packet, for the reason
+            // `Request::OfferDelivered`'s comment gives — the channel is one
+            // unbounded ordered channel, so a batch applied here is the order the
+            // pin's `OutPacket` calls ran in. Every packet is written to the same
+            // feed, and a viewer the registry holds no feed for takes none of
+            // them, as `Scene::send` answers for each one on its own.
+            for packet in packets {
+                scene.send(&to, packet);
+            }
+        }
         Request::ViewerChat {
             chat,
             places,
@@ -70118,7 +70178,20 @@ mod tests {
                 // `AgentData`, which the fan-out tests read straight off the
                 // feed the way `take_avatar_packets` hands it them.
                 | AvatarPacket::AvatarPropertiesReply(_)
-                | AvatarPacket::AvatarInterestsReply(_) => None,
+                | AvatarPacket::AvatarInterestsReply(_)
+                // Q972's four fall on one named viewer each and never on an
+                // arrival, so no fan-out test reads them off this helper: the
+                // (300) goes to the friend `RemoveFriendship` 819 found, the
+                // (322) or (323) and the (321) go to the friend `LocalGrantRights`
+                // 1030 located, and a test reads each off the feed by variant the
+                // way the Q865 and Q921 tests read theirs. The two notifications
+                // carry their ids in a variable-length `AgentBlock` array rather
+                // than an `AgentData`, so there is no fixed field to report even
+                // where a letter was free.
+                | AvatarPacket::TerminateFriendship(_)
+                | AvatarPacket::ChangeUserRights(_)
+                | AvatarPacket::OnlineNotification(_)
+                | AvatarPacket::OfflineNotification(_) => None,
             })
             .collect()
     }
