@@ -44853,18 +44853,15 @@ mod tests {
         // once the factor is applied, as it settles onto the head, and is zero on
         // every state from 6 to the last — 126 of them, asked for the walk request
         // and getting nothing.
-        for index in 3..=4 {
-            let vx = f32::from_bits(rec.riders[index].velocity[0]);
+        for (index, rider) in rec.riders.iter().enumerate().take(5).skip(3) {
+            let vx = f32::from_bits(rider.velocity[0]);
             assert!(
                 (vx - 6.3966).abs() < 1.0e-2,
                 "the rider's settling x on state {index} is not the peak: {vx}"
             );
         }
-        for index in 6..=last {
-            assert_eq!(
-                rec.riders[index].velocity[0], 0,
-                "rider {index} still moving"
-            );
+        for (index, rider) in rec.riders.iter().enumerate().take(last + 1).skip(6) {
+            assert_eq!(rider.velocity[0], 0, "rider {index} still moving");
         }
 
         // The pair, and its limit. The two recordings share the spawn and the
