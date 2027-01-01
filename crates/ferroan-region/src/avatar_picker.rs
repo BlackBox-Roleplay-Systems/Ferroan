@@ -76,7 +76,7 @@
 //! most [`MAX_PICKER_ROWS`].
 
 use super::*;
-use ferroan_client::{QueryKey, ScenePickerUser};
+use ferroan_client::{QueryKey, ScenePickerUser, culture_lower};
 use ferroan_diag::{Action, Hit, Kind, REGION_AVATAR_PICKER_ROWS, hit};
 use ferroan_region::grid::account_search;
 use std::collections::HashSet;
@@ -229,10 +229,10 @@ pub(super) fn avatar_picker(
         // expressions and not a lower-casing: the one-argument `StartsWith` at
         // 317-318 reads the current culture and treats the two Unicode spellings
         // of one accented letter as equal, while folding nothing and expanding
-        // neither ß nor Æ. The rule is measured over the eleven pairs the
+        // neither ß nor Æ. The rule is measured over the seventeen pairs the
         // recording holds under `search.culture.pairs` and lives in
-        // `crates/ferroan-client/src/name_prefix.rs`, which also names the one
-        // pair it does not reproduce.
+        // `crates/ferroan-client/src/name_prefix.rs`, which answers all seventeen
+        // as the pin answers them and records the two tables behind that.
         let q = QueryKey::new(&query);
         for (id, first, last) in names.cached_users() {
             if found.contains(&id) {
@@ -283,29 +283,41 @@ pub(super) fn avatar_picker(
 ///   or a query ending in `@` with a third empty part — is logged at Debug and
 ///   returns having added nobody (68-73);
 /// * a blank first half, which is the query `@foo.com`, scans the cache for every
-///   entry whose **last** name starts with `"@" + the trimmed, lower-cased second
-///   half` (75-77, 80-86), adds every match, and returns (88-89). No early exit:
-///   every resident of that grid answers;
+///   entry whose **last** name the culture-sensitive prefix test at 84 matches
+///   against `"@" + the trimmed second half` (75-77, 80-86), adds every match, and
+///   returns (88-89). No early exit: every resident of that grid answers. The test
+///   is 317's and is keyed with [`QueryKey`], because the one-argument
+///   `StartsWith` is the culture-sensitive comparison and not an ordinal one;
 /// * a first half that is not blank is `first.last@foo.com`, and the scan (95-105)
 ///   adds the **first** entry whose last name equals the domain and whose first
 ///   name equals the lower-cased first half, then returns from inside the loop
 ///   (104, "It's cached. We're done."). Only one row can answer this way, however
-///   many entries match.
+///   many entries match. The equality at 99-100 is `Equals`, which on .NET is
+///   ordinal over the two en-US-lower-cased strings, so this branch is
+///   [`culture_lower`] on both sides and an ordinal `==` and not [`QueryKey`]:
+///   folding the strip or the composing step in here would make two domains equal
+///   that 99 holds unequal.
 ///
 /// Both scans skip an id the account pass already put in `found` (82-83, 97-98)
 /// and neither adds to it, as the second pass does not (318).
 ///
-/// **Three differences, recorded rather than carried.** The two scans have no
+/// **Two differences, recorded rather than carried.** The two scans have no
 /// `data.Id.IsZero() || data.IsUnknownUser` test of their own, which the second
 /// pass has at 315-316, and [`ferroan_client::RegionNames::cached_users`] applies
 /// that filter for every reader of it — so an unknown creator cached under a
 /// qualified name is answered by a C# region's `@foo.com` search and is not by
-/// this one. The pin's `ToLower()` at 76, 84, 92, 99 and 100 is the culture-aware
-/// one and this is Rust's, which is finding 5 and Q953's. And the pin's
-/// `m_userCacheByID.Values` is a dictionary's value order while this is a
-/// `HashMap`'s, so with two entries matching the exact form the pin answers the
-/// first it holds and this answers one of them; the row is the same shape either
-/// way and only which of two matches reaches the wire can differ.
+/// this one. And the pin's `m_userCacheByID.Values` is a dictionary's value order
+/// while this is a `HashMap`'s, so with two entries matching the exact form the
+/// pin answers the first it holds and this answers one of them; the row is the
+/// same shape either way and only which of two matches reaches the wire can
+/// differ.
+///
+/// A third was recorded here and is closed. The pin's `ToLower()` at 76, 92, 99
+/// and 100 and its one-argument `StartsWith` at 84 all read the culture a region
+/// installs, and this file read Rust's mapping and an ordinal comparison; that
+/// was Q953's finding 5 and it is fixed by the same two tables 317 is fixed by,
+/// [`QueryKey`] for the prefix at 84 and [`culture_lower`] for the equality at
+/// 99-100.
 ///
 /// The remote leg (108-154) is not here. It needs a `UserAgentServiceConnector`
 /// built from `"http://" + words[1]` and a `WebUtil.GlobalExpiringBadURLs` cache
@@ -335,33 +347,60 @@ fn additional_users(
         );
         return;
     };
-    // 75-77: the first half is trimmed as it is, the second trimmed and
-    // lower-cased, and the domain carries the `@` the split removed.
+    // 75-77: the first half is trimmed as it is, the second trimmed, and the `@`
+    // the split removed is put back on the domain. Neither half is lower-cased
+    // here. 76 and 92 lower-case them, and each comparison they feed lower-cases
+    // the other side too, so the lower-casing belongs to the two rules below and
+    // not to this line: lower-casing the tail with Rust's own mapping would put a
+    // dotted capital I back as `i` U+0307 where en-US gives a single `i`, which is
+    // the divergence [`CASE_DELTA`] in `crates/ferroan-client/src/name_prefix.rs`
+    // closes for 317 and would reopen here.
     let head = head.trim();
-    let tail = tail.trim().to_lowercase();
-    let domain = format!("@{tail}");
+    let match1 = format!("@{}", tail.trim());
     let cached = names.cached_users();
     // 78-90: `@foo.com`, every resident of that grid, and then done.
     // `IsNullOrWhiteSpace` is `Char.IsWhiteSpace` over the whole string, which
     // `str::trim` agrees with.
+    //
+    // 84's `d.LastName.ToLower().StartsWith(match1)` is the one-argument
+    // `StartsWith`, and on .NET 10.0.15 under en-US that is the culture-sensitive
+    // comparison 317 uses and not an ordinal one: measured over the recording's
+    // own seventeen pairs, a `match1` built from `e` plus U+0301 finds a cached
+    // U+00E9 here, a join control one side carries and the other does not makes no
+    // difference, and the same two strings compare unequal ordinally. So this
+    // branch is keyed the way 317's is, and the query carries the `@` 77 puts back
+    // rather than the lower-cased tail 76 built. That is what makes the pin answer
+    // a resident twice for one bare-domain query whose accent is spelled the other
+    // way: 317 adds them and 84 adds them again, and an ordinal second pass would
+    // leave the viewer one row.
     if head.is_empty() {
+        let q = QueryKey::new(&match1);
         for (id, first, last) in cached {
             if found.contains(&id) {
                 continue;
             }
-            if last.to_lowercase().starts_with(&domain) {
+            if q.matches(&last) {
                 users.push(ScenePickerUser { id, first, last });
             }
         }
         return;
     }
-    // 92-106: `first.last@foo.com`, the first exact match and then done.
-    let first = head.to_lowercase();
+    // 92-106: `first.last@foo.com`, the first exact match and then done. 99-100 is
+    // a different comparison from 84's and not the same one: `Equals` on .NET is an
+    // ordinal equality over the two en-US-lower-cased strings 76 and 92 built, and
+    // `String.Compare` — the culture-aware one — answers true on a pair `Equals`
+    // answers false, which is what tells the two apart on this runtime. So this
+    // branch lower-cases both sides and compares ordinally, and it lower-cases with
+    // en-US's mapping and not Rust's: [`culture_lower`] is 310's `ToLower` and
+    // nothing else, with no strip and no composing step, because folding either in
+    // would make two domains equal that 99 holds unequal.
+    let match0 = culture_lower(head);
+    let match1 = culture_lower(&match1);
     for (id, first_name, last) in cached {
         if found.contains(&id) {
             continue;
         }
-        if last.to_lowercase() == domain && first_name.to_lowercase() == first {
+        if culture_lower(&last) == match1 && culture_lower(&first_name) == match0 {
             users.push(ScenePickerUser {
                 id,
                 first: first_name,
@@ -989,6 +1028,16 @@ mod tests {
         cache
     }
 
+    /// The two entries [`the_exact_form_does_not_fold_what_the_prefix_form_folds`]
+    /// needs, built twice over: one is what the test answers and the other is what
+    /// the same test answers next, and [`RegionNames`] is moved by every search.
+    fn folded_cache() -> RegionNames {
+        let cache = names();
+        cache.add_arrival(id(6), "ipek", "@grid.example");
+        cache.add_arrival(id(7), "Ada", "@caf\u{00E9}.example");
+        cache
+    }
+
     /// Q920 finding 4, row P6.46, in the shape the review gave: a cached person of
     /// another grid, found by the qualified form.
     ///
@@ -1092,6 +1141,63 @@ mod tests {
         service.serving.abort();
     }
 
+    /// The same duplicate over a domain whose only non-ASCII character is spelled
+    /// two ways: `search.cases` index 29 of `fixtures/avatar-picker/picker.json`,
+    /// `the-domain-form-finds-a-resident-whose-domain-spells-the-accent-the-other-way`.
+    ///
+    /// The cached last name carries the precomposed U+00E9 and the query carries
+    /// `e` plus U+0301. Both passes read the culture the region installed, so both
+    /// match her and neither records her in `found`: 317 adds one row and :84 adds
+    /// the same one again, and the recording's `answer_count` is **2** with both rows
+    /// carrying the cache's own NFC spelling (`40636166c3a92e6578616d706c65` in the
+    /// case's `datagrams[0].hex`). The count is the witness and not the shape. :84
+    /// read Rust's `to_lowercase` and an ordinal `starts_with` before Q953's finding
+    /// 5, and that answers the second pass false — `"@cafe\u{0301}.example"` is not a
+    /// prefix of `"@café.example"` by code point — so the viewer was given one row
+    /// where the pin gives two.
+    ///
+    /// The local entry is here so the count is not a formality: `Resident Example`
+    /// matches neither pass, and an implementation that answered every entry would
+    /// report six rows and not two.
+    #[tokio::test]
+    async fn the_domain_form_finds_a_resident_whose_domain_spells_the_accent_the_other_way() {
+        let service = service(&[]).await;
+        // The query as the recording spells it: `e` U+0301, and not U+00E9.
+        let query = "@cafe\u{0301}.example";
+        let cache = names();
+        cache.add_arrival(id(1), "Ada", "@caf\u{00E9}.example");
+        cache.add_arrival(id(2), "Resident", "Example");
+        let users = search_module(
+            &service.base,
+            id(9),
+            cache,
+            query,
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            2,
+            "317's LastName disjunct and HGUserManagementModule.cs:84 both matched the \
+             one resident of the domain, each with a different Unicode spelling of the \
+             accent, and neither recorded her in `found`: {users:?}"
+        );
+        assert!(
+            users
+                .iter()
+                .all(|user| user.id == id(1) && user.last == "@caf\u{00E9}.example"),
+            "both rows are the cache's own NFC spelling and not the query's NFD one: \
+             {users:?}"
+        );
+        assert_eq!(
+            service.call_count(),
+            1,
+            "the account pass ran first (285-307) and answered nothing, so `found` was \
+             empty and neither skip at 313-314 or :82-83 had anything to skip"
+        );
+        service.serving.abort();
+    }
+
     /// The exact scan's `return` at :104, which is the difference between its
     /// domain-form sibling at :80-86 and itself: two entries match `first.last` and
     /// the pin answers one.
@@ -1127,6 +1233,122 @@ mod tests {
             users[0].id == id(1) || users[0].id == id(2),
             "the one row is one of the two matches: {:?}",
             users[0]
+        );
+        service.serving.abort();
+    }
+
+    /// 99-100's `Equals` over two en-US-lower-cased strings, with the dotted capital
+    /// I: `search.culture.pairs` index 11 holds the bare measurement of
+    /// `İpek`.ToLower() and this is the region's answer to it through the third pass.
+    ///
+    /// en-US gives U+0130 a single U+0069 and nothing behind it, so 92's lower-cased
+    /// head is `ipek` and 100's `FirstName.ToLower()` is `ipek` too and the two are
+    /// equal. Unicode's full mapping — which is Rust's `to_lowercase` — gives
+    /// U+0069 U+0307, and that is not `ipek`, so the qualified form answered nothing
+    /// for a name the pin finds. The row can only come from here: 317's two disjuncts
+    /// both fail, `"İpek"` does not start with `"ipek@grid.example"` and neither does
+    /// `"@grid.example"`, so a count of 1 is the third pass and a count of 0 is Rust's
+    /// case map.
+    ///
+    /// This is the half of the equality that [`culture_lower`] and
+    /// [`ferroan_client::QueryKey`] share. The half they differ on is the test below.
+    #[tokio::test]
+    async fn the_exact_form_lower_cases_with_the_culture_the_region_installed() {
+        let service = service(&[]).await;
+        let cache = names();
+        cache.add_arrival(id(5), "\u{0130}pek", "@grid.example");
+        let users = search_module(
+            &service.base,
+            id(9),
+            cache,
+            "ipek@grid.example",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            1,
+            ":99-100 compared the two lower-cased names and found them equal, under \
+             en-US's mapping of U+0130 and not Unicode's: {users:?}"
+        );
+        assert_eq!(
+            users[0].first, "\u{0130}pek",
+            "the cache's own spelling reaches the wire; the lower-casing at 92 and 100 \
+             is a comparison and not a copy"
+        );
+        assert_eq!(users[0].last, "@grid.example");
+        service.serving.abort();
+    }
+
+    /// What the exact form must **not** do: fold the ignorable code points or compose
+    /// to NFC. Both belong to 317's prefix test and :84's, and neither reaches 99-100,
+    /// whose `Equals` is an ordinal equality over the two strings 76 and 92 lower-cased.
+    ///
+    /// Two pairs, one per step. The first half carries a U+200C join control the
+    /// cached first name does not: `ToLower` leaves U+200C alone and `Equals` is
+    /// ordinal, so the pin answers false and adds nobody, where a keyed comparison
+    /// would strip the control and answer id(6). The second half spells the domain
+    /// the other way round — the very pair the test above answers **two rows** for the
+    /// bare-domain form — and here the answer is **no rows**, because 99 holds two
+    /// lower-cased strings apart that `String.Compare` would join. Probe 8 measured
+    /// both: `Equals` false and `Compare == 0` true on that pair, on .NET 10.0.15
+    /// under en-US.
+    ///
+    /// Neither row witnesses the fix. Rust's `to_lowercase` and an ordinal `==` answer
+    /// both of them the same way, no rows; what they witness is the other direction,
+    /// that folding the strip or the composing step into 99-100 — which is the obvious
+    /// thing to do once [`QueryKey`] is in the file for 84 — would answer two rows the
+    /// pin does not. So one implementation of the third pass cannot serve both
+    /// branches: the prefix at 84 is [`QueryKey`] and the equality at 99-100 is
+    /// [`culture_lower`] with an ordinal `==`, and these two rows are what tells them
+    /// apart on the wire.
+    ///
+    /// The two entries cannot cross-contaminate the other's query, which is why the
+    /// same two serve both: 317's two disjuncts are tested against the **whole** query,
+    /// head included, so `"@grid.example"` is no prefix of `"i\u{200C}pek@grid.example"`
+    /// keyed and `"@café.example"` is no prefix of `"ada@café.example"` keyed. Each
+    /// query can only be answered by the exact scan, and the exact scan answers neither.
+    #[tokio::test]
+    async fn the_exact_form_does_not_fold_what_the_prefix_form_folds() {
+        let service = service(&[]).await;
+
+        let control = search_module(
+            &service.base,
+            id(9),
+            // The join control in the query's first half, and not in the cache's.
+            // `RegionNames` is moved by the call, so the second search below gets its
+            // own copy of the same two entries.
+            folded_cache(),
+            "i\u{200C}pek@grid.example",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert!(
+            control.is_empty(),
+            "99-100 is an ordinal equality over two lower-cased strings and U+200C is \
+             one 92's `ToLower` keeps, so the pin adds nobody where a keyed comparison \
+             would strip it and answer id(6): {control:?}"
+        );
+
+        let spelling = search_module(
+            &service.base,
+            id(9),
+            folded_cache(),
+            "Ada@cafe\u{0301}.example",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert!(
+            spelling.is_empty(),
+            "the same two spellings of one accent that answer two rows for the \
+             bare-domain form answer none here: 99 compares `@caf\u{00E9}.example` with \
+             `@cafe\u{0301}.example` ordinally and holds them apart: {spelling:?}"
+        );
+        assert_eq!(
+            service.call_count(),
+            2,
+            "both queries reached the account pass and it answered nothing, so `found` \
+             was empty throughout and neither search was cut short by a skip"
         );
         service.serving.abort();
     }
