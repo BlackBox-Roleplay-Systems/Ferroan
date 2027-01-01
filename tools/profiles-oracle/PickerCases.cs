@@ -2625,6 +2625,40 @@ public static class PickerCases
                 "And its mirror: the seed carries U+00E9 and the query does not.",
                 Query: "jose", QueryNumber: 47,
                 Cache: [Cached(1, "José", "Four")])),
+
+            SearchRow(new SearchCase(
+                "the-dotted-capital-I-is-found-by-a-plain-query",
+                "The same dotted capital I the review checked, brought through the handler rather than measured as a "
+                + "bare string test: a cached first name of `İpek` and a query of `ipek`. 310 lower-cases the query "
+                + "and 317 lower-cases the name, both under en-US, and en-US gives U+0069 for U+0130 with no combining "
+                + "mark behind it, so the pin answers true. A port that lower-cases with Unicode's full mapping gets "
+                + "U+0069 U+0307 and answers false; `culture.pairs` holds that measurement and this row is the region's "
+                + "own answer to it.",
+                Query: "ipek", QueryNumber: 48,
+                Cache: [Cached(1, "İpek", "One")])),
+
+            SearchRow(new SearchCase(
+                "a-join-control-in-a-cached-name-is-no-difference-to-a-query-without-it",
+                "A cached first name written with its U+200C zero-width non-joiner and a query written without one. "
+                + "The one-argument `StartsWith` at 317 weighs the join control as having no weight, so the pin answers "
+                + "true; `culture.pairs` holds the same pair as a bare string test and `culture.ignorable` holds the "
+                + "whole set the question covers. A prefix scan that compared code points would answer false, and one "
+                + "that folded accents away would answer true for a pair the pin answers false.",
+                Query: "مهسا", QueryNumber: 49,
+                Cache: [Cached(1, "مه‌سا", "Two")])),
+
+            SearchRow(new SearchCase(
+                "the-domain-form-finds-a-resident-whose-domain-spells-the-accent-the-other-way",
+                "HGUserManagementModule.cs 84 tests `d.LastName.ToLower().StartsWith(match1)`, the same "
+                + "one-argument culture-sensitive prefix 317 uses, and `match1` at 77 is built from a `words[1]` that "
+                + "76 already lower-cased. The cached last name carries the precomposed U+00E9 and the query carries "
+                + "`e` plus U+0301, and the culture comparison decomposes both, so the base pass at 317 adds the "
+                + "resident and this pass adds them again: two rows for one person. That is the multiplicity "
+                + "`the-domain-form-lists-every-resident-of-the-grid-twice` shows for an ASCII domain, and it survives "
+                + "a domain whose only non-ASCII character is spelled two ways. An ordinal comparison on the two "
+                + "lower-cased strings answers the second pass false and the viewer is given one row.",
+                Module: "hg", Query: "@cafe\u0301.example", QueryNumber: 50,
+                Cache: [Cached(1, "Ada", "@caf\u00E9.example")])),
         };
 
         return cases;
@@ -2643,9 +2677,17 @@ public static class PickerCases
     /// locale environment -- measured, this oracle under `LANG=en_US.utf8` writing `en-US`
     /// where the committed file carries `""`, five bytes and one unmasked field -- and
     /// `installed_cultures`, which is `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`,
-    /// a count over the runtime's own ICU culture data that nothing in the pin produces. The
-    /// top-level `runtime` field is the one left in the file that names the machine, and
-    /// docs/testing/oracles/avatar-picker-packets.md 145-171 says so.
+    /// a count over the runtime's own ICU culture data that nothing in the pin produces.
+    ///
+    /// `ignorable` is the one field added since, and it breaks the rule above on purpose. It is a
+    /// function of the runtime's collation data and not of the pin's C#, so a host with different
+    /// ICU data would write different ranges and fail a whole-file compare. It is recorded anyway
+    /// because it is the measurement the Rust side's prefix rule rests on, it is small — eighty-
+    /// eight ranges for 962 code points, not a list of code points — and the top-level `runtime`
+    /// field already names the machine those ranges came from, so a reader who sees a compare fail
+    /// on `search.culture.ignorable` knows exactly which field to re-measure.
+    /// docs/testing/oracles/avatar-picker-packets.md 145-171 says the top-level field is the one
+    /// that names the machine; it is still the only one that *names* it.
     /// </summary>
     static JsonObject CultureRow()
     {
@@ -2679,13 +2721,16 @@ public static class PickerCases
                 + "true. This is the row that shows the lower-casing doing the work here and not the comparison.",
                 "Éclair", "éclair"),
             Pair("a-dotted-capital-I-under-a-plain-i",
-                "U+0130 lower-cases under en-US to a single U+0069, and `ToLowerInvariant` leaves it alone: "
-                + "`lower_is_invariant` is false on this row and on no other of the eleven. Rust's `char::to_lowercase` "
-                + "follows Unicode's full mapping instead and gives U+0069 U+0307, a combining dot above, so a port "
-                + "that lower-cases with `to_lowercase` and then compares ordinally answers false where the pin answers "
-                + "true. This is a divergence in the lower-casing and not in the comparison, and reproducing it needs "
-                + "en-US's own case mapping, which is a table the collator does not carry; Q953's second item records "
-                + "it rather than settling it.",
+                "U+0130 lower-cases under en-US to a single U+0069, and `ToLowerInvariant` leaves it alone. Rust's "
+                + "`char::to_lowercase` follows Unicode's full mapping instead and gives U+0069 U+0307, a combining "
+                + "dot above, so a port that lower-cases with `to_lowercase` and then compares ordinally answers "
+                + "false where the pin answers true. The divergence is in the lower-casing and not in the "
+                + "comparison: `current_culture` agrees with `pin_expression_317` on every row in this array. The "
+                + "case mapping behind it is a property of the runtime the top-level `runtime` field names and not "
+                + "of the culture data the collator carries, so the whole-range measurement of it is written out in "
+                + "notice/q953-name-prefix-normalization.md and not held here; `ignorable` below is the other half "
+                + "of the rule and this fixture does hold it. `lower_is_invariant` is false on this row and on the "
+                + "two dotted-I rows below it and on no other.",
                 "İstanbul", "istanbul"),
             Pair("a-sharp-s-against-two-s",
                 "Whether the culture expands U+00DF. en-US does not; a Turkish or German rule would.",
@@ -2704,6 +2749,45 @@ public static class PickerCases
             Pair("a-plain-prefix-of-an-accented-name",
                 "The ordinary case a viewer's typing produces: three ASCII letters of a four-letter accented name.",
                 "Renée", "ren"),
+            Pair("a-dotted-capital-I-pek",
+                "The dotted capital I on the second name the review checked, `İpek` under `ipek`. The lower-cased "
+                + "name here is four code points for a four-code-point name, with no combining dot above, which is "
+                + "the whole of what the Rust side has to reproduce; `lower_is_invariant` is false for the same "
+                + "reason it is false on `İstanbul`.",
+                "İpek", "ipek"),
+            Pair("a-dotted-capital-I-in-the-middle-of-a-name",
+                "The dotted capital I is not only a first letter. 317 lower-cases the whole name before it compares "
+                + "anything, so a capital in the middle goes through the same case mapping as one at the front, and "
+                + "the query reaches it: `maile` is a prefix of `maile`.",
+                "Maİle", "maile"),
+            Pair("a-join-control-in-the-name-and-not-in-the-query",
+                "A Persian name — م ه س ا, mahsa — entered with its U+200C zero-width non-joiner between the ه and "
+                + "the س, and a query entered without it. The one-argument `StartsWith` at 317 weighs U+200C as "
+                + "having no weight at all, so the name is found. `ignorable` below records the whole of that set "
+                + "rather than this one character: every code point in U+0000..U+10FFFF asked this same question of "
+                + "this same culture.",
+                "مه‌سا", "مهسا"),
+            Pair("a-join-control-in-the-query-and-not-in-the-name",
+                "The mirror. Both sides are weighed by the same collation, so which side carries the join control "
+                + "decides nothing; a port that strips it has to strip it from both.",
+                "مهسا", "مه‌سا"),
+            Pair("a-dotted-capital-I-in-the-query",
+                "The dotted capital I on the query side rather than the name side, which is the side 310 keys once "
+                + "per search. The pin lower-cases the query with the same `ToLower` and then compares, so `İstanbul` "
+                + "as a query finds `istanbul` as a name; the two dotted-I rows above cover the name side.",
+                "istanbul", "İstanbul"),
+            Pair("a-combining-mark-separated-from-its-letter-by-a-join-control",
+                "The pair that decides the order of the two steps a port has to do, and it is the only one of the "
+                + "seventeen that does. The name is `e`, U+200C and U+0301 — a letter, a join control, and the "
+                + "acute that would compose with that letter — and the query is the precomposed U+00E9. The pin "
+                + "weighs the join control as nothing, so what it compares is `e` and its acute against `é`, and it "
+                + "answers true. A port that composed to NFC *before* dropping the code points the comparison "
+                + "weighs as nothing composes nothing — the control sits between the letter and its mark, so the "
+                + "two are never adjacent — and then drops the control, leaving `e` U+0301 against `é`, which is "
+                + "false. Dropping first and composing second composes `e` with U+0301 and answers true. Both "
+                + "orders answer the other sixteen rows the same, so this row is the witness for the order and "
+                + "not a second witness of anything above it.",
+                "e‌́", "é"),
         };
 
         return new JsonObject
@@ -2721,6 +2805,7 @@ public static class PickerCases
                 + "data.LastName.ToLower().StartsWith(q)) — the parameterless ToLower and the one-argument StartsWith, "
                 + "both of which read the current culture",
             ["pairs"] = pairs,
+            ["ignorable"] = IgnorableRow(),
         };
     }
 
@@ -2757,6 +2842,86 @@ public static class PickerCases
             ["ordinal_ignore_case"] = lowerFirst.StartsWith(lowerQuery, StringComparison.OrdinalIgnoreCase),
             ["equals_current_culture"] = string.Equals(lowerFirst, lowerQuery, StringComparison.CurrentCulture),
             ["equals_ordinal"] = string.Equals(lowerFirst, lowerQuery, StringComparison.Ordinal),
+        };
+    }
+
+    /// <summary>
+    /// The code points the one-argument `StartsWith` at 317 weighs as having no weight at all,
+    /// asked of every code point in U+0000..U+10FFFF rather than of the fifteen pairs above,
+    /// because a table taken from a sample of pairs is the shape Q860's three reviews each found
+    /// another name wrong under.
+    ///
+    /// For each `c` the question is a pair's own question with `c` put between two ASCII letters:
+    /// does `("Qa" + c + "Zb").ToLower()` begin with `"QaZb".ToLower()`? The letters are ASCII on
+    /// purpose — they carry no accent to hide a difference behind and no second lower-cased form
+    /// to compare with — and U+005A and U+007A are left out because `Z` and `z` both lower-case to
+    /// `z`, which would make the prefix hold for a reason that has nothing to do with `c`. Neither
+    /// appears in the result, which is the check that the exclusion was necessary and harmless.
+    /// Surrogates cannot occur in a C# string and so cannot occur in a name.
+    ///
+    /// Each hit is written as an inclusive range over the code points it covers, in increasing
+    /// order, with the count of the code points behind them so a reader can see the ranges are the
+    /// whole of the set and not a list of the interesting ones. U+0300..U+036F are *not* in it, and
+    /// that is a result rather than an oversight: it is why `an-accented-name-under-a-query-without-
+    /// the-accent` is false, and why a rule that folded accents away would answer true where the
+    /// pin answers false.
+    ///
+    /// This is the second field in the file whose value the host decides and not the pin, beside
+    /// the top-level `runtime`; see the note on `CultureRow`. The ranges are a function of the
+    /// runtime's collation data, and `runtime` is the field that names it.
+    /// </summary>
+    static JsonObject IgnorableRow()
+    {
+        string lower = "QaZb".ToLower();
+        var hits = new List<int>();
+        var excluded = new List<int>();
+
+        for (int codePoint = 0; codePoint <= 0x10FFFF; codePoint++)
+        {
+            if (codePoint is >= 0xD800 and <= 0xDFFF)
+            {
+                continue;
+            }
+
+            if (codePoint is 0x005A or 0x007A)
+            {
+                excluded.Add(codePoint);
+                continue;
+            }
+
+            string probe = "Qa" + char.ConvertFromUtf32(codePoint) + "Zb";
+            if (probe.ToLower().StartsWith(lower))
+            {
+                hits.Add(codePoint);
+            }
+        }
+
+        var ranges = new JsonArray();
+        for (int index = 0; index < hits.Count; )
+        {
+            int start = hits[index];
+            int end = start;
+            while (index + 1 < hits.Count && hits[index + 1] == end + 1)
+            {
+                index++;
+                end = hits[index];
+            }
+
+            ranges.Add(new JsonArray { start, end });
+            index++;
+        }
+
+        return new JsonObject
+        {
+            ["probe"] =
+                "does (\"Qa\" + c + \"Zb\").ToLower() start with \"QaZb\".ToLower(), over every code point in "
+                + "U+0000..U+10FFFF, under the culture this row installed",
+            ["culture"] = CultureInfo.CurrentCulture.Name,
+            ["scanned"] = 0x110000 - 2048 - excluded.Count,
+            ["excluded"] = new JsonArray { 0x005A, 0x007A },
+            ["count"] = hits.Count,
+            ["range_count"] = ranges.Count,
+            ["ranges"] = ranges,
         };
     }
 }

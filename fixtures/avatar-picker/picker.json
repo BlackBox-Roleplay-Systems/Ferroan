@@ -3589,7 +3589,7 @@
         },
         {
           "name": "a-dotted-capital-I-under-a-plain-i",
-          "why": "U\u002B0130 lower-cases under en-US to a single U\u002B0069, and \u0060ToLowerInvariant\u0060 leaves it alone: \u0060lower_is_invariant\u0060 is false on this row and on no other of the eleven. Rust\u0027s \u0060char::to_lowercase\u0060 follows Unicode\u0027s full mapping instead and gives U\u002B0069 U\u002B0307, a combining dot above, so a port that lower-cases with \u0060to_lowercase\u0060 and then compares ordinally answers false where the pin answers true. This is a divergence in the lower-casing and not in the comparison, and reproducing it needs en-US\u0027s own case mapping, which is a table the collator does not carry; Q953\u0027s second item records it rather than settling it.",
+          "why": "U\u002B0130 lower-cases under en-US to a single U\u002B0069, and \u0060ToLowerInvariant\u0060 leaves it alone. Rust\u0027s \u0060char::to_lowercase\u0060 follows Unicode\u0027s full mapping instead and gives U\u002B0069 U\u002B0307, a combining dot above, so a port that lower-cases with \u0060to_lowercase\u0060 and then compares ordinally answers false where the pin answers true. The divergence is in the lower-casing and not in the comparison: \u0060current_culture\u0060 agrees with \u0060pin_expression_317\u0060 on every row in this array. The case mapping behind it is a property of the runtime the top-level \u0060runtime\u0060 field names and not of the culture data the collator carries, so the whole-range measurement of it is written out in notice/q953-name-prefix-normalization.md and not held here; \u0060ignorable\u0060 below is the other half of the rule and this fixture does hold it. \u0060lower_is_invariant\u0060 is false on this row and on the two dotted-I rows below it and on no other.",
           "first": "\u0130stanbul",
           "first_codepoints": "U\u002B0130 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
           "query": "istanbul",
@@ -3724,8 +3724,511 @@
           "ordinal_ignore_case": true,
           "equals_current_culture": false,
           "equals_ordinal": false
+        },
+        {
+          "name": "a-dotted-capital-I-pek",
+          "why": "The dotted capital I on the second name the review checked, \u0060\u0130pek\u0060 under \u0060ipek\u0060. The lower-cased name here is four code points for a four-code-point name, with no combining dot above, which is the whole of what the Rust side has to reproduce; \u0060lower_is_invariant\u0060 is false for the same reason it is false on \u0060\u0130stanbul\u0060.",
+          "first": "\u0130pek",
+          "first_codepoints": "U\u002B0130 U\u002B0070 U\u002B0065 U\u002B006B",
+          "query": "ipek",
+          "query_codepoints": "U\u002B0069 U\u002B0070 U\u002B0065 U\u002B006B",
+          "lower_first": "ipek",
+          "lower_first_codepoints": "U\u002B0069 U\u002B0070 U\u002B0065 U\u002B006B",
+          "lower_query": "ipek",
+          "lower_query_codepoints": "U\u002B0069 U\u002B0070 U\u002B0065 U\u002B006B",
+          "lower_invariant_first": "\u0130pek",
+          "lower_is_invariant": false,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": true,
+          "equals_ordinal": true
+        },
+        {
+          "name": "a-dotted-capital-I-in-the-middle-of-a-name",
+          "why": "The dotted capital I is not only a first letter. 317 lower-cases the whole name before it compares anything, so a capital in the middle goes through the same case mapping as one at the front, and the query reaches it: \u0060maile\u0060 is a prefix of \u0060maile\u0060.",
+          "first": "Ma\u0130le",
+          "first_codepoints": "U\u002B004D U\u002B0061 U\u002B0130 U\u002B006C U\u002B0065",
+          "query": "maile",
+          "query_codepoints": "U\u002B006D U\u002B0061 U\u002B0069 U\u002B006C U\u002B0065",
+          "lower_first": "maile",
+          "lower_first_codepoints": "U\u002B006D U\u002B0061 U\u002B0069 U\u002B006C U\u002B0065",
+          "lower_query": "maile",
+          "lower_query_codepoints": "U\u002B006D U\u002B0061 U\u002B0069 U\u002B006C U\u002B0065",
+          "lower_invariant_first": "ma\u0130le",
+          "lower_is_invariant": false,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": true,
+          "equals_ordinal": true
+        },
+        {
+          "name": "a-join-control-in-the-name-and-not-in-the-query",
+          "why": "A Persian name \u2014 \u0645 \u0647 \u0633 \u0627, mahsa \u2014 entered with its U\u002B200C zero-width non-joiner between the \u0647 and the \u0633, and a query entered without it. The one-argument \u0060StartsWith\u0060 at 317 weighs U\u002B200C as having no weight at all, so the name is found. \u0060ignorable\u0060 below records the whole of that set rather than this one character: every code point in U\u002B0000..U\u002B10FFFF asked this same question of this same culture.",
+          "first": "\u0645\u0647\u200C\u0633\u0627",
+          "first_codepoints": "U\u002B0645 U\u002B0647 U\u002B200C U\u002B0633 U\u002B0627",
+          "query": "\u0645\u0647\u0633\u0627",
+          "query_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627",
+          "lower_first": "\u0645\u0647\u200C\u0633\u0627",
+          "lower_first_codepoints": "U\u002B0645 U\u002B0647 U\u002B200C U\u002B0633 U\u002B0627",
+          "lower_query": "\u0645\u0647\u0633\u0627",
+          "lower_query_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627",
+          "lower_invariant_first": "\u0645\u0647\u200C\u0633\u0627",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": true,
+          "equals_ordinal": false
+        },
+        {
+          "name": "a-join-control-in-the-query-and-not-in-the-name",
+          "why": "The mirror. Both sides are weighed by the same collation, so which side carries the join control decides nothing; a port that strips it has to strip it from both.",
+          "first": "\u0645\u0647\u0633\u0627",
+          "first_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627",
+          "query": "\u0645\u0647\u200C\u0633\u0627",
+          "query_codepoints": "U\u002B0645 U\u002B0647 U\u002B200C U\u002B0633 U\u002B0627",
+          "lower_first": "\u0645\u0647\u0633\u0627",
+          "lower_first_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627",
+          "lower_query": "\u0645\u0647\u200C\u0633\u0627",
+          "lower_query_codepoints": "U\u002B0645 U\u002B0647 U\u002B200C U\u002B0633 U\u002B0627",
+          "lower_invariant_first": "\u0645\u0647\u0633\u0627",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": true,
+          "equals_ordinal": false
+        },
+        {
+          "name": "a-dotted-capital-I-in-the-query",
+          "why": "The dotted capital I on the query side rather than the name side, which is the side 310 keys once per search. The pin lower-cases the query with the same \u0060ToLower\u0060 and then compares, so \u0060\u0130stanbul\u0060 as a query finds \u0060istanbul\u0060 as a name; the two dotted-I rows above cover the name side.",
+          "first": "istanbul",
+          "first_codepoints": "U\u002B0069 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "query": "\u0130stanbul",
+          "query_codepoints": "U\u002B0130 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "lower_first": "istanbul",
+          "lower_first_codepoints": "U\u002B0069 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "lower_query": "istanbul",
+          "lower_query_codepoints": "U\u002B0069 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "lower_invariant_first": "istanbul",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": true,
+          "equals_ordinal": true
+        },
+        {
+          "name": "a-combining-mark-separated-from-its-letter-by-a-join-control",
+          "why": "The pair that decides the order of the two steps a port has to do, and it is the only one of the seventeen that does. The name is \u0060e\u0060, U\u002B200C and U\u002B0301 \u2014 a letter, a join control, and the acute that would compose with that letter \u2014 and the query is the precomposed U\u002B00E9. The pin weighs the join control as nothing, so what it compares is \u0060e\u0060 and its acute against \u0060\u00E9\u0060, and it answers true. A port that composed to NFC *before* dropping the code points the comparison weighs as nothing composes nothing \u2014 the control sits between the letter and its mark, so the two are never adjacent \u2014 and then drops the control, leaving \u0060e\u0060 U\u002B0301 against \u0060\u00E9\u0060, which is false. Dropping first and composing second composes \u0060e\u0060 with U\u002B0301 and answers true. Both orders answer the other sixteen rows the same, so this row is the witness for the order and not a second witness of anything above it.",
+          "first": "e\u200C\u0301",
+          "first_codepoints": "U\u002B0065 U\u002B200C U\u002B0301",
+          "query": "\u00E9",
+          "query_codepoints": "U\u002B00E9",
+          "lower_first": "e\u200C\u0301",
+          "lower_first_codepoints": "U\u002B0065 U\u002B200C U\u002B0301",
+          "lower_query": "\u00E9",
+          "lower_query_codepoints": "U\u002B00E9",
+          "lower_invariant_first": "e\u200C\u0301",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": true,
+          "equals_ordinal": false
         }
-      ]
+      ],
+      "ignorable": {
+        "probe": "does (\u0022Qa\u0022 \u002B c \u002B \u0022Zb\u0022).ToLower() start with \u0022QaZb\u0022.ToLower(), over every code point in U\u002B0000..U\u002B10FFFF, under the culture this row installed",
+        "culture": "en-US",
+        "scanned": 1112062,
+        "excluded": [
+          90,
+          122
+        ],
+        "count": 962,
+        "range_count": 88,
+        "ranges": [
+          [
+            0,
+            8
+          ],
+          [
+            14,
+            31
+          ],
+          [
+            127,
+            132
+          ],
+          [
+            134,
+            159
+          ],
+          [
+            173,
+            173
+          ],
+          [
+            847,
+            847
+          ],
+          [
+            1160,
+            1161
+          ],
+          [
+            1425,
+            1455
+          ],
+          [
+            1469,
+            1469
+          ],
+          [
+            1476,
+            1477
+          ],
+          [
+            1536,
+            1541
+          ],
+          [
+            1552,
+            1562
+          ],
+          [
+            1564,
+            1564
+          ],
+          [
+            1600,
+            1600
+          ],
+          [
+            1750,
+            1757
+          ],
+          [
+            1759,
+            1764
+          ],
+          [
+            1767,
+            1768
+          ],
+          [
+            1770,
+            1773
+          ],
+          [
+            1807,
+            1807
+          ],
+          [
+            1856,
+            1856
+          ],
+          [
+            1859,
+            1860
+          ],
+          [
+            1863,
+            1866
+          ],
+          [
+            2042,
+            2042
+          ],
+          [
+            2192,
+            2193
+          ],
+          [
+            2200,
+            2205
+          ],
+          [
+            2250,
+            2274
+          ],
+          [
+            2282,
+            2287
+          ],
+          [
+            2291,
+            2291
+          ],
+          [
+            2385,
+            2386
+          ],
+          [
+            3864,
+            3865
+          ],
+          [
+            3893,
+            3893
+          ],
+          [
+            3895,
+            3895
+          ],
+          [
+            3902,
+            3903
+          ],
+          [
+            3974,
+            3975
+          ],
+          [
+            4038,
+            4038
+          ],
+          [
+            6068,
+            6069
+          ],
+          [
+            6099,
+            6099
+          ],
+          [
+            6154,
+            6159
+          ],
+          [
+            6783,
+            6783
+          ],
+          [
+            7019,
+            7027
+          ],
+          [
+            7376,
+            7400
+          ],
+          [
+            7412,
+            7412
+          ],
+          [
+            7415,
+            7417
+          ],
+          [
+            8203,
+            8207
+          ],
+          [
+            8234,
+            8238
+          ],
+          [
+            8288,
+            8292
+          ],
+          [
+            8294,
+            8303
+          ],
+          [
+            11647,
+            11647
+          ],
+          [
+            42608,
+            42610
+          ],
+          [
+            43232,
+            43249
+          ],
+          [
+            65024,
+            65039
+          ],
+          [
+            65057,
+            65057
+          ],
+          [
+            65059,
+            65062
+          ],
+          [
+            65064,
+            65064
+          ],
+          [
+            65066,
+            65069
+          ],
+          [
+            65071,
+            65071
+          ],
+          [
+            65139,
+            65139
+          ],
+          [
+            65279,
+            65279
+          ],
+          [
+            65529,
+            65531
+          ],
+          [
+            66272,
+            66272
+          ],
+          [
+            69371,
+            69371
+          ],
+          [
+            69373,
+            69375
+          ],
+          [
+            69821,
+            69821
+          ],
+          [
+            69837,
+            69837
+          ],
+          [
+            70502,
+            70508
+          ],
+          [
+            70512,
+            70516
+          ],
+          [
+            70625,
+            70626
+          ],
+          [
+            78896,
+            78912
+          ],
+          [
+            78919,
+            78933
+          ],
+          [
+            94180,
+            94180
+          ],
+          [
+            113824,
+            113827
+          ],
+          [
+            118528,
+            118573
+          ],
+          [
+            118576,
+            118598
+          ],
+          [
+            119141,
+            119145
+          ],
+          [
+            119149,
+            119170
+          ],
+          [
+            119173,
+            119179
+          ],
+          [
+            119210,
+            119213
+          ],
+          [
+            119362,
+            119364
+          ],
+          [
+            121344,
+            121398
+          ],
+          [
+            121403,
+            121452
+          ],
+          [
+            121461,
+            121461
+          ],
+          [
+            121476,
+            121476
+          ],
+          [
+            121499,
+            121503
+          ],
+          [
+            121505,
+            121519
+          ],
+          [
+            125136,
+            125142
+          ],
+          [
+            917505,
+            917505
+          ],
+          [
+            917536,
+            917631
+          ],
+          [
+            917760,
+            917999
+          ]
+        ]
+      }
     },
     "gate_rows": [
       {
@@ -7183,6 +7686,384 @@
             "unacked_method_assigned": true,
             "remote_end_point": "192.0.2.7:54616",
             "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002f",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-dotted-capital-I-is-found-by-a-plain-query",
+        "why": "The same dotted capital I the review checked, brought through the handler rather than measured as a bare string test: a cached first name of \u0060\u0130pek\u0060 and a query of \u0060ipek\u0060. 310 lower-cases the query and 317 lower-cases the name, both under en-US, and en-US gives U\u002B0069 for U\u002B0130 with no combining mark behind it, so the pin answers true. A port that lower-cases with Unicode\u0027s full mapping gets U\u002B0069 U\u002B0307 and answers false; \u0060culture.pairs\u0060 holds that measurement and this row is the region\u0027s own answer to it.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "ipek",
+        "query_codepoints": "U\u002B0069 U\u002B0070 U\u002B0065 U\u002B006B",
+        "query_id": "33333333-3333-3333-3333-000000000030",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "\u0130pek",
+            "first_codepoints": "U\u002B0130 U\u002B0070 U\u002B0065 U\u002B006B",
+            "last": "One",
+            "last_codepoints": "U\u002B004F U\u002B006E U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "ipek",
+            "query_codepoints": "U\u002B0069 U\u002B0070 U\u002B0065 U\u002B006B"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "ipek",
+            "query_codepoints": "U\u002B0069 U\u002B0070 U\u002B0065 U\u002B006B"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "\u0130pek",
+            "last": "One",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000030018888888888888888888800000000000106c4b070656b00044f6e6500",
+            "len": 71,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000030",
+            "query_id_hex": "33333333333333333333000000000030",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000030",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "a-join-control-in-a-cached-name-is-no-difference-to-a-query-without-it",
+        "why": "A cached first name written with its U\u002B200C zero-width non-joiner and a query written without one. The one-argument \u0060StartsWith\u0060 at 317 weighs the join control as having no weight, so the pin answers true; \u0060culture.pairs\u0060 holds the same pair as a bare string test and \u0060culture.ignorable\u0060 holds the whole set the question covers. A prefix scan that compared code points would answer false, and one that folded accents away would answer true for a pair the pin answers false.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "\u0645\u0647\u0633\u0627",
+        "query_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627",
+        "query_id": "33333333-3333-3333-3333-000000000031",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "\u0645\u0647\u200C\u0633\u0627",
+            "first_codepoints": "U\u002B0645 U\u002B0647 U\u002B200C U\u002B0633 U\u002B0627",
+            "last": "Two",
+            "last_codepoints": "U\u002B0054 U\u002B0077 U\u002B006F",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "\u0645\u0647\u0633\u0627",
+            "query_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "\u0645\u0647\u0633\u0627",
+            "query_codepoints": "U\u002B0645 U\u002B0647 U\u002B0633 U\u002B0627"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "\u0645\u0647\u200C\u0633\u0627",
+            "last": "Two",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000003101888888888888888888880000000000010cd985d987e2808cd8b3d8a7000454776f00",
+            "len": 77,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000031",
+            "query_id_hex": "33333333333333333333000000000031",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000031",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-domain-form-finds-a-resident-whose-domain-spells-the-accent-the-other-way",
+        "why": "HGUserManagementModule.cs 84 tests \u0060d.LastName.ToLower().StartsWith(match1)\u0060, the same one-argument culture-sensitive prefix 317 uses, and \u0060match1\u0060 at 77 is built from a \u0060words[1]\u0060 that 76 already lower-cased. The cached last name carries the precomposed U\u002B00E9 and the query carries \u0060e\u0060 plus U\u002B0301, and the culture comparison decomposes both, so the base pass at 317 adds the resident and this pass adds them again: two rows for one person. That is the multiplicity \u0060the-domain-form-lists-every-resident-of-the-grid-twice\u0060 shows for an ASCII domain, and it survives a domain whose only non-ASCII character is spelled two ways. An ordinal comparison on the two lower-cased strings answers the second pass false and the viewer is given one row.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "@cafe\u0301.example",
+        "query_codepoints": "U\u002B0040 U\u002B0063 U\u002B0061 U\u002B0066 U\u002B0065 U\u002B0301 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+        "query_id": "33333333-3333-3333-3333-000000000032",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "@caf\u00E9.example",
+            "last_codepoints": "U\u002B0040 U\u002B0063 U\u002B0061 U\u002B0066 U\u002B00E9 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "@cafe\u0301.example",
+            "query_codepoints": "U\u002B0040 U\u002B0063 U\u002B0061 U\u002B0066 U\u002B0065 U\u002B0301 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "@cafe\u0301.example",
+            "query_codepoints": "U\u002B0040 U\u002B0063 U\u002B0061 U\u002B0066 U\u002B0065 U\u002B0301 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 2,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "last": "@caf\u00E9.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "last": "@caf\u00E9.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000032028888888888888888888800000000000104416461000f40636166c3a92e6578616d706c65008888888888888888888800000000000104416461000f40636166c3a92e6578616d706c6500",
+            "len": 117,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000032",
+            "query_id_hex": "33333333333333333333000000000032",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 2,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000032",
             "header_literal_matches": true
           }
         ]

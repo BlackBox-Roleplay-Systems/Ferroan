@@ -89,7 +89,7 @@ pub use group_chat::{
 pub use group_notice_send::{DIALOG_GROUP_NOTICE, Packet as GroupNoticeSendPacket};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use map_items::{MapItem, item_replies, item_type};
-pub use name_prefix::QueryKey;
+pub use name_prefix::{QueryKey, culture_lower};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
     UserName,
