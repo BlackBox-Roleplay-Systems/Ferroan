@@ -2010,6 +2010,26 @@ static class Program
         public List<InventoryFolderBase> FolderWrites { get; } = [];
 
         /// <summary>
+        /// Q948 review FIX 4: the asset id each store left on the asset, in store
+        /// order — <c>asset.FullID</c> read after <see cref="CreateStore"/> applies the
+        /// connector's rewrite at 366-373, which is the value
+        /// <c>InventoryAccessModule.cs</c> 218 hands the item.
+        ///
+        /// <see cref="StoredAssets"/> describes one asset as text and carries the drawn
+        /// id as the <c>«drawn»</c> token, so it witnesses what the store did to the
+        /// asset and says nothing about whether the item's own asset id is the id the
+        /// store saw. This is the comparison's other side. A case that stores nothing
+        /// leaves it empty, and its rows carry a null where the comparison would be.
+        ///
+        /// <c>DescribeCreate</c> reads the last entry rather than one per item because
+        /// <c>ObserveCreate</c> builds a rig per case and a case makes at most one
+        /// item and at most one store; the Rust replay reads the recorded
+        /// <c>storedAssets</c> list beside the mock's own answer, so a case that broke
+        /// the pairing would fail there rather than here.
+        /// </summary>
+        public List<UUID> StoredObserved { get; } = [];
+
+        /// <summary>
         /// Q948: the lock the purge's two lists go in under. The purge handler
         /// (703-718) hands its work to <c>Util.FireAndForget</c>, so
         /// <see cref="FolderWrite"/> runs on a pool thread the case's own thread has
@@ -2902,12 +2922,21 @@ static class Program
         module.Initialise(moduleConfig);
         module.AddRegion(scene);
 
+        // 2910's argument, hoisted out of the call so that `DescribeCreate` compares
+        // the item's own date against the one the module was given and not against
+        // the case's input (Q948 review FIX 4). A case that named none has the
+        // decoder's own `Util.UnixTimeSinceEpoch()` here, and 1769 stores the
+        // argument unchanged, so the comparison is what says the item carries the
+        // date the pin supplied rather than any other date a zeroed item would carry
+        // the same text as.
+        int supplied = c.CreationDate ?? Util.UnixTimeSinceEpoch();
+
         try
         {
             module.CreateNewInventoryItem(
                 creator, UUID.Parse(c.TransactionId), UUID.Parse(c.FolderId), c.CallbackId,
                 c.Description, c.ItemName, c.InvType, c.Type, c.SubType, c.NextOwnerMask,
-                c.CreationDate ?? Util.UnixTimeSinceEpoch());
+                supplied);
         }
         catch (Exception)
         {
@@ -2921,7 +2950,9 @@ static class Program
             calls = rig.Calls.ToArray(),
             threw = rig.Threw,
             agentAlerts = rig.AgentAlerts.ToArray(),
-            createUpdates = rig.CreateUpdates.Select(item => DescribeCreate(item, c)).ToArray(),
+            createUpdates = rig.CreateUpdates
+                .Select(item => DescribeCreate(item, c, rig, supplied))
+                .ToArray(),
             callbackIds = rig.CallbackIds.ToArray(),
             storedAssets = rig.StoredAssets.ToArray(),
         };
@@ -3030,6 +3061,10 @@ static class Program
         };
         if (!string.IsNullOrEmpty(answer) && answer != UUID.ZeroString && answer != asset.ID)
             asset.ID = answer;
+        // Q948 review FIX 4: the id the item is handed. 218 reads `asset.FullID`
+        // after the store ran, so this is read after the rewrite above and not out
+        // of `drawn`, and `DescribeCreate` compares the item's own asset id with it.
+        rig.StoredObserved.Add(asset.FullID);
         rig.StoredAssets.Add(DescribeAsset(asset, drawn));
         return answer;
     }
@@ -3061,21 +3096,40 @@ static class Program
     /// <summary>
     /// One item <c>Scene.CreateNewInventoryItem</c>'s private core (1745-1786) built,
     /// for a create case's reply. Every field below is read off the item the pin
-    /// built and off no case fact, 1769's creation date included: a case that named
+    /// built and off no case fact alone, 1769's creation date included: a case that named
     /// its date records what the item now carries and so witnesses the pass-through
     /// rather than restating its own input, while a case that left it null records
     /// the fact that the decoder's own <c>Util.UnixTimeSinceEpoch()</c> (10426)
     /// reached it, because a raw run-time value does not survive a second run.
     /// Exactly one of the two is present in every row.
+    ///
+    /// Q948 review FIX 4 added the two comparisons that sit beside those two
+    /// normalisations, because each of them normalises a value the item itself
+    /// carries into a fact the case already stated. <see cref="CreateAssetIdValue"/>
+    /// maps every id outside its membership list to null and <c>assetIdDrawn</c>
+    /// then labels that null "drawn", so an unrelated random UUID substituted on a
+    /// landmark item records the same text as the drawn one; and
+    /// <c>creationDateIsNow</c> is read off the case's input alone, so a
+    /// clock-dated item whose returned date was zeroed records the same text as one
+    /// carrying the clock's. Both facts are now compared against what the run
+    /// observed instead of against what the case asked for — the asset id at the
+    /// store (<see cref="Rig.StoredObserved"/>) and the date 2910 supplied — and the
+    /// stable result of each comparison is recorded beside the value it qualifies.
+    /// <c>assetIdIsTheStoredOne</c> is null for a case that stores nothing and has no
+    /// store's id to compare with; <c>creationDateIsTheSuppliedOne</c> is true in
+    /// every row, 1769 storing its argument unchanged.
     /// </summary>
-    static object DescribeCreate(InventoryItemBase item, CreateCase c)
+    static object DescribeCreate(InventoryItemBase item, CreateCase c, Rig rig, int supplied)
     {
         string assetId = CreateAssetIdValue(item.AssetID);
+        UUID? stored = rig.StoredObserved.Count == 0 ? null : rig.StoredObserved[^1];
         return new
         {
             idGenerated = item.ID.Guid.Version == 4,
             assetId,
             assetIdDrawn = assetId is null,
+            assetIdIsTheStoredOne =
+                stored is null ? null : (bool?)item.AssetID.Equals(stored.Value),
             folder = item.Folder.ToString(),
             owner = item.Owner.ToString(),
             name = item.Name,
@@ -3096,6 +3150,7 @@ static class Program
             salePrice = item.SalePrice,
             creationDate = c.CreationDate is null ? null : (int?)item.CreationDate,
             creationDateIsNow = c.CreationDate is null,
+            creationDateIsTheSuppliedOne = item.CreationDate == supplied,
             experienceId = item.ExperienceID.ToString(),
         };
     }

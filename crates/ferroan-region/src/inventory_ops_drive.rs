@@ -7972,6 +7972,64 @@ mod tests {
                     for row in &rows {
                         assert_create_update(&answer, row, &what);
                     }
+                    // Q948 review FIX 4: the recording's two comparisons, made here
+                    // over the same two things and not over the row's own text. A
+                    // null `assetId` says only that the id is outside
+                    // `CreateAssetIdValue`'s membership list, and `assetIdDrawn`
+                    // then labels that null "drawn", so an unrelated random UUID
+                    // substituted on a landmark item records the same text the drawn
+                    // one does; `creationDateIsNow` is read off the case's input
+                    // alone, so a clock-dated item whose returned date was zeroed
+                    // records the same text one carrying the clock's does. Each is
+                    // now a comparison against what the run observed, and the flag
+                    // is compared here against the same two things: the asset the
+                    // mock's store endpoint kept, which is the store's id on this
+                    // side, and 1769's unchanged pass-through of the date the
+                    // module was given, which is the only date a create can carry.
+                    for row in &rows {
+                        assert!(
+                            fixture_flag(row, "creationDateIsTheSuppliedOne", &what),
+                            "{what}: the item carries the date the module was given, which \
+                             1769 stores unchanged, and not another reading of a clock"
+                        );
+                        match stored.first() {
+                            Some(_) => {
+                                assert!(
+                                    fixture_flag(row, "assetIdIsTheStoredOne", &what),
+                                    "{what}: the item's asset is the id the store left on \
+                                     the asset"
+                                );
+                                // The same comparison over this side's observation,
+                                // which is what stops the line above from being a
+                                // reading of the recording alone. The id the store
+                                // left is what the mock's store endpoint **answered**
+                                // and not the id it was posted: `stored_asset` decodes
+                                // the request, so its id is the drawn one 1650 drew,
+                                // which is 218's input and not its result. The three
+                                // answers the create fixture seats are the ones the
+                                // match at 7772-7780 names — `Echo` answers the posted
+                                // id, `Zero` answers nothing and leaves the asset on it,
+                                // and `Replaced` answers an id of its own — and the
+                                // other six [`AssetAnswer`] variants belong to Q911's
+                                // own unit tests, none of which reaches this replay.
+                                let store_left = match &*lock(&mock.asset_answer) {
+                                    AssetAnswer::Replaced(id) => *id,
+                                    _ => mock.stored_asset().id,
+                                };
+                                assert_eq!(
+                                    answer.asset_id, store_left,
+                                    "{what}: and the item carries the id the mock's own \
+                                     store endpoint left on the asset, which is the \
+                                     flag's other side"
+                                );
+                            }
+                            None => assert!(
+                                row["assetIdIsTheStoredOne"].is_null(),
+                                "{what}: a case that stores nothing has no store's id to \
+                                 compare the item's asset with, and the row says so"
+                            ),
+                        }
+                    }
                     // The request as well as the reply. `add_item` posts twenty-two
                     // terms (`crates/ferroan-region/src/inventory.rs` 374-421) and
                     // the row carries twenty of them as values; the three that
