@@ -125,6 +125,21 @@
 //! last call is `UpdateCreateInventoryItem` (267) written on the circuit
 //! (`LLClientView.cs` 2867-2917), and it is the only packet this step accepts.
 //!
+//! **And the 267 has to name the asset this transaction's own 333 stored, and not
+//! merely an asset.** The item the step saves is one the set-up upload already
+//! created, so it already carries that upload's asset id, and a region that stored
+//! nothing and still answered the create sends a 267 for the right transaction,
+//! naming the right item under the right name with the *old* id on it. What makes the
+//! two ids different witnesses is `AssetXferUploader.cs` 434-437:
+//! `CompleteItemUpdate` assigns `item.AssetID = m_asset.FullID` only on the path that
+//! stored an asset, and `SendInventoryItemCreateUpdate` writes the item's `AssetID`
+//! at `LLClientView.cs` 2883-2884. So [`upload_read`] carries the completion's id out
+//! of the first wait in an [`AnswerRead<Uuid>`] and [`created_read`] refuses a 267 naming
+//! anything else. A check for a nonzero asset -- all this step asked before --
+//! recorded PASS for a shirt that was never stored, and its end-to-end fixture could
+//! not tell the two apart because it seeded the set-up completion and the 334 with
+//! the same id, which made the two answers byte-identical.
+//!
 //! The zero-transaction road this step used to walk is a **different** road, and
 //! the proof that it answers nothing was never wrong -- only about the wrong door.
 //! `Scene.Inventory.cs` 1144-1146 sends a non-zero id to
@@ -432,10 +447,11 @@ async fn clothes(owner: &mut Session, chat: &mut Session, built: &mut Built, wor
         chat,
         built,
         AvatarAppearance::ID,
-        &|packet| appearance_read(walker, packet),
+        &|packet| lifted(appearance_read(walker, packet)),
         AnswerOn::Observer,
     )
-    .await;
+    .await
+    .into_heard();
     if appearance.answer.is_none() {
         // The rebroadcast did not come, so there is no stored look to ask about and
         // the step ends on the appearance's own words. Asking what is worn after a
@@ -466,10 +482,11 @@ async fn clothes(owner: &mut Session, chat: &mut Session, built: &mut Built, wor
             chat,
             built,
             AgentWearablesUpdate::ID,
-            &|packet| worn_read(walker, worn, packet),
+            &|packet| lifted(worn_read(walker, worn, packet)),
             AnswerOn::Either,
         )
-        .await,
+        .await
+        .into_heard(),
     )
 }
 
@@ -1190,13 +1207,21 @@ async fn shirt(
         AnswerOn::Either,
     )
     .await;
-    if uploaded.answer.is_none() {
-        // The asset did not upload, so the update below would name a transaction
-        // whose upload never completed and the pin would hold it rather than answer
-        // it (`AssetXferUploader.cs` 366-383). The step ends on the upload's own
-        // words, and the row claims no 267 was owed.
-        return Knock::Heard(uploaded);
-    }
+    // The id the completion named is carried out of this wait and handed to the 267
+    // reader below, which is the only thing that can tell a region that stored the
+    // shirt from one that answered the save with the item as the set-up upload left
+    // it. A check that the item names *some* asset -- all this step asked until now --
+    // passes for the old one.
+    let asset = match uploaded.payload {
+        Some(asset) => asset,
+        None => {
+            // The asset did not upload, so the update below would name a transaction
+            // whose upload never completed and the pin would hold it rather than
+            // answer it (`AssetXferUploader.cs` 366-383). The step ends on the
+            // upload's own words, and the row claims no 267 was owed.
+            return Knock::Heard(uploaded.heard);
+        }
+    };
     let agent = owner.agent();
     let update = shirt_update(agent, item, folder, complete, transaction);
     if let Err(error) = owner.send(&update, true).await {
@@ -1208,10 +1233,11 @@ async fn shirt(
             chat,
             built,
             UpdateCreateInventoryItem::ID,
-            &|packet| created_read(transaction, item, packet),
+            &|packet| created_read(transaction, item, asset, packet),
             AnswerOn::Either,
         )
-        .await,
+        .await
+        .into_heard(),
     )
 }
 
@@ -1260,32 +1286,42 @@ fn shirt_asset_request(transaction: Uuid, asset: &[u8]) -> AssetUploadRequest {
 /// reverse of what the two packets' names suggest, and the reason the step waits
 /// here before it posts anything.
 ///
-/// A refusal is [`Read::Wrong`] and not [`Read::Other`]: the region answered this
+/// A refusal is [`AnswerRead::Wrong`] and not [`AnswerRead::Other`]: the region answered this
 /// step's own upload, and `CompleteItemUpdate`'s failure path (`AssetXferUploader.cs`
 /// 421-433) sends an alert and a bulk update **instead of** a 267, so a wrong answer
 /// here is the whole of what the region said.
-fn upload_read(packet: &IncomingPacket) -> Read {
+///
+/// The value carried out is the asset's own derived id. This is the reader that
+/// makes [`AnswerRead`] exist: the id is on no later packet except the 267 the step waits
+/// for next, and [`created_read`] refuses a 267 naming anything else. It cannot be
+/// recomputed here -- `LLClientView.cs` 10340 derives it from the packet and the
+/// session's secure half -- so a step that dropped it, as this one did until
+/// [`AnswerRead`] carried it, had nothing left to compare the 267 against and could only
+/// ask that the item name *some* asset.
+fn upload_read(packet: &IncomingPacket) -> AnswerRead<Uuid> {
     let Ok(reply) = packet.decode::<AssetUploadComplete>() else {
-        return Read::Wrong("an upload completion the bot could not decode".to_owned());
+        return AnswerRead::Wrong("an upload completion the bot could not decode".to_owned());
     };
     let block = &reply.asset_block;
     if !block.success {
-        return Read::Wrong(format!(
+        return AnswerRead::Wrong(format!(
             "the region refused the clothing asset of type {} and answered the upload a success \
              of false",
             block.type_
         ));
     }
     if block.uuid.is_nil() {
-        return Read::Wrong("the region completed the asset upload and named no asset".to_owned());
+        return AnswerRead::Wrong(
+            "the region completed the asset upload and named no asset".to_owned(),
+        );
     }
     if block.type_ != ASSET_TYPE_CLOTHING {
-        return Read::Wrong(format!(
+        return AnswerRead::Wrong(format!(
             "the region completed the upload as asset type {} and not the {} it was sent",
             block.type_, ASSET_TYPE_CLOTHING
         ));
     }
-    Read::Answer
+    AnswerRead::Answer(block.uuid)
 }
 
 /// What an `UpdateCreateInventoryItem` says about the shirt this step saved.
@@ -1299,7 +1335,7 @@ fn upload_read(packet: &IncomingPacket) -> Read {
 /// this step's own, so a 267 carrying any of them differently is a wrong answer and
 /// not traffic.
 ///
-/// A 267 under **another** transaction id is [`Read::Other`] and not a wrong answer:
+/// A 267 under **another** transaction id is [`AnswerRead::Other`] and not a wrong answer:
 /// the walk's own set-up upload and the steps behind it both move inventory, and
 /// `read_of`'s rule -- traffic that names an identity this step is not about is
 /// [`Read::Other`] -- is the one the whole walk already keeps. The name is the
@@ -1310,37 +1346,61 @@ fn upload_read(packet: &IncomingPacket) -> Read {
 /// The terminator is stripped rather than required: the bot posts the name
 /// NUL-terminated inside the 266 block, `Util.FieldToString` reads it back without
 /// one and `Util.StringToBytes256` writes it out again.
-fn created_read(transaction: Uuid, item: Uuid, packet: &IncomingPacket) -> Read {
+///
+/// The asset is matched **exactly** against `uploaded`, the id this transaction's own
+/// 334 named, and not merely against nil. The item the step saves is an item the
+/// set-up upload already created, and that upload stored its own asset on it; a
+/// region that answered a 266 with the item unchanged -- no new asset stored, no
+/// `item.AssetID` assigned -- still sends a 267 for the right transaction, naming the
+/// right item under the right name with the *old* asset id on it
+/// (`CompleteItemUpdate` at `AssetXferUploader.cs` 426-429 takes exactly that path
+/// when `ValidateAssets` returns 0, and it does send a bulk update rather than a 267,
+/// but a region that stored nothing and still answered the create is the case a
+/// nonzero check cannot tell from a save). Only the id the completion carried says
+/// which of the two happened, and that id is why [`AnswerRead`] carries a value.
+fn created_read(
+    transaction: Uuid,
+    item: Uuid,
+    uploaded: Uuid,
+    packet: &IncomingPacket,
+) -> AnswerRead {
     let Ok(reply) = packet.decode::<UpdateCreateInventoryItem>() else {
-        return Read::Wrong("an item create the bot could not decode".to_owned());
+        return AnswerRead::Wrong("an item create the bot could not decode".to_owned());
     };
     if reply.agent_data.transaction_id != transaction {
-        return Read::Other;
+        return AnswerRead::Other;
     }
     let Some(block) = reply
         .inventory_data
         .iter()
         .find(|block| block.item_id == item)
     else {
-        return Read::Wrong(format!(
+        return AnswerRead::Wrong(format!(
             "the region answered the save of {item} under the transaction it named with an item \
              create for none of its items"
         ));
     };
     if block.asset_id.is_nil() {
-        return Read::Wrong(format!(
+        return AnswerRead::Wrong(format!(
             "the region answered the save of {item} and named no asset for it"
+        ));
+    }
+    if block.asset_id != uploaded {
+        return AnswerRead::Wrong(format!(
+            "the region answered the save of {item} and named the asset {} and not {uploaded}, \
+             which is the one this transaction's upload completed",
+            block.asset_id
         ));
     }
     let name = String::from_utf8_lossy(&block.name);
     let name = name.trim_end_matches('\0');
     if name != SHIRT_NAME_TEXT {
-        return Read::Wrong(format!(
+        return AnswerRead::Wrong(format!(
             "the region saved the item under the name {name:?} and not {:?}",
             SHIRT_NAME_TEXT
         ));
     }
-    Read::Answer
+    AnswerRead::Answer(())
 }
 
 /// The `UpdateInventoryItem` block that saves the item: one entry, **this step's
@@ -1397,6 +1457,74 @@ fn shirt_update(
 // the waits
 // ---------------------------------------------------------------------------
 
+/// One packet's verdict on a wait, with the value it may carry out.
+///
+/// [`Read`] is the walk's own -- `first_hour.rs` 471-482 -- and three files match on
+/// it, so it does not change here. This is the same three-way verdict with a payload
+/// attached, for the one reader in the walk that has to hand a value out of a wait
+/// and into a later one. The shirt step's 334 names the asset its transaction stored
+/// and the 267 it then waits for has to name **that** asset: the pin copies
+/// `m_asset.FullID` onto the item (`AssetXferUploader.cs` 434-437) and
+/// `SendInventoryItemCreateUpdate` writes the item's `AssetID` into the reply
+/// (`LLClientView.cs` 2883-2884), so the completion's id is the only thing tying the
+/// two packets to one another and nothing else in either packet carries it.
+///
+/// [`lifted`] is the way back down: a wait that carries nothing keeps reading a
+/// plain [`Read`] and says so at its call site.
+#[derive(Debug, PartialEq)]
+enum AnswerRead<T = ()> {
+    /// The packet answered this step's own question, carrying `T`.
+    Answer(T),
+    /// The region answered, and answered wrongly. The reason becomes the row's note.
+    Wrong(String),
+    /// Not this step's business: traffic naming an identity the step is not about.
+    Other,
+}
+
+/// A plain [`Read`] as an [`AnswerRead`] carrying no value.
+fn lifted(read: Read) -> AnswerRead {
+    match read {
+        Read::Answer => AnswerRead::Answer(()),
+        Read::Wrong(reason) => AnswerRead::Wrong(reason),
+        Read::Other => AnswerRead::Other,
+    }
+}
+
+/// A reader as the two waits below take one: a packet in, a verdict out, and `T` the
+/// value it may carry. An alias and not decoration -- [`poll_one`] takes it inside an
+/// `Option`, which puts the whole `Option<&dyn Fn(&IncomingPacket) -> AnswerRead<T>>`
+/// over clippy's `type_complexity` line, and [`wait_on`] spells the same thing once.
+///
+/// The lifetime is a parameter and not left to the alias's own default. A bare
+/// `dyn Fn(..)` through a type alias carries `+ 'static`, which every closure the four
+/// call sites pass refuses: they borrow the walker's id, the item, the transaction and
+/// the asset id out of the step's own locals, and the wait holds the reader while it
+/// holds those borrows. Spelling the lifetime out at each use keeps the elision the
+/// anonymous `&dyn Fn(..)` in a parameter position gets anyway.
+type Reader<'a, T> = dyn Fn(&IncomingPacket) -> AnswerRead<T> + 'a;
+
+/// What a wait heard: the row's three fields, and the value its reader carried out
+/// of the packet that answered.
+///
+/// [`super::taken_item`] works around [`Heard`] carrying no value with a drive loop
+/// of its own; [`wait_on`] is this module's and not the walk's, so it is generic
+/// instead and the loop stays one loop. `payload` is `Some` exactly when
+/// `heard.answer` is `Some`, which is what lets a caller treat one `match` on it as
+/// both "did anything answer" and "what did it name".
+struct Waited<T = ()> {
+    /// The row, in the shape [`Knock::Heard`] takes.
+    heard: Heard,
+    /// What the answering packet carried.
+    payload: Option<T>,
+}
+
+impl<T> Waited<T> {
+    /// The row this wait recorded, and any value dropped with it.
+    fn into_heard(self) -> Heard {
+        self.heard
+    }
+}
+
 /// Which of the two circuits an answer may arrive on.
 ///
 /// The walker's circuit and the observer's are both driven on every slice either
@@ -1423,16 +1551,24 @@ enum AnswerOn {
 /// wait is the shape of [`super::built_local`] — one drive slice at a time, every
 /// packet noted into [`Built`] after it is read and never before — over both
 /// circuits instead of one.
-async fn wait_on(
+///
+/// `T` is what the reader carries out of the answering packet, and [`AnswerRead`] says
+/// how: [`AnswerRead<()>`] through [`lifted`] for a wait whose packet has no value for
+/// the caller, [`AnswerRead<Uuid>`] for the shirt step's 334, whose asset id the 267
+/// that follows has to name.
+async fn wait_on<T>(
     owner: &mut Session,
     chat: &mut Session,
     built: &mut Built,
     id: MsgId,
-    read: &dyn Fn(&IncomingPacket) -> Read,
+    read: &Reader<'_, T>,
     answer_on: AnswerOn,
-) -> Heard {
+) -> Waited<T> {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
-    let mut heard = Heard::default();
+    let mut waited = Waited {
+        heard: Heard::default(),
+        payload: None,
+    };
     while Instant::now() < deadline {
         // `None` on the walker's circuit under [`AnswerOn::Observer`] drives that
         // circuit and notes its packets without letting any of them be the answer.
@@ -1440,17 +1576,17 @@ async fn wait_on(
             AnswerOn::Either => Some(read),
             AnswerOn::Observer => None,
         };
-        if poll_one(owner, built, id, on_owner, &mut heard).await {
-            return heard;
+        if poll_one(owner, built, id, on_owner, &mut waited).await {
+            return waited;
         }
-        if poll_one(chat, built, id, Some(read), &mut heard).await {
-            return heard;
+        if poll_one(chat, built, id, Some(read), &mut waited).await {
+            return waited;
         }
     }
-    heard
+    waited
 }
 
-/// Drive one circuit for one slice and fold what arrived into `heard`. `true` ends
+/// Drive one circuit for one slice and fold what arrived into `waited`. `true` ends
 /// the wait: an answer arrived, or the circuit failed. A wrong reply does not end
 /// it, so a region that sends a stray packet before the real one still records the
 /// real one.
@@ -1458,36 +1594,40 @@ async fn wait_on(
 /// `read` is `None` on a circuit [`AnswerOn::Observer`] excludes: the circuit is
 /// still driven and its packets still noted into [`Built`], but none of them is
 /// read, so none of them can end the wait as an answer or as a wrong reply.
-async fn poll_one(
+///
+/// `T` is [`wait_on`]'s payload type; a packet that answers stores its value beside
+/// the row and nothing else about it is kept.
+async fn poll_one<T>(
     session: &mut Session,
     built: &mut Built,
     id: MsgId,
-    read: Option<&dyn Fn(&IncomingPacket) -> Read>,
-    heard: &mut Heard,
+    read: Option<&Reader<'_, T>>,
+    waited: &mut Waited<T>,
 ) -> bool {
     if let Err(error) = session.drive(SLICE).await {
-        heard.error.get_or_insert_with(|| error.to_string());
+        waited.heard.error.get_or_insert_with(|| error.to_string());
         return true;
     }
     while let Some(packet) = session.poll_inbox() {
         built.walker.note(&packet, built.walker.who);
         let found = match read {
             Some(read) if packet.id == id => read(&packet),
-            _ => Read::Other,
+            _ => AnswerRead::Other,
         };
         // After the read and never before it, for the reason [`super::slice`]
         // gives: filling the set with this packet first would refuse the one thing
         // a later step is waiting for.
         note_known(built, &packet);
         match found {
-            Read::Answer => {
-                heard.answer = Some(name_of(&packet));
+            AnswerRead::Answer(payload) => {
+                waited.heard.answer = Some(name_of(&packet));
+                waited.payload = Some(payload);
                 return true;
             }
-            Read::Wrong(reason) => {
-                heard.wrong.get_or_insert(reason);
+            AnswerRead::Wrong(reason) => {
+                waited.heard.wrong.get_or_insert(reason);
             }
-            Read::Other => {}
+            AnswerRead::Other => {}
         }
     }
     false
@@ -2532,15 +2672,23 @@ mod tests {
         // A success naming an asset and echoing the type asked for.
         assert!(matches!(
             read(complete(asset, ASSET_TYPE_CLOTHING, true)),
-            Read::Answer
+            AnswerRead::Answer(_)
         ));
+        // And the id it carried out is the completion's own, which is the whole
+        // reason this reader returns a value: the 267 the step waits for next has to
+        // name it and nothing else ties the two packets together.
+        assert_eq!(
+            read(complete(asset, ASSET_TYPE_CLOTHING, true)),
+            AnswerRead::Answer(asset),
+            "the completion's own id is the one handed to `created_read`"
+        );
         // The region refused it. `AssetXferUploader.cs` 421-433 sends an alert and
         // a bulk update **instead of** a 267, so this is the whole of what it said
         // and the step ends on these words; a refusal is a wrong answer and not
         // traffic in flight.
         let refused = read(complete(asset, ASSET_TYPE_CLOTHING, false));
         assert!(
-            matches!(refused, Read::Wrong(_)),
+            matches!(refused, AnswerRead::Wrong(_)),
             "a refusal is the region answering this step's own upload"
         );
         // A success naming no asset: `CompleteItemUpdate` sets `item.AssetID` from
@@ -2548,14 +2696,20 @@ mod tests {
         // item pointing at nothing.
         assert!(matches!(
             read(complete(Uuid::nil(), ASSET_TYPE_CLOTHING, true)),
-            Read::Wrong(_)
+            AnswerRead::Wrong(_)
         ));
         // A success of another type: the region stored something other than the
         // clothing this step sent.
-        assert!(matches!(read(complete(asset, 1, true)), Read::Wrong(_)));
+        assert!(matches!(
+            read(complete(asset, 1, true)),
+            AnswerRead::Wrong(_)
+        ));
         // Not a completion at all.
         let request = shirt_asset_request(Uuid::from_u128(0x5151), b"q937");
-        assert!(matches!(upload_read(&datagram(&request)), Read::Wrong(_)));
+        assert!(matches!(
+            upload_read(&datagram(&request)),
+            AnswerRead::Wrong(_)
+        ));
     }
 
     /// The `UpdateCreateInventoryItem` a region answers a 266 that named a
@@ -2586,63 +2740,86 @@ mod tests {
         }
     }
 
-    /// `created_read` asks for this step's own transaction, item and a new asset,
-    /// and keeps out every 267 that is not it. The transaction is what separates an
-    /// answer from traffic: the walk's own set-up upload and the steps behind it
-    /// both move inventory, and a 267 under another id is somebody else's.
+    /// `created_read` asks for this step's own transaction, item and the asset its
+    /// own upload completed, and keeps out every 267 that is not it. The transaction
+    /// is what separates an answer from traffic: the walk's own set-up upload and the
+    /// steps behind it both move inventory, and a 267 under another id is somebody
+    /// else's. The asset is what separates a save from a region that answered the
+    /// save with the item as it stood.
     #[test]
-    fn the_create_read_asks_for_the_transaction_the_item_and_a_new_asset() {
+    fn the_create_read_asks_for_the_transaction_the_item_and_the_uploaded_asset() {
         let transaction = Uuid::from_u128(0x5151);
         let item = Uuid::from_u128(7);
-        let asset = Uuid::from_u128(11);
+        // The asset this transaction's 334 named, and the asset the item already
+        // carried before it -- the one a region that stored nothing still answers
+        // with. They have to differ for the case below to mean anything.
+        let uploaded = Uuid::from_u128(11);
+        let old = Uuid::from_u128(12);
+        assert_ne!(uploaded, old, "the old-asset case below proves nothing");
         let read = |message: UpdateCreateInventoryItem| {
-            created_read(transaction, item, &datagram(&message))
+            created_read(transaction, item, uploaded, &datagram(&message))
         };
         // The save: the region stored the asset, set the item's asset id to it and
         // answered under the transaction the 266 named.
         assert!(matches!(
-            read(created(transaction, item, asset, SHIRT_NAME)),
-            Read::Answer
+            read(created(transaction, item, uploaded, SHIRT_NAME)),
+            AnswerRead::Answer(())
         ));
         // The terminator is stripped rather than required, because
         // `Util.StringToBytes256` writes one and `Util.FieldToString` reads one
         // back without it (`LLClientView.cs` 2887, `Util.cs` 2880-2883).
         let without = SHIRT_NAME.strip_suffix(b"\0").unwrap().to_vec();
         assert!(matches!(
-            read(created(transaction, item, asset, &without)),
-            Read::Answer
+            read(created(transaction, item, uploaded, &without)),
+            AnswerRead::Answer(())
         ));
         // Another transaction's 267 is traffic in flight and not a wrong answer.
         assert!(matches!(
-            read(created(Uuid::from_u128(0x5152), item, asset, SHIRT_NAME)),
-            Read::Other
+            read(created(Uuid::from_u128(0x5152), item, uploaded, SHIRT_NAME)),
+            AnswerRead::Other
         ));
         // This transaction, but the item it named is not in the reply.
         assert!(matches!(
-            read(created(transaction, Uuid::from_u128(8), asset, SHIRT_NAME)),
-            Read::Wrong(_)
+            read(created(
+                transaction,
+                Uuid::from_u128(8),
+                uploaded,
+                SHIRT_NAME
+            )),
+            AnswerRead::Wrong(_)
         ));
         // The item is there and names no asset.
         assert!(matches!(
             read(created(transaction, item, Uuid::nil(), SHIRT_NAME)),
-            Read::Wrong(_)
+            AnswerRead::Wrong(_)
         ));
+        // **The case a nonzero check passes.** The item is real, the name is right,
+        // the transaction is right, and the asset is the one the set-up upload left
+        // on the item: nothing was stored and the item was not moved. A reader that
+        // asked only for a nonzero asset id answered `AnswerRead::Answer` here, and
+        // that is the false pass this rule exists to refuse.
+        let stored_nothing = read(created(transaction, item, old, SHIRT_NAME));
+        assert!(
+            matches!(stored_nothing, AnswerRead::Wrong(_)),
+            "a 267 naming the item's old asset is a region that stored nothing, and it \
+             was answered with {stored_nothing:?}"
+        );
         // The item is there, has an asset, and is not the shirt.
         assert!(matches!(
-            read(created(transaction, item, asset, b"Q937 other\0")),
-            Read::Wrong(_)
+            read(created(transaction, item, uploaded, b"Q937 other\0")),
+            AnswerRead::Wrong(_)
         ));
         // Not a 267 at all.
         let not_a_create = datagram(&AssetUploadComplete {
             asset_block: asset_upload_complete::AssetBlock {
-                uuid: asset,
+                uuid: uploaded,
                 type_: ASSET_TYPE_CLOTHING,
                 success: true,
             },
         });
         assert!(matches!(
-            created_read(transaction, item, &not_a_create),
-            Read::Wrong(_)
+            created_read(transaction, item, uploaded, &not_a_create),
+            AnswerRead::Wrong(_)
         ));
     }
 
@@ -2715,14 +2892,25 @@ mod tests {
     // the shirt step, end to end
     // -----------------------------------------------------------------------
 
-    /// The item the set-up upload made and the asset the region stored for it.
+    /// The item the set-up upload made, the asset that upload stored on it, and the
+    /// asset the step's own 333 stores for the clothing.
     ///
     /// Fixed ids and not [`Uuid::new_v4`], because the completion the CAPS
     /// stand-in answers with is built before the step runs and the 267 the region
     /// answers with has to name the item the step read off that completion: a 267
-    /// for any other item is [`Read::Wrong`] by [`created_read`]'s own rule, and
+    /// for any other item is [`AnswerRead::Wrong`] by [`created_read`]'s own rule, and
     /// the step would then record a wrong answer the test had asked for.
+    ///
+    /// The two assets are **different ids** and have to stay so. [`SETUP_ASSET`] is
+    /// what the item already carries when the step posts its 333, and
+    /// [`SHIRT_ASSET`] is what that 333's completion names; a fixture that gave the
+    /// set-up upload and the clothing upload the same asset id could not tell a
+    /// region that stored the shirt from one that answered the save with the item as
+    /// it stood, because the two answers would be byte-identical. That is the false
+    /// pass [`created_read`]'s exact-asset rule refuses, and it is why
+    /// `the_shirt_step_sends_no_row_when_the_save_named_the_old_asset` exists.
     const SHIRT_ITEM: Uuid = Uuid::from_u128(0x5151);
+    const SETUP_ASSET: Uuid = Uuid::from_u128(0x5153);
     const SHIRT_ASSET: Uuid = Uuid::from_u128(0x5152);
 
     /// The smallest [`Harness`] [`shirt`] can be called with. It reads one field of
@@ -2804,7 +2992,7 @@ mod tests {
     ///
     /// The transaction is read off the wire and not typed in, because [`shirt`]
     /// mints it with [`Uuid::new_v4`] and nothing outside the step can know it. A
-    /// 267 seeded under a guessed id is [`Read::Other`] by [`created_read`]'s rule
+    /// 267 seeded under a guessed id is [`AnswerRead::Other`] by [`created_read`]'s rule
     /// -- traffic naming an identity this step is not about -- so the step would
     /// wait [`first_hour::STEP_WAIT`] out, record nothing, and the test would pass
     /// or fail for a reason that is not the step's.
@@ -2914,7 +3102,7 @@ mod tests {
             listener,
             vec![
                 offer_reply(&uploader),
-                completion_reply(SHIRT_ITEM, SHIRT_ASSET),
+                completion_reply(SHIRT_ITEM, SETUP_ASSET),
             ],
         );
         let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
@@ -3026,10 +3214,96 @@ mod tests {
         );
     }
 
+    /// A region that answers the save with the item as the set-up upload left it --
+    /// the 334 stored the clothing, the item never moved, and the 267 still names the
+    /// texture the set-up upload put on it -- records a wrong answer and no row.
+    ///
+    /// This is the case FIX 2 named and the one a nonzero check passes. Everything
+    /// else about the 267 is right: the transaction is the one the step minted, the
+    /// item is [`SHIRT_ITEM`], the name is [`SHIRT_NAME`]. Only the asset id differs,
+    /// and it differs by exactly the amount that matters -- [`SETUP_ASSET`], what the
+    /// item already carried, instead of [`SHIRT_ASSET`], the one this transaction's
+    /// own 334 named. A reader that asked only for a nonzero asset id answered
+    /// [`AnswerRead::Answer`] here, and the step recorded PASS for a shirt that was never
+    /// stored. The end-to-end test above could not have caught that while it seeded
+    /// the set-up completion and the 334 with the same id: the two answers were
+    /// byte-identical, so the fixture could not tell a save from no save.
+    ///
+    /// The second wait runs [`first_hour::STEP_WAIT`] out, which is the cost of this
+    /// test and not of the step: [`poll_one`] keeps driving on a wrong reply so that
+    /// a region which sent something else first is still answered.
+    #[tokio::test]
+    async fn the_shirt_step_sends_no_row_when_the_save_named_the_old_asset() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (_hops, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                completion_reply(SHIRT_ITEM, SETUP_ASSET),
+            ],
+        );
+        let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
+        // The 334 says the clothing stored under `SHIRT_ASSET`; the 267 says the item
+        // still carries `SETUP_ASSET`. One step, two ids, and only one of them is the
+        // asset this transaction's upload completed.
+        let (region, region_task) = shirt_region(
+            sim_owner,
+            AssetUploadComplete {
+                asset_block: asset_upload_complete::AssetBlock {
+                    uuid: SHIRT_ASSET,
+                    type_: ASSET_TYPE_CLOTHING,
+                    success: true,
+                },
+            },
+            SHIRT_ITEM,
+            SETUP_ASSET,
+        );
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let heard =
+            unwrap_heard(shirt(&harness, &mut owner, &mut chat, &mut built, &context).await);
+        region_task.abort();
+        server.abort();
+
+        assert_eq!(
+            heard.answer, None,
+            "the row claims a save the region never made; the answer recorded was {:?}",
+            heard.answer
+        );
+        let wrong = heard
+            .wrong
+            .as_deref()
+            .expect("the region answered the save");
+        assert!(
+            wrong.contains(&SHIRT_ASSET.to_string()) && wrong.contains(&SETUP_ASSET.to_string()),
+            "the note has to name both ids or it does not say which of the two the mismatch is; \
+             it said {wrong:?}"
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+
+        // Both posts went out. What the region said back is the whole of the row, and
+        // the step does not withhold a post because an earlier answer was wrong.
+        let arrived = region_read(region).await;
+        assert!(
+            !posts_of::<AssetUploadRequest>(&arrived).is_empty(),
+            "the clothing was never uploaded, so the save below named nothing"
+        );
+        assert!(
+            !posts_of::<UpdateInventoryItem>(&arrived).is_empty(),
+            "the save never went out, so there was no 267 to answer it wrongly"
+        );
+    }
+
     /// An offer the region refused stops the step before the circuit, so no
     /// transaction is minted for an upload that never happened.
     ///
-    /// This is the one of the three that costs no wait: the other two each run
+    /// This is the one that costs no wait: the others each run
     /// [`first_hour::STEP_WAIT`] out, because a wrong reply and a silence both
     /// leave a wait running by design. What it witnesses is the step ending on the
     /// offer's own words -- [`Upload::refusal`]'s message carried into the row --
@@ -3098,12 +3372,12 @@ mod tests {
     /// row carries the refusal rather than a transaction nothing was uploaded
     /// under.
     ///
-    /// This is the branch [`shirt`] gives at 1162-1168 and the case the step's own
+    /// This is the branch [`shirt`] gives at 1169-1175 and the case the step's own
     /// comment is about: the 266 names a transaction the pin would hold rather than
     /// answer (`AssetXferUploader.cs` 366-383), so posting it anyway buys a silence
     /// and a row that claims nothing. The cost is the wait, which a wrong reply
     /// does not end -- [`upload_read`] says a refusal is the region answering this
-    /// step's own upload and [`Read::Wrong`] keeps the wait running so that a
+    /// step's own upload and [`AnswerRead::Wrong`] keeps the wait running so that a
     /// region which sent something else first is still answered.
     #[tokio::test]
     async fn the_shirt_step_sends_no_update_when_the_asset_did_not_upload() {
@@ -3112,7 +3386,7 @@ mod tests {
             listener,
             vec![
                 offer_reply(&uploader),
-                completion_reply(SHIRT_ITEM, SHIRT_ASSET),
+                completion_reply(SHIRT_ITEM, SETUP_ASSET),
             ],
         );
         let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
