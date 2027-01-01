@@ -433,9 +433,18 @@ fn baked_to_osd(cache: &[BakedCacheRecord], start: usize, end: usize) -> Option<
             continue;
         };
         let mut itemmap = Map::new();
+        // 147 writes `OSD.FromUInteger(item.TextureIndex)` over a `uint` field
+        // (36), and in the pinned dependency that constructs a **binary** value
+        // (`OpenMetaverse.StructuredData/StructuredData.cs` 812): four bytes big
+        // endian, the review's capture of index 8 being `<binary>AAAACA==</binary>`
+        // and `fixtures/region-write/cases/coerce.txt` 85–86 measuring the same
+        // conversion from the assemblies the pin links. `Llsd::uint` is that
+        // conversion, and the `as u32` is the pin's own field type — a negative
+        // index never reaches here, because the reader at 594 skips one and
+        // `BakedFromOSD` (155–172) skips one too.
         itemmap.insert(
             "textureindex".to_owned(),
-            Llsd::Integer(record.texture_index),
+            Llsd::uint(record.texture_index as u32),
         );
         itemmap.insert("cacheid".to_owned(), Llsd::Uuid(record.cache_id));
         itemmap.insert("textureid".to_owned(), Llsd::Uuid(record.texture_id));
@@ -671,11 +680,34 @@ fn uuid_of(value: &Llsd) -> Result<Uuid, AppearanceDataError> {
 
 /// `tmpOSD.AsInteger()` (954) and `AsReal()` (957, 959): a number reads as the
 /// number and an undef as the zero those calls answer for a missing key.
+///
+/// A binary reads as the four bytes big endian, because that is what
+/// `OSDBinary.AsInteger`'s override answers (`StructuredData.cs` 1727–1730) and
+/// the three keys below are the three the pin writes through
+/// `OSD.FromUInteger`/`FromInteger` and reads back through the same coercion:
+/// `fixtures/region-write/cases/coerce.txt` 85–88 measures it from the
+/// assemblies the pin links — `Binary:00010000 -> 65536`, `Binary:FFFFFFFF ->
+/// -1`, and a binary under four bytes throwing `IndexOutOfRangeException`. This
+/// reader has no throw channel to carry, so a short binary is refused as a value
+/// rather than escaping the row, which is what every other wrong-typed key here
+/// already does. Q899's review FIX 5 is the arm: `textureindex` arrived as a
+/// binary from a row the pin wrote and answered `Value` at 594.
+///
+/// The same coercion answers a four-byte `OSDArray` in the same big-endian order
+/// (`coerce.txt` 94, `Array4:00010010 -> 65552`), and this reader still refuses
+/// one: no key the pin writes carries an array — `BakedToOSD` (147) writes a
+/// binary and the three `Unpack` keys write `FromInteger` — so the arm above is
+/// the whole of the representation the reference produces, and an array here is
+/// a hand-written row and not one of those.
 fn number(value: &Llsd) -> Result<i32, AppearanceDataError> {
     match value {
         Llsd::Undef => Ok(0),
         Llsd::Integer(n) => Ok(*n),
         Llsd::Real(r) => Ok(*r as i32),
+        Llsd::Binary(bytes) => match bytes.first_chunk::<4>() {
+            Some(four) => Ok(i32::from_be_bytes(*four)),
+            None => Err(AppearanceDataError::Value),
+        },
         _ => Err(AppearanceDataError::Value),
     }
 }
@@ -808,14 +840,49 @@ mod tests {
 
     /// One `bakedcache` or `bc8` element: the map `BakedToOSD` writes
     /// (`WearableCacheItem.cs` 147–149) and `Unpack` reads at 1015–1019.
+    ///
+    /// The index is a `<binary>` and not an `<integer>`, because the pin writes
+    /// it with `OSD.FromUInteger` (147) and `TextureIndex` is a `uint` (36), and
+    /// in the pinned dependency that constructs a four-byte big-endian binary
+    /// (`OpenMetaverse.StructuredData/StructuredData.cs` 812). Q899's review FIX
+    /// 5 is the round: this module's writer emitted an integer, its reader took
+    /// one, and a row the pin wrote refused with `AppearanceDataError::Value` at
+    /// 594.
     fn cache_element(index: i32, cache: u8, texture: u8) -> String {
         format!(
-            "<map><key>textureindex</key><integer>{index}</integer>\
+            "<map><key>textureindex</key>{}\
              <key>cacheid</key><uuid>{}</uuid>\
              <key>textureid</key><uuid>{}</uuid></map>",
+            index_osd(index),
             id(cache),
             id(texture)
         )
+    }
+
+    /// The `<binary>` element `OSD.FromUInteger` gives one index, as base64.
+    ///
+    /// The strings are the review's own capture and not this module's encoder run
+    /// over the same values: it serialized index 8 with the pinned library and
+    /// obtained `AAAACA==`, which it read back as 8. The other five are that
+    /// capture's own arithmetic — four bytes big endian of the `uint` — written
+    /// out for the indices this module's tests name, and
+    /// [`a_pinned_four_byte_texture_index_survives_load_and_save`] is the case
+    /// that reads the capture's element back.
+    fn index_osd(index: i32) -> String {
+        let text = match index {
+            -1 => "/////w==",
+            0 => "AAAAAA==",
+            8 => "AAAACA==",
+            9 => "AAAACQ==",
+            40 => "AAAAKA==",
+            44 => "AAAALA==",
+            45 => "AAAALQ==",
+            other => panic!(
+                "the table above covers every index this module's cases name and \
+                 {other} is not in it"
+            ),
+        };
+        format!("<binary>{text}</binary>")
     }
 
     /// The look a caller that loaded a row and then re-saved it builds: the
@@ -1052,6 +1119,84 @@ mod tests {
             "the pair survives the round trip"
         );
         assert_eq!(reread.outfit, read.outfit, "and so does the look beside it");
+        assert!(
+            String::from_utf8_lossy(&saved)
+                .contains("<key>textureindex</key><binary>AAAACA==</binary>"),
+            "and the writer emits the pinned four-byte form the capture holds and \
+             not the integer it used to: a row this region writes is a row the \
+             pin's `BakedFromOSD` (155–172) reads"
+        );
+    }
+
+    /// Q899's review FIX 5, on the row the review itself captured. Pin10 writes
+    /// the texture index with `OSD.FromUInteger` (`WearableCacheItem.cs` 147)
+    /// over a `uint` field (36), and in the pinned dependency that constructs a
+    /// binary value (`OpenMetaverse.StructuredData/StructuredData.cs` 812): the
+    /// review serialized index 8 with the pinned library, obtained
+    /// `<binary>AAAACA==</binary>`, and read it back as 8. The same element in a
+    /// baked-cache row refused here with `AppearanceDataError::Value` at 594,
+    /// because [`number`] took an integer and a real and answered `Value` for
+    /// anything else — and the writer at 445 emitted the integer form the test
+    /// helper above supplied, so the round trip agreed with itself and disagreed
+    /// with the pin.
+    ///
+    /// The row is the capture's element with populated cache ids, read through
+    /// [`unpack`] and written back through [`pack`], which is the load-and-save
+    /// the review asks for.
+    #[test]
+    fn a_pinned_four_byte_texture_index_survives_load_and_save() {
+        let row = format!(
+            "<llsd><map>\
+             <key>serial</key><integer>7</integer>\
+             <key>bakedcache</key><array>\
+             <map><key>textureindex</key><binary>AAAACA==</binary>\
+             <key>cacheid</key><uuid>{}</uuid>\
+             <key>textureid</key><uuid>{}</uuid></map>\
+             <map><key>textureindex</key><binary>AAAACQ==</binary>\
+             <key>cacheid</key><uuid>{}</uuid>\
+             <key>textureid</key><uuid>{}</uuid></map>\
+             </array></map></llsd>",
+            id(0xaa),
+            id(0xbb),
+            id(0xcc),
+            id(0xdd),
+        );
+
+        let read = unpack(row.as_bytes()).expect("the row the pinned library wrote");
+        let cache = read
+            .imported
+            .baked_cache
+            .clone()
+            .expect("the row carries one");
+        assert_eq!(
+            cache[8],
+            BakedCacheRecord {
+                texture_index: 8,
+                cache_id: id(0xaa),
+                texture_id: id(0xbb),
+            },
+            "the capture's element lands at the slot its four bytes name, with the \
+             ids beside it and not the nil pair 47 built"
+        );
+        assert_eq!(cache[9].cache_id, id(0xcc));
+
+        let saved = pack(&look_from(&read), &read.imported);
+        let written = String::from_utf8(saved.clone()).expect("the pin writes UTF-8");
+        assert!(
+            written.contains("<binary>AAAACA==</binary>"),
+            "the save writes the same four bytes the pin wrote"
+        );
+        assert!(
+            written.contains("<binary>AAAACQ==</binary>"),
+            "and the second slot's, so the writer is not reading one record's form"
+        );
+        assert_eq!(
+            unpack(&saved)
+                .expect("the row this module wrote reads")
+                .imported,
+            read.imported,
+            "and the round trip carries both slots back"
+        );
     }
 
     /// The three rules the cache read has that a flat reader would get wrong, all

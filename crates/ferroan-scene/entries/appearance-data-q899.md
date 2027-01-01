@@ -77,6 +77,38 @@ nulling `TextureAsset` on every record they touch (1020, 1033), which is why
 slot each of the eleven records stands for and not its position, so `bakedcache`
 names slots 8, 9, 10, 11, 19 and 20 and `bc8` names 40 through 44.
 
+The review's round named a fourth divergence inside that cache half, and it is a
+format one and not a field one (Q899's review FIX 5).
+`WearableCacheItem.BakedToOSD` (147) writes the record's `textureindex` with
+`OSD.FromUInteger(item.TextureIndex)` over a `uint` field (36), and in the pinned
+libopenmetaverse that constructs an `OSDBinary`: four bytes big endian
+(`OpenMetaverse.StructuredData/StructuredData.cs` 812). The review serialized
+index 8 with that library and obtained `<binary>AAAACA==</binary>`, which read
+back as 8; the same element in a baked-cache row made this module answer
+`AppearanceDataError::Value` at 594, because `number` took an integer and a real
+and refused everything else. Ferroan's writer emitted an integer and its reader
+refused a binary, so the two directions were broken in opposite places and a round
+trip through Ferroan witnessed neither: a row Ferroan wrote read back fine at the
+pin, because the same coercion answers an `OSDInteger` itself
+(`fixtures/region-write/cases/coerce.txt` 32, `Integer:42 -> 42`), and only a row
+the pin wrote failed here. Both sides go through `Llsd::uint` and the `Binary` arm
+now, and the arm reads the override's own rule — `OSDBinary.AsInteger`
+(1727–1730) is the big-endian first four bytes with no length guard, the base's
+`< 4` guard at 168–171 being dead code behind it — which `coerce.txt` 85–88
+measures from the assemblies the pin links: `Binary:00010000 -> 65536`,
+`Binary:FFFFFFFF -> -1`, and a binary under four bytes throwing
+`IndexOutOfRangeException`. This reader has no throw channel to carry, so a short
+binary is a refused value and not a zero, and the same coercion's four-byte
+`OSDArray` form (`coerce.txt` 94) is refused here too, because no key the pin
+writes carries an array. The witness is the review's own capture:
+`a_pinned_four_byte_texture_index_survives_load_and_save` hardcodes the two
+`<binary>` elements it recorded, loads a row carrying them at slots 8 and 9 with
+populated uuids, asserts both indices, re-packs the row and reads it again, and
+`an_imported_serial_and_cache_survive_the_load_and_the_save` requires the writer's
+output to hold `<key>textureindex</key><binary>AAAACA==</binary>` — the integer
+form that test's `cache_element` helper used to emit is what the row carried
+before, and the helper now writes the binary through `index_osd`.
+
 Three bounds the pin does not have, all under `avatar.rows`' 4,096 and reported
 through `ferroan_diag::refuse` on route `bot.load-persistent`: the layer count an
 `Unpack` resize would allocate (978), the length of the attachment append loop
