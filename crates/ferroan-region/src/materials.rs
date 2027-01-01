@@ -1683,16 +1683,45 @@ mod tests {
         part
     }
 
-    /// An asset client pointed at a port nothing listens on. The startup walk's
-    /// fetch loop and the continuation's both answer `Err` from every id and store
-    /// nothing, which is what lets the two bound tests below assert about the
-    /// walking and the carrying alone and not about a service that answered.
-    fn dead_asset_client() -> crate::remote_asset::AssetClient {
+    /// An asset client whose every fetch fails. The startup walk's fetch loop and
+    /// the continuation's both answer `Err` from every id and store nothing, which
+    /// is what lets the two bound tests below assert about the walking and the
+    /// carrying alone and not about a service that answered.
+    ///
+    /// A port nothing listens on answers the same `Err`, and it cost the two bound
+    /// tests their verdict on Windows: there a refused connection to a closed
+    /// loopback port takes about two seconds, so the thirty fetches that fit
+    /// inside [`MAX_STARTUP_FILL`]'s sixty-second ceiling ended the pass at
+    /// [`FillStop::Time`] where both tests read a count or a collection bound, and
+    /// 994 ids stood where 768 were wanted (PR #1252's `checks (windows-latest)`
+    /// leg). A listener that takes every connection and closes it fails the same
+    /// fetches in microseconds, so what those tests measure is the bound and not
+    /// the host.
+    ///
+    /// One task for the whole test and not one per connection: the fetch loop is
+    /// sequential, so the listener takes a connection, closes it and takes the
+    /// next, and the task ends with the test's own runtime.
+    async fn dead_asset_client() -> crate::remote_asset::AssetClient {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("the bound port"));
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _peer)) = listener.accept().await else {
+                    break;
+                };
+                // Closed unread, which reaches the client as a reset or as the end
+                // of the stream either way: the fetch loop's `Err` leg, which is
+                // what a refused connection gives it too.
+                drop(socket);
+            }
+        });
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
             .build()
             .unwrap();
-        crate::remote_asset::AssetClient::new("http://127.0.0.1:1", http)
+        crate::remote_asset::AssetClient::new(&base, http)
             .expect("a non-empty service uri builds a client")
     }
 
@@ -2228,7 +2257,13 @@ mod tests {
             .collect();
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let before = ferroan_diag::metrics();
-        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
+        let fill = fill_stored_objects_with_clock(
+            &store,
+            &groups,
+            Some(&dead_asset_client().await),
+            still_clock(),
+        )
+        .await;
         let after = ferroan_diag::metrics();
         assert_eq!(
             fill.stopped,
@@ -2290,7 +2325,13 @@ mod tests {
             .collect();
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let before = ferroan_diag::metrics();
-        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
+        let fill = fill_stored_objects_with_clock(
+            &store,
+            &groups,
+            Some(&dead_asset_client().await),
+            still_clock(),
+        )
+        .await;
         let after = ferroan_diag::metrics();
         assert_eq!(
             fill.stopped,
@@ -2328,8 +2369,8 @@ mod tests {
     /// The 100 ids are deliberately fewer than [`MAX_STARTUP_MATERIAL_ASSETS`], so
     /// the count bound cannot fire and what stops the walk can only be the ceiling.
     /// The control is [`the_startup_fill_carries_what_the_count_bound_leaves`]: over
-    /// 257 ids on the real clock it stops at the count bound instead, and a fill
-    /// with no ceiling would run all 100.
+    /// 257 ids on a clock that stands still it stops at the count bound instead,
+    /// and a fill with no ceiling would run all 100.
     #[tokio::test]
     async fn the_startup_fill_stops_at_the_time_bound_and_reports_it() {
         let _turn = startup_bound_turn().await;
@@ -2354,7 +2395,8 @@ mod tests {
             Arc::new(move || counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64);
         let before = ferroan_diag::metrics();
         let fill =
-            fill_stored_objects_with_clock(&store, &groups, Some(&dead_asset_client()), now).await;
+            fill_stored_objects_with_clock(&store, &groups, Some(&dead_asset_client().await), now)
+                .await;
         let after = ferroan_diag::metrics();
         let read = reads.load(std::sync::atomic::Ordering::SeqCst);
         assert!(
@@ -2419,7 +2461,13 @@ mod tests {
             },
         ];
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
-        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
+        let fill = fill_stored_objects_with_clock(
+            &store,
+            &groups,
+            Some(&dead_asset_client().await),
+            still_clock(),
+        )
+        .await;
         assert_eq!(
             fill,
             MaterialsFill {
@@ -2498,11 +2546,11 @@ mod tests {
     /// The finding is that a material a part carries in its own
     /// `OpenSim`/`Materials` attribute never reaches the store, so the viewer is
     /// told it is absent while the part holds it. The service here is the one
-    /// pointed at a port nothing listens on, so the attribute is the only route
-    /// to the store: if 348 were not called, or its pairs not adopted, `adopted`
-    /// would be zero and the store empty. The texture names a second id, whose
-    /// fetch the dead service answers with nothing, which is what keeps the two
-    /// legs apart — a material in the store cannot have come from the asset leg.
+    /// whose every fetch fails, so the attribute is the only route to the store:
+    /// if 348 were not called, or its pairs not adopted, `adopted` would be zero
+    /// and the store empty. The texture names a second id, whose fetch the dead
+    /// service answers with nothing, which is what keeps the two legs apart — a
+    /// material in the store cannot have come from the asset leg.
     #[tokio::test]
     async fn the_startup_fill_adopts_what_a_part_attribute_carries() {
         let Some((legacy, face)) = recorded_legacy_element() else {
@@ -2515,7 +2563,13 @@ mod tests {
             parts: vec![part_with_legacy_attribute(legacy, texture, face)],
         }];
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
-        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
+        let fill = fill_stored_objects_with_clock(
+            &store,
+            &groups,
+            Some(&dead_asset_client().await),
+            still_clock(),
+        )
+        .await;
         assert_eq!(
             fill,
             MaterialsFill {
@@ -2580,7 +2634,8 @@ mod tests {
         }];
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let (assets, _release, _arrived, requests) = gated_asset_client(Vec::new(), false).await;
-        let fill = fill_stored_objects(&store, &groups, Some(&assets)).await;
+        let fill =
+            fill_stored_objects_with_clock(&store, &groups, Some(&assets), still_clock()).await;
         let asked = requests.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             asked, 0,
@@ -2623,8 +2678,8 @@ mod tests {
     /// pin's order is the answer: `GetStoredMaterialsInPart` runs
     /// `GetLegacyStoredMaterialsInPart` at 348 and that stores the embedded value
     /// at 322, while the fetch is 392 — twenty lines and one `if` later. A region
-    /// with no URI therefore adopts exactly what the region with a dead port
-    /// adopts, and the difference between the two runs is only in `named`: the
+    /// with no URI therefore adopts exactly what the region with a refusing
+    /// service does, and the difference between the two runs is only in `named`: the
     /// walk still counts the id the texture names, and carries nothing, because
     /// the capability does not decline the work with no client: its no-client leg
     /// adopts the embedded references and leaves the bare ones, 392 being the only
@@ -2735,7 +2790,7 @@ mod tests {
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let caps = wired_to(
             Arc::clone(&store),
-            Some(dead_asset_client()),
+            Some(dead_asset_client().await),
             vec![missing_id],
             still_clock(),
         );
@@ -2850,7 +2905,8 @@ mod tests {
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let (assets, _release, _arrived, requests) = gated_asset_client(documents, false).await;
         let groups = frame.stored_groups();
-        let mut fill = fill_stored_objects(&store, &groups, Some(&assets)).await;
+        let mut fill =
+            fill_stored_objects_with_clock(&store, &groups, Some(&assets), still_clock()).await;
         assert_eq!(
             fill.stopped,
             Some(FillStop::Collected),
@@ -3091,7 +3147,7 @@ mod tests {
         let (reads, now) = ticking_clock();
         let caps = wired_to(
             Arc::clone(&store),
-            Some(dead_asset_client()),
+            Some(dead_asset_client().await),
             ids.clone(),
             now,
         );
@@ -3592,7 +3648,10 @@ mod tests {
         };
         let texture = Uuid::from_bytes([0x9a; 16]);
         for (label, assets) in [
-            ("a service that holds nothing", Some(dead_asset_client())),
+            (
+                "a service that holds nothing",
+                Some(dead_asset_client().await),
+            ),
             ("no service at all", None),
         ] {
             let mut part = part_with_legacy_attribute(legacy, texture, face.clone());
@@ -3783,7 +3842,10 @@ mod tests {
         };
         let texture = Uuid::from_bytes([0x9a; 16]);
         for (label, assets) in [
-            ("a service that holds nothing", Some(dead_asset_client())),
+            (
+                "a service that holds nothing",
+                Some(dead_asset_client().await),
+            ),
             ("no service at all", None),
         ] {
             let mut part = part_with_legacy_attribute(legacy, texture, face.clone());
