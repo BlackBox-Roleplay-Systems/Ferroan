@@ -1823,19 +1823,28 @@ mod tests {
             assert_eq!(differences[0].second, second);
         }
 
-        // And the field is left out where a door moved the avatar, exactly as the
-        // first is, so two servers whose regions caught the falling avatar at
-        // different instants after the answer still agree about the land rule.
+        // And the fields are left out where a door moved the avatar, all three of
+        // them and not the two above, so two servers whose regions caught the
+        // falling avatar at different instants after the answer still agree about
+        // the land rule. The third is here because it is the one the driver's guard
+        // reads, and because a fall is the shape that gives it a figure of its own:
+        // the deepest block of the window is below both firsts, so each leg's
+        // farthest is farther from its own `before` than either of them, and the
+        // two sides' farthest differ from each other by the same fall the two above
+        // differ by. Without the exclusion this pair parts in three fields per leg
+        // and reads as a divergence in the land rule.
         let in_flight = |side: &str, fall: f32| Recording {
             legs: vec![
                 Leg {
                     observed: Some([150.0, 128.0, 30.0 - fall]),
                     observed_after_answer: Some([150.0, 128.0, 29.0 - fall]),
+                    observed_furthest: Some([150.0, 128.0, 28.0 - fall]),
                     ..leg("warm", Some([150.0, 128.0, 30.0]), Some(ANSWER_WARM))
                 },
                 Leg {
                     observed: Some([128.5, 128.5, 30.0 - fall]),
                     observed_after_answer: Some([128.5, 128.5, 29.0 - fall]),
+                    observed_furthest: Some([128.5, 128.5, 28.0 - fall]),
                     ..leg("test", Some([128.5, 128.5, 30.0]), Some(ANSWER_TEST))
                 },
             ],
