@@ -1,0 +1,2899 @@
+{
+  "tool": "tools/friends-rights-oracle",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs",
+    "Source/OpenSim.Services.Interfaces/IFriendsService.cs",
+    "Source/OpenSim.Services.Interfaces/IPresenceService.cs",
+    "Source/OpenSim.Services.Connectors/Friends/FriendsSimConnector.cs",
+    "Source/OpenSim.Framework/Login.cs",
+    "Source/OpenSim.Framework/ThrottleOutPacketType.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Source/OpenSim.Framework.Monitoring/JobEngine.cs",
+    "Source/OpenSim.Framework.Monitoring/StatsManager.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/OpenSimUDPBase.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
+    "Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestLLUDPServer.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestClient.cs"
+  ],
+  "env": {
+    "openmetaverse": "1.2.0.0",
+    "ids": [
+      {
+        "name": "asker",
+        "id": "00000000-0000-4000-8000-000000000862"
+      },
+      {
+        "name": "friend",
+        "id": "00000000-0000-4000-8000-000000000863"
+      },
+      {
+        "name": "region",
+        "id": "00000000-0000-4000-8000-000000000864"
+      },
+      {
+        "name": "asker-session",
+        "id": "00000000-0000-4000-8000-000000000865"
+      },
+      {
+        "name": "friend-session",
+        "id": "00000000-0000-4000-8000-000000000866"
+      },
+      {
+        "name": "asker-secure-session",
+        "id": "00000000-0000-4000-8000-000000000869"
+      },
+      {
+        "name": "friend-secure-session",
+        "id": "00000000-0000-4000-8000-000000000867"
+      },
+      {
+        "name": "other",
+        "id": "00000000-0000-4000-8000-000000000868"
+      }
+    ],
+    "names": {
+      "asker": "Q972asker Viewer",
+      "friend": "Q972friend Viewer"
+    },
+    "circuits": [
+      {
+        "client": "asker",
+        "code": 1,
+        "lludpclient-argument": 1,
+        "llclientview-argument": 1
+      },
+      {
+        "client": "friend",
+        "code": 2,
+        "lludpclient-argument": 2,
+        "llclientview-argument": 2
+      }
+    ],
+    "rights": {
+      "none": 0,
+      "can-see-online": 1,
+      "can-see-on-map": 2,
+      "can-modify-objects": 4
+    },
+    "alerts": {
+      "terminate": {
+        "text": "Unable to terminate friendship on this sim.",
+        "source": "FriendsModule.cs 807",
+        "packet": "AlertMessage",
+        "sender": "LLClientView.SendAlertMessage 3186-3192",
+        "message-bytes": "556E61626C6520746F207465726D696E61746520667269656E6473686970206F6E20746869732073696D2E00"
+      },
+      "grant": {
+        "text": "Unable to grant rights.",
+        "source": "FriendsModule.cs 910",
+        "packet": "AlertMessage",
+        "sender": "LLClientView.SendAlertMessage 3186-3192",
+        "message-bytes": "556E61626C6520746F206772616E74207269676874732E00",
+        "returns": true
+      }
+    },
+    "doors": {
+      "remove-friendship": {
+        "method": "FriendsModule.RemoveFriendship 804-832",
+        "packet": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "handler": "LLClientView.HandlerTerminateFriendship 9175-9181",
+        "subscription": "LLClientView.cs 8549, static, doasync",
+        "sender": "LLClientView.SendTerminateFriend 4167-4174"
+      },
+      "grant-rights": {
+        "method": "FriendsModule.GrantRights 891-946",
+        "packet": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "handler": "LLClientView.HandleGrantUserRights 12427-12433",
+        "subscription": "LLClientView.cs 8730, static, doasync",
+        "sender": "LLClientView.SendChangeUserRights 13438-13452"
+      }
+    },
+    "category": {
+      "name": "Task",
+      "value": 4
+    },
+    "connector": {
+      "calls": "empty in every case",
+      "reason": "FriendsSimConnector.FriendshipTerminated (99) and GrantRights (112) are not virtual; both funnel into \u0060private bool Call\u0060 (141-185) inside Util.FireAndForget, which returns true at 184 on every path, and m_FriendsSimConnector (FriendsModule.cs 77, assigned at 179) is a plain protected field. The one virtual member, FriendshipOffered (52-66), is not called by either door. The witness for the leg is presence-service: GetAgents at 822 or 929 is asked before the connector would be reached, and an empty answer holds the leg at 823 or 930.",
+      "region": "GridService.GetRegionByUUID would answer null in any case (SceneHelpers.cs 270-284), and Call tests the region itself at 146-147."
+    },
+    "fire-and-forget": "RegressionTest"
+  },
+  "cases": [
+    {
+      "case": "terminate-here",
+      "door": "remove-friendship",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": null
+      },
+      "in": {
+        "name": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "other-id": "00000000-0000-4000-8000-000000000863"
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "session-id": "00000000-0000-4000-8000-000000000865",
+            "other-id": "00000000-0000-4000-8000-000000000863"
+          }
+        },
+        {
+          "seq": 1,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008630000000000004000800000000000086600000000000040008000000000000862",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000863",
+            "session-id": "00000000-0000-4000-8000-000000000866",
+            "other-id": "00000000-0000-4000-8000-000000000862"
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": []
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "answer": []
+        }
+      ],
+      "rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 2,
+        "sent": [
+          "asker:TerminateFriendship",
+          "friend:TerminateFriendship"
+        ],
+        "alert": null,
+        "friend-notified": true,
+        "leg": "local"
+      }
+    },
+    {
+      "case": "terminate-child",
+      "door": "remove-friendship",
+      "shape": "child",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": true,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": null
+      },
+      "in": {
+        "name": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "other-id": "00000000-0000-4000-8000-000000000863"
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "session-id": "00000000-0000-4000-8000-000000000865",
+            "other-id": "00000000-0000-4000-8000-000000000863"
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": []
+        }
+      ],
+      "rows": [],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 1,
+        "sent": [
+          "asker:TerminateFriendship"
+        ],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "grid"
+      }
+    },
+    {
+      "case": "terminate-absent",
+      "door": "remove-friendship",
+      "shape": "absent",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": null
+      },
+      "in": {
+        "name": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "other-id": "00000000-0000-4000-8000-000000000863"
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "session-id": "00000000-0000-4000-8000-000000000865",
+            "other-id": "00000000-0000-4000-8000-000000000863"
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": []
+        }
+      ],
+      "rows": [],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 1,
+        "sent": [
+          "asker:TerminateFriendship"
+        ],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "grid"
+      }
+    },
+    {
+      "case": "terminate-service-refuses",
+      "door": "remove-friendship",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "refuses",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": null
+      },
+      "in": {
+        "name": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "other-id": "00000000-0000-4000-8000-000000000863"
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "session-id": "00000000-0000-4000-8000-000000000865",
+            "other-id": "00000000-0000-4000-8000-000000000863"
+          }
+        },
+        {
+          "seq": 1,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008630000000000004000800000000000086600000000000040008000000000000862",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000863",
+            "session-id": "00000000-0000-4000-8000-000000000866",
+            "other-id": "00000000-0000-4000-8000-000000000862"
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": false
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": false
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "answer": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 2,
+        "sent": [
+          "asker:TerminateFriendship",
+          "friend:TerminateFriendship"
+        ],
+        "alert": null,
+        "friend-notified": true,
+        "leg": "local"
+      }
+    },
+    {
+      "case": "terminate-alert",
+      "door": "remove-friendship",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [
+        "delete-friendship"
+      ],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": null
+      },
+      "in": {
+        "name": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "other-id": "00000000-0000-4000-8000-000000000863"
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "AlertMessage",
+          "type": 65670,
+          "category": 4,
+          "length": 56,
+          "bytes": "400000000000FFFF00862C556E61626C6520746F207465726D696E61746520667269656E6473686970206F6E20746869732073696D2E0000",
+          "fields": {
+            "message": "Unable to terminate friendship on this sim.",
+            "message-bytes": "556E61626C6520746F207465726D696E61746520667269656E6473686970206F6E20746869732073696D2E00",
+            "alerts": 0
+          }
+        },
+        {
+          "seq": 1,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "session-id": "00000000-0000-4000-8000-000000000865",
+            "other-id": "00000000-0000-4000-8000-000000000863"
+          }
+        },
+        {
+          "seq": 2,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "TerminateFriendship",
+          "type": 65836,
+          "category": 4,
+          "length": 58,
+          "bytes": "400000000000FFFF012C000000000000400080000000000008630000000000004000800000000000086600000000000040008000000000000862",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000863",
+            "session-id": "00000000-0000-4000-8000-000000000866",
+            "other-id": "00000000-0000-4000-8000-000000000862"
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": []
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "answer": []
+        }
+      ],
+      "rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 3,
+        "sent": [
+          "asker:AlertMessage",
+          "asker:TerminateFriendship",
+          "friend:TerminateFriendship"
+        ],
+        "alert": "terminate",
+        "friend-notified": true,
+        "leg": "local"
+      }
+    },
+    {
+      "case": "grant-here",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086300000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 0
+              }
+            ]
+          }
+        },
+        {
+          "seq": 1,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "OfflineNotification",
+          "type": 65859,
+          "category": 4,
+          "length": 27,
+          "bytes": "400000000000FFFF01430100000000000040008000000000000862",
+          "fields": {
+            "agents": [
+              "00000000-0000-4000-8000-000000000862"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086300000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 0
+              }
+            ]
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 0,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 0
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 3,
+        "sent": [
+          "asker:ChangeUserRights",
+          "friend:OfflineNotification",
+          "friend:ChangeUserRights"
+        ],
+        "alert": null,
+        "friend-notified": true,
+        "leg": "local"
+      }
+    },
+    {
+      "case": "grant-other-bit",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 0,
+        "to": 1
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086301000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 1
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 0,
+                "their-flags": 0
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 0,
+                "their-flags": 0
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 0,
+                "their-flags": 0
+              }
+            ]
+          }
+        ],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 0,
+                "their-flags": 0
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 0,
+                "their-flags": 0
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086301000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 1
+              }
+            ]
+          }
+        },
+        {
+          "seq": 1,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "OnlineNotification",
+          "type": 65858,
+          "category": 4,
+          "length": 27,
+          "bytes": "400000000000FFFF01420100000000000040008000000000000862",
+          "fields": {
+            "agents": [
+              "00000000-0000-4000-8000-000000000862"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086301000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 1
+              }
+            ]
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "answer": true
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 0
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 0,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 3,
+        "sent": [
+          "asker:ChangeUserRights",
+          "friend:OnlineNotification",
+          "friend:ChangeUserRights"
+        ],
+        "alert": null,
+        "friend-notified": true,
+        "leg": "local"
+      }
+    },
+    {
+      "case": "grant-no-change",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 1
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086301000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 1
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086301000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 1
+              }
+            ]
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "answer": true
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 1,
+        "sent": [
+          "asker:ChangeUserRights"
+        ],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "silent"
+      }
+    },
+    {
+      "case": "grant-child",
+      "door": "grant-rights",
+      "shape": "child",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": true,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086300000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 0
+              }
+            ]
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 0,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 1,
+        "sent": [
+          "asker:ChangeUserRights"
+        ],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "grid"
+      }
+    },
+    {
+      "case": "grant-absent",
+      "door": "grant-rights",
+      "shape": "absent",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086300000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 0
+              }
+            ]
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 0,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 1,
+        "sent": [
+          "asker:ChangeUserRights"
+        ],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "grid"
+      }
+    },
+    {
+      "case": "grant-service-refuses",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "refuses",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086300000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 0
+              }
+            ]
+          }
+        },
+        {
+          "seq": 1,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "OfflineNotification",
+          "type": 65859,
+          "category": 4,
+          "length": 27,
+          "bytes": "400000000000FFFF01430100000000000040008000000000000862",
+          "fields": {
+            "agents": [
+              "00000000-0000-4000-8000-000000000862"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "client": "friend",
+          "id": "00000000-0000-4000-8000-000000000863",
+          "name": "ChangeUserRights",
+          "type": 65857,
+          "category": 4,
+          "length": 47,
+          "bytes": "400000000000FFFF014100000000000040008000000000000862010000000000004000800000000000086300000000",
+          "fields": {
+            "agent-id": "00000000-0000-4000-8000-000000000862",
+            "rights": [
+              {
+                "agent-related": "00000000-0000-4000-8000-000000000863",
+                "related-rights": 0
+              }
+            ]
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0,
+          "answer": false
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 0,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 0
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 3,
+        "sent": [
+          "asker:ChangeUserRights",
+          "friend:OfflineNotification",
+          "friend:ChangeUserRights"
+        ],
+        "alert": null,
+        "friend-notified": true,
+        "leg": "local"
+      }
+    },
+    {
+      "case": "grant-alert",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [
+        "store-rights"
+      ],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "presence-service": [
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000862"
+          ]
+        ],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000863",
+                "friend": "00000000-0000-4000-8000-000000000862",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "client": "asker",
+          "id": "00000000-0000-4000-8000-000000000862",
+          "name": "AlertMessage",
+          "type": 65670,
+          "category": 4,
+          "length": 36,
+          "bytes": "400000000000FFFF008618556E61626C6520746F206772616E74207269676874732E0000",
+          "fields": {
+            "message": "Unable to grant rights.",
+            "message-bytes": "556E61626C6520746F206772616E74207269676874732E00",
+            "alerts": 0
+          }
+        }
+      ],
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 1,
+        "sent": [
+          "asker:AlertMessage"
+        ],
+        "alert": "grant",
+        "friend-notified": false,
+        "leg": "silent"
+      }
+    },
+    {
+      "case": "grant-nolist",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "none",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [],
+      "service": [],
+      "rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 0,
+        "sent": [],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "silent"
+      }
+    },
+    {
+      "case": "grant-nofriend",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "seed": "other",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": true,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000868",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000868",
+                "my-flags": 1,
+                "their-flags": 1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [],
+      "service": [],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000868",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000868",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000868",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 0,
+        "sent": [],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "silent"
+      }
+    },
+    {
+      "case": "terminate-no-handler",
+      "door": "remove-friendship",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": false,
+      "rights": {
+        "from": 1,
+        "to": null
+      },
+      "in": {
+        "name": "TerminateFriendship",
+        "type": 65836,
+        "length": 58,
+        "bytes": "400000000000FFFF012C000000000000400080000000000008620000000000004000800000000000086500000000000040008000000000000863",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "other-id": "00000000-0000-4000-8000-000000000863"
+      },
+      "arrival": {
+        "service": [],
+        "presence-service": [],
+        "cache": [],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [],
+      "service": [],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [],
+      "online-cache": [],
+      "flags": {
+        "scenes": 0,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 0,
+        "sent": [],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "silent"
+      }
+    },
+    {
+      "case": "grant-no-handler",
+      "door": "grant-rights",
+      "shape": "here",
+      "presence": {
+        "asker": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "seed": "pair",
+      "service-mode": "normal",
+      "overrides": [],
+      "registered": false,
+      "rights": {
+        "from": 1,
+        "to": 0
+      },
+      "in": {
+        "name": "GrantUserRights",
+        "type": 65856,
+        "length": 63,
+        "bytes": "400000000000FFFF01400000000000004000800000000000086200000000000040008000000000000865010000000000004000800000000000086300000000",
+        "agent-id": "00000000-0000-4000-8000-000000000862",
+        "session-id": "00000000-0000-4000-8000-000000000865",
+        "rights": [
+          {
+            "agent-related": "00000000-0000-4000-8000-000000000863",
+            "related-rights": 0
+          }
+        ]
+      },
+      "arrival": {
+        "service": [],
+        "presence-service": [],
+        "cache": [],
+        "online-cache": [],
+        "packets": 0
+      },
+      "sends": [],
+      "service": [],
+      "rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [],
+      "online-cache": [],
+      "flags": {
+        "scenes": 0,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "verdict": {
+        "packets": 0,
+        "sent": [],
+        "alert": null,
+        "friend-notified": false,
+        "leg": "silent"
+      }
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}
