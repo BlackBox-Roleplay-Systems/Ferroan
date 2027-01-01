@@ -107,7 +107,7 @@ the improved instant message at 1167-1256 rather than serialising a packet, whic
 is exactly why a second reading is worth having: a Ferroan encoder that agreed
 with the rig's own struct would still not have agreed with the wire.
 
-## The thirty-six cases
+## The thirty-seven cases
 
 Group notices live in `OnInstantMessage`'s `GroupNotice` arm (GroupsModule.cs
 427-533), so the cases follow that arm's order and then the three paths that read
@@ -154,6 +154,7 @@ is neither an answer nor a notice reaches nothing and 14f records that as
 | 14d | an invite id no row carries does nothing past the read | 361's `GetAgentToGroupInvite`, then 363-367's `return` |
 | 14e | a row whose agent is not the sender does nothing | 371-374's parse and 375's `fromAgentID == invitee` test |
 | 14f | a dialog that is neither answer reaches no group call at all | 358's test, and 427's `else if` so the notices arm is not reached either |
+| 15 | the away queue: six members over the rig's three presence values, each of the four outcomes once | 514-531: 518's two tests, 522's `CreateGroupNoticeIM` per member who passes, 524's `GetActiveRootClient` (1466-1477), 526's send, 527-528's `else away.Add(msg)`, 530-531's `m_noticeSender.Send`; `GroupNoticeSender.cs` 36-42 for why the queue is its own and 48 for its width |
 
 Three of the case groups carry a comparison rather than a value, because the
 value alone would not decide the question:
@@ -181,10 +182,18 @@ value alone would not decide the question:
 
 Stated so that nothing looks covered that is not.
 
-- **The away queue.** 528-529 collects members with no local root and hands them
-  to `m_noticeSender.Send`, which is Q768 (P5.28b) and depends on P4.30. Case 5's
-  `transfer_module_calls=-` witnesses that its queue was empty, not what the
-  sender would have done with one.
+- **The away queue's width and order.** Case 15 carries 527-531 and each message
+  it hands over, but two figures beside it are the rig's own and not
+  measurements. `notice_sender_in_flight=4` is `GroupNoticeSender.DefaultInFlight`
+  (48) read back off the constant, and two messages are indistinguishable from one
+  worker taking both, so the wave's width is held by
+  `src/group_notice_away/tests.rs` and not by this file. And the away blocks are
+  in the rig's ordinal order and not in call order — the pin's four workers read
+  one unbounded channel concurrently — so no consumer may assert a cross-recipient
+  order. What 530-531's `Send` posts to the grid service after that is Q944's
+  `GridInstantMessage` conversion and Q944's own tests. Case 5's
+  `transfer_module_calls=-` was the whole of this before case 15, and witnesses
+  only that its queue was empty.
 - **A bucket that fails to decode.** 471-475 catches the decode failure, logs and
   `return`s — silently, with no alert and nothing stored. Real behaviour, not
   recorded: the brief's twelve groups did not name it and every bucket here
@@ -213,16 +222,27 @@ Stated so that nothing looks covered that is not.
   and 14b the refusal beside them; the invitee's own client is not where the row
   lands, it is where the message lands, and 14a's child agent puts it on the
   transfer module's side of 1666 instead.
-- **Members outside this process.** 527-531 is the same away queue.
+- **Members outside this region.** Case 15's two away agents are ids no client of
+  this process answers for, and 524 cannot tell a member rooted on another region
+  server from one who is offline, because both hold no local root. No case here
+  puts the two apart.
 
 The consuming tests are in
 `crates/ferroan-region/src/group_notices.rs` (cases 7a, 7b and 8),
+`crates/ferroan-region/src/group_notice_send/tests.rs` (Q942's twelve — 0a-0c,
+1a-1d, 2, 3, 4, 5 and 6 — and Q768's case 15 over a route),
+`crates/ferroan-region/src/group_notice_delivery/tests.rs` (11a-11e),
+`crates/ferroan-region/src/group_notice_away/tests.rs` (case 15's queue: the
+wave, the bound, the closed route and the width no case records),
 `crates/ferroan-region/src/group_invites.rs` (Q760's ten, 13a-13d and 14a-14f),
-`crates/ferroan-region/src/main.rs` (cases 9 and 7a, and Q760's ten over the
+`crates/ferroan-region/src/main.rs` (cases 9 and 7a and Q760's ten over the
 region's own circuit into a seeded groups store — the invite from one seated
 viewer's packet, the stored row read back over a second connection, and the
-invitation and the accept's answer out on the invitee's circuit) and
-`crates/ferroan-client/src/circuit.rs` (cases 9 and 10). The three region files
-read this one with `include_str!` and hold Ferroan's own answer against the pin's;
-the client's carries the same values as literals beside the case they came from.
-The compare is Rust against C# (D150); no Ferroan round trip is a fixture here.
+invitation and the accept's answer out on the invitee's circuit — and Q942's case
+4 and Q768's case 15 the same way, case 15's two away messages leaving through
+the route) and `crates/ferroan-client/src/circuit.rs` (cases 9 and 10). The five
+region files that read this one with `include_str!` hold Ferroan's own answer
+against the pin's; the away module takes no figure from it and names the case in
+its own doc; and the client's carries the same values as literals beside the case
+they came from. The compare is Rust against C# (D150); no Ferroan round trip is a
+fixture here.
