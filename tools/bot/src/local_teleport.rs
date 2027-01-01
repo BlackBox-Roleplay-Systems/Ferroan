@@ -91,9 +91,9 @@ pub const RECORD_NAME: &str = "local-teleport";
 /// comparator one byte over and a refusal rather than an allocation of the whole
 /// file. The cap is 16 KiB and the file it holds is about a kilobyte: six comment
 /// lines, four `key=value` headers, one position line and two leg rows whose
-/// longest field is the 45-byte answer. The headroom is for a note a future field
-/// carries and not for a row count, which [`LEGS`] fixes at two, and it is what
-/// lets a fifth position be added -- as the observed position was -- without
+/// longest field is the 46-byte warm answer. The headroom is for a note a future
+/// field carries and not for a row count, which [`LEGS`] fixes at two, and it is
+/// what lets a fifth position be added -- as the observed position was -- without
 /// moving this cap or the limit file beside it.
 ///
 /// There is no row id beside this one, and the absence is deliberate: a
