@@ -20,9 +20,10 @@ ferroan-types = { path = "../ferroan-types" }
 glam = "0.34.1"
 icu_collator = "2.4"
 icu_locale_core = "2.4"
-# The canonical-equivalence half of the people search's prefix rule (Q953): the
-# one-argument `StartsWith` at UserManagementModule.cs 317 treats the two Unicode
-# spellings of one accented letter as equal and `pick_order.rs`'s collator is the
+# The canonical-decomposition half of the people search's prefix rule (Q953): the
+# one-argument `StartsWith` at UserManagementModule.cs 317 walks collation elements
+# and not code points, so both sides are taken apart into their canonical
+# decompositions before they are compared, and `pick_order.rs`'s collator is the
 # wrong tool for a prefix, for the reasons `name_prefix.rs` gives. `icu_normalizer`
 # has been in the lock since Q860 brought `icu_collator` in and its `compiled_data`
 # feature has been on through that crate's defaults, so this names the edge and

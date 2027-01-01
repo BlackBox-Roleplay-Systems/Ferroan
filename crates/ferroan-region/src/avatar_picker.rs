@@ -229,10 +229,10 @@ pub(super) fn avatar_picker(
         // expressions and not a lower-casing: the one-argument `StartsWith` at
         // 317-318 reads the current culture and treats the two Unicode spellings
         // of one accented letter as equal, while folding nothing and expanding
-        // neither ß nor Æ. The rule is measured over the seventeen pairs the
-        // recording holds under `search.culture.pairs` and lives in
-        // `crates/ferroan-client/src/name_prefix.rs`, which answers all seventeen
-        // as the pin answers them and records the two tables behind that.
+        // neither ß nor Æ. The rule is measured over the twenty-five pairs and the 956 rows
+        // the recording holds under `search.culture.pairs` and `search.culture.boundary`, and
+        // lives in `crates/ferroan-client/src/name_prefix.rs`, which answers all of them as
+        // the pin answers them and records the three tables behind that.
         let q = QueryKey::new(&query);
         for (id, first, last) in names.cached_users() {
             if found.contains(&id) {
@@ -295,8 +295,8 @@ pub(super) fn avatar_picker(
 ///   many entries match. The equality at 99-100 is `Equals`, which on .NET is
 ///   ordinal over the two en-US-lower-cased strings, so this branch is
 ///   [`culture_lower`] on both sides and an ordinal `==` and not [`QueryKey`]:
-///   folding the strip or the composing step in here would make two domains equal
-///   that 99 holds unequal.
+///   folding an element stream in here — dropping the ignorable code points out of either
+///   side, or decomposing it — would make two domains equal that 99 holds unequal.
 ///
 /// Both scans skip an id the account pass already put in `found` (82-83, 97-98)
 /// and neither adds to it, as the second pass does not (318).
@@ -315,7 +315,7 @@ pub(super) fn avatar_picker(
 /// A third was recorded here and is closed. The pin's `ToLower()` at 76, 92, 99
 /// and 100 and its one-argument `StartsWith` at 84 all read the culture a region
 /// installs, and this file read Rust's mapping and an ordinal comparison; that
-/// was Q953's finding 5 and it is fixed by the same two tables 317 is fixed by,
+/// was Q953's finding 5 and it is fixed by the same three tables 317 is fixed by,
 /// [`QueryKey`] for the prefix at 84 and [`culture_lower`] for the equality at
 /// 99-100.
 ///
@@ -365,7 +365,7 @@ fn additional_users(
     // 84's `d.LastName.ToLower().StartsWith(match1)` is the one-argument
     // `StartsWith`, and on .NET 10.0.15 under en-US that is the culture-sensitive
     // comparison 317 uses and not an ordinal one: measured over the recording's
-    // own seventeen pairs, a `match1` built from `e` plus U+0301 finds a cached
+    // own twenty-five pairs, a `match1` built from `e` plus U+0301 finds a cached
     // U+00E9 here, a join control one side carries and the other does not makes no
     // difference, and the same two strings compare unequal ordinally. So this
     // branch is keyed the way 317's is, and the query carries the `@` 77 puts back
@@ -392,8 +392,8 @@ fn additional_users(
     // answers false, which is what tells the two apart on this runtime. So this
     // branch lower-cases both sides and compares ordinally, and it lower-cases with
     // en-US's mapping and not Rust's: [`culture_lower`] is 310's `ToLower` and
-    // nothing else, with no strip and no composing step, because folding either in
-    // would make two domains equal that 99 holds unequal.
+    // nothing else, with no element stream built from it, because 99-100 is an ordinal
+    // equality and folding the walk in would make two domains equal that 99 holds.
     let match0 = culture_lower(head);
     let match1 = culture_lower(&match1);
     for (id, first_name, last) in cached {
@@ -1280,9 +1280,10 @@ mod tests {
         service.serving.abort();
     }
 
-    /// What the exact form must **not** do: fold the ignorable code points or compose
-    /// to NFC. Both belong to 317's prefix test and :84's, and neither reaches 99-100,
-    /// whose `Equals` is an ordinal equality over the two strings 76 and 92 lower-cased.
+    /// What the exact form must **not** do: drop the ignorable code points out of the two
+    /// sides or take them as element streams. Both belong to 317's prefix test and :84's,
+    /// and neither reaches 99-100, whose `Equals` is an ordinal equality over the two
+    /// strings 76 and 92 lower-cased.
     ///
     /// Two pairs, one per step. The first half carries a U+200C join control the
     /// cached first name does not: `ToLower` leaves U+200C alone and `Equals` is
@@ -1296,12 +1297,11 @@ mod tests {
     ///
     /// Neither row witnesses the fix. Rust's `to_lowercase` and an ordinal `==` answer
     /// both of them the same way, no rows; what they witness is the other direction,
-    /// that folding the strip or the composing step into 99-100 — which is the obvious
-    /// thing to do once [`QueryKey`] is in the file for 84 — would answer two rows the
-    /// pin does not. So one implementation of the third pass cannot serve both
-    /// branches: the prefix at 84 is [`QueryKey`] and the equality at 99-100 is
-    /// [`culture_lower`] with an ordinal `==`, and these two rows are what tells them
-    /// apart on the wire.
+    /// that folding the walk into 99-100 — which is the obvious thing to do once
+    /// [`QueryKey`] is in the file for 84 — would answer two rows the pin does not. So
+    /// one implementation of the third pass cannot serve both branches: the prefix at
+    /// 84 is [`QueryKey`] and the equality at 99-100 is [`culture_lower`] with an
+    /// ordinal `==`, and these two rows are what tells them apart on the wire.
     ///
     /// The two entries cannot cross-contaminate the other's query, which is why the
     /// same two serve both: 317's two disjuncts are tested against the **whole** query,

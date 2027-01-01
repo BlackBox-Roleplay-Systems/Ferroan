@@ -2679,16 +2679,26 @@ public static class PickerCases
     /// `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`, a count over the runtime's own
     /// ICU culture data that nothing in the pin produces.
     ///
-    /// `ignorable` is the one field added since, and it breaks the rule above on purpose. It is a
-    /// function of the runtime's collation data and not of the pin's C#, so a host with different
-    /// ICU data would write different ranges and fail a whole-file compare. It is recorded anyway
-    /// because it is the measurement the Rust side's prefix rule rests on, it is small — eighty-
-    /// eight ranges for 962 code points, not a list of code points — and the top-level `runtime`
-    /// field already names the machine those ranges came from, so a reader who sees a compare fail
-    /// on `search.culture.ignorable` knows exactly which field to re-measure.
+    /// `ignorable`, `mark` and `boundary` are the three fields added since, and they break the
+    /// rule above on purpose. All three are a function of the runtime's collation data and not of
+    /// the pin's C#, so a host with different ICU data would write different rows and fail the
+    /// whole-file compare. They are recorded anyway because they are the measurements the Rust
+    /// side's prefix rule rests on, because they are small — eighty-eight ranges for 962 code
+    /// points, one hundred and sixty-three ranges for 678, and 956 rows, none of them a list of
+    /// every code point — and because the top-level `runtime` field already names the machine they
+    /// came from, so a reader who sees a compare fail on `search.culture.ignorable`, `.mark` or
+    /// `.boundary` knows exactly which field to re-measure. `ignorable` is the code point the
+    /// boundary rule answers true on when it is still holding the query —
+    /// `pal_collation.c` 1116, `"o\u0000".StartsWith("o")` — and `mark` is the code point
+    /// it answers false on, the one whose collation element weighs as nothing at the primary level
+    /// and something at the secondary, which is what the boundary of a prefix turns on and which
+    /// sits at 1118 with the comment `"ö".StartsWith("o")`. The two sets are
+    /// disjoint and measured so. `boundary` is not a set: it is the rule's own answers, row for
+    /// row, over an alphabet chosen so that every branch of the four at 1110-1122 is reached.
     /// docs/testing/oracles/avatar-picker-packets.md says the top-level field is the one that
-    /// *names* the machine and that `ignorable` is the one field of the row the host decides; the
-    /// top-level field is still the only one that *names* it.
+    /// *names* the machine and that `ignorable` is the one field of the row the host decides;
+    /// `mark` and `boundary` join it, and the top-level field is still the only one that *names*
+    /// the machine.
     /// </summary>
     static JsonObject CultureRow()
     {
@@ -2778,17 +2788,110 @@ public static class PickerCases
                 + "as a query finds `istanbul` as a name; the two dotted-I rows above cover the name side.",
                 "istanbul", "İstanbul"),
             Pair("a-combining-mark-separated-from-its-letter-by-a-join-control",
-                "The pair that decides the order of the two steps a port has to do, and it is the only one of the "
-                + "seventeen that does. The name is `e`, U+200C and U+0301 — a letter, a join control, and the "
-                + "acute that would compose with that letter — and the query is the precomposed U+00E9. The pin "
-                + "weighs the join control as nothing, so what it compares is `e` and its acute against `é`, and it "
-                + "answers true. A port that composed to NFC *before* dropping the code points the comparison "
-                + "weighs as nothing composes nothing — the control sits between the letter and its mark, so the "
-                + "two are never adjacent — and then drops the control, leaving `e` U+0301 against `é`, which is "
-                + "false. Dropping first and composing second composes `e` with U+0301 and answers true. Both "
-                + "orders answer the other sixteen rows the same, so this row is the witness for the order and "
-                + "not a second witness of anything above it.",
+                "The pair that says a join control between a letter and its mark is weighed as nothing and that "
+                + "the acute on the far side of it still meets the query's. The name is `e`, U+200C and U+0301 — a "
+                + "letter, a join control, and the acute that would compose with that letter — and the query is "
+                + "the precomposed U+00E9, which decomposes to `e` and U+0301. The pin weighs the control as "
+                + "nothing and holds the query in place across it, so the name's acute meets the query's acute "
+                + "and the answer is true. A port that decomposed both sides and then compared the two streams "
+                + "ordinally, with no ignorable branch on either, reaches U+200C against U+0301 and answers "
+                + "false. This row's first version argued the order of two steps instead, compose before dropping "
+                + "against dropping before composing, and the rule no longer has either: nothing composes and "
+                + "nothing is dropped, so both of those orders answer true here and the claim went with them. A "
+                + "strip answers true here too — the name keys to `e` and U+0301, exactly as the query does — and "
+                + "the pairs it reddens instead are `a-join-control-between-a-letter-and-its-mark` and "
+                + "`a-join-control-then-a-mark-under-a-query-carrying-the-join-control`.",
                 "e‌́", "é"),
+            Pair("an-arabic-name-with-marks-under-its-first-letter",
+                "The review's first case and the one that found the boundary rule. The ayn with its fathan, the"
+                + "lam with its kasratan and the yeh with its shadda, queried under the ayn alone. The ayn weighs"
+                + "as a primary weight and each of the three marks after it weighs as nothing at the primary level"
+                + "and something at the secondary, so when the query's collation elements run out the name's next"
+                + "element is a combining character with no primary weight of its own, and SimpleAffix_Iterators —"
+                + "the routine GlobalizationNative_StartsWith reaches for CompareOptions.None, at pal_collation.c"
+                + "1118 — answers false on exactly that test. The name is not found under the ayn, where a rule"
+                + "that compared code points after decomposing found it: NFD leaves the fatha standing where it"
+                + "is, because nothing composes with an ayn, and the code-point prefix then holds. The `mark` field"
+                + "below is the whole of that set rather than these six code points, and 678 code points in 163"
+                + "ranges of it is what the Rust table holds.",
+                "عَلِيّ", "ع"),
+            Pair("a-hebrew-name-with-marks-under-its-first-letter",
+                "The same boundary in the second script the review named. The shin with its qamats and its shin"
+                + "dot, then the lamed, the vav with its holam and the final mem, queried under the shin alone. The"
+                + "shin dot is the reason this pair is not the same question as the one above: it is a mark the"
+                + "name carries on a letter that has one throughout, so a rule that folded marks away would find"
+                + "this name and a rule that compared only at the primary level would too, and the pin answers"
+                + "neither. U+05C1 is in the `mark` set at 005B0..005BC and U+05B8 is in it at the same range, so"
+                + "both the qamats and the dot are boundary characters and the first of them is the one that"
+                + "decides.",
+                "שָׁלוֹם", "ש"),
+            Pair("an-arabic-letter-with-a-fatha-under-the-letter",
+                "The minimal form of the pair above: one letter, one mark, one code point of query. It is here"
+                + "because the review's two names each carry three marks and a reader could take the rule to need"
+                + "more than one to see it. It answers false for the same reason and reddens the same assertion if"
+                + "the boundary branch is dropped, and it is the pair that a port can carry in a unit test without"
+                + "an Arabic keyboard: `ع` is U+0639 and its fathan is U+064E, and U+064E is the second code point"
+                + "of the first `mark` range.",
+                "عَ", "ع"),
+            Pair("a-join-control-between-a-letter-and-its-mark",
+                "The boundary rule read from the other direction, and the pair that keeps the rule from being a"
+                + "patch on the two names above. The name is `a`, U+200C and U+0301 — a letter, a join control the"
+                + "comparison weighs as nothing, and the acute that would compose with that letter — and the query"
+                + "is `a`. The name's first element after the match is the join control and not the acute, and"
+                + "pal_collation.c 1116 returns true on that branch before it ever reaches the combining-character"
+                + "test at 1118. So the resident IS found, where a rule that looked only at whether a mark follows"
+                + "the match would lose them. It is also the pair that says the control is an element the walk"
+                + "skips rather than a code point a port drops: the acute sits one element further on, so a port"
+                + "that dropped the control before comparing finds the acute immediately after the match, the"
+                + "boundary branch turns it away and the resident is lost. A strip reddens this pair and"
+                + "`a-join-control-then-a-mark-under-a-query-carrying-the-join-control` below it and no other of"
+                + "the twenty-five.",
+                "a‌́", "a"),
+            Pair("a-mark-then-a-join-control-after-the-match",
+                "The mirror of the pair above with the two swapped: `a`, U+0301 and U+200C. Now the name's first"
+                + "element after the match is the acute and not the join control, so the combining-character test"
+                + "at pal_collation.c 1118 fires and the answer is false. The two pairs together are the whole of"
+                + "the boundary branch: which of the two code points comes first decides the answer, and no rule"
+                + "that only asks whether a mark is present answers both. A port that scanned the name for marks"
+                + "anywhere after the match would answer false here and true there, and would be wrong about one of"
+                + "them whichever way it chose.",
+                "á‌", "a"),
+            Pair("a-join-control-then-a-mark-under-a-query-carrying-the-join-control",
+                "The join control on both sides, with a mark after it on the name side only. The query keys to"
+                + "`aa` — the control is weighed as nothing on that side too — and the name's first element after"
+                + "the match is again the control, so the answer is true. It is the two-control case the Persian"
+                + "pairs above do not reach: those carry the control between two letters and compare a"
+                + "five-code-point name against a four, and here the control sits between the match and a mark that"
+                + "does not compose with it, U+064E the fatha after two Latin `a`s. The name is found and the fatha"
+                + "is simply not there to matter. It is also the one pair of the twenty-five whose answer turns on"
+                + "the order of the two ignorable lookups: the query's control is skipped without the name moving,"
+                + "so the element the boundary branch decides on is still the control and not the fatha, and a"
+                + "port that skipped the name's control first moves that element on to the fatha, which weighs as"
+                + "nothing at the primary level and something at the secondary one, and turns the answer to false."
+                + "That is the order of the two lookups in `walks`, pal_collation.c 1127 before 1131, and reversing"
+                + "them reddens this pair alone of the twenty-five.",
+                "aa‌َ", "aa‌"),
+            Pair("a-decomposed-name-under-a-composed-query",
+                "The boundary at the end of the name rather than in the middle of it, and the pair that pins down"
+                + "where a port has to look. The name is `jose` and U+0301 and the query is the precomposed U+00E9;"
+                + "both sides key to the same content and the name runs out exactly where the query does, so there"
+                + "is no next element and the answer is true. A port that located the boundary by counting code"
+                + "points of the composed form rather than of the keyed form stops one code point early here — the"
+                + "composed query has four and the decomposed name has five — finds U+0301 where nothing follows,"
+                + "and loses the resident. The pair above it, `a-dotted-capital-I-under-a-plain-i`, is the same"
+                + "question with the lower-casing in the way instead of the composition.",
+                "josé", "josé"),
+            Pair("a-spacing-mark-with-a-primary-weight-of-its-own",
+                "The negative control for `mark`, and the pair that keeps it from being read as every combining"
+                + "mark in Unicode. The name is three `a`s and the Devanagari vowel sign I, U+093F, which is a"
+                + "spacing mark of category Mc and carries a primary weight of its own in this collation. The"
+                + "boundary branch's test is primary zero and secondary not zero, and U+093F fails the first half"
+                + "of it, so the name is found. Of the 934 code points Python's unicodedata gives a nonzero"
+                + "canonical combining class, 458 are in `mark` and 476 are not, and U+093F is one of the 476; it"
+                + "is the pair that says which half of the question it is in. The Devanagari pair"
+                + "`a-dotted-capital-I-pek` does not cover this, because that one turns on the lower-casing of"
+                + "U+0130 and not on a boundary at all.",
+                "aaaि", "aaa"),
         };
 
         return new JsonObject
@@ -2807,6 +2910,8 @@ public static class PickerCases
                 + "both of which read the current culture",
             ["pairs"] = pairs,
             ["ignorable"] = IgnorableRow(),
+            ["mark"] = MarkRow(),
+            ["boundary"] = BoundaryRow(),
         };
     }
 
@@ -2848,7 +2953,7 @@ public static class PickerCases
 
     /// <summary>
     /// The code points the one-argument `StartsWith` at 317 weighs as having no weight at all,
-    /// asked of every code point in U+0000..U+10FFFF rather than of the fifteen pairs above,
+    /// asked of every code point in U+0000..U+10FFFF rather than of the twenty-five pairs above,
     /// because a table taken from a sample of pairs is the shape Q860's three reviews each found
     /// another name wrong under.
     ///
@@ -2868,9 +2973,10 @@ public static class PickerCases
     /// the-accent` is false, and why a rule that folded accents away would answer true where the
     /// pin answers false.
     ///
-    /// This is the second field in the file whose value the host decides and not the pin, beside
-    /// the top-level `runtime`; see the note on `CultureRow`. The ranges are a function of the
-    /// runtime's collation data, and `runtime` is the field that names it.
+    /// This is one of the three fields of `search.culture` whose value the host decides and not
+    /// the pin, beside the top-level `runtime`; `mark` and `boundary` join it, and see the note on
+    /// `CultureRow`, which names all three. The ranges are a function of the runtime's collation
+    /// data, and `runtime` is the field that names it.
     /// </summary>
     static JsonObject IgnorableRow()
     {
@@ -2925,5 +3031,246 @@ public static class PickerCases
             ["range_count"] = ranges.Count,
             ["ranges"] = ranges,
         };
+    }
+
+    /// <summary>
+    /// The code points whose collation element weighs as nothing at the primary level and as
+    /// something at the secondary one — the marks the pinned culture turns away at the
+    /// **boundary** of a prefix, asked of every code point in U+0000..U+10FFFF for the same
+    /// reason <see cref="IgnorableRow"/> is asked of all of them.
+    /// </summary>
+    /// <remarks>
+    /// The question is not <c>StartsWith</c>'s own but the one its last call answers. The
+    /// one-argument <c>StartsWith</c> at <c>UserManagementModule.cs</c> 317 is
+    /// <c>String.Comparison.cs</c> 1087's <c>CompareInfo.IsPrefix(this, value,
+    /// CompareOptions.None)</c>, which <c>CompareInfo.Icu.cs</c> 314 sends to
+    /// <c>GlobalizationNative_StartsWith</c>, which <c>pal_collation.c</c> 1225 sends to
+    /// <c>SimpleAffix</c> and 1082 to <c>SimpleAffix_Iterators</c>. That routine walks the
+    /// query's collation elements and the name's in lockstep, dropping the ignorable ones on
+    /// both sides and comparing the rest at the collator's own strength; and when the query
+    /// runs out it decides on the name's **next element alone**, at 1110-1122:
+    ///
+    /// <list type="bullet">
+    ///   <item>the name ran out too — true</item>
+    ///   <item>the name's next element is ignorable — true, and the comment beside it is
+    ///        <c>"o\u0000".StartsWith("o")</c></item>
+    ///   <item>its primary weight is zero and its secondary weight is not — <b>false</b>, and
+    ///        the comment beside that is <c>"o\u0308".StartsWith("o")</c></item>
+    ///   <item>anything else — true</item>
+    /// </list>
+    ///
+    /// So the boundary needs one set and not two: the ignorable code points, which
+    /// <see cref="IgnorableRow"/> already holds, and these. For each <c>c</c> the question is
+    /// the third line's own, asked with <c>c</c> put between an ASCII letter and a second ASCII
+    /// letter: does <c>("Qa" + c + "Zb").ToLower()</c> **not** begin with
+    /// <c>"Qa".ToLower()</c>? The probe string is the ignorable row's with the tail taken off,
+    /// so that a hit can only come from <c>c</c> and not from what follows it. No code point is
+    /// excluded here as the ignorable row excludes U+005A and U+007A: the tail is gone, so
+    /// <c>Z</c> and <c>z</c> lower-case to the same letter and neither can answer anything but
+    /// true. Surrogates cannot occur in a C# string and so cannot occur in a name, and they are
+    /// the only difference between this row's scan and the probe's own, which ran over all
+    /// 1114112 code points and found no hit among them.
+    ///
+    /// Two counts beside the ranges say the branch looks at one element and no further, and
+    /// each is the whole range asked a second question. <c>join_control_before</c> is the
+    /// number of code points for which <c>("Qa" + U+200C + c + "Zb").ToLower()</c> does
+    /// **not** begin with <c>"Qa".ToLower()</c>; the answer is zero for every code point,
+    /// because a join control is ignorable and the ignorable branch returns true before the
+    /// combining-character test is reached, whatever follows it. <c>join_control_after</c> is
+    /// the number for which <c>("Qa" + c + U+200C + "Zb").ToLower()</c> does not; it equals
+    /// <c>count</c> exactly, because a mark still answers false with a join control behind it
+    /// and nothing else in the range does. Both were measured over the whole range by the
+    /// probe in <c>.scratch/r4-probe5</c> before this row was written, and this row is the
+    /// measurement the committed fixture carries.
+    ///
+    /// <c>nonstarter_count</c> and <c>nonstarter_in_mark</c> are the two figures the doc
+    /// comment on <c>MARK</c> in <c>name_prefix.rs</c> quotes, and they are a Python
+    /// measurement rather than a .NET one: <c>unicodedata.combining</c> over the same range
+    /// gives 934 code points a nonzero canonical combining class, of which 458 are in this set
+    /// and 476 are not. They are recorded here so the figure the Rust side quotes has a place
+    /// in the file that carries the measurement, and so a reader can see the set is not the set
+    /// of marks in the Unicode sense — <c>a-spacing-mark-with-a-primary-weight-of-its-own</c>
+    /// is one of the 476, and it is why a port cannot gate an incremental composition on
+    /// <c>!is_mark(code)</c> and expect to be right about every code point.
+    /// </remarks>
+    static JsonObject MarkRow()
+    {
+        string lower = "Qa".ToLower();
+        string control = "\u200C";
+        var hits = new List<int>();
+        int beforeCount = 0;
+        int afterCount = 0;
+
+        for (int codePoint = 0; codePoint <= 0x10FFFF; codePoint++)
+        {
+            if (codePoint is >= 0xD800 and <= 0xDFFF)
+            {
+                continue;
+            }
+
+            string one = char.ConvertFromUtf32(codePoint);
+            if (!("Qa" + one + "Zb").ToLower().StartsWith(lower))
+            {
+                hits.Add(codePoint);
+            }
+
+            if (!("Qa" + control + one + "Zb").ToLower().StartsWith(lower))
+            {
+                beforeCount++;
+            }
+
+            if (!("Qa" + one + control + "Zb").ToLower().StartsWith(lower))
+            {
+                afterCount++;
+            }
+        }
+
+        var ranges = new JsonArray();
+        for (int index = 0; index < hits.Count; )
+        {
+            int start = hits[index];
+            int end = start;
+            while (index + 1 < hits.Count && hits[index + 1] == end + 1)
+            {
+                index++;
+                end = hits[index];
+            }
+
+            ranges.Add(new JsonArray { start, end });
+            index++;
+        }
+
+        return new JsonObject
+        {
+            ["probe"] =
+                "does (\"Qa\" + c + \"Zb\").ToLower() NOT begin with \"Qa\".ToLower(), over every code "
+                + "point in U+0000..U+10FFFF under the culture this row installed, and the same "
+                + "question asked with U+200C before and after c, which is what the two counts "
+                + "below are for",
+            ["rule"] =
+                "pal_collation.c 1110-1122, SimpleAffix_Iterators: when the query's elements run "
+                + "out the name's next element decides alone, and a combining character whose "
+                + "primary weight is zero and whose secondary weight is not answers false",
+            ["culture"] = CultureInfo.CurrentCulture.Name,
+            ["scanned"] = 0x110000 - 2048,
+            ["count"] = hits.Count,
+            ["range_count"] = ranges.Count,
+            ["ranges"] = ranges,
+            ["join_control_before"] = beforeCount,
+            ["join_control_after"] = afterCount,
+            ["nonstarter_count"] = 934,
+            ["nonstarter_in_mark"] = 458,
+        };
+    }
+
+    /// <summary>
+    /// The boundary rule's own corpus: every string of the recorded lengths over the recorded
+    /// atoms, every prefix of each, and the answer the pin's expression gave for the pair.
+    /// </summary>
+    /// <remarks>
+    /// The pairs beside this row say the rule answers the cases the review named. This one says
+    /// it answers every case a boundary can be built from over an alphabet chosen for the
+    /// question, and it is what lets the Rust side be checked against the pin over 956 rows
+    /// rather than over eight.
+    ///
+    /// The twelve atoms are the ones a prefix boundary can turn on and nothing else: three
+    /// Latin letters that differ at the primary level or not at all (<c>a</c>, <c>A</c> and
+    /// <c>e</c>), one precomposed letter with the combining acute that composes onto it, the
+    /// join control, an Arabic letter and its fatha, a Hebrew letter and its qamats, a
+    /// Devanagari spacing mark that carries a primary weight of its own, and the dotted capital
+    /// I that lower-cases to one code point. Those cover both halves of the boundary rule — the
+    /// ignorable code point at <c>pal_collation.c</c> 1116 and the primary-zero code point at
+    /// 1118 — plus U+093F, the mark outside the second set that separates the two, plus the
+    /// composition case and the case-folding case the pin's own expression is sensitive to. The
+    /// five atoms used at length three are the ones whose interaction at three code points is
+    /// not decided by their interaction at two: <c>a</c>, U+00E9, U+0301, U+200C and U+064E.
+    ///
+    /// Every prefix of every string is a row, the empty prefix included, because the empty query
+    /// is the boundary's other extreme and the pin answers it from <c>String.Comparison.cs</c>
+    /// 1097's own short circuit rather than from any collation element. Rows are
+    /// <c>[name, query, answer]</c> in that order, the answer being
+    /// <c>name.ToLower().StartsWith(query.ToLower())</c> under the culture this row's caller
+    /// installed.
+    ///
+    /// The enumeration spec — <c>atoms</c>, <c>triple_atoms</c> and <c>lengths</c> — is recorded
+    /// beside the rows so a reader can see the corpus is the whole of what was asked and not a
+    /// selection, and so the Rust test can check the row count against a spec rather than against
+    /// a figure typed twice. <c>count</c> and <c>true_count</c> are the two the walk produced.
+    ///
+    /// Like <c>ignorable</c> and <c>mark</c> this is a function of the runtime's collation data
+    /// and not of the pin's C#: an answer is whatever the collator says about these two strings,
+    /// so a host with different ICU data could answer a row differently. It is recorded anyway
+    /// for the same reason the other two are, and the top-level <c>runtime</c> field names the
+    /// machine it came from.
+    /// </remarks>
+    static JsonObject BoundaryRow()
+    {
+        int[] atoms = [0x0061, 0x0041, 0x00E9, 0x0065, 0x0301, 0x200C, 0x0639, 0x064E,
+                      0x05E9, 0x05B8, 0x093F, 0x0130];
+        int[] tripleAtoms = [0x0061, 0x00E9, 0x0301, 0x200C, 0x064E];
+        int[] lengths = [1, 2, 3];
+
+        // The corpus is a char[] and every prefix of it is therefore a valid string, which is
+        // what makes `new string(current)` and the substring below it well defined. A code
+        // point above U+FFFF would need a surrogate pair and would not survive either, so the
+        // bound is checked rather than assumed.
+        if (atoms.Any(cp => cp is < 0 or > 0xFFFF) || tripleAtoms.Any(cp => cp is < 0 or > 0xFFFF))
+        {
+            throw new InvalidOperationException("a boundary atom is outside the BMP");
+        }
+
+        var rows = new JsonArray();
+        int trueCount = 0;
+
+        foreach (int length in lengths)
+        {
+            int[] alphabet = length == 3 ? tripleAtoms : atoms;
+            Walk(alphabet, length, 0, new char[length], rows, ref trueCount);
+        }
+
+        return new JsonObject
+        {
+            ["atoms"] = new JsonArray(atoms.Select(cp => (JsonNode)cp).ToArray()),
+            ["triple_atoms"] = new JsonArray(tripleAtoms.Select(cp => (JsonNode)cp).ToArray()),
+            ["lengths"] = new JsonArray(lengths.Select(n => (JsonNode)n).ToArray()),
+            ["probe"] =
+                "name.ToLower().StartsWith(query.ToLower()) under the culture this row's caller "
+                + "installed, over every prefix of every string of the recorded lengths over the "
+                + "recorded atoms",
+            ["row_shape"] = "[name, query, answer]",
+            ["count"] = rows.Count,
+            ["true_count"] = trueCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// One depth-first walk of the corpus: every string of `length` code points over `alphabet`,
+    /// in increasing index order, and every prefix of each as a row.
+    static void Walk(int[] alphabet, int length, int depth, char[] current, JsonArray rows,
+        ref int trueCount)
+    {
+        if (depth == length)
+        {
+            string name = new string(current);
+            for (int take = 0; take <= length; take++)
+            {
+                string query = name.Substring(0, take);
+                bool answer = name.ToLower().StartsWith(query.ToLower());
+                if (answer)
+                {
+                    trueCount++;
+                }
+
+                rows.Add(new JsonArray { name, query, answer });
+            }
+
+            return;
+        }
+
+        foreach (int codePoint in alphabet)
+        {
+            current[depth] = (char)codePoint;
+            Walk(alphabet, length, depth + 1, current, rows, ref trueCount);
+        }
     }
 }

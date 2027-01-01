@@ -5,22 +5,25 @@
 // people-search query at
 //   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs 310, 317-318
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// referenced, not ported: no C# source is in this file. The two tables beside
-// `key` below are measurements taken by *running* the pin's own expression on the
-// runtime the recording's `runtime` field names, and not source read off it, so
-// there is no .NET Foundation notice to carry — the reading
+// referenced, not ported: no C# source is in this file. The three tables below are
+// measurements taken by *running* the pin's own expression on the runtime the
+// recording's `runtime` field names, and not source read off it, so there is no .NET
+// Foundation notice to carry — the reading
 // `notice/q953-name-prefix-normalization.md` gives to the fixture's other measured
-// fields, and the entry is where the two tables, the probe that produced each and
+// fields, and the entry is where the three tables, the probe that produced each and
 // the pin each was taken at are recorded. What was measured at the pin is which
-// comparison the one-argument `StartsWith` at 317-318 behaves as, over the seventeen
+// comparison the one-argument `StartsWith` at 317-318 behaves as, over the twenty-five
 // pairs `tools/profiles-oracle/PickerCases.cs` records under `search.culture.pairs`
-// in `fixtures/avatar-picker/picker.json`, with the culture a region installs and
-// not the invariant one a bare console run would give; and which code points that
-// same comparison weighs as having no weight at all, asked of every code point in
-// U+0000..U+10FFFF and recorded under `search.culture.ignorable`. The implementation
-// is `icu_normalizer` 2.4.0, copyright Unicode, Inc. 2020-2024, Unicode-3.0 — the
-// licence `icu_collator` already carries in this crate — and the notice entry
-// records the crate, the measurement and what the two tables cost.
+// in `fixtures/avatar-picker/picker.json` and over the 956-row corpus it records under
+// `search.culture.boundary`, with the culture a region installs and not the invariant
+// one a bare console run would give; which code points that same comparison weighs as
+// having no weight at all, asked of every code point in U+0000..U+10FFFF and recorded
+// under `search.culture.ignorable`; and which code points it weighs as nothing at the
+// primary level and something at the secondary one, asked the same way and recorded
+// under `search.culture.mark`. The implementation is `icu_normalizer` 2.4.0, copyright
+// Unicode, Inc. 2020-2024, Unicode-3.0 — the licence `icu_collator` already carries in
+// this crate — and the notice entry records the crate, the measurement and what the
+// three tables cost.
 
 //! Whether one cached name begins with one people-search query, under the rule
 //! [`UserManagementModule.GetUserData`] gives its cache pass at 309-319.
@@ -38,60 +41,78 @@
 //! as 317 tests it.
 //!
 //! What the recording measured, and what makes the rule below a measurement rather
-//! than a guess. Seventeen pairs carry the name and the query in both Unicode
-//! spellings of one accented letter, carry three dotted capital Is and three join
+//! than a guess. Twenty-five pairs carry the name and the query in both Unicode
+//! spellings of one accented letter, carry four dotted capital Is and six join
 //! controls, carry the lower-cased form of each side under both `ToLower` and
 //! `ToLowerInvariant`, and carry the pin's own expression against six comparisons.
 //! The expression agrees with `CurrentCulture`, `CurrentCultureIgnoreCase`,
-//! `InvariantCulture` and `InvariantCultureIgnoreCase` on all seventeen and
-//! disagrees with `Ordinal` and `OrdinalIgnoreCase` on the five pairs whose two
-//! sides are not byte-equal after lower-casing: the two whose spellings of one
-//! accented letter differ, and the three whose difference is a U+200C join control
-//! one side carries and the other does not. So the comparison half is
-//! canonically-equality-aware and ignores the join control, and it is not
+//! `InvariantCulture` and `InvariantCultureIgnoreCase` on all twenty-five and
+//! disagrees with `Ordinal` and `OrdinalIgnoreCase` on ten of them, in three groups:
+//! the three whose two sides are two spellings of one accented letter, the four whose
+//! two sides differ by a U+200C join control one side carries and the other does not,
+//! and the three whose first letter carries a mark under it. So the comparison is not
 //! accent-folding — an accented name under a query without the accent is false, and
 //! the mirror is false — does not expand ß to ss or Æ to ae, and an empty query
 //! matches everything, which is the case `MAX_PICKER_ROWS` in
 //! `crates/ferroan-region/src/avatar_picker.rs` exists for.
 //!
-//! The rule, and why each of its four steps is the step it is. **Lower-case both
-//! sides** the way 310's and 317's own `ToLower` does, which is en-US's case mapping
-//! and not Unicode's full mapping — the two differ on twenty-one code points,
-//! measured over all of U+0000..U+10FFFF, and [`CASE_DELTA`] is the whole of that
-//! difference. **Then drop the code points the comparison weighs as nothing**, which
-//! is [`IGNORABLE`] and which has to come before the composing step so a join
-//! control sitting between a letter and its accent cannot keep the two apart. **Then
-//! compose both sides to NFC**: two strings that compose to the same NFC string are
-//! exactly two strings that are canonically equivalent, which is the equality the
-//! culture comparison gives and the whole of what pairs one and two need; the order
-//! is lower-case first and compose last because the pin lower-cases first and
-//! canonicalises inside the comparison that follows. **Then an ordinal
-//! `starts_with`**, which folds nothing and expands nothing, and is the only
-//! comparison left that answers all seventeen: it answers false on the same five
-//! pairs the pin answers false — the accented name under a query without the accent
-//! and its mirror, ß against ss, Æ against ae, and a query longer than the name —
-//! and true on the twelve the pin answers true.
+//! The third group is the one the review's FIX named, and it is not about spelling:
+//! `عَلِيّ` under `ع` is false at the pin and true under every comparison of code
+//! points, because the code-point prefix holds and the difference is *where the prefix
+//! ends*. That is a question about collation elements, and the next paragraph is why
+//! the rule below walks them rather than comparing strings.
+//!
+//! The rule, and why each of its steps is the step it is. **Lower-case both sides** the
+//! way 310's and 317's own `ToLower` does, which is en-US's case mapping and not
+//! Unicode's full mapping — the two differ on twenty-one code points, measured over
+//! all of U+0000..U+10FFFF, and [`CASE_DELTA`] is the whole of that difference. **Then
+//! an empty query answers true and nothing further is asked**, because the pin answers
+//! it twice over before any collation happens: `String.Comparison.cs` 1097 returns on
+//! `value.Length == 0` and `CompareInfo.IsPrefix` at `CompareInfo.cs` 534 returns on
+//! `prefix.IsEmpty`, both ahead of the walk. **Then both sides become element
+//! streams** — the collator's iterator yields one element per code point except that a
+//! code point with a canonical decomposition yields the decomposition's, and U+00E9 is
+//! the case the recording measures: `jos\u{00E9}` under `jose` is false and
+//! `jose\u{0301}` under `jos\u{00E9}` is true, which no comparison of code points
+//! answers both ways. **Then the two streams are walked in lockstep** as
+//! `SimpleAffix_Iterators` at `pal_collation.c` 1081-1147 walks them, an ignorable on
+//! either side holding the other in place rather than being dropped from it. **And
+//! when the query's stream runs out the name's next element alone decides**, at
+//! 1110-1122: the name ran out too, or its next element is ignorable, or that element
+//! weighs as nothing at the primary level and something at the secondary one —
+//! [`MARK`] — and only the third of the four answers false.
+//!
+//! Why the walk is over elements and not over code points is the whole of the FIX, and
+//! it is why this file no longer composes anything. A code-point rule has one boundary
+//! and the collation has one element past it, and the two part company wherever a code
+//! point carries more than one element or a mark follows the letter the query ends on.
+//! Composing both sides to NFC and comparing ordinally got the six spelling pairs
+//! right and the boundary pairs wrong in both directions: `عَلِيّ` under `ع` true where
+//! the pin says false, and `a` and U+0301 under a query of `á` false where the pin says
+//! true, because composing turns the name's first two code points into one code point
+//! the query does not hold. The walk loses neither: the two spellings of one accented
+//! letter meet element for element, and the boundary is the element after the query's.
 //!
 //! Why not the collator this crate's neighbour uses. `crates/ferroan-client/src/pick_order.rs`
 //! answers a different question with `icu_collator` — the order two whole names
-//! leave in, for the twenty-pick cut — and no setting of it answers these seventeen
-//! pairs. Primary strength weighs an accent as nothing and so makes
-//! `an-accented-name-under-a-query-without-the-accent` true; any strength that
-//! expands ß makes `a-sharp-s-against-two-s` true; and a prefix scan cannot be done
-//! by slicing a collation that is not code-point aligned, so the query would have
-//! to be weighed against each name's whole weight and asked whether it is a prefix
-//! of it, which is a question the library does not answer. Seven settings were run
-//! against all seventeen and none answered them all.
+//! leave in, for the twenty-pick cut — and `icu_collator` has no prefix test to reach:
+//! a prefix scan cannot be done by slicing a collation that is not code-point aligned,
+//! so the query would have to be weighed against each name's whole weight and asked
+//! whether it is a prefix of it, which is a question the library does not answer.
+//! Seven settings were run against the seventeen pairs then recorded and none answered
+//! them all.
 //!
-//! The two tables below are not the shape that objection was against. A table of
+//! The three tables below are not the shape that objection was against. A table of
 //! ranks per character built from a handful of pairs is a guess with the guesses
 //! hidden in it, and Q860's three reviews each found another pair of names wrong
-//! under one. [`IGNORABLE`] and [`CASE_DELTA`] are each the whole of a measured set:
-//! one is every code point a scan of U+0000..U+10FFFF found the comparison weighing
-//! as nothing, and the other is every code point where two whole-range lower-casing
-//! maps — .NET 10.0.15's and Rust 1.100's — differ, 21 lines out of 1,112,064.
-//! Neither is a sample, and the test that compares [`IGNORABLE`] with the recording
-//! element by element means neither can quietly become one.
+//! under one. [`IGNORABLE`], [`MARK`] and [`CASE_DELTA`] are each the whole of a
+//! measured set: the first is every code point a scan of U+0000..U+10FFFF found the
+//! comparison weighing as nothing, the second is every code point it found weighing as
+//! nothing at the primary level and something at the secondary, and the third is every
+//! code point where two whole-range lower-casing maps — .NET 10.0.15's and Rust
+//! 1.100's — differ, 21 lines out of 1,112,064. None is a sample, and the tests that
+//! compare the first two with the recording element by element mean neither can
+//! quietly become one.
 //!
 //! What this file no longer claims. It used to record U+0130, the dotted capital I,
 //! as a divergence left standing: en-US lower-cases it to a single U+0069, Rust's
@@ -99,54 +120,71 @@
 //! region found `İstanbul` for the query `istanbul` while this one did not. It is
 //! settled now, by [`CASE_DELTA`], and the recording's three dotted-I rows and the
 //! row for a dotted capital I in the query are what the settlement is measured
-//! against. What is left standing is not a divergence but a dependency: both tables
-//! are functions of the runtime the recording's `runtime` field names, so a pin move
-//! that carries a new ICU or a new Unicode re-measures them, and the notice entry
-//! says so beside each.
+//! against. What is left standing is not a divergence but a dependency: the three
+//! tables are functions of the runtime the recording's `runtime` field names, so a pin
+//! move that carries a new ICU or a new Unicode re-measures them, and the notice entry
+//! says so beside each. The 956-row corpus is the same kind of dependency and the
+//! wider witness: it is the rule's own answers, row for row, over an alphabet chosen so
+//! that every branch of the four at 1110-1122 is reached.
 //!
 //! No bound is added here and none is owed. The query reaches this file from the
 //! (26) packet's `Data.Name` and is bounded where the circuit decodes it, the names
 //! it is tested against are the ones `region.name-cache` already holds to 8,192, and
-//! a key is a function of one of those two, so a key is bounded by a constant
+//! an element stream is a function of one of those two, so it is bounded by a constant
 //! multiple of an already-bounded quantity. That claim used to be stated more
-//! strongly and was false: it said a key is never longer than the lower-cased string
-//! it replaces, because NFC composes and does not expand. NFC does not only compose.
-//! U+0344 COMBINING GREEK DIALYTIKA AND TONOS has no composed form and its canonical
-//! decomposition is U+0308 U+0301, two bytes to four, so a key can be longer than the
-//! string it replaces. The widest widening of the whole pipeline, measured over every
-//! code point in U+0000..U+10FFFF, is a factor of exactly **three**, at U+1D160
-//! MUSICAL SYMBOL EIGHTH NOTE: four bytes whose canonical decomposition U+1D158
-//! U+1D165 U+1D16E composes to nothing, so its key holds twelve. Nothing in the range
-//! widens by more than three times, and repeating that one code point 256 times keeps
-//! the ratio at exactly three — 1024 bytes to 3072 — so three is the figure a whole
-//! name reaches and not one a single code point reaches on its way to more.
-//! [`culture_lower`] widens nothing at all, and the measurement behind that is the
-//! pin's own API and not a character's. `UserManagementModule.cs` 310 and 317 call
-//! `String.ToLower()`, which returns a string and can widen; `char.ToLower` returns a
-//! `char` and cannot, so a map built with it witnesses nothing about widening. Taken
-//! over every code point in U+0000..U+10FFFF under the culture the pin installs,
-//! **zero** of them widen, and the one code point the workspace's pinned 1.100.0
-//! widens is U+0130, which [`CASE_DELTA`] maps to a single U+0069; the strip only
-//! removes. A query key is therefore at most 765 bytes — three times the 255
-//! `AvatarPickerRequest.Data.Name` carries as a `Variable 1` field,
-//! `crates/ferroan-protocol/message_template.msg` 537-540 — and a name key at most
-//! three times the name's own UTF-8 length; both are derived from bounds already
-//! reported and neither adds one. `notice/q953-name-prefix-normalization.md` records
-//! the probe beside the figure. The rows one answer may carry stay cut at
-//! `MAX_PICKER_ROWS`, reported, which is where the pin's own unbounded cache scan is
-//! bounded.
+//! strongly and was false: it said a stream is never longer than the lower-cased
+//! string it replaces, because NFC composes and does not expand. NFC does not only
+//! compose, and a decomposition does not only widen. U+0344 COMBINING GREEK DIALYTIKA
+//! AND TONOS has no composed form and its canonical decomposition is U+0308 U+0301,
+//! two bytes to four, so a stream can be longer than the string it replaces. The
+//! widest widening of the whole pipeline, measured over every code point in
+//! U+0000..U+10FFFF, is a factor of exactly **three**, at two code points: U+0390 GREEK
+//! SMALL LETTER IOTA WITH DIALYTIKA AND OXIA, two bytes whose canonical decomposition
+//! is U+0399 U+0308 U+0301 and six bytes, and U+1D160 MUSICAL SYMBOL EIGHTH NOTE, four
+//! bytes to U+1D158 U+1D165 U+1D16E and twelve. Nothing in the range widens by more
+//! than three times, so repeating either keeps the ratio at exactly three and three is
+//! the figure a whole name reaches. The widest *count* is four code points and not
+//! three, at U+01F82, whose decomposition is U+03B1 U+0313 U+0300 U+0345; the byte
+//! figure is the one a bound is made of and it is three. [`culture_lower`] widens nothing at all, and the
+//! measurement behind that is the pin's own API and not a character's.
+//! `UserManagementModule.cs` 310 and 317 call `String.ToLower()`, which returns a
+//! string and can widen; `char.ToLower` returns a `char` and cannot, so a map built
+//! with it witnesses nothing about widening. Taken over every code point in
+//! U+0000..U+10FFFF under the culture the pin installs, **zero** of them widen, and
+//! the one code point the workspace's pinned 1.100.0 widens is U+0130, which
+//! [`CASE_DELTA`] maps to a single U+0069. A query key is therefore at most 765 bytes
+//! of content — three times the 255 `AvatarPickerRequest.Data.Name` carries as a
+//! `Variable 1` field (`crates/ferroan-protocol/message_template.msg` 537-540) — and at
+//! most 765 elements, every element being at least one byte of that content; a name key
+//! at most three times the name's own UTF-8 length on both counts. All of it is derived
+//! from bounds already reported and none of it adds one.
+//! `notice/q953-name-prefix-normalization.md` records the probe beside the figure. The
+//! rows one answer may carry stay cut at `MAX_PICKER_ROWS`, reported, which is where the
+//! pin's own unbounded cache scan is bounded.
 
-use icu_normalizer::{ComposingNormalizer, ComposingNormalizerBorrowed};
+use icu_normalizer::{DecomposingNormalizer, DecomposingNormalizerBorrowed};
 
-/// The NFC normalizer, held for the life of the process.
+/// The NFD normalizer, held for the life of the process.
 ///
-/// [`ComposingNormalizer::new_nfc`] is a `const fn` over the compiled-in tables the
+/// [`DecomposingNormalizer::new_nfd`] is a `const fn` over the compiled-in tables the
 /// `compiled_data` feature carries, so there is nothing to build, no locale to
 /// resolve and no options to choose — unlike the collator in `pick_order.rs`, which
 /// takes a locale and a set of preferences and answers a [`Result`]. A `static` is
 /// therefore the whole of the initialisation and no fallback path is needed: there
 /// is no input that can make it fail, because no input reaches it.
-static NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizer::new_nfc();
+///
+/// NFD and not NFC, because what the walk compares is elements and not composed code
+/// points: a side of the test is taken apart, one code point at a time, into the
+/// elements the collator's iterator yields for it, and composition is the one step
+/// that would put two elements back into the one code point the other side does not
+/// hold. [`push_element`] is where the difference is spent, and the two normalizers
+/// are the only difference between the two rules.
+///
+/// Neither normalizer strips an ignorable code point: NFD maps U+200C to itself, and
+/// `Decomposition::new_with_supplements` is handed `IgnorableBehavior::Unsupported`,
+/// which is what leaves the join control in the stream for the two lookups at
+/// `pal_collation.c` 1127 and 1131 to skip.
+static NFD: DecomposingNormalizerBorrowed<'static> = DecomposingNormalizer::new_nfd();
 
 /// The code points the one-argument `StartsWith` at 317 weighs as having no weight
 /// at all, as inclusive `(low, high)` ranges in increasing order with no gaps
@@ -299,6 +337,242 @@ fn ignorable(code: u32) -> bool {
     low <= code && code <= high
 }
 
+/// The code points whose collation element weighs as nothing at the primary level and as
+/// something at the secondary one: the marks 317 turns away at the *boundary* of a prefix.
+///
+/// This is the second of the two sets the boundary needs and the one [`IGNORABLE`] does not
+/// reach. The one-argument `StartsWith` at `UserManagementModule.cs` 317 is
+/// `String.Comparison.cs` 1087's `CompareInfo.IsPrefix(this, value, CompareOptions.None)`,
+/// which `CompareInfo.Icu.cs` 314 sends to `GlobalizationNative_StartsWith`, which
+/// `pal_collation.c` 1225 sends to `SimpleAffix` and 1082 to `SimpleAffix_Iterators`. That
+/// routine walks the query's collation elements and the name's in lockstep, dropping the
+/// ignorable ones on both sides and comparing the rest at the collator's own strength, and
+/// when the query runs out it decides on the name's **next element alone**, at 1110-1122:
+///
+/// - the name ran out too — true;
+/// - the name's next element is ignorable — true, and the comment beside it is
+///   `"o\u{0000}".StartsWith("o")`;
+/// - its primary weight is zero and its secondary weight is not — **false**, and the comment
+///   beside that is `"o\u{0308}".StartsWith("o")`;
+/// - anything else — true.
+///
+/// The third line is this table and the second is [`IGNORABLE`]'s, which is why the two sets
+/// are disjoint — 678 and 962 code points with none in both — and why a join control between
+/// a letter and its mark answers true where the mark alone answers false. The two pairs
+/// `a-join-control-between-a-letter-and-its-mark` and
+/// `a-mark-then-a-join-control-after-the-match` are that difference and nothing else.
+///
+/// 678 code points in 163 ranges, measured by asking the boundary question of every code
+/// point in U+0000..U+10FFFF under en-US on .NET 10.0.15: does `("Qa" + c + "Zb")` **not**
+/// begin with `"Qa"`? The probe string is the ignorable measurement's with the tail taken
+/// off, so a hit can only come from `c`. `tools/profiles-oracle/PickerCases.cs`'s `MarkRow`
+/// now writes the same measurement into the fixture's `search.culture.mark` field, and
+/// `the_mark_table_is_the_measured_one_and_the_lookup_finds_it` holds this table against
+/// that field element by element. Two counts beside the ranges say the branch looks at one
+/// element and no further: a join control placed *before* `c` makes the probe answer true
+/// for every code point, because the ignorable branch returns before this test is reached,
+/// and one placed *after* `c` makes it answer false for exactly these 678 and no others.
+///
+/// It is not the set of combining marks, and the difference is measured rather than assumed.
+/// Python's `unicodedata` gives 934 code points a nonzero canonical combining class over the
+/// same range; 458 of them are here and 476 are not, U+093F the Devanagari vowel sign I among
+/// them, because it carries a primary weight of its own in this collation and so fails the
+/// first half of the test. `a-spacing-mark-with-a-primary-weight-of-its-own` is the pair in
+/// the recording that says so. The consequence for a port is that [`is_mark`] is not a
+/// property of a code point and cannot be read off one: it is the collator's own weight
+/// table, U+093F carries a primary weight of its own where a combining class says a mark
+/// carries none, and a code point outside it can still decompose into elements that are
+/// marks. Which is why the test that compares it with the recording element by element is
+/// the only thing keeping the two from drifting apart.
+///
+/// The table is re-measured whenever the pin moves, for the reason [`IGNORABLE`]'s doc gives:
+/// it is a function of the runtime the recording's `runtime` field names and not of the C#
+/// source. The probe, both figures and the two join-control counts are in
+/// `notice/q953-name-prefix-normalization.md`.
+static MARK: [(u32, u32); 163] = [
+    (0x00300, 0x0034E),
+    (0x00350, 0x00362),
+    (0x00483, 0x00487),
+    (0x005B0, 0x005BC),
+    (0x005BF, 0x005BF),
+    (0x005C1, 0x005C2),
+    (0x005C7, 0x005C7),
+    (0x0064B, 0x0065F),
+    (0x00670, 0x00670),
+    (0x00711, 0x00711),
+    (0x00730, 0x0073F),
+    (0x00741, 0x00742),
+    (0x00745, 0x00746),
+    (0x007EB, 0x007F3),
+    (0x007FD, 0x007FD),
+    (0x00818, 0x00819),
+    (0x0081C, 0x0082D),
+    (0x00859, 0x0085B),
+    (0x00897, 0x00897),
+    (0x0089E, 0x0089F),
+    (0x008E3, 0x008E9),
+    (0x008F0, 0x008F2),
+    (0x008F4, 0x00903),
+    (0x0093C, 0x0093C),
+    (0x00953, 0x00954),
+    (0x00981, 0x00983),
+    (0x009BC, 0x009BC),
+    (0x009FE, 0x009FE),
+    (0x00A01, 0x00A03),
+    (0x00A3C, 0x00A3C),
+    (0x00A70, 0x00A71),
+    (0x00A81, 0x00A83),
+    (0x00ABC, 0x00ABC),
+    (0x00AFA, 0x00AFF),
+    (0x00B01, 0x00B03),
+    (0x00B3C, 0x00B3C),
+    (0x00B55, 0x00B55),
+    (0x00B82, 0x00B82),
+    (0x00C00, 0x00C04),
+    (0x00C3C, 0x00C3C),
+    (0x00C81, 0x00C83),
+    (0x00CBC, 0x00CBC),
+    (0x00CF3, 0x00CF3),
+    (0x00D00, 0x00D03),
+    (0x00D81, 0x00D83),
+    (0x00E47, 0x00E4E),
+    (0x00EC8, 0x00ECE),
+    (0x00F39, 0x00F39),
+    (0x00F7E, 0x00F7F),
+    (0x00F82, 0x00F83),
+    (0x01036, 0x01038),
+    (0x0135D, 0x0135F),
+    (0x017C6, 0x017D1),
+    (0x017DD, 0x017DD),
+    (0x01939, 0x0193B),
+    (0x01A74, 0x01A7C),
+    (0x01AB0, 0x01ABE),
+    (0x01AC1, 0x01ACB),
+    (0x01ACF, 0x01ADD),
+    (0x01AE0, 0x01AEB),
+    (0x01B00, 0x01B04),
+    (0x01B34, 0x01B34),
+    (0x01B80, 0x01B82),
+    (0x01BE6, 0x01BE6),
+    (0x01C37, 0x01C37),
+    (0x01CED, 0x01CED),
+    (0x01CF2, 0x01CF3),
+    (0x01DC0, 0x01DC9),
+    (0x01DCB, 0x01DD1),
+    (0x01DF5, 0x01DFF),
+    (0x020D0, 0x020F0),
+    (0x02CEF, 0x02CF1),
+    (0x0302A, 0x0302F),
+    (0x03099, 0x0309A),
+    (0x0A66F, 0x0A66F),
+    (0x0A67C, 0x0A67D),
+    (0x0A6F0, 0x0A6F1),
+    (0x0A80B, 0x0A80B),
+    (0x0A880, 0x0A881),
+    (0x0A8C5, 0x0A8C5),
+    (0x0A92B, 0x0A92D),
+    (0x0A980, 0x0A983),
+    (0x0A9B3, 0x0A9B3),
+    (0x0AABF, 0x0AABF),
+    (0x0AAC1, 0x0AAC1),
+    (0x0ABEC, 0x0ABEC),
+    (0x0FB1E, 0x0FB1E),
+    (0x0FC5E, 0x0FC63),
+    (0x0FCF2, 0x0FCF4),
+    (0x0FE20, 0x0FE20),
+    (0x0FE22, 0x0FE22),
+    (0x0FE27, 0x0FE27),
+    (0x0FE29, 0x0FE29),
+    (0x0FE2E, 0x0FE2E),
+    (0x0FE70, 0x0FE72),
+    (0x0FE74, 0x0FE74),
+    (0x0FE76, 0x0FE7F),
+    (0x0FF9E, 0x0FF9F),
+    (0x101FD, 0x101FD),
+    (0x10A0D, 0x10A0F),
+    (0x10A38, 0x10A3A),
+    (0x10AE5, 0x10AE6),
+    (0x10D24, 0x10D27),
+    (0x10D6A, 0x10D6D),
+    (0x10EAB, 0x10EAC),
+    (0x10EFA, 0x10EFA),
+    (0x10EFC, 0x10EFC),
+    (0x10F46, 0x10F50),
+    (0x10F82, 0x10F85),
+    (0x11000, 0x11002),
+    (0x11080, 0x11082),
+    (0x110BA, 0x110BA),
+    (0x11100, 0x11102),
+    (0x11173, 0x11173),
+    (0x11180, 0x11182),
+    (0x111C9, 0x111CC),
+    (0x111CF, 0x111CF),
+    (0x11234, 0x11234),
+    (0x11236, 0x11237),
+    (0x1123E, 0x1123E),
+    (0x112DF, 0x112DF),
+    (0x112E9, 0x112E9),
+    (0x11300, 0x11303),
+    (0x1133B, 0x1133C),
+    (0x113CA, 0x113CA),
+    (0x113CC, 0x113CD),
+    (0x113D2, 0x113D2),
+    (0x11443, 0x11446),
+    (0x1145E, 0x1145E),
+    (0x114BF, 0x114C1),
+    (0x114C3, 0x114C3),
+    (0x115BC, 0x115BE),
+    (0x115C0, 0x115C0),
+    (0x1163D, 0x1163E),
+    (0x11640, 0x11640),
+    (0x116AB, 0x116AC),
+    (0x116B7, 0x116B7),
+    (0x11837, 0x11838),
+    (0x1183A, 0x1183A),
+    (0x1193B, 0x1193C),
+    (0x11943, 0x11943),
+    (0x119DE, 0x119DF),
+    (0x11A33, 0x11A33),
+    (0x11A35, 0x11A39),
+    (0x11A96, 0x11A98),
+    (0x11C3C, 0x11C3E),
+    (0x11CB5, 0x11CB6),
+    (0x11D40, 0x11D43),
+    (0x11D95, 0x11D96),
+    (0x11F00, 0x11F01),
+    (0x11F03, 0x11F03),
+    (0x11F5A, 0x11F5A),
+    (0x1612D, 0x1612D),
+    (0x16AF0, 0x16AF4),
+    (0x16B30, 0x16B36),
+    (0x16FF0, 0x16FF1),
+    (0x1BC9D, 0x1BC9E),
+    (0x1E130, 0x1E136),
+    (0x1E2AE, 0x1E2AE),
+    (0x1E2EC, 0x1E2EF),
+    (0x1E4EC, 0x1E4EF),
+    (0x1E5EE, 0x1E5EF),
+    (0x1E944, 0x1E94A),
+];
+
+/// Whether `code` is one of the code points 317 turns away at the boundary of a prefix.
+///
+/// Eight comparisons at most over 163 ranges, and the same search [`ignorable`] makes over
+/// 88 — the start of each range and not the range, for the reason its doc gives. It is
+/// asked of one element and no more. [`walks`] reaches it once the query's stream has run
+/// out, on the name's next element, which is the branch at `pal_collation.c` 1118 and the
+/// only one of the four at 1110-1122 that answers false; the two lookups answer false of
+/// the absence of an element, so the four branches are this one test and nothing else.
+fn is_mark(code: u32) -> bool {
+    let index = match MARK.binary_search_by(|&(low, _)| low.cmp(&code)) {
+        Ok(index) => index,
+        Err(0) => return false,
+        Err(index) => index - 1,
+    };
+    let (low, high) = MARK[index];
+    low <= code && code <= high
+}
+
 /// The code points where en-US's case mapping and Rust's `to_lowercase` disagree,
 /// with what the pin gives for each.
 ///
@@ -371,13 +645,14 @@ fn push_lowered(code: char, out: &mut String) {
 /// `crates/ferroan-region/src/avatar_picker.rs` needs this on its own for the two
 /// `Equals` at `HGUserManagementModule.cs` 99-100, which compare lower-cased strings
 /// ordinally and so must be lower-cased the way the pin lower-cases them rather than
-/// keyed the way [`key`] keys. The difference is observable and not theoretical: the
+/// keyed the way [`collect`] keys. The difference is observable and not theoretical: the
 /// pin finds a cached last name of `İstanbul` for the qualified query
 /// `first.istanbul@grid.example`, because 92 lower-cases both sides to `istanbul` and
 /// 99 compares them, while a port that lower-cased with Unicode's full mapping would
-/// compare `i\u{307}stanbul` against `istanbul` and answer false. It is also why the
-/// strip cannot be folded into this function: 99 is an ordinal equality, and folding
-/// the join control away there would make two names equal that the pin holds unequal.
+/// compare `i\u{307}stanbul` against `istanbul` and answer false. It is also why
+/// [`collect`] is not folded into this function: 99 is an ordinal equality on the
+/// lower-cased string, and [`collect`] hands back an element stream whose ignorables
+/// [`walks`] needs to find in place rather than already gone.
 pub fn culture_lower(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for code in text.chars() {
@@ -386,38 +661,101 @@ pub fn culture_lower(text: &str) -> String {
     out
 }
 
-/// One side of the test, lower-cased the way the pin lower-cases it and then stripped
-/// of the code points it weighs as nothing, in that order.
+/// One code point's elements: the canonical decomposition of it, or the code point
+/// itself where it has none.
 ///
-/// The strip comes before the composing step in [`key`] and not after it, because a
-/// join control sitting between a letter and its combining mark would otherwise keep
-/// the two from meeting: `e`, U+200C and U+0301 compose to nothing while NFC would
-/// have composed `e` with the U+0301 had the control not been between them.
-fn keyed(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// The collator's iterator yields more than one element for a code point that has a
+/// canonical decomposition, and U+00E9 is the case the recording measures: `jos\u{00E9}`
+/// under `jose` answers false and `jose\u{0301}` under `jos\u{00E9}` answers true, and
+/// no comparison of code points answers both ways. So a side of the test is a stream of
+/// elements and not a string, and the stream is built **one code point at a time**
+/// because that is what `ucol_next` is — it is handed one code point and answers that
+/// code point's elements — and canonical reordering across code points is not part of
+/// it. The corpus cannot separate the two readings and
+/// `the_corpus_does_not_separate_the_two_readings_of_the_element_stream` records that it
+/// cannot: all 956 rows answer the same under a per-code-point decomposition and under a
+/// whole-string NFD. The per-code-point one is what the source says.
+fn push_element(element: char, out: &mut Vec<u32>) {
+    if element.is_ascii() {
+        // No code point below U+0080 has a canonical decomposition, and a cached name is
+        // mostly ASCII, so the common case is a push and not a normalisation.
+        out.push(element as u32);
+        return;
+    }
+    let mut utf8 = [0u8; 4];
+    out.extend(
+        NFD
+            .normalize(element.encode_utf8(&mut utf8))
+            .chars()
+            .map(|code| code as u32),
+    );
+}
+
+/// One side of the test as the collator sees it: every code point's lower-casing and
+/// then the canonical decomposition of that lower-casing, taken one code point at a
+/// time.
+///
+/// Nothing is dropped here, and in particular not the ignorable code points, because
+/// [`walks`] has to *see* them: `pal_collation.c` 1116 answers true on an ignorable that
+/// is still holding the query, and a strip that removed them from both sides would
+/// answer whatever came after the ignorable instead. A join control between a letter and
+/// its mark is the boundary and the mark is not, which is the pair
+/// `a-join-control-between-a-letter-and-its-mark` against
+/// `a-mark-then-a-join-control-after-the-match`, and the difference is the two lookups at
+/// 1127 and 1131 skipping one side without moving the other.
+fn collect(text: &str) -> Vec<u32> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut lowered = String::with_capacity(4);
     for code in text.chars() {
-        if ignorable(code as u32) {
-            continue;
+        lowered.clear();
+        push_lowered(code, &mut lowered);
+        for element in lowered.chars() {
+            push_element(element, &mut out);
         }
-        push_lowered(code, &mut out);
     }
     out
 }
 
-/// One side of the test, keyed the way 310 and 317 key it: lower-cased with en-US's
-/// case mapping, stripped of what the comparison weighs as nothing, and then composed
-/// to NFC, in that order, because the pin lower-cases first at 310 and 317 and
-/// canonicalises inside the comparison that follows.
+/// `SimpleAffix_Iterators`, `pal_collation.c` 1081-1147, over two element streams.
 ///
-/// The owned form is what comes back, so a caller can hold the key it needs. That
-/// is one more allocation per name than the lower-casing alone cost — the
-/// lower-cased `String` is a temporary the composed form borrows from and cannot
-/// outlive, so returning a `Cow` tied to `text` does not typecheck — and it is
-/// the price of one spelling of the rule here rather than two spellings of it at
-/// the call site. The pass runs once per viewer per search and not per frame, and
-/// the scan it is in is cut at `MAX_PICKER_ROWS` whatever it finds.
-fn key(text: &str) -> String {
-    NFC.normalize(&keyed(text)).into_owned()
+/// The two are walked in lockstep. An ignorable on the query's side is skipped without
+/// the name moving — 1127, `moveSource = false` — and an ignorable on the name's side is
+/// skipped without the query moving — 1131, `movePattern = false` — so neither is ever
+/// compared against the other and neither is ever dropped from its stream. Anything else
+/// is compared as itself at 1135. When the query's stream runs out the name's **next
+/// element alone** decides, at 1110-1122, and the four branches are one test: the name
+/// ran out too, or its next element is ignorable, or that element weighs as nothing at
+/// the primary level and something at the secondary one. [`is_mark`] and [`ignorable`]
+/// both answer false of the absence of an element, which is `UCOL_NULLORDER`, so the
+/// first two branches and the fourth are that one test's false and the third is its
+/// true. A query whose elements are all ignorable is not the empty query and does not
+/// take the short circuit at [`QueryKey::matches`]: it walks to the end of its own stream
+/// and then decides on the name's first element, which is a different answer for a
+/// mark-initial name and the reason the short circuit tests the stream and not the name.
+fn walks(pattern: &[u32], source: &[u32]) -> bool {
+    let mut key = 0usize;
+    let mut at = 0usize;
+    loop {
+        let element = match pattern.get(key) {
+            Some(&element) => element,
+            None => return !source.get(at).is_some_and(|&next| is_mark(next)),
+        };
+        if ignorable(element) {
+            key += 1;
+            continue;
+        }
+        match source.get(at) {
+            None => return false,
+            Some(&next) if ignorable(next) => at += 1,
+            Some(&next) => {
+                if element != next {
+                    return false;
+                }
+                key += 1;
+                at += 1;
+            }
+        }
+    }
 }
 
 /// One people-search query, keyed once for the search that asks it.
@@ -428,33 +766,66 @@ fn key(text: &str) -> String {
 /// every name the cache holds is tested against that one key. [`QueryKey::matches`]
 /// takes no query of its own, so a caller cannot key a name against a second,
 /// differently-spelled query and get an answer 317 would not give.
+///
+/// What it holds is the query's own element stream, [`collect`], and not a string,
+/// because what 317 compares is elements and not code points. The stream is empty for
+/// the empty query and for nothing else: [`push_lowered`] gives every code point at
+/// least one lower-cased code point and [`push_element`] at least one element, so the
+/// stream is empty exactly when the query is, which is the case the pin answers true on
+/// before any collation happens.
 #[derive(Debug)]
-pub struct QueryKey(String);
+pub struct QueryKey(Vec<u32>);
 
 impl QueryKey {
-    /// Key one query: lower-cased the way en-US lower-cases it, stripped of the code
-    /// points the comparison weighs as nothing, and then composed to NFC. The empty
-    /// query keys to the empty string, which every name begins with.
+    /// Key one query: lower-cased the way en-US lower-cases it and then taken apart
+    /// into the elements the collator's iterator would yield for it. The empty query
+    /// keys to the empty stream, which [`QueryKey::matches`] answers true on before it
+    /// walks anything.
     pub fn new(query: &str) -> Self {
-        Self(key(query))
+        Self(collect(query))
     }
 
     /// Whether one cached name begins with this key, which is the test at
     /// `UserManagementModule.cs` 317-318 gives for one side of its two disjuncts.
     ///
-    /// The name is keyed the same way the query was, in the same call, so the two
-    /// spellings of one accented letter meet and so does a join control one side
-    /// carries and the other does not. Nothing about the name is folded,
-    /// transliterated or expanded beyond that: `straße` does not begin with
-    /// `strasse` and `Ægir` does not begin with `aegir`, both measured.
+    /// The empty query first, because the pin answers it twice over before it collates:
+    /// `String.Comparison.cs` 1097 returns true on `value.Length == 0` and
+    /// `CompareInfo.IsPrefix` at `CompareInfo.cs` 534 returns true on `prefix.IsEmpty`,
+    /// both ahead of `SimpleAffix_Iterators`. The walk alone would answer it the way it
+    /// answers a query of nothing but ignorables — on the name's first element — and a
+    /// mark-initial name would come back false where the pin says true. The corpus
+    /// measures that group: 89 of its 281 empty-query rows begin with a mark, the first
+    /// at index 8 and the last at 952, and dropping this short circuit reddens exactly
+    /// those 89 and none of the other 867.
+    ///
+    /// Then [`walks`], which is the pin's own routine and not an approximation of it. The
+    /// rule this replaces composed both sides to NFC and compared ordinally, and it got the
+    /// six spelling pairs right and the boundary pairs wrong in both directions: `عَلِيّ`
+    /// under `ع` true where the pin says false, because the code-point prefix holds and the
+    /// difference is where the prefix ends; and a name of U+00E9 under a query of `a` U+0301
+    /// false where the pin says true, because composing turns the name's one code point into
+    /// the two the query holds. The walk loses neither: the two
+    /// spellings of one accented letter meet element for element, and the boundary is the
+    /// element after the query's.
+    ///
+    /// One stream per name and not one per element, which is the cost [`collect`]'s doc
+    /// weighs: it runs over the whole name, where the boundary walk it replaced ran over at
+    /// most the key's own length plus one. A name is bounded by `region.name-cache` and the
+    /// scan by `MAX_PICKER_ROWS`, so the cost is a constant multiple of quantities already
+    /// reported, and the run is once per viewer per search and not per frame.
     pub fn matches(&self, name: &str) -> bool {
-        key(name).starts_with(self.0.as_str())
+        if self.0.is_empty() {
+            return true;
+        }
+        walks(&self.0, &collect(name))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{IGNORABLE, QueryKey, culture_lower, ignorable, key};
+    use super::{
+        IGNORABLE, MARK, NFD, QueryKey, collect, culture_lower, ignorable, is_mark, walks,
+    };
 
     /// The recording the rule was measured from. It is read through `include_str!`
     /// rather than through the file system so a test run cannot pass on a checkout
@@ -521,29 +892,57 @@ mod tests {
             .collect()
     }
 
-    /// The seventeen pairs, each answered by this file and by the pin, side by side.
+    /// The twenty-five pairs, each answered by this file and by the pin, side by side.
     ///
-    /// All seventeen agree. One of them did not before the two tables landed — the
-    /// dotted capital I, which the module's own doc used to record as a divergence
-    /// left standing — and the assertion is the whole set and not a list of the ones
-    /// that agree, so a pair added to the recording is tested the day it lands rather
-    /// than when someone remembers this list.
+    /// All twenty-five agree. Eight of them are the ones the review's FIX named and the
+    /// recording was re-run to carry, and they are four true and four false: three whose
+    /// first letter carries a mark under it and nothing else — the Arabic `عَلِيّ` under
+    /// `ع`, the Hebrew `שָׁלוֹם` under `ש`, and the two-code-point `ع` under its own
+    /// fatha — which is the boundary rule's false at `pal_collation.c` 1118; one whose
+    /// mark comes first and a join control after it, which is that false's complement;
+    /// one whose join control stands between the letter and its mark, which is 1116's
+    /// true and the pair that decides the order of the two steps in
+    /// [`QueryKey::matches`]; one whose *query* carries the join control; one decomposed
+    /// name under a composed query; and one whose spacing mark carries a primary weight
+    /// of its own, U+093F, which is the reason [`MARK`] is not the set of combining
+    /// marks: U+093F is a mark and it weighs at the primary level, so 1118's third
+    /// branch does not reach it and 1122 answers the name true.
     ///
-    /// Seven mutations were run against this test and each reddens it: no composing,
-    /// three of the seventeen; no strip, three; strip after composing rather than
-    /// before, one; Rust's own case map in place of [`CASE_DELTA`], four; no
-    /// lower-casing at all, eleven; NFD in place of NFC, one; and
-    /// [`QueryKey::matches`] answering false whatever it is asked, twelve. The counts
-    /// are those runs' and not a model of the rule over the fixture, and they are
-    /// recorded in `notice/q953-name-prefix-normalization.md` beside the tables. The
-    /// rule as written is an eighth run and is not one of the seven: it diverges from
-    /// the pin on none of the seventeen, which is the claim this test makes and not a
-    /// mutation of it.
+    /// One of the seventeen did not agree before the two tables landed — the dotted
+    /// capital I, which the module's own doc used to record as a divergence left
+    /// standing — and the assertion is the whole set and not a list of the ones that
+    /// agree, so a pair added to the recording is tested the day it lands rather than
+    /// when someone remembers this list.
+    ///
+    /// Nine mutations were run against this test and against
+    /// `the_boundary_corpus_answers_as_the_pin_answers_it` beside it, each one a step of
+    /// the rule taken out or turned over, and each reddens at least one of the two. The
+    /// counts are those runs' and not a model of the rule over the fixture — the first
+    /// of the twenty-five and then the second of the 956: NFC in place of NFD, four and
+    /// none; no decomposition at all, four and none; the strip of the ignorables before
+    /// the walk, two and sixteen; the two ignorable branches of [`walks`] reversed, one
+    /// and twenty-five; the boundary branch dropped, five and one hundred and thirteen;
+    /// no lower-casing, eight and none; Rust's own case map in place of [`CASE_DELTA`],
+    /// four and none; the empty short circuit dropped, none and eighty-nine; and
+    /// [`QueryKey::matches`] answering false whatever it is asked, sixteen and eight
+    /// hundred and forty-three. Three of the nine move no corpus row for a reason the
+    /// corpus's own shape gives: every one of its 956 rows carries a query that is a
+    /// code-point prefix of its name, so a per-code-point map applied to both sides —
+    /// lower-casing, the case map, or one code point's decomposition — cannot break the
+    /// prefix relation, and the corpus has no row to turn them on. NFC in place of NFD
+    /// composes rather than decomposes and can reorder across a code point, and it moves
+    /// none either; the pairs are where that step is witnessed, by the three spelling
+    /// pairs. The 89 of the eighth run are [`QueryKey::matches`]'s own doc's group and
+    /// not a disagreement of the rule. Every log is in `.scratch/r4-mutations.log`, the
+    /// figures are recorded in `notice/q953-name-prefix-normalization.md` beside the
+    /// tables, and the rule as written is a tenth run and not one of the nine: it
+    /// diverges from the pin on none of the twenty-five and none of the 956, which is
+    /// the claim these two tests make and not a mutation of them.
     #[test]
-    fn the_seventeen_recorded_pairs_answer_as_the_pin_answers_them() {
+    fn the_twenty_five_recorded_pairs_answer_as_the_pin_answers_them() {
         let recording = recording();
         let pairs = search_block(&recording, "culture.pairs");
-        assert_eq!(pairs.len(), 17, "the recording measured seventeen pairs");
+        assert_eq!(pairs.len(), 25, "the recording measured twenty-five pairs");
 
         let mut differ = Vec::new();
         for pair in pairs {
@@ -560,16 +959,18 @@ mod tests {
 
         assert!(
             differ.is_empty(),
-            "every recorded pair answers as the pin answers it, and these do not: {differ:?}"
+            "every recorded pair answers as the pin answers it, and {} of the twenty-five do \
+             not: {differ:?}",
+            differ.len()
         );
     }
 
     /// The lower-casing half of the rule against the lower-casing the recording
-    /// recorded: [`culture_lower`] over `first` and `query` of all seventeen pairs,
+    /// recorded: [`culture_lower`] over `first` and `query` of all twenty-five pairs,
     /// each compared with the `lower_first` and `lower_query` the pin wrote beside
-    /// them. That is thirty-four comparisons against values a C# program produced and
-    /// not against values this file produced, and U+0130 is among them on three pairs,
-    /// on the name side and on the query side.
+    /// them. That is fifty comparisons against values a C# program produced and not
+    /// against values this file produced, and U+0130 is among them on four pairs —
+    /// three on the name side and one on the query side.
     ///
     /// [`CASE_DELTA`]'s other twenty entries are not witnessed by the recording and
     /// cannot be: they are code points Unicode 16.0.0 does not assign, none of them
@@ -597,7 +998,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 34, "seventeen pairs, two sides each");
+        assert_eq!(checked, 50, "twenty-five pairs, two sides each");
     }
 
     /// The ignorable table against the recording it was measured from, element by
@@ -700,20 +1101,50 @@ mod tests {
         );
     }
 
-    /// The order of the two steps, on the one pair that decides it.
+    /// The join control, read as an element and not as something a step removes.
     ///
-    /// `e`, U+200C and U+0301 keys to the precomposed U+00E9 and not to `e` U+0301,
-    /// because the join control is dropped before the composing step runs and the
-    /// letter and its mark meet. The other order composes nothing — the control sits
-    /// between them — and then drops the control, leaving two code points where the
-    /// pin has one. The recording answers that pair true, so the seventeen-pair test
-    /// above reddens on a reordering, and this one names what the reordering costs.
+    /// Under the rule this replaced, the pair the recording names
+    /// `a-combining-mark-separated-from-its-letter-by-a-join-control` decided the order of
+    /// two steps: the strip had to come *before* the composing step, because compose first
+    /// and the control sits between the letter and its mark, nothing composes, and then the
+    /// control is dropped and two code points are left where the pin has one. Under the walk
+    /// there are no two steps and nothing is dropped. The control is an element like any
+    /// other, it is ignorable, and [`walks`] skips it on the query's side at
+    /// `pal_collation.c` 1127 without moving the name's — which is the whole of how
+    /// `e` U+200C U+0301 comes to meet U+00E9, and the reason the control is not stripped
+    /// from either stream. The order that decided the old rule survives as the order of the
+    /// two lookups here, and reversing them is a mutation the corpus reddens.
     #[test]
-    fn the_join_control_is_dropped_before_the_two_spellings_are_composed() {
+    fn the_join_control_is_an_element_the_walk_skips_rather_than_a_code_point_it_strips() {
+        let control = collect("e\u{200C}\u{0301}");
         assert_eq!(
-            key("e\u{200C}\u{0301}"),
-            "\u{00E9}",
-            "the letter and its combining mark compose once the control between them is gone"
+            control,
+            vec![0x65, 0x200C, 0x301],
+            "three elements — the letter, the control and the mark — and the control is not \
+             dropped on the way in, because 99-100 of HGUserManagementModule.cs compares the \
+             lower-cased string and not the stream"
+        );
+        assert_eq!(
+            collect("\u{00E9}"),
+            vec![0x65, 0x301],
+            "two elements: the decomposition is what puts the letter and the mark in the stream"
+        );
+        assert_eq!(
+            collect("\u{00E9}"),
+            collect("e\u{0301}"),
+            "so the composed letter and the pair of code points are the same stream, which is \
+             why `jos\u{00E9}` under `jose` is false and `jose\u{0301}` under `jos\u{00E9}` is \
+             true and no comparison of code points answers both ways"
+        );
+        assert_eq!(
+            control
+                .iter()
+                .copied()
+                .filter(|&element| !ignorable(element))
+                .collect::<Vec<_>>(),
+            collect("\u{00E9}"),
+            "and the control is the whole of the difference between the two spellings, being \
+             ignorable, which is what makes the walk skip it on one side and hold the other"
         );
         assert_eq!(
             culture_lower("e\u{200C}\u{0301}"),
@@ -724,32 +1155,55 @@ mod tests {
             QueryKey::new("\u{00E9}").matches("e\u{200C}\u{0301}"),
             "the recording's `a-combining-mark-separated-from-its-letter-by-a-join-control` row answers true"
         );
+        assert!(
+            !QueryKey::new("jose").matches("jos\u{00E9}"),
+            "and the accent is a difference at the primary level and not something folded away: \
+             the composed name under the query without it is the pair the recording names \
+             `an-accented-name-under-a-query-without-the-accent` and answers false"
+        );
+        assert!(
+            QueryKey::new("jos\u{00E9}").matches("jose\u{0301}"),
+            "while the decomposed name under the composed query is the pair the recording names \
+             `a-decomposed-name-under-a-composed-query` and answers true, the two spellings \
+             meeting element for element with neither running out first"
+        );
+        assert!(
+            !QueryKey::new("jose\u{0301}z").matches("jos\u{00E9}"),
+            "and a query one element longer than the name is false for the third reason: the \
+             name runs out against a pattern element that is neither ignorable nor a mark, which \
+             is the pair the recording names `a-query-longer-than-the-name`"
+        );
     }
 
     /// The pair set discriminates, which is what makes the test above a measurement
     /// and not a tautology. The recording carries the ordinal answer beside the pin's
-    /// on every row, and the two disagree on exactly five of the seventeen: the two
-    /// whose two sides are two spellings of one accented letter, which the composing
-    /// step adds, and the three whose two sides differ by a join control, which the
-    /// strip adds. No comparison an ordinal gives answers either group, so the equality
-    /// those five need is not the equality a plain comparison has and it is the reason
-    /// both tables are in the rule.
+    /// on every row, and the two disagree on exactly ten of the twenty-five, in three
+    /// groups: the three whose two sides are two spellings of one accented letter,
+    /// which the decomposition puts on the same elements; the four whose two sides
+    /// differ by a join control, which the two ignorable lookups in [`walks`] answer;
+    /// and the three whose first letter carries a mark under it, which no comparison of
+    /// code points answers at all and which the boundary branch answers. The first two
+    /// groups are what the lower-casing and the decomposition are for. The third is
+    /// what [`MARK`] and the boundary branch of [`walks`] are for, and it is the group
+    /// the review's FIX named: an ordinal prefix holds on `عَلِيّ` under `ع` because the
+    /// mark composes into nothing, so the disagreement there is not about spelling but
+    /// about where the prefix ends.
     ///
     /// The other four culture comparisons the recording ran — the current culture with
     /// and without ignore-case, and the invariant culture with and without it — agree
-    /// with the pin's expression on every one of the seventeen, which is what licenses
+    /// with the pin's expression on every one of the twenty-five, which is what licenses
     /// calling the rule a culture's rule rather than one .NET overload's.
     ///
-    /// The seven mutations the seventeen-pair test's doc names are the runs' and not
+    /// The nine mutations the twenty-five-pair test's doc names are the runs' and not
     /// this test's, and they are counted there rather than here because the counts are
     /// about that test and not about this one; both sets are recorded in
     /// `notice/q953-name-prefix-normalization.md` with the probe each came from.
     #[test]
-    fn the_five_pairs_ordinal_cannot_answer_are_the_five_the_two_steps_add() {
+    fn the_pair_set_discriminates_over_the_ten_ordinal_cannot_answer() {
         let recording = recording();
         let pairs = search_block(&recording, "culture.pairs");
 
-        assert_eq!(pairs.len(), 17, "the recording measured seventeen pairs");
+        assert_eq!(pairs.len(), 25, "the recording measured twenty-five pairs");
 
         let mut ordinal_differs = Vec::new();
         let mut culture_differs = Vec::new();
@@ -804,10 +1258,16 @@ mod tests {
                 "nfd-name-under-an-nfc-query".to_string(),
                 "a-join-control-in-the-name-and-not-in-the-query".to_string(),
                 "a-join-control-in-the-query-and-not-in-the-name".to_string(),
-                "a-combining-mark-separated-from-its-letter-by-a-join-control".to_string()
+                "a-combining-mark-separated-from-its-letter-by-a-join-control".to_string(),
+                "an-arabic-name-with-marks-under-its-first-letter".to_string(),
+                "a-hebrew-name-with-marks-under-its-first-letter".to_string(),
+                "an-arabic-letter-with-a-fatha-under-the-letter".to_string(),
+                "a-mark-then-a-join-control-after-the-match".to_string(),
+                "a-decomposed-name-under-a-composed-query".to_string()
             ],
-            "Ordinal and the pin's expression disagree on the two spellings and the \
-             three join controls, and on nothing else"
+            "Ordinal and the pin's expression disagree on the three spellings, the four \
+             join controls and the three boundaries, in the order the recording holds \
+             them, and on nothing else"
         );
         assert!(
             culture_differs.is_empty(),
@@ -1056,7 +1516,7 @@ mod tests {
     /// lower-cases U+0130 to `i` U+0307 and the pin's lower-cases it to a single `i`.
     /// [`CASE_DELTA`] holds the twenty-one code points where the two maps differ over
     /// U+0000..U+10FFFF; this test is the recording's half of that measurement, and it
-    /// says so in three parts: which of the seventeen pairs carry U+0130, what each
+    /// says so in three parts: which of the twenty-five pairs carry U+0130, what each
     /// side keys to, and what is *not* folded away.
     ///
     /// The last part matters because a lower-casing that dropped everything would
@@ -1083,7 +1543,7 @@ mod tests {
             "en-US lower-cases U+0130 to a single U+0069"
         );
 
-        // Which of the seventeen carry it, on the name side.
+        // Which of the twenty-five carry it, on the name side.
         let dotted: Vec<&str> = pairs
             .iter()
             .filter(|pair| {
@@ -1102,7 +1562,7 @@ mod tests {
                 "a-dotted-capital-I-pek",
                 "a-dotted-capital-I-in-the-middle-of-a-name"
             ],
-            "three of the seventeen carry U+0130 in the name"
+            "three of the twenty-five carry U+0130 in the name"
         );
         for row in &pairs {
             let name = row["name"].as_str().expect("the pair's name");
@@ -1115,11 +1575,16 @@ mod tests {
 
         // What this file keys the three of them to, and the recording's own string
         // beside the first.
-        assert_eq!(key("İstanbul"), "istanbul");
-        assert_eq!(key("İpek"), "ipek");
-        assert_eq!(key("Maİle"), "maile");
+        assert_eq!(collect("İstanbul"), collect("istanbul"));
+        assert_eq!(collect("İpek"), collect("ipek"));
+        assert_eq!(collect("Maİle"), collect("maile"));
         assert_eq!(
-            key("İstanbul"),
+            collect("İstanbul").len(),
+            8,
+            "eight code points, and one element each: the decomposition widens nothing"
+        );
+        assert_eq!(
+            culture_lower("İstanbul"),
             pair["lower_first"]
                 .as_str()
                 .expect("the recorded lower-cased name"),
@@ -1188,5 +1653,370 @@ mod tests {
             "the whole file was read: thirty cases carry thirty-three seeds that are \
              not unknown users, and a read that stopped short reddens here"
         );
+    }
+
+    /// The mark table against the recording it was measured from, element by element,
+    /// and the lookup against the table.
+    ///
+    /// The table is 163 ranges over 678 code points and the recording holds the same 163
+    /// under `search.culture.mark`, written there by asking the boundary question of every
+    /// code point in U+0000..U+10FFFF. The comparison is [`IGNORABLE`]'s for the reason
+    /// its own test gives — a table that drifts from its measurement reddens here rather
+    /// than quietly answering the wrong branch — and the two join-control counts beside
+    /// the ranges are what say the branch at `pal_collation.c` 1118 looks at one element
+    /// and no further: a join control *before* the probe's code point makes it answer true
+    /// for every code point, because the ignorable branch at 1116 returns first, and one
+    /// placed *after* it makes it answer false for exactly these 678 and no others.
+    ///
+    /// The disjointness from [`IGNORABLE`] is measured here over the two tables and not
+    /// asserted as a figure, because it is a property of two measurements that can each
+    /// move when the pin does. Two sets that overlap would mean the boundary had one
+    /// branch and not two, and the pairs
+    /// `a-join-control-between-a-letter-and-its-mark` and
+    /// `a-mark-then-a-join-control-after-the-match` would answer the same as each other.
+    ///
+    /// The sortedness is asserted over the table for the same reason: [`is_mark`] is a
+    /// binary search and a table that stopped being sorted would answer false for code
+    /// points it holds, which is the shape the first version of [`ignorable`] had.
+    #[test]
+    fn the_mark_table_is_the_measured_one_and_the_lookup_finds_it() {
+        let recording = recording();
+        let node = recording
+            .get("search")
+            .expect("the recording carries a `search` block")
+            .get("culture")
+            .expect("`search.culture`")
+            .get("mark")
+            .expect("`search.culture.mark`");
+
+        assert_eq!(
+            node["count"].as_u64().expect("the measured count"),
+            678,
+            "the recording measured 678 code points"
+        );
+        assert_eq!(
+            node["range_count"].as_u64().expect("the range count"),
+            MARK.len() as u64,
+            "the recording's range count is this table's length"
+        );
+        assert_eq!(
+            node["scanned"].as_u64().expect("the scanned count"),
+            0x110000 - 2048,
+            "every code point but the 2048 surrogates, which this probe steps over rather \
+             than excludes by hand the way the ignorable one does"
+        );
+
+        let ranges = node["ranges"].as_array().expect("the ranges");
+        assert_eq!(ranges.len(), MARK.len(), "the same number of ranges");
+        let mut code_points = 0u64;
+        for (index, range) in ranges.iter().enumerate() {
+            let pair = range
+                .as_array()
+                .unwrap_or_else(|| panic!("range {index} is not a pair"));
+            assert_eq!(pair.len(), 2, "range {index} is not a pair");
+            let (low, high) = (
+                pair[0].as_u64().expect("the low"),
+                pair[1].as_u64().expect("the high"),
+            );
+            assert_eq!(
+                (MARK[index].0 as u64, MARK[index].1 as u64),
+                (low, high),
+                "range {index} differs from the recording"
+            );
+            code_points += high - low + 1;
+        }
+        assert_eq!(
+            code_points, 678,
+            "the ranges add up to the count beside them"
+        );
+
+        // Sorted and disjoint, which is what the binary search rests on.
+        for window in MARK.windows(2) {
+            assert!(
+                window[0].1 < window[1].0,
+                "range ({:#05X}, {:#05X}) is not below range ({:#05X}, {:#05X})",
+                window[0].0,
+                window[0].1,
+                window[1].0,
+                window[1].1
+            );
+        }
+
+        // Disjoint from the ignorable set, over the two tables and not over a figure.
+        let mut overlap = Vec::new();
+        for &(mark_low, mark_high) in &MARK {
+            for &(ignorable_low, ignorable_high) in &IGNORABLE {
+                if mark_low <= ignorable_high && ignorable_low <= mark_high {
+                    overlap.push((mark_low, mark_high, ignorable_low, ignorable_high));
+                }
+            }
+        }
+        assert!(
+            overlap.is_empty(),
+            "the two sets are disjoint, and these ranges overlap: {overlap:?}"
+        );
+
+        // The two counts beside the ranges, which say the branch looks at one element.
+        assert_eq!(
+            node["join_control_before"].as_u64().expect("the before count"),
+            0,
+            "a join control before the probe's code point reaches 1116 first, so nothing \
+             is turned away and the count is zero for every code point scanned"
+        );
+        assert_eq!(
+            node["join_control_after"].as_u64().expect("the after count"),
+            678,
+            "and one after it reaches 1118 for every code point in this table"
+        );
+
+        // The canonical-combining-class figures beside them, and the consequence the
+        // table's doc draws: 458 of the 934 code points with a nonzero class are here and
+        // 476 are not, so `is_mark` is not that class and cannot be read off it.
+        assert_eq!(
+            node["nonstarter_count"].as_u64().expect("the class count"),
+            934,
+            "the code points Python's unicodedata gives a nonzero canonical combining \
+             class over the same range"
+        );
+        assert_eq!(
+            node["nonstarter_in_mark"].as_u64().expect("the overlap with the class"),
+            458,
+            "of which 458 are in this table, so the other 476 combine and are still not \
+             turned away at the boundary — U+093F among them"
+        );
+
+        // The block the ignorable test names a figure for, and the one this table has:
+        // 98 of the 112 code points in U+0300..U+036F, in two ranges, and U+034F — the
+        // one ignorable code point in the block — is the gap between them.
+        let block: Vec<u32> = (0x0300u32..=0x036F).filter(|code| is_mark(*code)).collect();
+        assert_eq!(block.len(), 98, "98 of the 112 in U+0300..U+036F");
+        assert_eq!(block.first().copied(), Some(0x0300));
+        assert_eq!(block.last().copied(), Some(0x0362));
+        assert!(
+            !is_mark(0x034F),
+            "and U+034F, the block's one ignorable code point, is the gap between its two \
+             ranges"
+        );
+
+        // The lookup, at both ends of a range, in the gaps, and on the code points the
+        // review's two named cases are made of.
+        assert!(is_mark(0x0301), "the combining acute");
+        assert!(is_mark(0x0308), "the combining diaeresis, the recording's own example");
+        assert!(is_mark(0x064E), "the Arabic fatha, under the `ع` the review named");
+        assert!(is_mark(0x05B8), "the Hebrew qamats, under the `ש` the review named");
+        assert!(is_mark(0x1E944), "the low of the table's last range");
+        assert!(is_mark(0x1E94A), "and the high of it");
+        assert!(!is_mark(0x02FF), "the code point just below the first range");
+        assert!(!is_mark(0x0363), "the code point just above the block's second range");
+        assert!(
+            !is_mark(0x200C),
+            "the zero-width non-joiner, which is ignorable and not a mark, and which is \
+             why a join control between a letter and its mark answers true"
+        );
+        assert!(
+            !is_mark(0x093F),
+            "the Devanagari vowel sign I, which carries a primary weight of its own and \
+             is the pair `a-spacing-mark-with-a-primary-weight-of-its-own`"
+        );
+        assert!(!is_mark(0x00E9), "nor a precomposed accented letter");
+        assert!(!is_mark(0x0061), "nor a plain letter");
+    }
+
+    /// The boundary corpus: 956 rows of the pin's own expression over an alphabet chosen
+    /// for the boundary question, each answered by this file's matcher and by the pin.
+    ///
+    /// The twenty-five pairs are the cases the review named and the cases the module's doc
+    /// names. This is the run over the rule rather than over the cases: every string of
+    /// length one and two over twelve atoms and of length three over five, and every prefix
+    /// of each, asked of `name.ToLower().StartsWith(query.ToLower())` under en-US on the
+    /// runtime the recording names. The alphabet is the one a boundary can turn on — the
+    /// ignorable code point, the primary-zero code point, the mark that is neither, the
+    /// precomposed letter and its decomposition, the two case-folding rows and the plain
+    /// letters — so all four branches at `pal_collation.c` 1110-1122 are reached, and the
+    /// empty query is among the rows because it is the boundary's other extreme.
+    ///
+    /// The row count is checked against the enumeration spec the recording carries beside
+    /// the rows and not against a figure typed twice, so a fixture that carried a selection
+    /// of the corpus reddens here rather than passing quietly over 956 rows of which the
+    /// test saw forty.
+    ///
+    /// Every query in the corpus is a code-point prefix of its name, all 956 of them,
+    /// because the enumeration asks each string's own prefixes and not the strings it
+    /// does not hold. That is what makes this a boundary corpus and not a general one,
+    /// and it is also why the mutations the pairs test's doc counts as moving no corpus
+    /// row move none.
+    ///
+    /// 87 of the 956 disagreed before the walk replaced the code-point rule, in two
+    /// groups, and every one of them is a row the group's own shape describes. 83 are the
+    /// boundary: the code-point prefix holds, the pin answers false, and the ordinal rule
+    /// had no branch for the element past it. A Python pass over the fixture's own
+    /// `mark.ranges` put the code point the name carries next after the query's in that
+    /// 678-code-point set for all 83 of them, which is `pal_collation.c` 1118 measured
+    /// over a corpus rather than argued. The other 4 are interior: the
+    /// code-point prefix fails and the pin answers true, and in each of the four a join
+    /// control stands between the name's marks and the old rule's strip-then-compose
+    /// pulled one of them out of the prefix — rows 525 and 526, the name `a` U+200C
+    /// U+0301 under `a` and under `a` U+200C, where composing turns `a` U+0301 into
+    /// U+00E9; and rows 733 and 734, the name U+0301 U+200C U+064E under U+0301 and under
+    /// U+0301 U+200C, where canonical ordering puts the ccc-30 fatha ahead of the ccc-230
+    /// accent. None of the 281 empty-query rows is in either group: `String.Comparison.cs`
+    /// 1097 answers them and `"x".starts_with("")` answers them here too, so the two agree
+    /// on all 281 without either side's short circuit doing the work. The corpus is what
+    /// turned a review's two examples into a count.
+    #[test]
+    fn the_boundary_corpus_answers_as_the_pin_answers_it() {
+        let node = boundary();
+
+        let atoms = node["atoms"].as_array().expect("the atoms").len() as u64;
+        let triple = node["triple_atoms"].as_array().expect("the triple atoms").len() as u64;
+        let lengths: Vec<u64> = node["lengths"]
+            .as_array()
+            .expect("the lengths")
+            .iter()
+            .map(|length| length.as_u64().expect("a length"))
+            .collect();
+        assert_eq!(lengths, vec![1, 2, 3], "the recorded lengths");
+
+        // The C# walks `lengths` and takes the five-atom alphabet at length three, which
+        // is the one place the spec on its own is not enough; anything else in it is.
+        let mut expected = 0u64;
+        for &length in &lengths {
+            let alphabet = if length == 3 { triple } else { atoms };
+            let mut strings = 1u64;
+            for _ in 0..length {
+                strings *= alphabet;
+            }
+            expected += strings * (length + 1);
+        }
+        assert_eq!(
+            expected, 956,
+            "twelve atoms at lengths one and two and five at length three, every prefix of \
+             every string: a corpus that shrank reddens here"
+        );
+
+        let rows = boundary_rows(&node);
+        assert_eq!(
+            node["count"].as_u64().expect("the count"),
+            expected,
+            "the spec and the count beside the rows agree"
+        );
+        assert_eq!(
+            rows.len() as u64,
+            expected,
+            "and the rows are the whole of the enumeration and not a selection of it"
+        );
+
+        let mut differ = Vec::new();
+        let mut pin_true = 0u64;
+        for (name, query, pin) in &rows {
+            if *pin {
+                pin_true += 1;
+            }
+            if QueryKey::new(query).matches(name) != *pin {
+                differ.push((name.clone(), query.clone(), *pin));
+            }
+        }
+
+        assert_eq!(
+            pin_true,
+            node["true_count"].as_u64().expect("the true count"),
+            "the true rows are as many as the walk counted"
+        );
+        assert!(
+            differ.is_empty(),
+            "every one of the {expected} rows answers as the pin answers it, and {} of them do \
+             not: {differ:?}",
+            differ.len()
+        );
+    }
+
+    /// The one choice [`collect`] makes that the recording cannot witness: the elements
+    /// are taken one code point at a time and not from a whole-string NFD, and the two
+    /// differ by canonical reordering across code points.
+    ///
+    /// `ucol_next` is handed one code point and answers that code point's elements, so
+    /// the collator's iterator never reorders and [`collect`] reads the same routine. The
+    /// corpus does not separate them: every one of the 956 rows answers the same under
+    /// both readings, which is what this test measures and what [`push_element`]'s doc
+    /// cites. A pair that did separate them would have to carry two marks in one
+    /// non-starter run in one order on one side and the other on the other, and the
+    /// enumeration's three-code-point alphabet has no such pair: its runs are at most two
+    /// marks long and both readings put them in the same order.
+    #[test]
+    fn the_corpus_does_not_separate_the_two_readings_of_the_element_stream() {
+        let node = boundary();
+        let rows = boundary_rows(&node);
+        assert_eq!(
+            rows.len(),
+            node["count"].as_u64().expect("the count") as usize,
+            "the same rows the test above walks"
+        );
+
+        let whole = |text: &str| -> Vec<u32> {
+            NFD.normalize(&culture_lower(text))
+                .chars()
+                .map(|code| code as u32)
+                .collect()
+        };
+
+        let mut differ = Vec::new();
+        for (index, (name, query, pin)) in rows.iter().enumerate() {
+            let pattern = whole(query);
+            let answer = if pattern.is_empty() {
+                true
+            } else {
+                walks(&pattern, &whole(name))
+            };
+            if answer != *pin {
+                differ.push((index, name.clone(), query.clone(), *pin));
+            }
+        }
+
+        assert!(
+            differ.is_empty(),
+            "the whole-string reading answers the corpus the same way the per-code-point \
+             one does, and these rows do not: {differ:?}"
+        );
+    }
+
+    /// `search.culture.boundary`, the corpus the two tests above walk.
+    fn boundary() -> serde_json::Value {
+        recording()
+            .get("search")
+            .expect("the recording carries a `search` block")
+            .get("culture")
+            .expect("`search.culture`")
+            .get("boundary")
+            .expect("`search.culture.boundary`")
+            .clone()
+    }
+
+    /// The corpus as `(name, query, pin)` triples, in the order the walk wrote them.
+    fn boundary_rows(node: &serde_json::Value) -> Vec<(String, String, bool)> {
+        node["rows"]
+            .as_array()
+            .expect("the rows")
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let row = row
+                    .as_array()
+                    .unwrap_or_else(|| panic!("row {index} is not a triple"));
+                assert_eq!(row.len(), 3, "row {index} is not a triple");
+                (
+                    row[0]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("row {index}: no name"))
+                        .to_string(),
+                    row[1]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("row {index}: no query"))
+                        .to_string(),
+                    row[2]
+                        .as_bool()
+                        .unwrap_or_else(|| panic!("row {index}: no answer")),
+                )
+            })
+            .collect()
     }
 }
