@@ -155,9 +155,9 @@ is neither an answer nor a notice reaches nothing and 14f records that as
 | 14d | an invite id no row carries does nothing past the read | 361's `GetAgentToGroupInvite`, then 363-367's `return` |
 | 14e | a row whose agent is not the sender does nothing | 371-374's parse and 375's `fromAgentID == invitee` test |
 | 14f | a dialog that is neither answer reaches no group call at all | 358's test, and 427's `else if` so the notices arm is not reached either |
-| 15a | the hold **takes** the copy, so the notice carries the group's own and not the sender's item — case 6's other branch | 685-719 with `AddItem` answering true: 688's `GetFolder(groupID, groupID)`, 689's `AddFolder` under 677's constant, 694-708's copy with the group as owner and folder, 709's `AddItem`, then 503-508 storing `attached` and 508's `Owner.ToString()` being the group's |
-| 15b | the accept gives the copy to the recipient in the folder the bucket names | 535-587: 549-556's `new UUID(im.binaryBucket, 0)`, 559's `GetGroupNotice`, 568-570's `ParseUniversalUserIdentifier` overwriting `im.toAgentID`, 575's `GiveInventoryItem`, 586's `SendInventoryItemCreateUpdate(itemCopy, 0)` |
-| 15c | the decline moves the attachment into the recipient's trash | 589-648: 611-615's three-way refusal, 621's `GetItem(remoteAgentID, …)`, 624's `GetFolderForType(…, Trash)`, 632-633's two silent returns, 635-636's `MoveItems(itemCopy.Owner, …)`, 643's create-update |
+| 15a | the hold **takes** the copy, so the notice carries the group's own and not the sender's item — case 6's other branch | 685-719 with `AddItem` answering true: 690's `GetFolder(groupID, groupID)`, 691's `AddFolder` under 677's constant, 694-711's copy with the group as owner and folder, 712's `AddItem`, then 503-508 storing `attached` and 508's `Owner.ToString()` being the group's |
+| 15b | the accept gives the copy to the recipient in the folder the bucket names | 535-587: 548-558's `new UUID(im.binaryBucket, 0)`, 560's `GetGroupNotice`, 570-572's `ParseUniversalUserIdentifier` overwriting `im.toAgentID`, 577's `GiveInventoryItem`, 586's `SendInventoryItemCreateUpdate(itemCopy, 0)` |
+| 15c | the decline moves the attachment into the recipient's trash | 589-648: 613-617's three-way refusal, 624's `GetItem(remoteAgentID, …)`, 628's `GetFolderForType(…, Trash)`, 632 and 636's two silent returns, 638-639's `MoveItems(itemCopy.Owner, …)`, 647's create-update |
 
 Three of the case groups carry a comparison rather than a value, because the
 value alone would not decide the question:
@@ -197,12 +197,6 @@ Stated so that nothing looks covered that is not.
   and returns before the switch at 740, so no case here reaches it. The literal
   210 is recorded as `env eject_notice_dialog_literal` because 728 compares
   against the number and not against an enum member.
-- **The notice inventory's accept and decline, and the folder copy.** 535 and 589
-  and 677/685-711 are Q771 (P5.29). `GroupNoticeInventoryAccepted` and
-  `GroupNoticeInventoryDeclined` are measured into the `env` block because case
-  11c needs a dialog that is one of them and is *not* forwarded. Those are the two
-  dialogs a *notice* answers with; the two an *invitation* answers with are 35 and
-  36, and 14a and 14c record them.
 - **The accept's group data update.** 404-408 asks `GetActiveRootClient` for the
   invitee and calls `SendAgentGroupDataUpdate(inviteeClient, true)` when it answers
   one. Case 14a's invitee is a child agent, so 1471 rejects it, 404 answers null
@@ -218,21 +212,26 @@ Stated so that nothing looks covered that is not.
   lands, it is where the message lands, and 14a's child agent puts it on the
   transfer module's side of 1666 instead.
 - **Q771's three, and what they still leave out.** 15a, 15b and 15c are this row's
-  and they carry the hold's success road, the accept and the decline. Four things
-  beside them are not recorded and are stated so nothing looks covered that is not.
-  (1) The hold's **other** failure roads: 688 answering a folder the group already
-  has, which short-circuits 689's `AddFolder`, and 687's `catch` — every case here
-  answers null and true. (2) 578-583's refusal alert, which needs `GiveInventoryItem`
+  and they carry the hold's success road, the accept and the decline — the paths
+  535, 589 and 677/685-719 open. `GroupNoticeInventoryAccepted` and
+  `GroupNoticeInventoryDeclined` are measured into the `env` block too, because
+  case 11c needs a dialog that is one of them and is *not* forwarded; those are the
+  two a *notice* answers with, and the two an *invitation* answers with are 35 and
+  36, which 14a and 14c record. Four things beside them are not recorded and are
+  stated so nothing looks covered that is not.
+  (1) The hold's **other** failure roads: 690 answering a folder the group already
+  has, which short-circuits 691's `AddFolder`, and 714's `catch` — every case here
+  answers null and true. (2) 580-584's refusal alert, which needs `GiveInventoryItem`
   to answer null, and the oracle's rig answers true for every write it is asked; the
-  six refusal texts are `Scene.Inventory.cs` 1213, 1222, 1231, 1237, 1249 and 1418
-  and are read there and not recorded. (3) 632-633's two silent returns, which need
+  six refusal texts are `Scene.Inventory.cs` 1213, 1222, 1228, 1237, 1248 and 1418
+  and are read there and not recorded. (3) 632 and 636's two silent returns, which need
   an item already in the trash or a decliner answering their own attachment; both
   are recorded as the relations `item_folder_is_not_trash=1` and
   `requester_is_not_the_attachment_owner=1` and neither branch is driven. (4) The
-  two ids the pin mints inside these three cases — 694's held copy and 1252's give
+  two ids the pin mints inside these three cases — 694's held copy and 1254's give
   copy — are `UUID.Random()` and are recorded as relations, with 15b's datagram hex
   and length not recorded at all because the packet is zero-coded
-  (`LLClientView.cs` 2917) and its size follows the bytes inside it.
+  (`LLClientView.cs` 2916) and its size follows the bytes inside it.
 - **Members outside this process.** 527-531 is the same away queue.
 
 The consuming tests are in
