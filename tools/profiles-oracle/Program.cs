@@ -11,7 +11,9 @@
 // over a request leaves, what a row's id member coerces to, what the region's
 // en-US culture orders a pick list into, and what the startup `OSHTTPURI` check
 // answers — or what the pin's own handler does to a redirect, which hop it follows
-// and which it hands back. stdout is one JSON object; the connection string stays
+// and which it hands back — or what the pinned region posts for the four profile
+// writes and what its viewer is told, the alert text and its modal flag, the picks
+// reply, or nothing at all. stdout is one JSON object; the connection string stays
 // in the environment.
 
 using System.Text.Json;
@@ -157,6 +159,22 @@ if (args.Length == 1 && args[0] == "picker")
     }
 }
 
+// Q905: what the pinned region posts for the four profile writes a viewer's packet
+// asks for, and what the viewer gets, over two loopback stubs standing in for the
+// grid's two profile endpoints.
+if (args.Length == 1 && args[0] == "writes")
+{
+    try
+    {
+        return WritesCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 if (args.Length == 1 && args[0] == "dump")
 {
     string dumpBackend = Environment.GetEnvironmentVariable("FERROAN_PROFILES_BACKEND") ?? "";
@@ -235,7 +253,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|userinfo|picker, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|userinfo|picker|writes, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

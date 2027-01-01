@@ -1,4 +1,47 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateModule.cs
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/PresenceModule.cs
+//   Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs
+//   Source/OpenSim.Framework.Monitoring/JobEngine.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Profile/BasicProfileModule.cs
+//   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
+//   plus 5 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The circuit dispatch: the context the agent sessions share, the
@@ -20,13 +63,15 @@
 
 use super::avatar_picker::avatar_picker;
 use super::group_bridge::{
-    group_accept_notices, group_activate, group_create, group_members, group_names, group_profile,
-    group_titles, group_update,
+    arrival_active_group, group_accept_notices, group_activate, group_create, group_members,
+    group_names, group_profile, group_role_data, group_role_members, group_titles, group_update,
 };
+use super::group_invites::{group_invite, group_invite_response};
+use super::group_notice_send::{GroupNoticeSend, MAX_NOTICE_POSTS, group_notice_post};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
-use super::scene_call::{scene_call, scene_call_with_address};
+use super::scene_call::{scene_call, scene_call_arrival};
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
@@ -100,6 +145,16 @@ pub(super) async fn dispatch_circuits(
     // precedes the build at 88 — or the token unset,
     // which Ferroan does not post with (docs/found/Q725.md).
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame and clones it into `stage_http`, where
+    // `grid_instant_message::attach` mounts the group subscription that forwards a
+    // grid notice to the local root; the original is moved here and cloned into
+    // `GroupChat` and into `GroupNoticeSend` below. All three spend from the one
+    // `DeliveryBudget`, because a construction allocates a fresh one and a clone
+    // shares the `Arc`, and `docs/limits/region.group-chat-deliveries.md`
+    // registers one aggregate for the region. `None` is a region with no frame,
+    // which is the same `Option` this block's `terrain` reads.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -178,6 +233,19 @@ pub(super) async fn dispatch_circuits(
     // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
     // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // Q942 (row P5.28a): the places a group notice create path may hold in flight,
+    // one region's worth, and a second counter of its own and not a share of the
+    // one above. The two answer different packets — 427's `GroupNotice` arm and
+    // `GroupsMessagingModule.OnInstantMessage` (649-725) — and the pin runs both on
+    // the same client job queue, whose bound (`JobEngine.cs` 66, 5000 jobs) is one
+    // count of jobs and not a weight, so each handler gets the same figure and
+    // neither's flood spends the other's places. A notice's work is heavier than a
+    // session packet's — one membership read, one write and one read per delivered
+    // member — which is why the figure is recorded in its own file under
+    // `docs/limits/` and not borrowed by reference. The deliveries the fan-out makes
+    // take places from Q754's `region.group-chat-deliveries` budget and this row
+    // gives them no second counter.
+    let group_notice_posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
     // (184) pick record — are answered from the profiles connector and not from
@@ -247,7 +315,12 @@ pub(super) async fn dispatch_circuits(
     // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
     // the terrain branch below.
     circuit.set_caps_registry(caps.clone());
-    if let Some(frame) = terrain.as_ref() {
+    // The handle arrives from `serve` rather than being built here, so the three
+    // paths that deliver share one `DeliveryBudget`. Both halves of the `if let`
+    // come from the same `Option` upstream — `serve` builds the handle from the
+    // frame it hands down — so the pair is `Some` together and a region with a
+    // frame always reaches the block.
+    if let (Some(frame), Some(delivery)) = (terrain.as_ref(), group_delivery.as_ref()) {
         let frame = Arc::clone(frame);
         // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
         // and that neither the circuit nor the module carries, because the
@@ -261,6 +334,15 @@ pub(super) async fn dispatch_circuits(
         // next line. Reading it once at region start, as an earlier pass of this
         // row did, left a changed parent to the next start;
         // `docs/found/Q754.md` records the divergence and its closing.
+        // Q942's second finding: **one** delivery handle for the region's paths and
+        // not one each. `FrameDelivery::new` builds a fresh `DeliveryBudget` of
+        // `MAX_DELIVERIES` places, so two constructions are two budgets and each
+        // path's bound is the region's whole figure on its own: chat spending all
+        // 4,096 places left the notice path free to spend 4,096 more, and
+        // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
+        // `serve` builds it and clones it into the group subscription
+        // `grid_instant_message::attach` mounts; the two clones below share its
+        // `Arc`, and building one here instead would be a second budget.
         let group_chat = ferroan_region::group_chat::GroupChat::new(
             config.group_chat.clone(),
             groups.clone(),
@@ -268,9 +350,7 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::RegionPresence::new(
                 presence.clone(),
             )),
-            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
-                &frame,
-            ))),
+            Arc::clone(delivery),
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
@@ -311,6 +391,21 @@ pub(super) async fn dispatch_circuits(
                 ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id),
             )
         });
+        // Q942 (row P5.28a): the group notice create path, `GroupsModule`'s
+        // `GroupNotice` arm (427-533). It is built here and not beside the module
+        // above because it needs the frame twice — for the 436, 442, 482 and 491
+        // alerts, and for the 524 root read and 526 send that
+        // `GroupNoticeDelivery` carries — and the delivery is the library's seam,
+        // not a second one of this file's. The inventory client is the arrival
+        // walk's, the one 485's `GetItem` has: a region naming no
+        // `[InventoryService] InventoryServerURI` has none, and the arm answers that
+        // read with the pin's null item rather than losing the notice.
+        let group_notices = GroupNoticeSend::new(
+            groups.clone(),
+            Arc::clone(&frame),
+            walk_inventory.clone(),
+            Arc::clone(delivery),
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -453,6 +548,18 @@ pub(super) async fn dispatch_circuits(
             }
         }
         let friendships = friendships_for_doors;
+        // The frame's live outfit map (Q917 FIX 1), so a viewer's wearables
+        // reply names the outfit its `AgentIsNowWearing` folded into and not
+        // the one it arrived in. The pin reads the presence's own list when the
+        // four second delay expires (`AvatarFactoryModule.cs` 1282-1284).
+        circuit.set_outfit_window(frame.outfit_window());
+        // Q760: the region the (349)'s invite message names at
+        // `GroupsModule.cs` 1448, which the pin reads off
+        // `m_sceneList[0].RegionInfo` (1413). The frame holds the same value
+        // behind `set_im_region` and does not expose it, and `im_region_id_of`
+        // (main.rs 310-315) answers `config.id` whenever no loaded section names
+        // one, so the dispatch takes it here; `docs/found/Q760.md` records it.
+        let im_region_id = config.id;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(
@@ -521,6 +628,27 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::GroupProfile(group) = call {
                 return group_profile(groups.clone(), profile_staff.clone(), Arc::clone(&frame), agent, group);
             }
+            // Q763: the (371) role data and the (373) role members join the same
+            // closure and the same connector, each answered from the store and
+            // not from the frame. `HandleGroupRoleDataRequest` (11987-12022) and
+            // `HandleGroupRoleMembersRequest` (12024-12068) each read the
+            // packet's one group id and nothing else, and the service call under
+            // the second narrows the list by the requester's own membership
+            // (`GroupsService.cs` 472-482) and does not refuse on it. Both are
+            // registered `doAsync` at Pin10 (8684, 8685), like the five above.
+            // The row's other two packets are not here:
+            // `HandleGroupRoleUpdate` (12178-12196) and `HandleGroupRoleChanges`
+            // (12198-12213) write, and a write the pin answers by pushing the
+            // group's data to every member in the region
+            // (`GroupsModule.RefreshMembersInRegion` 1683-1694) needs a
+            // per-agent push the frame does not carry yet — `docs/found/Q763.md`
+            // names it.
+            if let SceneCall::GroupRoleData(group) = call {
+                return group_role_data(groups.clone(), agent, group);
+            }
+            if let SceneCall::GroupRoleMembers(group) = call {
+                return group_role_members(groups.clone(), agent, group);
+            }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);
             }
@@ -569,6 +697,54 @@ pub(super) async fn dispatch_circuits(
                     group,
                     accept_notices,
                     list_in_profile,
+                );
+            }
+            // Q942 (row P5.28a): a viewer's group notice, `im.dialog` 32, which the
+            // circuit decoded off the same `ImprovedInstantMessage` a chat session's
+            // four ride and which `GroupsModule.OnInstantMessage`'s `GroupNotice` arm
+            // (427-533) answers. The pin raises it from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) on the
+            // client's one async job queue, whose concurrency is 1 (`JobEngine.cs`
+            // 71, 75) and which runs one action to completion before it takes the
+            // next (246). Q942's FIX 1: the circuit queues this post on the one
+            // group worker the requests above ride, and the region answers it with a
+            // marked parts answer whose driver runs the arm to its end under the
+            // region's own count of places, so a (58) list request sent just after a
+            // notice cannot overtake it. The viewer reads no answer either: what it
+            // sees is the alerts 436, 442, 482 and 491 raise and the notice messages
+            // 526 sends.
+            if let SceneCall::GroupNoticeSend(packet) = call {
+                return group_notice_post(&group_notices, &group_notice_posts, agent, packet);
+            }
+            // Q760: the (349) invite and the two (254) dialogs that answer one
+            // join the same bridge and the same module test as the group requests above,
+            // and both leave their message on the instant-message door Q847
+            // installed, because `OutgoingInstantMessage` (1656-1665) hands it to
+            // the root client `GetActiveRootClient` finds. The (349) is
+            // registered `doAsync` at Pin10 (8700) and answers no packet:
+            // `HandleInviteGroupRequest` is a `void` delegate over
+            // `InviteGroup`'s `bool` and discards it (12255-12258). The region id
+            // the invite message names (1448) is the one read off the config
+            // above, because the frame's own copy is behind `set_im_region`.
+            if let SceneCall::InviteGroup { group, invitees } = call {
+                return group_invite(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    im_region_id,
+                    agent,
+                    group,
+                    invitees,
+                );
+            }
+            if let SceneCall::GroupInviteResponse { dialog, invite } = call {
+                return group_invite_response(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    agent,
+                    dialog,
+                    invite,
                 );
             }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
@@ -770,6 +946,26 @@ pub(super) async fn dispatch_circuits(
                     return SceneAnswer::Ready(Ok(SceneReply::Missing));
                 }
                 return avatar_properties::avatar_properties_update(
+                    avatar_services.clone(),
+                    agent,
+                    update,
+                );
+            }
+            // Q927: the (175) `AvatarInterestsUpdate`, the write the viewer's
+            // interests tab raises, and the arm beside the (174) above for the
+            // reason that arm gives: 429 and 430 are two of the three subscriptions
+            // `OnNewClient` makes together at 428-430, so a region that answers one
+            // answers the other, and `HandleAvatarInterestsUpdate` (12416-12425)
+            // reads the packet's five fields and invokes
+            // `UserProfileModule.AvatarInterestsUpdate` (1595-1627) on the same
+            // client. The subject is again never a packet field — 1603 writes
+            // `remoteClient.AgentId` — so `agent` is both the writer and the avatar
+            // the refresh at 1626 asks about.
+            if let SceneCall::AvatarInterestsUpdate(update) = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_properties::avatar_interests_update(
                     avatar_services.clone(),
                     agent,
                     update,
@@ -1088,34 +1284,61 @@ pub(super) async fn dispatch_circuits(
                 });
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
-            // consults the board and rides into `scene_call_with_address`, which
-            // carries it onto the presence the frame seats. Every other call
-            // takes the plain path, except the two wear arms below. The pin
-            // reads the address off the owner's `ControllingClient`
-            // (`LSLSystemAPI.cs` 15387), never off a forwarded-for header. The
-            // board cannot be empty here for want of a publish:
-            // `UseCircuitCode` publishes before any other packet is read, and
-            // `State::handle` drops every packet that is not one while the
-            // serve has no peer, so the arrival — dispatched from
-            // `send_arrival`, which the serve loop reaches only with a peer
+            // consults the board and carries it into `scene_call_arrival`, which
+            // puts it on the presence the frame seats. Every other call takes the
+            // plain path, except the two wear arms below. The pin reads the
+            // address off the owner's `ControllingClient` (`LSLSystemAPI.cs`
+            // 15387), never off a forwarded-for header. The board cannot be empty
+            // here for want of a publish: `UseCircuitCode` publishes before any
+            // other packet is read, and `State::handle` drops every packet that
+            // is not one while the serve has no peer, so the arrival — dispatched
+            // from `send_arrival`, which the serve loop reaches only with a peer
             // set — always reads a peer this serve opened, and the latest one
             // where a child re-opened the circuit from another endpoint.
             // Q571e1: `ScenePresence.CompleteMovement`'s attachment block
             // (2531–2546), which the pin runs on the scene's thread inside the
             // movement completion and whose one arrival the circuit raises as
-            // this call. The arrival posts first — `scene_call_with_address`
-            // posts it synchronously and the frame answers its requests in
-            // post order, so the walk reads the appearance the arrival
-            // installed — and the walk starts behind it, off this thread
-            // (D39). A walk the book refuses costs the arrival nothing: it is
-            // already posted.
-            if matches!(call, SceneCall::Arrive(..)) {
+            // this call.
+            // Q451's review FIX A: the presence this arrival seats is named with
+            // the agent's active group *inside* the arrival, as the pin's
+            // `ScenePresence` constructor names the client view's
+            // (`ScenePresence.cs` 1253) before the scene graph publishes the
+            // presence (`SceneGraph.cs` 732). The membership is read here, on
+            // this thread and not the frame's, and the group rides into the post,
+            // so there is no moment at which the presence is seated, announced
+            // and past `llTransferOwnership`'s presence gate
+            // (`LSLSystemAPI.cs` 10625-10626) with its group still nil. The
+            // answer the circuit gets is the arrival's own — the read adds no
+            // reply of its own and refuses nothing — and the circuit awaits it
+            // before it sends the arrival packet, so the viewer cannot act on
+            // the presence either.
+            // The walk (Q571e1) still starts behind the post: the seat posts
+            // synchronously and the frame answers its requests in post order, so
+            // the walk reads the appearance the arrival installed — but now the
+            // post itself waits on the membership, so the walk waits with it. A
+            // walk the book refuses costs the arrival nothing: it is already
+            // posted.
+            if let SceneCall::Arrive(pose, look_at) = call {
                 let viewer_address = scene_addresses.address(agent);
-                let answer = scene_call_with_address(&frame, agent, call, viewer_address);
-                if let Some(inventory) = walk_inventory.as_ref() {
-                    walks.start(Arc::clone(&frame), inventory.clone(), agent);
-                }
-                return answer;
+                let seat_frame = Arc::clone(&frame);
+                let seat_groups = groups.clone();
+                let seat_walks = walks.clone();
+                let seat_inventory = walk_inventory.clone();
+                return SceneAnswer::wait(async move {
+                    let active_group = arrival_active_group(seat_groups, agent).await;
+                    let answer = scene_call_arrival(
+                        &seat_frame,
+                        agent,
+                        pose,
+                        look_at,
+                        viewer_address,
+                        active_group,
+                    );
+                    if let Some(inventory) = seat_inventory.as_ref() {
+                        seat_walks.start(Arc::clone(&seat_frame), inventory.clone(), agent);
+                    }
+                    answer.reply().await
+                });
             }
             // The viewer's own two wear requests, which the pin subscribes at
             // `AttachmentsModule.cs` 997–998 and answers synchronously on its
@@ -1372,13 +1595,177 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
+        // Q917 FIX 6: the row writes this agent's previous session left queued,
+        // before the read of them. The pin stores the row inside the close and
+        // returns (`AvatarFactoryModule.cs` 148 into the synchronous 921 and 923),
+        // so a relog cannot read a row the session before it had not written;
+        // Ferroan hands that write to the save worker and acknowledges the removal
+        // at once, which leaves the worker inside the inventory read while this
+        // viewer is already back. The wait is here and not on the frame thread,
+        // and the count it waits on is the one the frame thread raised when it
+        // queued the job (`pending_writes`), so no service I/O reaches the frame
+        // and no second writer reaches the scene (D6).
+        // The answer says whether the deadline ran out. It does not refuse the
+        // admission — D6's own rule at `set_appearance.rs` 284 is that the login
+        // must not be refused on a service hiccup, and the pin seats the
+        // presence whatever the avatar service did (`LLLoginService.cs`
+        // 1070-1073) — but a row read after the deadline may be one the session
+        // before it had not finished writing, so everything taken from it is
+        // marked below as not having been read.
+        let mut queued_before = 0;
+        let mut settled_before = 0;
+        // Q917 FIX 6: two figures are taken around the read and the retained outfit
+        // after it, and none of the three is answered by the read itself.
+        //
+        // The retained outfit is taken **once**, below the read, and that one sample
+        // is the one the admission acts on. An earlier version took it before the
+        // read as well, and this paragraph argued the first sample was the one that
+        // saw the departing session's entry; the review's second run read the code
+        // instead of the paragraph and found the first sample was discarded either
+        // way — overwritten under `if stale` below, and unread when `stale` is false,
+        // both of its consumers being guarded by `stale`. It cost a lock on the
+        // window and a clone of every retained layer on each admission that met a
+        // queued write, which is the common case for a relogin. The question the
+        // first sample was argued to answer is the second one's together with the
+        // re-read below: the save worker settles its last job the moment the write's
+        // HTTP call returns (`appearance_save.rs`'s `run`, into `settled`) and
+        // `settled` takes a departed entry with it, so an entry still standing after
+        // a counter that moved is the stamped one (`outfit_window.rs`'s `resolve`
+        // stamps before it raises the counter), and an admission that finds none
+        // re-reads the row rather than concluding from the landing that the record
+        // is what the first read held.
+        //
+        // The count and the settle counter are both taken at the two ends of the
+        // read, and between them they say whether the row is a read of the record
+        // at all. A count above zero when the read starts is a write the service
+        // had not taken when the read was served; a count above zero when it ends
+        // is one queued inside the read's flight. Neither sees a write that
+        // **both** started and finished inside the read, because the depth stands
+        // at zero at either end — which is the review's point, and the reason the
+        // counter is sampled too. The counter is raised once by every row write the
+        // worker settles and never lowered, so a counter that moved across the read
+        // says a row was written inside it however short the gap was. A counter
+        // that did not move and a count of zero at both ends is the write having
+        // landed before the service copied the row, which the worker's own order
+        // guarantees — it raises the counter after `save`'s POST returned — so the
+        // row is the record's however long the wait above ran, and a crossing that
+        // ran out a moment before the write settled is not stale.
+        let mut retained = None;
+        if let Some(frame) = terrain.as_deref() {
+            // The wait is the bound `region.appearance-save-wait` describes and its
+            // own readout is raised inside the call. What it answers decides nothing
+            // at this site: the two figures the admission acts on are the two below,
+            // and the entry is sampled once and after the read.
+            ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
+                .await;
+            let writes = frame.pending_writes();
+            queued_before = writes.queued(agent.expect.agent_id);
+            settled_before = writes.settles(agent.expect.agent_id);
+        }
+        let (mut avatar, mut stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
             &agent.last_name,
         )
         .await;
+        let mut stale = queued_before > 0;
+        if let Some(frame) = terrain.as_deref() {
+            let writes = frame.pending_writes();
+            stale |= writes.queued(agent.expect.agent_id) > 0
+                || writes.settles(agent.expect.agent_id) != settled_before;
+        }
+        if stale && let Some(frame) = terrain.as_deref() {
+            // Q917 FIX 6: the one sample, and the one the lay-over below reads. An
+            // entry taken before the read would hold the asset leg the departing
+            // viewer's packet carried, which is the zero — `now_wearing::Wearing`
+            // has no asset field — and the write that would have named the asset
+            // (`SetAppearanceAssets` 921, ahead of the store at 923) can both start
+            // and finish inside the read, which the depth cannot see and the counter
+            // above can. Laying that clone over the reply is the review's finding:
+            // the returning presence carries the item with the zero asset. Sampled
+            // here the entry is either the stamped one or gone, and gone means the
+            // branch below reads the settled row rather than overwriting it with
+            // what the packet held.
+            retained = frame.outfit_window().retained(agent.expect.agent_id);
+        }
+        // Q917 finding 6, reading (b): the outfit the departing viewer left
+        // behind. The frame thread holds that entry while the write their
+        // departure queued is still in flight (`outfit_window.rs`'s `depart` and
+        // the save worker's `settled`), because the pin stores the row inside its
+        // own close and this region acknowledges the removal at once. A stale
+        // admission is the one that can meet it: the row read above is then one
+        // the session before it had not finished writing, and the retained entry
+        // is the only thing in the region that knows what the departing viewer
+        // wore. It is laid over that row slot by slot, so the slots the viewer
+        // changed — and the slots they took something off, which the retained
+        // entry holds nothing in — are the ones it answers and every other keeps
+        // what the service holds.
+        //
+        // A stale admission whose sample finds no entry to lay over
+        // reads the row **once more**, which is the review's other half: the write
+        // may have settled after the service copied the row, and the second read is
+        // the one that sees it land. One read and not a loop, because the bound above
+        // is already five seconds and the pin's own close writes the row
+        // synchronously — a second read is this port's repair and not its shape. An
+        // admission that is not stale reads once, as before: a count of zero at both
+        // ends *and* a counter that did not move is the write having landed, which is
+        // also what a refused or failed write leaves, so the stored row counts and
+        // the person is not held in clothes the service does not have for longer than
+        // the window.
+        if stale && retained.is_none() {
+            let (again, second) = ferroan_region::avatar::load(
+                &config.avatar_server_uri,
+                agent.expect.agent_id,
+                &agent.first_name,
+                &agent.last_name,
+            )
+            .await;
+            avatar = again;
+            stored = second;
+        }
+        let laid_over = if stale {
+            retained
+                .as_deref()
+                .map(|rows| ferroan_scene::outfit_window::lay_over(rows, &stored.wearables))
+        } else {
+            None
+        };
+        // Q917 FIX 6: the attachment rows go with the wearables. A write still
+        // in flight is the previous session's `setavatar`, and `AvatarService`
+        // deletes every stored row the written appearance does not carry
+        // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so a login that read
+        // them before it landed and wrote them back after it would take the
+        // attachments that session added. `None` is Q571g's "never read": the
+        // stored rows stand and the next save keeps them.
+        let mut stored_attachments = stored.attachments;
+        if stale {
+            stored_attachments = None;
+        }
+        // Q917 FIX 3: the baseline the viewer's first `AgentIsNowWearing` folds
+        // into. This region's own read of the row is the one that can fail, and a
+        // failure answers no rows, so the outfit is chosen here rather than posted
+        // as read: the admitted appearance the login packed when the read failed,
+        // and the constructor's own when neither answered. The pin never starts a
+        // presence with an empty list (`LLLoginService.cs` 1070-1073,
+        // `Scene.cs` 3436, `ScenePresence.cs` 1239), and an empty one takes the
+        // slots the viewer did not name down with the slot it did. A crossing that
+        // found the previous session's outfit retained answers with that instead,
+        // laid over this row slot by slot (`lay_over` above), so the slots the
+        // departing viewer changed are the slots this baseline holds.
+        let stored_wearables = laid_over.unwrap_or_else(|| {
+            ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref())
+        });
+        // Q917 FIX 3 and FIX 6: whether that baseline is a read of the row at
+        // all. A failed `getavatar` answers no rows, and a row read while a write
+        // was in flight may be one the session before it had not finished
+        // writing. In neither case does the pin's presence hold what the service
+        // holds, so the frame keeps the baseline beside the folded rows and the
+        // save a change queues takes every slot the viewer's own packets did not
+        // name from the row it reads at save time (`AvatarFactoryModule.cs`
+        // 1391-1396) rather than writing the constructor's defaults over the
+        // resident's stored pants.
+        let unreadable = stored.wearables.is_empty() || stale;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -1436,7 +1823,10 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
-            let feed = frame.new_feed();
+            // Q941: the seated viewer's feed, carrying this circuit's own
+            // session. `ChangePlacement`'s removal (681) writes it at
+            // `LLClientView.cs` 13574 and the frame has no other handle on it.
+            let feed = frame.new_feed_for(expect.session_id);
             let link = ferroan_scene::ViewerLink {
                 feed: Arc::clone(&feed),
                 seeds_sent: Arc::clone(&agent.seeds_sent),
@@ -1478,6 +1868,23 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"
                     );
+                }
+                // Q917: the outfit beside them, which the pin reads onto the
+                // presence's appearance as it is built and which every
+                // `AgentIsNowWearing` the viewer sends then folds into rather
+                // than replacing. It is posted after the attachments and before
+                // the arrival, in the same window and for the same reason, and
+                // the choice above has already been made, so a login the avatar
+                // service answered nothing for posts the constructor's layers
+                // and not an empty list. A refusal — the one failure on this
+                // path that is not a read — still leaves the viewer's first list
+                // folding into an empty set, the shape a failed `getavatar`
+                // leaves the attachment half in, and the next login posts it
+                // again.
+                if let Err(error) =
+                    frame.stored_wearables(expect.agent_id, stored_wearables, unreadable)
+                {
+                    tracing::warn!("ferroan-region: the stored outfit was not posted: {error}");
                 }
                 let events = {
                     let hop = hop.clone();

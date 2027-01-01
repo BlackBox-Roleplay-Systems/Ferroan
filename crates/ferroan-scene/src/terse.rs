@@ -542,6 +542,35 @@ impl AvatarBoard {
 /// packets C# writes straight onto the task outbox wait beside the queue
 /// and are taken first ([`ViewerFeed::take_avatar_packets`]).
 pub struct ViewerFeed {
+    /// `LLClientView.SessionId` (`LLClientView.cs` 404), the circuit's own
+    /// `CircuitExpect::session_id` (`ferroan-client`'s `circuit.rs` 507-521),
+    /// which the packet never carries and which the frame otherwise has no
+    /// handle on (Q941).
+    ///
+    /// It is here and not on the job because the one writer that needs it —
+    /// `ChangePlacement`'s `SendRemoveInventoryItems` (681), whose
+    /// `AgentData.SessionID` is 13574's `SessionId` — reads it off the seat's
+    /// feed. 676 and 679 resolve the presence and the client where they run,
+    /// and they run **before** 680's read, so the posting worker resolves the
+    /// seat through `TerrainFrame::placement_seat` before that read and
+    /// `crate::placement::PlacementNotice` carries this feed until the frame
+    /// writes: the feed of the seat that held the owner when the seat was
+    /// resolved, stamped when that seat attached. It is therefore **not** the
+    /// circuit Q912 FIX 6 captures for a reply. FIX 6 is about 1777's
+    /// `UpdateCreateInventoryItem`, which takes `remoteClient` and never
+    /// re-resolves it; `ChangePlacement` is not a reply and takes no
+    /// `remoteClient`. The two agree for one unbroken seat and part company the
+    /// moment an item moves for an owner other than the agent who raised the
+    /// packet — and a reconnection during 680's read parts them for the owner's
+    /// own agent too, the element keeping the resolved seat's session (Q941 FIX 3).
+    ///
+    /// The nil is the seam's and the tests': [`ViewerFeed::sharing`] builds one
+    /// with no circuit behind it, and the production feed is built by
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for), which
+    /// stamps the circuit's session at the region's attach site in
+    /// `circuit_dispatch.rs`. A writer that takes the session as an
+    /// argument cannot reach this field's default by accident.
+    session: Uuid,
     queue: Mutex<EntityUpdateQueue>,
     property_queue: Mutex<PropertyQueue>,
     objects: Arc<StoredScene>,
@@ -691,6 +720,7 @@ impl ViewerFeed {
     ) -> Self {
         Self {
             objects,
+            session: Uuid::nil(),
             queue: Mutex::new(EntityUpdateQueue::new()),
             property_queue: Mutex::new(PropertyQueue::default()),
             packets: Mutex::new(AvatarPackets::default()),
@@ -706,6 +736,21 @@ impl ViewerFeed {
             wind: Mutex::new(None),
             terrain_patches: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The feed with [`Self::session`] set to a circuit's own session (Q941).
+    ///
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for) is the
+    /// only production caller; [`Self::sharing`] leaves the field nil for the
+    /// feeds a test or a seam builds with no circuit behind them.
+    pub(crate) fn with_session(mut self, session: Uuid) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// `LLClientView.SessionId` (404), the circuit this feed serves (Q941).
+    pub fn session(&self) -> Uuid {
+        self.session
     }
 
     /// `Scene.TimeDilation`.
@@ -1668,6 +1713,51 @@ fn cull_dequeued(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q941: the `SessionId` 13574 writes into the removal is the circuit's own,
+    /// and a feed carries what its builder was handed. [`ViewerFeed::sharing`]
+    /// alone leaves the nil; the production builder
+    /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for) stamps the
+    /// session over it, and the region's attach site in `circuit_dispatch.rs`
+    /// is what hands that builder the arriving circuit's `session_id`.
+    ///
+    /// **This is the feed's half of the carry and no more.** The body builds feeds
+    /// directly, so reverting the attach site to `new_feed()` leaves it green,
+    /// and so does every case in `circuit_dispatch.rs`'s own test module: its
+    /// three tests are the wear-post cap and none attaches a viewer. The
+    /// seat-to-removal half is witnessed one crate over, by `take_drive.rs`'s
+    /// `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply` and
+    /// `buy_drive.rs`'s `a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply`
+    /// and `a_refused_first_contents_add_tells_the_buyer_and_answers_no_item`,
+    /// which build the seat with `new_feed_for` and read the session back out of
+    /// 681's element. None of those three is seated by a login, so none witnesses
+    /// the attach site's own argument either; `main.rs`'s
+    /// `the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session`
+    /// walks a refused add over a production circuit with nothing in it naming a
+    /// session, and is the case reverting the attach site reddens.
+    #[test]
+    fn a_feed_carries_the_circuit_session_and_nothing_else_sets_it() {
+        let session = Uuid::from_u128(0x0941_0000_0000_0000_0000_0000_0000_0000);
+        let unbonded = || {
+            ViewerFeed::sharing(
+                AvatarBoard::default(),
+                Arc::default(),
+                Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            )
+        };
+        assert!(
+            unbonded().session().is_nil(),
+            "a feed with no circuit behind it carries the nil, and not a guess"
+        );
+        assert_eq!(
+            unbonded().with_session(session).session(),
+            session,
+            "the one builder that has a circuit hands its own session on"
+        );
+        // `with_session` takes `self` by value, so there is no feed that carries a
+        // session and is still the feed that was built without one: a carry is
+        // either whole or the builder was never called.
+    }
 
     #[test]
     fn a_still_root_packs_the_improved_terse_block() {

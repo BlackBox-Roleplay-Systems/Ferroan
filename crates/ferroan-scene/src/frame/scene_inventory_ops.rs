@@ -1,4 +1,36 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q912's three viewer inventory edits (P5.118) over the frame's own request
@@ -350,8 +382,9 @@ impl Scene {
     /// item is the one the service holds **after** the add, so its folder is
     /// the folder `Scene.AddInventoryItem` (614-672) left it in when a
     /// fallback moved it, and the `ChangePlacement` packets that move would
-    /// buy (661 and 674-688) have no Ferroan path yet, as `take_drive`'s copy of
-    /// the method records.
+    /// buy (661 and 674-688) reach the viewer ahead of this reply: 661 runs
+    /// inside the add and 1777 is after the call, so the pin's order is the
+    /// placement trio first and this create-update second (Q941).
     ///
     /// `FailedToCreate` is `m_dialogModule.SendAlertToUser(remoteClient,
     /// "Failed to create item")` at 1781, on the arm where `AddInventoryItem`
@@ -388,6 +421,21 @@ impl Scene {
             return;
         };
         match payload {
+            crate::inventory_ops::OpDelivery::Placement(notice) => {
+                // Q941: 681, 682 and 686, ahead of the same add's create reply
+                // because the worker posts them ahead of it and this channel is
+                // ordered. The captured `circuit` is deliberately **not** used
+                // here, which is the one place in this function where FIX 6 does
+                // not apply: `ChangePlacement` is not one of 1777's two replies
+                // and does not take `remoteClient`, it reads
+                // `GetScenePresence(item.Owner)` and saves `sp.ControllingClient`
+                // (676–679) before 680's read. The worker resolved that seat
+                // through `TerrainFrame::placement_seat` before making the read
+                // and the notice carries it, so this arm writes on the seat 679
+                // saved and takes the `SessionId` 13574 writes off its feed —
+                // not on whichever seat the owner holds when the element lands.
+                self.deliver_placement(notice);
+            }
             crate::inventory_ops::OpDelivery::Bulk(update) => {
                 let element =
                     inventory_transfer::bulk_update_element(actor, Uuid::new_v4(), &update);

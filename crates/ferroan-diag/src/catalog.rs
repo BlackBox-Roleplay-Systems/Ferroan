@@ -342,6 +342,28 @@ pub const UDP_MAP_HOLD: &str = "udp.map-hold";
 /// held, and the rows a refused list would have added when the sum is what
 /// refused it; both are soft, a delay and a refusal respectively.
 pub const UDP_GROUP_MEMBER_HOLD: &str = "udp.group-member-hold";
+/// The (role, member) pairs one circuit may hold across every (373) answer
+/// waiting for the task outbox (Q763, row P5.25). The same bound as
+/// `udp.group-member-hold` over the same queue and the same configured figure,
+/// and a separate id because the held rows are a different list: the two share
+/// one policy in `State::take_member_blocks` and differ in the block they cut —
+/// 32 pairs to the (374), 25 member rows to the (367) — so a readout that named
+/// only one of them would leave the operator to guess which request had waited.
+///
+/// `HandleGroupRoleMembersRequest` (`LLClientView.cs` 12024-12068) reads
+/// `mappings.Count` once at 12034, writes that number into every packet's
+/// `AgentData.TotalPairs` at 12049 and walks the whole list with
+/// `while (mappings.Count > 0)` at 12036, cutting 32 pairs to a packet at
+/// 12039-12040. Each packet goes to `LLUDPClient.EnqueueOutgoing`, which bounds
+/// nothing (`LLUDPClient.cs` 156, 513-528), so a refusal of the tail would
+/// contradict the count the head advertises. What binds is the count and not the
+/// width: a full block is the 1,087-byte datagram the recording measures, so
+/// 3,125 packets —
+/// the 100,000 rows `groups.store-rows` admits — cross `udp.task-outbox`'s 1,024
+/// and `udp.unacked`'s 256 is not what stops them, a single-datagram message
+/// bypassing the window check by design. The tail waits here and leaves as
+/// `State::drain_task` empties the outbox, in the order the handler wrote it.
+pub const UDP_GROUP_ROLE_MEMBER_HOLD: &str = "udp.group-role-member-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
@@ -362,6 +384,17 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `InviteDataBlock` entries one `InviteGroupRequest` (349) carries (Q760,
+/// row P5.26). `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) walks the packet's block
+/// list with no bound and runs `GroupsModule.InviteGroup` (1408-1456) once per
+/// entry, and each entry is a group read, an invite store and an instant message,
+/// so an unbounded list is an unbounded fan-out from a single datagram on a
+/// remote connector. The same 64 as `client.group-names`, being the same shape of
+/// unbounded block list on the same queue. Ferroan's own bound under AGENTS.md
+/// section 6; the pin has no counterpart, and a request past it is refused whole
+/// rather than honoured partway.
+pub const CLIENT_GROUP_INVITES: &str = "client.group-invites";
 /// The text one `CreateGroupReply` (340) message field carries (Q759, row
 /// P5.24c). `LLClientView.SendCreateGroupReply` (4469-4481 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the message through the
@@ -1569,28 +1602,34 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// The pin has no queue to fill; a move the inventory service refuses still
 /// answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
-/// Task moves one seated circuit has deferred while an earlier move of its is
-/// still out (`region.task-move-queued`, Q915). The pin's per-circuit `JobEngine`
-/// (`JobEngine.cs` 75, concurrency one) runs one `MoveTaskInventory` handler to
-/// completion - including `RemoveNonCopyTaskItemFromPrim`'s removal at
-/// `Scene.Inventory.cs` 2069 - before the next queued packet's handler looks the
-/// row up at 2098, so a second drag out of the same prim cannot build a second
-/// item from a row the first has not yet taken. Ferroan's frame thread admits the
-/// drag and posts the job to the region's worker, so the removal lands on a later
-/// frame turn; a second drag on the same circuit while that circuit's first move
-/// is out is held in the circuit's own queue and re-run when its completion drains
-/// it. One entry is one deferred drag; the bound is on how many a single seated
-/// circuit may stack behind one move, and a full queue refuses the drag - it posts
-/// no job and the viewer hears nothing - because the pin's own queue is the
-/// circuit's packet buffer, bounded by the transport and not here. The queue is
-/// the circuit's and not the viewer's because the pin's engine is: one `JobEngine`
-/// per view (`LLClientView.cs` 555), the handler queued on the receiving client's
-/// own engine (786), and a closing circuit disposes its own waiting queue and no
-/// other's (637, then `JobEngine.cs` 107, 123, its processing loop ended at 221).
-/// So the circuit stamps the admission generation it was made with into the post,
-/// the frame refuses a drag whose generation is not the seated one at that door,
-/// and a replaced or removed generation's queue is dropped at the moment the seat
-/// changes rather than left for the drain to discard.
+/// Task moves and task deletes one seated circuit has deferred while an earlier
+/// one of its is still out (`region.task-move-queued`, Q915 and Q938). The pin's
+/// per-circuit `JobEngine` (`JobEngine.cs` 75, concurrency one) runs one
+/// `MoveTaskInventory` handler to completion - including
+/// `RemoveNonCopyTaskItemFromPrim`'s removal at `Scene.Inventory.cs` 2069 -
+/// before the next queued packet's handler looks the row up at 2098, so a second
+/// drag out of the same prim cannot build a second item from a row the first has
+/// not yet taken. The engine takes the delete too: `LLClientView.cs` registers 287
+/// at 8612 beside 288's 8613, so a delete queues behind a drag on one circuit and
+/// a drag behind a delete, and Q938 gave the queue's entry the two arms
+/// `TaskWait::{Move, Remove}` that say which is which. Ferroan's frame thread
+/// admits the packet and posts the job to the region's worker, so the removal
+/// lands on a later frame turn; a second operation on the same circuit while that
+/// circuit's first is out is held in the circuit's own queue and re-run when its
+/// completion drains it, the re-run finding the row gone and answering the silence
+/// 2098-2106 gives. One entry is one deferred operation, a drag or a delete; the
+/// bound is on how many a single seated circuit may stack behind one, and a full
+/// queue refuses the packet - it posts no job and the viewer hears nothing -
+/// because the pin's own queue is the circuit's packet buffer, bounded by the
+/// transport and not here. The queue is the circuit's and not the viewer's because
+/// the pin's engine is: one `JobEngine` per view (`LLClientView.cs` 555), the
+/// handler queued on the receiving client's own engine (786), and a closing
+/// circuit disposes its own waiting queue and no other's (637, then `JobEngine.cs`
+/// 107, 123, its processing loop ended at 221). So the circuit stamps the
+/// admission generation it was made with into the post, the frame refuses a packet
+/// whose generation is not the seated one at that door, and a replaced or removed
+/// generation's queue is dropped at the moment the seat changes rather than left
+/// for the drain to discard.
 pub const REGION_TASK_MOVE_QUEUED: &str = "region.task-move-queued";
 /// Purges one region runs beside its ordered inventory worker
 /// (`region.inventory-purges`, Q911 finding 6). `PurgeInventoryDescendents`
@@ -1748,6 +1787,62 @@ pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
 /// element meets first and the only hard one, then the soft `event.queue` at
 /// 256 elements and `event.queue-bytes` at 4 MiB per agent.
 pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
+/// Members one group notice fan-out walks (Q942). The create path
+/// (`GroupsModule.OnInstantMessage`'s `GroupNotice` arm, Pin10
+/// `7dbaf74dd6`, `Addons/OpenSim.Addons.Groups/GroupsModule.cs` 427-533) asks the
+/// groups connector for every member of the group at 515 and walks that list at
+/// 515-531, sending one `CreateGroupNoticeIM` to each member who accepts notices
+/// and holds `ReceiveNotices` (518) — to the agent's active root client at 524-526
+/// where there is one, and to `m_noticeSender`'s away queue at 527-531 where there
+/// is not. The pin bounds nothing: `GETGROUPMEMBERS` carries no cap of the
+/// service's own (`docs/limits/groups.reply-rows.md`, Q824), so the only bound
+/// above the list is the store's `groups.store-rows` — 100,000 rows in one read —
+/// and one viewer's instant message could put that many sends on the frame's
+/// request channel, which `TerrainFrame::request`
+/// (`crates/ferroan-scene/src/frame.rs`) leaves unbounded and refuses
+/// only when the region is stopping. Ferroan cuts 515's answer at 1,024 before the
+/// walk and reports the count the cut left behind, and walks that cut list. The
+/// figure is `region.group-chat-fanout`'s, which Q754 chose for the same
+/// amplification under a different module, and it is this row's own id because
+/// the readout names the module and the bound has its own file: a notice cut
+/// reported under the group chat id would send a reader to
+/// `GroupsMessagingModule.SendMessageToGroup`. It is past this region's
+/// `MaxAgents` (100 by default, `RegionInfo.cs` 698) by an order of magnitude and
+/// past every count the fixture records, so no group a real region holds is cut.
+/// The deliveries themselves are not counted here: they take a place from the
+/// budget `region.group-chat-deliveries` holds, which this row reuses unchanged
+/// and does not give a second counter of its own.
+pub const REGION_GROUP_NOTICE_FANOUT: &str = "region.group-notice-fanout";
+/// Group notice create paths one region holds in flight (Q942). The pin runs
+/// `OnInstantMessage` on the client's own async packet queue
+/// (`LLClientView.cs` 9126-9149 over the engine 555 and 786 builds), bounded at
+/// 5000 jobs and dropping past that (`JobEngine.cs` 66 and 182-216), and its four
+/// connector calls — `GetAgentGroupMembership` (433), `AddGroupNotice` (503),
+/// `GetGroupMembers` (515) and one `GetGroupNotice` per delivered member (522's
+/// `CreateGroupNoticeIM`, whose read is at 1169) — are synchronous inside the
+/// handler. Ferroan's are async and the
+/// circuit posts the packet fire-and-forget (`post_scene` in `circuit.rs` drops
+/// the answer it is handed), so the create path rides a spawned task per packet
+/// and this bounds the tasks in flight per region; the ceiling is
+/// `region.group-chat-posts`'s, the same eight, because both hold one viewer
+/// packet against a walk of the group's members and the pin runs both handlers on
+/// that one queue. Without it the amplification is not the frame's channel but
+/// the connector and the store: eight packets each walking 1,024 members is 8,192
+/// deliveries under `region.group-chat-deliveries`, but a thousand notice packets
+/// in flight would be a thousand `AddGroupNotice` writes and a thousand member
+/// lists, which no other bound in the path counts. Past the cap the packet is
+/// dropped with this reported and the module never sees it; nothing the viewer can
+/// read changes either way, because the pin gives a dropped packet no answer and a
+/// notice that was not stored is not stored on a retry either. Only a packet that
+/// reaches the create path spends a place: the post reads
+/// `GroupsClient::registered` and `notices_enabled` — the pin's
+/// `m_GroupsModule is null` and 429-430's `!m_groupNoticesEnabled` — before it
+/// takes one, so a region with no groups connector, or one whose
+/// `[Groups] NoticesEnabled` is false, which is not the shipped default but is the
+/// shipped switch, spends none and starts no task. The readout's observed value is
+/// the ceiling plus one, because the permit that refused the packet carries no
+/// count of what was already in flight.
+pub const REGION_GROUP_NOTICE_POSTS: &str = "region.group-notice-posts";
 /// The age a viewer's group-service copy may reach before the frame reports it
 /// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
 /// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
@@ -2045,6 +2140,29 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// How long a login waits for the row writes its previous session left queued
+/// (`region.appearance-save-wait`, Q917 FIX 6). The pin has no wait to bound:
+/// `FlushAppearanceSaveOnClose` (`AvatarFactoryModule.cs` 148 at Pin10) calls
+/// `SaveAppearance` on the close's own thread, where 921 and 923 are synchronous
+/// connector calls, so the row is stored before the close returns. Ferroan's
+/// frame thread does not block on HTTP (D6) and acknowledges the removal at once,
+/// so the next login's `getavatar` can run while the previous session's write is
+/// still in the worker; this is the bound on that wait, and a crossing reports
+/// here and reads the stored row anyway.
+pub const REGION_APPEARANCE_SAVE_WAIT: &str = "region.appearance-save-wait";
+/// Agents whose appearance row writes the save worker has settled and this
+/// process still remembers (`region.appearance-settles`, Q917 FIX 6). One entry
+/// is one agent's counter, and the counter is what lets a returning login tell a
+/// write that settled inside its own `getavatar` read from a row that was always
+/// fresh: `region.appearance-save-wait`'s depth reads zero before a write is
+/// queued and zero again after it has been written, so a write that starts and
+/// finishes between the two samples is invisible to it. The counter never comes
+/// down, so it is a second per-agent map beside that depth and carries its own
+/// bound here; the oldest agent's counter is dropped when the map is full, and
+/// this id reports the drop. The pin bounds nothing, because it has no counter to
+/// bound: `FlushAppearanceSaveOnClose` (`AvatarFactoryModule.cs` 148 at Pin10)
+/// writes the row on the close's own thread and a relog cannot start before it.
+pub const REGION_APPEARANCE_SETTLES: &str = "region.appearance-settles";
 /// Inventory item delete jobs the frame has accepted and the region's delete
 /// worker has not taken yet (`region.item-delete-jobs`, Q571d). One job is one
 /// agent's item list and one ground detach posts one: the worn object's
@@ -3001,6 +3119,64 @@ pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
 /// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
 /// is the sending region's only signal that the text arrived.
 pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
+/// Inventory offers one grid instant message handler has admitted and its
+/// inventory worker has not answered yet, one job each (`im.grid-offer-jobs`,
+/// Q907). `InventoryTransferModule.OnGridInstantMessage` 429-471 and 472-506 run
+/// the recipient's copy read, the bulk update and the delivery to completion on
+/// the caller's own thread — `scene.InventoryService.GetFolder` at 445 or 483 and
+/// `GetItem` at 457 or 491 are HTTP calls into the inventory service — so the pin
+/// has no queue and bounds nothing, and a slow service holds the sending region's
+/// request for as long as the read takes. Ferroan does no I/O on the frame thread
+/// (D39) and the dispatch point runs on the HTTP task, which may not block, so the
+/// read belongs to a region-side worker and the queue in front of it is this
+/// bound. Sixteen is the depth `region.response-jobs`, `region.inventory-op-jobs`
+/// and `region.notecard-fetch-jobs` give the other inventory workers and for the
+/// same reason. One job is one offer and not one read: a folder offer's walk of
+/// the folder's contents is one job, bounded by the same `iar.walk-folders` and
+/// `iar.walk-items` ceilings the IAR push of the same walk (`LLClientView.cs`
+/// 2726-2776) reports, because it is the same walk. The worker is one long-lived
+/// task and takes jobs in order, so two offers to one recipient keep the order
+/// the grid sent them in. A full queue refuses the offer before any service call:
+/// the message is answered `FALSE` with a warning naming the dialog and the
+/// sending region is told to look the recipient up again, which is the answer
+/// `im.grid-inflight` gives a request its own bound turned away. The pin has no
+/// queue-full condition to answer that with, and 425-429's catch gives a request
+/// it could not finish the same `FALSE`.
+pub const IM_GRID_OFFER_JOBS: &str = "im.grid-offer-jobs";
+/// Grid instant messages one region's outbound send route holds at once
+/// (`im.grid-send-queue`, Q944). Ferroan's bound; the pin bounds nothing here.
+/// `MessageTransferModule.SendGridInstantMessageViaXMLRPC` 455-463 hands every
+/// message to `IMXMLRPCSendWorkers`, the `ObjectJobEngine` built at 87 with a
+/// 1000 ms hold time and a concurrency of 3, and that engine's
+/// `BlockingCollection<object>` has no capacity, so a region that cannot reach
+/// the grid grows the collection for as long as it runs. The three workers are
+/// the pin's own figure and are kept — one long-lived task drains this queue
+/// holding at most three sends, so three are in flight at a time and no more.
+/// The depth is Ferroan's
+/// and sits with the two other bounded routes in this crate, the
+/// instant-message door's 64 (`script.instant-message-queue`) and the estate
+/// connector's 16 (`estate.post-queue`). A full queue refuses the send with this
+/// readout and a warning: the message is not sent, and the route's undeliverable
+/// hook is not raised either, because a queue that is full is this region's own
+/// load and not the grid's verdict on the recipient. The door's offline arm is
+/// reached from that hook and not from a hand beside the send — with a route
+/// installed a seat miss goes to the route alone — so a refused message is
+/// dropped and no store hears it, and the region goes on either way.
+pub const IM_GRID_SEND_QUEUE: &str = "im.grid-send-queue";
+/// Agents one region remembers a successful send region for
+/// (`im.grid-send-remembers`, Q944). Ferroan's bound; the pin's map is
+/// unbounded. `MessageTransferModule` keeps `m_UserRegionMap`, declared at 53,
+/// read under its lock at 495-500 and written at 567-575 on every success, with
+/// no eviction and no cap, so a region that serves messages to a million
+/// avatars holds a million entries for as long as it runs. One entry is one
+/// recipient and two uuids. 1024 is above a region's own resident count and
+/// below what a busy cross-grid region reaches in a day; past it the send still
+/// happens and only the *remembering* stops, with this readout, so the next
+/// message to that recipient pays a fresh presence lookup. The pin's own loop is
+/// why a miss costs little: 489-602 looks the agent up, sends, and retries once
+/// with the fresh region on failure, so an unremembered agent takes the path it
+/// takes anyway.
+pub const IM_GRID_SEND_REMEMBERS: &str = "im.grid-send-remembers";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";

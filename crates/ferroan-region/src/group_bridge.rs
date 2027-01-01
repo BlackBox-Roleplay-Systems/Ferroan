@@ -1,14 +1,52 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Addons/OpenSim.Addons.Groups/GroupsModule.cs
+//   Addons/OpenSim.Addons.Groups/Service/GroupsService.cs
+//   Addons/OpenSim.Addons.Groups/Local/GroupsServiceLocalConnectorModule.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//   Source/OpenSim.Framework/GroupData.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The groups bridge: the eight group requests the circuit posts — the (368)
-//! activate, the (237) names, the (366) members, the (351) profile, the (375)
-//! titles and Q759's three writes, the (339) create, the (341) update and the
-//! (370) accept-notices flags — each one answered from the group connector and
-//! not from the frame, as `GroupsModule` answers them
-//! (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 323, 788-799, 804-826,
-//! 828-845, 891-924, 949-958, 960-966 and 968-1022 at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+//! The groups bridge: the ten group requests the circuit posts — the (368)
+//! activate, the (237) names, the (366) members, the (371) role data, the (373)
+//! role members, the (351) profile, the (375) titles and Q759's three writes,
+//! the (339) create, the (341) update and the (370) accept-notices flags — each
+//! one answered from the group connector and not from the frame, as `GroupsModule`
+//! answers them (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 323, 788-799,
+//! 804-826, 828-845, 866-873, 875-889, 891-924, 949-958, 960-966 and 968-1022 at
+//! Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the read Q451's review
+//! added: the active group an arriving viewer's presence is named with, which the
+//! pin's `ScenePresence` constructor takes from the same connector
+//! (`ScenePresence.cs` 1253 over `LLClientView.RefreshGroupMembership`
+//! 13198-13239) and this crate can only read here.
 //!
 //! Q758 (row P5.24a) moved these out of the region binary's `main.rs` and edited
 //! no body, so a feature that adds one of them lands here and not in `main.rs`,
@@ -24,14 +62,18 @@
 //!
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it. The
-//! call sites are the eight `if let` arms in `dispatch_circuits`'s login-scene
-//! closure and the eight match arms in `scene_call_with_address`.
+//! call sites are the `if let` arms in `dispatch_circuits`'s login-scene closure
+//! and the alternatives of the one `Missing` arm in `scene_call_with_address`,
+//! which route every request this file answers, and one more call site is that
+//! closure's `SceneCall::Arrive` seat, which reads [`arrival_active_group`] off
+//! its own thread and rides the group into the arrival post instead of answering
+//! one.
 
 use super::*;
 use ferroan_client::{
     CreateWriteSlots, GROUP_ANSWER_PARTS, SceneGroupMember, SceneGroupMembership,
-    SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate,
-    SceneResult, WriteHold, WriteHoldRelease,
+    SceneGroupProfile, SceneGroupReply, SceneGroupRole, SceneGroupRoleMember, SceneGroupSettings,
+    SceneGroupTitle, SceneGroupUpdate, SceneResult, WriteHold, WriteHoldRelease,
 };
 use ferroan_region::groups::member_agent_id;
 
@@ -96,7 +138,7 @@ pub(super) fn group_activate(
 /// 1550 runs before 1552, and the pin has no `try`/`catch` around either, so a
 /// throw at 1550 prevents 1552 and not the reverse. The (368) still wants all
 /// three at once and still gets them from here.
-async fn agent_group_update(
+pub(super) async fn agent_group_update(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
     agent: Uuid,
@@ -188,6 +230,79 @@ async fn agent_group_rows(
         .collect())
 }
 
+/// The group the pin's presence constructor names, read here and carried into
+/// the arrival post — Q451's review FIX A.
+///
+/// `ScenePresence`'s constructor ends with `RefreshGroupMembership()`
+/// (`Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` 1253, the last
+/// statement in it), so a presence exists with the client view's active group
+/// already named: `RefreshGroupMembership`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 13198-13239)
+/// reads the module's `GetActiveMembershipData`
+/// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 943-947) and, when the agent
+/// holds an active group that is among its memberships, takes that group's id
+/// (13225); with no active membership it zeroes the id, the name and the powers
+/// (13234-13236). The scene graph publishes the presence only after that
+/// constructor has run (`Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs`
+/// 719-745, `m_scenePresenceMap[id] = presence` at 743), so no script can reach
+/// a presence whose group is unread. Q451's review: a flags-zero transfer reads
+/// that field (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 3981) and writes it
+/// to every part (`Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs`
+/// 3928), and Ferroan's presence starts at the zero id
+/// (`crates/ferroan-scene/src/frame/inbound.rs` 1670) and took its group only
+/// from a 387 (`crates/ferroan-client/src/circuit.rs` 3355-3358), so a viewer
+/// who deeds an object before the first 387 named one deeds it to no group at
+/// all.
+///
+/// **The order is the fix.** This row first landed the read as a post *behind*
+/// the arrival's answer, and the review found the window that leaves: the frame
+/// had already seated the presence, announced it and answered, so a script on
+/// the script thread could pass `llTransferOwnership`'s presence gate
+/// (`LSLSystemAPI.cs` 10625-10626) and deed the object with the nil the presence
+/// starts at, and the late write then landed on an object already deeded. The
+/// read therefore happens *before* the post, on this thread and not the frame's
+/// — the frame does no I/O (D6) and the connector lives in this crate — and the
+/// group rides into `Request::Arrive` through
+/// [`TerrainFrame::arrive_with_active_group`], the one frame operation that seats
+/// the presence, announces it and answers. The circuit still awaits the seat's
+/// answer before it sends the arrival packet (`send_arrival` awaits
+/// `login_position`), so the viewer cannot act on it either. What the order costs
+/// is the cancelled answer: a circuit that goes away while the read is in flight
+/// drops the answer's future before the post, so no presence is seated at all —
+/// the pin's shape, where the constructor has not finished and `AddNewAgent` has
+/// nothing to publish, and not the post-first shape's, under which the presence
+/// stayed seated for a viewer that had left.
+///
+/// With the module off nothing is named, as the pin's `m_GroupsModule != null`
+/// (13203) leaves the field at the zero id. A failed lookup logs and names
+/// nothing, and the arrival still posts: the pin lets the exception reach
+/// `Scene.AddNewAgent` (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3382) and
+/// the viewer never arrives, and this path keeps the softer answer because a
+/// groups service that is down would otherwise take every arrival in the region
+/// with it; `docs/found/Q451.md` records the divergence.
+///
+/// An agent with no active membership is left alone rather than zeroed. The
+/// pin's constructor runs where `AddNewAgent` creates a presence —
+/// `GetScenePresence` first and `CreateAndAddChildScenePresence` only when it
+/// answers null (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3430-3436) —
+/// so its zeroing branch clears a field that is already zero, while Ferroan's
+/// arrival seat reuses the presence it already holds (`Request::Arrive`'s
+/// `or_insert_with`, `crates/ferroan-scene/src/frame.rs`), where a zero would
+/// clear a group a (368) named after the last arrival.
+pub(super) async fn arrival_active_group(groups: GroupsClient, agent: Uuid) -> Option<Uuid> {
+    if !groups.registered() {
+        return None;
+    }
+    match groups.active_membership(agent).await {
+        Ok(Some(membership)) => Some(membership.group_id),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!("ferroan-region: arrival group membership lookup failed: {error}");
+            None
+        }
+    }
+}
+
 /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340), once per block the (237)
 /// request carries: the group's record through `GetGroupRecord`, whose name
 /// answers when a row exists and `Unknown` when none does (329-337), and then
@@ -269,6 +384,102 @@ pub(super) fn group_members(groups: GroupsClient, agent: Uuid, group: Uuid) -> S
                     agent_powers: row.agent_powers,
                     title: row.title,
                     is_owner: row.is_owner,
+                })
+                .collect(),
+        ))
+    })
+}
+
+/// `GroupsModule.GroupRoleDataRequest` (866-873) for one (371): every role of
+/// the group, each row as the service read it. The module passes
+/// `GetRequestingAgentIDStr(remoteClient)` (870, 1697-1700) — the agent's own id
+/// as text — and the request's group id, and reads nothing of either beyond
+/// passing them on: `LLClientView.HandleGroupRoleDataRequest` (11987-12022)
+/// takes the packet's one group id, and the service call under the module is one
+/// delegation over `_GetGroupRoles`
+/// (`Addons/OpenSim.Addons.Groups/Service/GroupsService.cs` 466-470, 1074-1097)
+/// that carries no further argument into the read. The answer is therefore the
+/// group's whole role list whatever asked, which is the pin's shape and the one
+/// this bridge reproduces.
+///
+/// The list leaves whole and not in blocks: the pin builds one (372) with
+/// `RoleCount = titles.Count` (12003) and one block per role (12004-12019), so
+/// there is no count the circuit cannot hold when it starts and nothing to cut.
+/// A group with no roles answers the empty list, which still sends one packet
+/// with `RoleCount` zero; a region with no groups module answers
+/// [`SceneReply::Missing`] and sends nothing, as 11989-11990 does.
+///
+/// Neither text field is narrowed here. `Name` and `Description` go to the
+/// circuit at their stored width and the circuit cuts them with the pin's own
+/// `Util.StringToBytes256` and `StringToBytes1024` (12012, 12014); `Title`'s null
+/// test at 12013 and the empty text reach the same bytes, which is why
+/// [`SceneGroupRole`] carries a `String` and not an `Option`.
+pub(super) fn group_role_data(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let roles = match groups.group_roles(agent, group).await {
+            Ok(roles) => roles,
+            Err(error) => {
+                tracing::error!("ferroan-region: group role data lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        Ok(SceneReply::GroupRoles(
+            roles
+                .into_iter()
+                .map(|role| SceneGroupRole {
+                    role_id: role.role_id,
+                    name: role.name,
+                    title: role.title,
+                    description: role.description,
+                    powers: role.powers,
+                    members: role.members,
+                })
+                .collect(),
+        ))
+    })
+}
+
+/// `GroupsModule.GroupRoleMembersRequest` (875-889) for one (373): every
+/// (role, member) pair of the group, each member's principal narrowed as
+/// [`member_agent_id`] narrows it. The module passes the requester's own id as
+/// text (879, 1697-1700) and the request's group id, and the service call under
+/// it does narrow the list by that membership (`GetGroupRoleMembers`,
+/// `GroupsService.cs` 472-482, the `MemberVisible` cut at 1111-1112 inside
+/// `_GetGroupRoleMembers` 1099-1136): a requester who is not a member reads only
+/// the members of a role whose powers carry `GroupPowers.MemberVisible`, and a
+/// group with no roles answers no rows at all. Both connectors apply that
+/// narrowing and both narrow
+/// every row's principal through
+/// `ForeignImporter.ConvertGroupRoleMembersData`
+/// (`Addons/OpenSim.Addons.Groups/ForeignImporter.cs` 59-70), so the uuid this
+/// bridge answers is the one the pin's packet would carry.
+///
+/// The list leaves whole and not in blocks of 32: the pin reads the count once at
+/// 12034 before its loop and writes it into every (374)'s `TotalPairs` (12049),
+/// so a cut made here would have to carry the total beside every packet anyway.
+/// An empty list answers an empty list, which sends no packet at all because
+/// 12036's `while` never runs; a region with no groups module answers
+/// [`SceneReply::Missing`] and sends nothing, as 12026-12027 does.
+pub(super) fn group_role_members(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let rows = match groups.group_role_members(agent, group).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!("ferroan-region: group role member lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        Ok(SceneReply::GroupRoleMembers(
+            rows.into_iter()
+                .map(|row| SceneGroupRoleMember {
+                    role_id: row.role_id,
+                    member_id: member_agent_id(&row.member_id),
                 })
                 .collect(),
         ))
@@ -2301,6 +2512,47 @@ mod tests {
         );
     }
 
+    /// Q763: the (371) and (373) arms hand this bridge the connector, the
+    /// circuit's agent and the packet's group, in that order, as the (366) arm
+    /// does.
+    ///
+    /// The same witness for the same reason, in the same non-self-referential
+    /// file: reversing either bridge's arguments at `group_role_data` (233) or
+    /// `group_role_members` (281) — `group_role_data(group, agent)` — asks the
+    /// connector for the roles of the group whose id is the requester's uuid,
+    /// which no row of the seed names, and both doors then answer an empty list.
+    /// The (371) still sends one (372) with `RoleCount` zero (12003), so the
+    /// viewer's panel reads no roles rather than the group's; the (373) sends no
+    /// (374) at all, because 12036's `while` never runs on an empty list. Neither
+    /// is an error the viewer can see, which is what makes the argument order worth
+    /// a needle of its own beside the two seeded-store tests in the binary.
+    #[test]
+    fn the_two_role_arms_pass_the_packet_s_group_as_their_third_argument() {
+        let dispatch: String = include_str!("circuit_dispatch.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            dispatch.contains(
+                "ifletSceneCall::GroupRoleData(group)=call\
+                 {returngroup_role_data(groups.clone(),agent,group);}"
+            ),
+            "the (371) arm must post the packet's own group as the bridge's third \
+             argument, beside the connector and the circuit's agent, or the region \
+             answers the role list of another group"
+        );
+        assert!(
+            dispatch.contains(
+                "ifletSceneCall::GroupRoleMembers(group)=call\
+                 {returngroup_role_members(groups.clone(),agent,group);}"
+            ),
+            "the (373) arm must post the packet's own group as the bridge's third \
+             argument, beside the connector and the circuit's agent, or the region \
+             answers the pair list of another group and sends no (374) at all"
+        );
+    }
+
     /// A region with no groups connector answers the (366) with no group and no
     /// packet, as `HandleGroupMembersRequest`'s null-module return
     /// (`LLClientView.cs` 11943-11944) does. The one part of this bridge a test
@@ -2317,6 +2569,31 @@ mod tests {
             matches!(reply, Ok(SceneReply::Missing)),
             "an unregistered connector answers no group and not an empty list: {reply:?}"
         );
+    }
+
+    /// The same guard for the two Q763 doors, and the one part of them a test can
+    /// run without a connector. `HandleGroupRoleDataRequest` returns at
+    /// `LLClientView.cs` 11989-11990 and `HandleGroupRoleMembersRequest` at
+    /// 12026-12027 when the module is null, so a region with no groups connector
+    /// answers `Missing` for either and the circuit sends no (372) and no (374).
+    /// An unopened client's own `group_roles` and `group_role_members` would hand
+    /// back empty lists instead — which for the (371) sends a (372) with
+    /// `RoleCount` zero and, for the (373), sends nothing — so the guard is what
+    /// keeps the two doors off the wire in the one case the pin refuses.
+    #[tokio::test]
+    async fn a_region_with_no_connector_answers_missing_for_the_two_role_requests() {
+        for answer in [
+            group_role_data(GroupsClient::default(), requesting(), asked()),
+            group_role_members(GroupsClient::default(), requesting(), asked()),
+        ] {
+            assert!(!answer.refused(), "the frame took the post");
+            let reply = answer.reply().await;
+            assert!(
+                matches!(reply, Ok(SceneReply::Missing)),
+                "an unregistered connector answers no group and not an empty list: \
+                 {reply:?}"
+            );
+        }
     }
 
     fn requesting() -> Uuid {
