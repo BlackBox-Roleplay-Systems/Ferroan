@@ -277,6 +277,7 @@ use crate::inventory_rez;
 use crate::inventory_transfer;
 use crate::item_delete::ItemDelete;
 use crate::link;
+use crate::materials_store::MaterialRef;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
@@ -1089,6 +1090,13 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q864's legacy object-edit row (P5.111), `ObjectDuplicateOnRay` (91): the
+// frame half of `Scene.doObjectDuplicateOnRay` (`Scene.cs` 3900–3967) — the
+// post and the apply, over the ray duplicate's own copy, which is
+// `link::plan_duplicate` and the commit packet 90 already carries. This file
+// carries only the declaration, the busy-file rule `scene_object_owner` and
+// `scene_grab` set.
+mod scene_object_duplicate_on_ray;
 // Q863's lure row (P5.110, `TeleportLureRequest`): the frame half of
 // `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192–201) — the fake
 // parcel id the viewer's lure names, parsed with the pin's non-validating
@@ -5278,6 +5286,20 @@ pub(crate) enum Request {
     OffRegionUndelivered {
         giver: Uuid,
     },
+    /// One grid inventory offer's bulk update and the offer itself, posted by the
+    /// region's offer worker once the recipient's copy has been read (Q907). The
+    /// frame seats the update and then the message, in that order, and drops
+    /// `guard` — the [`FramePermit`] `im.grid-inflight` gave the offer — after the
+    /// send, as [`Request::InstantMessageSend`] does. `update` is `None` when the
+    /// read answered nothing the pin would send: 447-448 and 459-460 return before
+    /// 469 for `InventoryOffered`, and 485-486 and 493-495 skip the bulk update and
+    /// still reach 504 for `TaskInventoryOffered`.
+    OfferDelivered {
+        recipient: Uuid,
+        update: Option<inventory_transfer::OfferUpdate>,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
+    },
     /// One answer a viewer inventory edit's worker made (Q912): the
     /// `UpdateInventoryItem` (266) block's bulk element, a copy's or a link's
     /// new item's create-update, or the create-failure alert 1781 raises, posted
@@ -8478,6 +8500,53 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One grid inventory offer's whole delivery, as a single post (Q907):
+    /// `InventoryTransferModule.OnGridInstantMessage` 451 or 461's
+    /// `SendBulkUpdateInventory` followed by 469's or 504's `SendInstantMessage(im)`,
+    /// with the recipient's own copy's bulk update first and the offer second, or
+    /// the offer alone when the read answered nothing the pin would send.
+    ///
+    /// One post and not two because the order is the observable. The pin writes the
+    /// bulk update to the agent's own event queue or feed and then writes the
+    /// message to the same client, so a viewer is told of the copy before it is
+    /// offered; two posts from the region would race, the element going through the
+    /// event-queue door and the message through this frame's, and only one channel
+    /// holds both. [`Self::request`] is one unbounded ordered channel, so one
+    /// request applied on the frame thread is the order the pin writes, and
+    /// [`Self::deliver_offer`] below is the only place that order is written.
+    ///
+    /// `permit` is the message's own slot at the frame, the one `im.grid-inflight`
+    /// gave and [`Self::send_instant_message_inbound`] carries, and it straddles
+    /// both halves here: the region's offer worker holds it across the service read
+    /// and posts it with the delivery, so the count covers the read and the walk
+    /// and not only the post. It is `Option` because the pin's own silent returns
+    /// at 431, 436, 447 and 459 post nothing and a caller that took the message
+    /// without a slot — a drive with no admission behind it — still owes the
+    /// viewer nothing it cannot give. Every exit drops it: the frame consumes the
+    /// request, `TerrainFrame::stop` drops the requests already queued, and a
+    /// stopped channel's `Err` consumes the request it was handed.
+    ///
+    /// No presence gate is re-checked here, unlike [`Self::iar_bulk_update`]'s.
+    /// The handler's presence search answered that the recipient is seated before
+    /// the offer was raised, and the pin re-checks nothing between the read and
+    /// the two writes either; a recipient who leaves in between takes
+    /// [`Scene::send`]'s missing-viewer branch, which drops the packet, and the
+    /// element reaches an event queue nobody polls, exactly as it does at the pin.
+    pub fn offer_delivered(
+        &self,
+        recipient: Uuid,
+        update: Option<inventory_transfer::OfferUpdate>,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        permit: Option<FramePermit>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::OfferDelivered {
+            recipient,
+            update,
+            message,
+            guard: permit.map(|permit| Box::new(permit) as Box<dyn Send>),
+        })
+    }
+
     /// Install the door the give's off-region branch hands a stored copy's
     /// message to (Q666, `InventoryTransferModule.cs` 260-271). `None` removes
     /// it, and the branch then sends nothing and alerts nobody, which is the
@@ -9566,6 +9635,101 @@ impl TerrainFrame {
     /// The admitted groups retained by the simulation service.
     pub fn stored_groups(&self) -> Arc<Vec<ObjectGroup>> {
         Arc::clone(&self.objects.groups)
+    }
+
+    /// Whether an admission records the material ids its parts name (Q923).
+    ///
+    /// The region pushes its `[Materials] enable_materials` reading here once at
+    /// startup, as it does for the store's other configured flags, and the default
+    /// is off: a region that built no capability over the ids has nothing to hand
+    /// them to, and recording them anyway would fill the queue and report a drop
+    /// on every rez for work nobody will do.
+    pub fn set_materials_tracking(&self, on: bool) {
+        self.objects.set_materials_tracking(on);
+    }
+
+    /// Take the material references the parts admitted since the last take named,
+    /// in the order the admissions named them (Q923).
+    ///
+    /// The pin raises `OnObjectAddedToScene` on the scene-load thread and its
+    /// materials module fetches every asset each new part names there
+    /// (`Scene.cs` 2843, `MaterialsModule.cs` 99 and 217 at Pin10
+    /// `7dbaf74dd6`), so it holds no queue: it holds the work. Ferroan admits on
+    /// the frame thread and reads the asset service on the region's tokio side, so
+    /// the references wait on the store's queue and this is the door the
+    /// capability's read path takes them through — destructively, because two
+    /// readers taking the same id would resolve it twice and the store's
+    /// `decode_asset` raises a refcount rather than skipping an id it already
+    /// holds.
+    ///
+    /// A reference the admitted part's own `OpenSim`/`Materials` attribute carried
+    /// (`MaterialsModule.cs` 348, whose 322 assignment stores the material without
+    /// a fetch) comes back **with** that material attached; one a face named
+    /// comes back without it and the read path fetches it.
+    ///
+    /// Empty until [`Self::set_materials_tracking`] is on and something has been
+    /// admitted since the last take.
+    pub fn pending_material_ids(&self) -> Vec<MaterialRef> {
+        self.objects.take_material_ids()
+    }
+
+    /// Take the references whose admitted part carried the material with it, and
+    /// leave the bare ones queued (Q923).
+    ///
+    /// The other half of [`Self::pending_material_ids`], and the half a region
+    /// with no asset service needs: 348 runs before 352 and 322 stores the
+    /// embedded value twenty lines before 392's get, so the material a part's own
+    /// `OpenSim`/`Materials` attribute carried is in the collection whether or not
+    /// a service is there to answer anything. A bare reference names an asset only
+    /// the service can answer, so taking it whole would move it to a list that
+    /// cannot resolve it either; the bare ids stay in the queue, still keyed by id,
+    /// and the first-material-wins rule at 311-312 keeps working over them.
+    ///
+    /// Destructive on the references it takes and on nothing else. Empty until
+    /// [`Self::set_materials_tracking`] is on and something has been admitted since
+    /// the last take.
+    pub fn take_carried_material_ids(&self) -> Vec<MaterialRef> {
+        self.objects.take_carried_material_ids()
+    }
+
+    /// Note that a bound cut material ids past a cursor (Q923's third finding).
+    ///
+    /// The store notes one itself when its admission queue refuses an id. This is
+    /// the other caller: the region start's collection bound cuts inside
+    /// `ferroan_region::materials::fill_stored_objects`, which walks the groups the
+    /// frame holds and never touches the queue, so the start hands the last id it
+    /// took back here and the read path walks from it.
+    pub fn note_material_cut(&self, cursor: Uuid) {
+        self.objects.note_material_cut(cursor);
+    }
+
+    /// The cursor a bound left behind, or `None` when nothing is cut (Q923).
+    ///
+    /// A readout of the mark [`Self::note_material_cut`] sets and
+    /// [`Self::next_material_ids`] moves: `None` says no read will walk, because
+    /// every bound that could have cut has been answered or the scene names fewer
+    /// ids than the walk's limit.
+    pub fn materials_cut(&self) -> Option<Uuid> {
+        self.objects.materials_cut()
+    }
+
+    /// The references the scene names after the cursor a bound left, or `None`
+    /// when the mark is clear (Q923's third finding).
+    ///
+    /// One full circle of the scene from the cursor, up to `limit` references, and
+    /// the mark is written back: a walk that reached `limit` leaves it set with the
+    /// cursor moved, and a walk that went all the way round without reaching it
+    /// clears it. `limit` is the region's own carrying bound, so a walk never hands
+    /// back more references than the capability will carry.
+    ///
+    /// The scene it walks is the whole of it — the loaded groups and every runtime
+    /// part — because the ids a bound cut are not recorded anywhere and the scene
+    /// is the only place they can be read from again. Each part contributes the
+    /// references [`Self::pending_material_ids`] would read for an admitted one,
+    /// attribute before faces, so an id the collection bound cut on the attribute's
+    /// side comes back with its material and needs no fetch.
+    pub fn next_material_ids(&self, limit: usize) -> Option<Vec<MaterialRef>> {
+        self.objects.next_material_ids(limit)
     }
 
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part
@@ -17486,6 +17650,20 @@ fn answer(
                 &giver,
                 AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
             );
+        }
+        Request::OfferDelivered {
+            recipient,
+            update,
+            message,
+            guard,
+        } => {
+            scene.deliver_offer(recipient, update, message);
+            // Given back here and not before, for the reason
+            // `Request::InstantMessageSend`'s comment gives: the frame has
+            // consumed the offer whether or not the recipient had a viewer to
+            // seat it on, and the slot `im.grid-inflight` holds for the whole
+            // message covers the read and the walk as well as the post (Q907).
+            drop(guard);
         }
         // The answer is seated on the circuit it was admitted with and the value
         // is then dropped, and that drop frees the job's place in the bound —
@@ -25455,6 +25633,54 @@ impl Scene {
             element.as_bytes(),
             "the mover is not told the move landed",
         );
+    }
+
+    /// One grid inventory offer's two writes, in the pin's order (Q907):
+    /// `InventoryTransferModule.OnGridInstantMessage` 451 or 461's
+    /// `SendBulkUpdateInventory` and then 469's or 504's
+    /// `user.ControllingClient.SendInstantMessage(im)`, both to the recipient's own
+    /// client. `update` is `None` when the arm's read answered nothing the pin
+    /// would send, and the offer goes alone — which is `TaskInventoryOffered`'s
+    /// shape at 485-486 and 493-495, where a null read skips the bulk update and
+    /// the message is still posted at 504.
+    ///
+    /// The two halves take the pin's own two doors, because `SendBulkUpdateInventory`
+    /// (`LLClientView.cs` 2843-2853) splits the node by type: an item rides to the
+    /// agent's event queue as one LLSD element, which is
+    /// [`Self::emit_event`] under the name `SendBulkUpdateInventoryItem`
+    /// (`EventQueueGetHandlers.cs` 466-516) gives it, and a folder rides the
+    /// recursive walk's packets out through the circuit, which is
+    /// [`Self::iar_bulk_update`]'s own delivery and the same
+    /// `ferroan_scene::iar::folder_packets` the IAR push uses. Neither door is
+    /// gated on presence: the handler's search answered that the recipient is
+    /// seated before the offer was raised, and the pin re-checks nothing between
+    /// the read and the two writes, so a recipient who left takes `send`'s
+    /// missing-viewer branch here as an unpolled event queue does at the pin.
+    ///
+    /// The guard is the caller's and is dropped by the request's dispatch arm after
+    /// this returns, so the slot `im.grid-inflight` holds for the offer straddles
+    /// both writes and is not spent by either.
+    fn deliver_offer(
+        &self,
+        recipient: Uuid,
+        update: Option<inventory_transfer::OfferUpdate>,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    ) {
+        if let Some(update) = update {
+            match update {
+                inventory_transfer::OfferUpdate::Element(element) => self.emit_event(
+                    recipient,
+                    &element,
+                    "the recipient is offered a copy they cannot see",
+                ),
+                inventory_transfer::OfferUpdate::Packets(packets) => {
+                    for packet in packets {
+                        self.send(&recipient, AvatarPacket::BulkUpdate(Box::new(packet)));
+                    }
+                }
+            }
+        }
+        self.send(&recipient, AvatarPacket::InstantMessage(message));
     }
 
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
@@ -42557,6 +42783,10 @@ impl Scene {
             let plan = link::plan_duplicate(
                 &source,
                 offset,
+                // `Scene.DuplicateObject` passes `Quaternion.Identity`
+                // (`Scene.cs` 3879–3880 at Pin10 `7dbaf74dd6`); the ray
+                // duplicate is the caller that turns the copy.
+                IDENTITY_QUAT,
                 agent,
                 rez_group,
                 create_selected,
@@ -46356,6 +46586,10 @@ mod tests {
     mod scene_admin;
     mod scene_grab_movement;
     mod scene_grab_replay;
+    // Q864's ray duplicate through the packet door, on the one shape the pin's
+    // recording does not carry: a packet with more than one block, and the nil
+    // ray target the fixture's `dup-ray-no-target` reaches from the recording.
+    mod scene_object_duplicate_on_ray;
     mod script_accounting_replay;
     mod script_control;
     mod script_end_post_replay;
@@ -103905,7 +104139,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 41, "the link fixture case count");
+        assert_eq!(cases.len(), 56, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }
@@ -104093,6 +104327,39 @@ mod tests {
                         group,
                         link_fixture_vec(&input["offset"]),
                         input["flags"].as_u64().unwrap_or(0) as u32,
+                        vec![resolve(&input["local"])],
+                    )
+                    .unwrap();
+            }
+            // Q864's ray duplicate: `Scene.doObjectDuplicateOnRay`
+            // (`Scene.cs` 3900–3967). Its target is named by uuid and not by
+            // local id — `GetSceneObjectPart(RayTargetObj)` at 3908 takes the
+            // `UUID` overload at 5894 — so the replay resolves the case's part
+            // name to a uuid the way the oracle's `RayTarget` does, and a
+            // `"zero"` target is the nil uuid the scene holds no part for.
+            "dup-ray" => {
+                let group = match input["group"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: group"))
+                {
+                    "zero" => Uuid::nil(),
+                    other => panic!("{name}: group {other}"),
+                };
+                let ray_target = match input["rayTarget"].as_str() {
+                    Some("zero") => Uuid::nil(),
+                    Some(_) => part_uuid(&input["rayTarget"]),
+                    None => panic!("{name}: a ray target"),
+                };
+                frame
+                    .object_duplicate_on_ray(
+                        agent,
+                        group,
+                        input["flags"].as_u64().unwrap_or(0) as u32,
+                        link_fixture_vec(&input["rayStart"]),
+                        link_fixture_vec(&input["rayEnd"]),
+                        ray_target,
+                        input["copyCenters"].as_bool().unwrap_or(false),
+                        input["copyRotates"].as_bool().unwrap_or(false),
                         vec![resolve(&input["local"])],
                     )
                     .unwrap();
@@ -104835,7 +105102,26 @@ mod tests {
             });
         }
         part.shape.pcode = 9;
-        part.shape.scale = [1.0, 1.0, 1.0];
+        // The metre cube every fixture part in this repository is built at, and
+        // the one Q864's ray duplicate is the first operation to read:
+        // `doObjectDuplicateOnRay`'s `ScaleOffset` (`Scene.cs` 3935–3940) takes
+        // the source's, and the oracle builds the same cube
+        // (`FixturePartScale` in `tools/link-oracle/Program.cs`). A part the
+        // oracle never sizes is not this cube but a millimetre one, clamped up
+        // from `CreateBox`'s zero by `SceneObjectPart.ClampScale`
+        // (3252–3294, `Scene.cs` 206).
+        //
+        // Q864's six scale cases name a part off the cube and record the three
+        // numbers the pin read, so the trace below measures the same box the C#
+        // trace measured; the fifty cases recorded before them name none, and a
+        // field every row carried would churn the whole fixture. That is the same
+        // "only when set" rule `block_grab` above follows, and a row carrying no
+        // `scale` is the cube this repository builds every fixture part at.
+        if let Some(scale) = spec.get("scale") {
+            part.shape.scale = link_fixture_vec(scale);
+        } else {
+            part.shape.scale = [1.0, 1.0, 1.0];
+        }
         part.link_num = if index == 0 {
             if count > 1 { 1 } else { 0 }
         } else {

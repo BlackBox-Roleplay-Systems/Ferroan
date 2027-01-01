@@ -72,8 +72,22 @@
 // and every one of them answers 200 with an empty document rather than refusing.
 // `docs/found/Q762.md` records both, and the tests name them.
 //
-// generate writes fixtures/group-members/observations.json; verify recomputes and
-// compares. `cargo xtask group-members members-generate|members-verify`.
+// Q763 (P5.25) adds the two read doors beside the first, from the same build and
+// the same stub: a `GroupRoleDataRequestPacket` (371) enters `ProcessInPacket` and
+// runs `HandleGroupRoleDataRequest` (11987-12022), which asks
+// `IGroupsModule.GroupRoleDataRequest` (12000-12001) and writes **one**
+// `GroupRoleDataReplyPacket` (372) carrying the whole list; a
+// `GroupRoleMembersRequestPacket` (373) runs `HandleGroupRoleMembersRequest`
+// (12024-12068), which asks `GroupRoleMembersRequest` (12031-12032) and cuts the
+// answer into blocks of 32 (12039-12040), one `GroupRoleMembersReplyPacket` (374)
+// per block with `TotalPairs` as the whole list's length in every one (12049).
+// Both are registered async beside the (366) at 8684 and 8685, so both take the
+// client's job engine and the sentinel below.
+//
+// generate writes fixtures/group-members/observations.json and
+// fixtures/group-roles/roles.json; verify recomputes each and compares.
+// `cargo xtask group-members members-generate|members-verify` and
+// `cargo xtask group-roles roles-generate|roles-verify`.
 
 using System.Net;
 using System.Text;
@@ -107,6 +121,11 @@ public static class Program
     /// list of names and no case collides with another's ids.
     static UUID Id(int index) => UUID.Parse($"00000000-0000-4000-8000-{(0x7700 + index):x12}");
 
+    /// A role id, in the same run `MemberRole` (and `Id` for a member) uses, so a
+    /// pair's role and member are never the same uuid and a reply that swapped the
+    /// two fields still differs.
+    static UUID RoleId(int index) => UUID.Parse($"00000000-0000-4000-8000-{(0x7800 + index):x12}");
+
     /// One member row with every field the two doors carry set to something that
     /// is not its default, so a reply that dropped one field still differs.
     static Member Rich(UUID agent) => Member.Row(
@@ -131,15 +150,67 @@ public static class Program
         return rows;
     }
 
+    /// `count` roles with distinct role ids, distinct names and member counts
+    /// that differ from row to row, so a reply that carried the wrong index
+    /// still differs. Odd rows carry a null `Title`, which 12013 substitutes an
+    /// empty array for.
+    /// `count` roles whose rows are short enough that the whole list leaves as
+    /// **one** (372), which is the claim this case makes: 12021 sits outside the
+    /// loop, so a role list has no block size and no handler cuts one. The rows
+    /// stay under the MTU the way the pin's own split rule measures it —
+    /// `packet.Length + 20 <= LLUDPServer.MTU` (1400) — and
+    /// `TestLLUDPServer.SendPacket`'s override records the packet without
+    /// splitting it, so every byte this case records is a byte the pin would
+    /// really have put on the wire and not a message the pin would have cut in
+    /// two on its way there. Thirty rows of a six-character name, a title on the
+    /// even ones and no description at all come to 1,308 bytes, 1,328 with the
+    /// twenty it adds; the same thirty carrying the fourteen-character
+    /// description the other role cases use would come to 1,758 and leave as two
+    /// datagrams, which is the one shape of answer this tool cannot record.
+    static Role[] RoleThrong(int count)
+    {
+        var rows = new Role[count];
+        for (int i = 0; i < count; i++)
+        {
+            rows[i] = MemberRole(
+                i, $"Role{i:D2}", i % 2 == 0 ? "Member" : null,
+                powers: (ulong)(0x10 + i), members: i, description: "");
+        }
+        return rows;
+    }
+
+    /// `count` (role, member) pairs over five distinct role ids, so the block
+    /// seam at 32 is crossed by a change of role and not only of member.
+    static Pair[] PairCrowd(int count)
+    {
+        var rows = new Pair[count];
+        for (int i = 0; i < count; i++)
+            rows[i] = Pair.Row(RoleId(i % 5), Id(i));
+        return rows;
+    }
+
     public static int Main(string[] args)
     {
-        if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
-            || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
+        if (args.Length is not (4 or 6) || args[0] is not ("generate" or "verify")
+            || args[2] != "--revision" || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit)
+            || (args.Length == 6 && args[4] != "--doc"))
         {
-            Console.Error.WriteLine("usage: GroupMembersOracle generate|verify <directory> --revision <40 hex>");
+            Console.Error.WriteLine(
+                "usage: GroupMembersOracle generate|verify <directory> --revision <40 hex>"
+                + " [--doc members|roles]");
             return 2;
         }
         string directory = Path.GetFullPath(args[1]);
+        // Which recording this run writes or checks. One build takes both, as the
+        // experience tool's `caps`/`preferences`/`write` do: `members` is Q762's
+        // `observations.json` and `roles` is Q763's `roles.json`, and each takes
+        // the cases of its own doors and no others.
+        string doc = args.Length == 6 ? args[5] : "members";
+        if (doc is not ("members" or "roles"))
+        {
+            Console.Error.WriteLine("GroupMembersOracle: unknown --doc " + doc);
+            return 2;
+        }
         // The scene's service connectors load plugin dlls by bare name, which
         // LoadFrom resolves from the working directory: this one. The fixture path
         // is absolute by then, so the switch is safe.
@@ -148,12 +219,13 @@ public static class Program
         try
         {
             Console.SetOut(TextWriter.Null);
-            JsonObject document = Capture();
+            JsonObject document = Capture(doc);
             Console.SetOut(report);
             document["revision"] = args[3];
             string json = document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
             Directory.CreateDirectory(directory);
-            Publish(Path.Combine(directory, "observations.json"), json, args[0]);
+            string name = doc == "roles" ? "roles.json" : "observations.json";
+            Publish(Path.Combine(directory, name), json, args[0]);
             Console.WriteLine("group-members oracle: " + args[0] + " passed");
             return 0;
         }
@@ -180,7 +252,13 @@ public static class Program
             throw new InvalidOperationException(Path.GetFileName(path) + " differs from the C# observation");
     }
 
-    static JsonObject Capture()
+    /// One recording. `members` is Q762's document and carries the (366)/(367)
+    /// packet cases and the cap's LLSD cases; `roles` is Q763's and carries the
+    /// two read doors' cases and nothing else. One build takes both, and the two
+    /// never share a case: the cap cases read the scene's presence and the
+    /// controlling client, which neither packet handler does, and the packet cases
+    /// read neither.
+    static JsonObject Capture(string doc)
     {
         string version = typeof(Utils).Assembly.GetName().Version?.ToString() ?? "?";
         if (version != "1.2.0.0")
@@ -202,14 +280,22 @@ public static class Program
             ["agent"] = Agent.ToString(),
             ["session"] = Session.ToString(),
             ["group"] = Group.ToString(),
-            ["active_group"] = Active.ToString(),
-            ["packet_cases"] = PacketCases(),
-            ["cap_cases"] = CapCases(),
         };
+        if (doc == "roles")
+        {
+            // The two handlers ask the module one method each and read nothing off
+            // the scene or the controlling client, so the document carries no
+            // `active_group`: that key is the cap's presence seed (2191, 2210).
+            document["role_cases"] = RoleCases();
+            return document;
+        }
+        document["active_group"] = Active.ToString();
+        document["packet_cases"] = PacketCases();
+        document["cap_cases"] = CapCases();
         return document;
     }
 
-    #region The (366)/(367) exchange
+    #region The (366)/(367), (371)/(372) and (373)/(374) exchanges
 
     static JsonArray PacketCases()
     {
@@ -339,6 +425,214 @@ public static class Program
         foreach (string call in groups.TakeCalls())
             calls.Add(call);
         return calls;
+    }
+
+    /// Q763's two read doors, recorded in the same form as the (366)/(367) cases
+    /// above: each case's incoming packet in wire hex, the rows the stub module
+    /// answered with, the calls it made, and every reply that went out with its
+    /// throttle category and its bytes.
+    ///
+    /// Three things these two doors do that the (366) does not, and that only a
+    /// recording witnesses:
+    ///
+    ///   - An empty role list **still sends a packet**. 12021's `OutPacket` sits
+    ///     outside the `foreach` at 12006 and runs unconditionally, so the (372)
+    ///     carries a `RoleCount` of zero. The (367) is the opposite (11952's
+    ///     `while` never runs) and so is the (374) (12036's `while` never runs).
+    ///     `no-roles` and `no-pairs` are the pair of cases that say so, and they
+    ///     answer differently on purpose.
+    ///   - The (372) has no block size: `RoleCount` (12003) is the whole list's
+    ///     length and the one packet carries the whole list. The (374) is the
+    ///     other shape — it cuts at 32 (12039-12040) and repeats `TotalPairs` as
+    ///     the **whole** list's length in every packet (12049) — which is the same
+    ///     claim `MemberCount` makes on the (367) and the one a block count cannot.
+    ///   - `Members = (uint)d.Members` (12016) takes a C# `int` and reinterprets
+    ///     it, so a negative member count leaves as a huge unsigned one and not as
+    ///     an error or a clamp. `negative-members` measures it rather than
+    ///     arguing that the service never produces one.
+    ///
+    /// The two replies are also declared `Unencoded` in the message template where
+    /// the (367) is `Zerocoded`, so `Harness.Wire`'s first branch is the one these
+    /// take and a recorded packet's `length` is its datagram's size.
+    static JsonArray RoleCases()
+    {
+        var cases = new JsonArray();
+        // The handler's only refusal, the same one the (366) has (11989-11990):
+        // no packet and no call, because LLClientView's constructor (529) left the
+        // field null and no later registration reaches it.
+        cases.Add(RoleDataCase("no-module-roles", withModule: false, roles: [], group: Group));
+        cases.Add(RoleMembersCase("no-module-pairs", withModule: false, pairs: [], group: Group));
+        // 12003's RoleCount is zero and 12021 sends anyway.
+        cases.Add(RoleDataCase("no-roles", withModule: true, roles: [], group: Group));
+        // 12036's `while (mappings.Count > 0)` never runs, so nothing is sent.
+        cases.Add(RoleMembersCase("no-pairs", withModule: true, pairs: [], group: Group));
+        cases.Add(RoleDataCase("one-role", withModule: true, roles: [MemberRole(0)], group: Group));
+        // The three text fields across the spellings each one carries. `Name` goes
+        // through `StringToBytes256` (12012) with no test before it, `Title`
+        // through the same call with 12013 substituting an empty array for a null,
+        // and `Description` through `StringToBytes1024` (12014) with no test at
+        // all. A null name or a null description is therefore not a case of this
+        // row: the pin's own module answers neither, because `_GetGroupRoles`
+        // (GroupsService.cs 1074-1097) reads both off its store row, and a null
+        // would reach `Utils.StringToBytes` as a null string.
+        cases.Add(RoleDataCase("null-title", withModule: true,
+            roles: [MemberRole(0, title: null)], group: Group));
+        cases.Add(RoleDataCase("empty-title", withModule: true,
+            roles: [MemberRole(0, title: "")], group: Group));
+        cases.Add(RoleDataCase("nul-title", withModule: true,
+            roles: [MemberRole(0, title: "\0")], group: Group));
+        // 300 characters against the 255 the 256-byte field holds, and the same
+        // over on the name, which has no null branch to hide behind. The name case
+        // gives its description of its own and short, because the one it would
+        // otherwise derive — `name + " description"` — runs to 312 bytes, and a
+        // description that long is not a case this tool can hold, for the reason
+        // the `wide-description` comment below gives.
+        cases.Add(RoleDataCase("long-title", withModule: true,
+            roles: [MemberRole(0, title: new string('x', 300))], group: Group));
+        cases.Add(RoleDataCase("long-name", withModule: true,
+            roles: [MemberRole(0, name: new string('n', 300),
+                description: "a name too long for the field")], group: Group));
+        // 254 bytes, which is the most `Description`'s one length byte carries:
+        // the pin writes those 254 and the NUL 12014's helper appends under a
+        // length of 255, and `Writer::var1` writes the same 255. Past it the two
+        // part company. `Util.StringToBytes1024` (`Util.cs` 2913-2916) admits 1023
+        // characters, so a 255-byte description leaves the pin as 256 bytes under
+        // a length byte of 0 and a 312-byte one as 313 under 57 — both measured by
+        // this tool's own first recording of the row, at 1134 and 669 bytes, and
+        // both dropped because `TestLLUDPServer` records without splitting and
+        // Ferroan's replay of these two doors is a byte-for-byte compare that a
+        // packet whose length byte does not describe its payload cannot pass. The
+        // 1024 cap is therefore read off `Util.cs` and not captured here, which is
+        // the honest form TB394 gives its own uncaptured reading.
+        cases.Add(RoleDataCase("wide-description", withModule: true,
+            roles: [MemberRole(0, description: new string('d', 254))], group: Group));
+        // `Powers` is the packet's U64 and the row's `ulong`, so the whole width
+        // crosses; `Members` is the packet's U32 and the row's `int`.
+        cases.Add(RoleDataCase("wide-powers", withModule: true,
+            roles:
+            [
+                MemberRole(0, powers: ulong.MaxValue),
+                MemberRole(1, powers: (1UL << 40) | 0x2A),
+                MemberRole(2, powers: 0),
+            ],
+            group: Group));
+        cases.Add(RoleDataCase("negative-members", withModule: true,
+            roles: [MemberRole(0, members: -1), MemberRole(1, members: int.MinValue)],
+            group: Group));
+        // A zero group id in the request is answered like any other: 11998 passes
+        // it to the module (12000-12001) and tests nothing.
+        cases.Add(RoleDataCase("zero-group-roles", withModule: true,
+            roles: [MemberRole(0)], group: UUID.Zero));
+        // The request's own ids: `AgentData.AgentID` is the *client's* (11995),
+        // not any role's, and `GroupData.RequestID` is the request's echoed back
+        // (11999). The id is one no other case on this door carries, because the
+        // door's own default is `...0769` and a case that passed the default
+        // would be `one-role` again byte for byte: a circuit echoing a constant
+        // would then answer every recorded case correctly and the recording could
+        // not tell the echo from the constant. `...0771` witnesses the echo alone.
+        cases.Add(RoleDataCase("echoed-request-id-roles", withModule: true, roles: [MemberRole(0)],
+            group: Group, requestId: UUID.Parse("00000000-0000-4000-8000-000000000771")));
+        // No block size on this door, so thirty roles — more than the (367)'s
+        // block of 25 — cross in one packet and `RoleCount` reads thirty. Odd
+        // rows carry a null title, so 12013's two branches cross inside the one
+        // packet. The rows are the short ones `RoleThrong` builds, for the reason
+        // its own comment gives.
+        cases.Add(RoleDataCase("thirty-roles", withModule: true, roles: RoleThrong(30), group: Group));
+        // The (374)'s boundary, on both sides of it, and the total repeated in
+        // every packet of the two-packet cases.
+        cases.Add(RoleMembersCase("one-pair", withModule: true,
+            pairs: [Pair.Row(RoleId(0), Id(0))], group: Group));
+        cases.Add(RoleMembersCase("exactly-32", withModule: true, pairs: PairCrowd(32), group: Group));
+        cases.Add(RoleMembersCase("thirty-three", withModule: true, pairs: PairCrowd(33), group: Group));
+        cases.Add(RoleMembersCase("sixty-four", withModule: true, pairs: PairCrowd(64), group: Group));
+        cases.Add(RoleMembersCase("sixty-five", withModule: true, pairs: PairCrowd(65), group: Group));
+        // 100 pairs cut to four packets -- 32, 32, 32 and 4 -- over five distinct
+        // role ids, so the seam crosses a change of role and not only of member.
+        cases.Add(RoleMembersCase("one-hundred-pairs", withModule: true,
+            pairs: PairCrowd(100), group: Group));
+        cases.Add(RoleMembersCase("zero-group-pairs", withModule: true,
+            pairs: [Pair.Row(RoleId(0), Id(0))], group: UUID.Zero));
+        cases.Add(RoleMembersCase("echoed-request-id-pairs", withModule: true,
+            pairs: [Pair.Row(RoleId(0), Id(0))], group: Group,
+            requestId: UUID.Parse("00000000-0000-4000-8000-000000000772")));
+        // The nil member uuid, which is what the pin's importer leaves when it
+        // cannot parse a stored member text
+        // (`ForeignImporter.ConvertGroupRoleMembersData`, 59-70, keeps only the
+        // parsed uuid) and what `ferroan_region::groups::member_agent_id` answers
+        // for a text it refuses. The (374) carries it like any other uuid.
+        cases.Add(RoleMembersCase("nil-member", withModule: true,
+            pairs: [Pair.Row(RoleId(0), UUID.Zero)], group: Group));
+        return cases;
+    }
+
+    static JsonObject RoleDataCase(
+        string name, bool withModule, Role[] roles, UUID group, UUID? requestId = null)
+    {
+        using var world = World.Open(withModule, [], roles);
+        world.Clear();
+        UUID request = requestId ?? UUID.Parse("00000000-0000-4000-8000-000000000769");
+        world.Send(new GroupRoleDataRequestPacket
+        {
+            AgentData = new GroupRoleDataRequestPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+            },
+            GroupData = new GroupRoleDataRequestPacket.GroupDataBlock
+            {
+                GroupID = group,
+                RequestID = request,
+            },
+        });
+
+        var rows = new JsonArray();
+        foreach (Role role in roles)
+            rows.Add(role.Describe());
+
+        return new JsonObject
+        {
+            ["case"] = name,
+            ["module"] = withModule,
+            ["in"] = world.LastInput,
+            ["roles"] = rows,
+            ["calls"] = Calls(world.Groups),
+            ["sent"] = world.Sent(),
+        };
+    }
+
+    static JsonObject RoleMembersCase(
+        string name, bool withModule, Pair[] pairs, UUID group, UUID? requestId = null)
+    {
+        using var world = World.Open(withModule, [], pairs: pairs);
+        world.Clear();
+        UUID request = requestId ?? UUID.Parse("00000000-0000-4000-8000-000000000770");
+        world.Send(new GroupRoleMembersRequestPacket
+        {
+            AgentData = new GroupRoleMembersRequestPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+            },
+            GroupData = new GroupRoleMembersRequestPacket.GroupDataBlock
+            {
+                GroupID = group,
+                RequestID = request,
+            },
+        });
+
+        var rows = new JsonArray();
+        foreach (Pair pair in pairs)
+            rows.Add(pair.Describe());
+
+        return new JsonObject
+        {
+            ["case"] = name,
+            ["module"] = withModule,
+            ["in"] = world.LastInput,
+            ["pairs"] = rows,
+            ["calls"] = Calls(world.Groups),
+            ["sent"] = world.Sent(),
+        };
     }
 
     /// The member rows the stub answers, in the fixture's own form. A replay of a
@@ -602,12 +896,15 @@ public static class Program
     }
 
     static Role MemberRole(int index, string name = "Everyone", string title = "Member",
-        ulong powers = 1, int members = 1) => new()
+        ulong powers = 1, int members = 1, string description = null) => new()
     {
-        RoleID = UUID.Parse($"00000000-0000-4000-8000-{(0x7800 + index):x12}"),
+        RoleID = RoleId(index),
         Name = name,
         Title = title,
-        Description = name + " description",
+        // The cap cases leave this derived from the name; the (372) cases need a
+        // description of their own length, because 12014 narrows it through
+        // `StringToBytes1024` and not through the 256 the other two take.
+        Description = description ?? name + " description",
         Powers = powers,
         Members = members,
     };
@@ -759,6 +1056,38 @@ public static class Program
         };
     }
 
+    /// One `GroupRoleMembersData` (GroupData.cs 121-125): the (374)'s only row,
+    /// two uuids and nothing else, so there is no text field to narrow and no flag
+    /// to lose. The pin's importer (`Addons/OpenSim.Addons.Groups/ForeignImporter.cs`
+    /// 59-70) narrows a stored member text through
+    /// `Util.ParseUniversalUserIdentifier` and keeps only its uuid, which is the
+    /// narrowing `ferroan_region::groups::member_agent_id` repeats; both doors of
+    /// this row are handed uuids already, so the fixture records the pairs as the
+    /// stub was seeded and not as a text.
+    sealed class Pair
+    {
+        public UUID RoleID;
+        public UUID MemberID;
+
+        public static Pair Row(UUID role, UUID member) => new()
+        {
+            RoleID = role,
+            MemberID = member,
+        };
+
+        public GroupRoleMembersData ToData() => new()
+        {
+            RoleID = RoleID,
+            MemberID = MemberID,
+        };
+
+        public JsonObject Describe() => new()
+        {
+            ["role_id"] = RoleID.ToString(),
+            ["member_id"] = MemberID.ToString(),
+        };
+    }
+
     #endregion
 
     #region The LLSD bodies the viewer posts
@@ -801,7 +1130,13 @@ public static class Program
         /// other.
         public string LastInput = "";
 
-        public static World Open(bool withModule, Member[] members)
+        /// One world per case, seeded with whatever the case's door reads: the
+        /// (366) reads `Members`, the (371) reads `Roles` and the (373) reads
+        /// `RoleMembers`. The three lists are independent and a case passes only
+        /// the one its door asks for, so a reply that carried another door's rows
+        /// would differ rather than pass.
+        public static World Open(
+            bool withModule, Member[] members, Role[] roles = null, Pair[] pairs = null)
         {
             Scene scene = new SceneHelpers().SetupScene("GroupMembersOracle", Region, 1000, 1000);
             TestLLUDPServer udp = ClientStackHelpers.AddUdpServer(scene);
@@ -813,6 +1148,12 @@ public static class Program
                 groups = new StubGroups();
                 foreach (Member member in members)
                     groups.Members.Add(member.ToData());
+                if (roles is not null)
+                    foreach (Role role in roles)
+                        groups.Roles.Add(role.ToData());
+                if (pairs is not null)
+                    foreach (Pair pair in pairs)
+                        groups.RoleMembers.Add(pair.ToData());
                 scene.RegisterModuleInterface<IGroupsModule>(groups);
             }
             var view = new LLClientView(scene, udp, client, session, Agent, Session, 1);
