@@ -469,7 +469,13 @@ async fn landmark(
     };
     let item: Cell<Uuid> = Cell::new(Uuid::nil());
     let asset: Cell<Uuid> = Cell::new(Uuid::nil());
-    if let Err(error) = owner
+    // A create the circuit refused is a wrong answer and not a refusal of the step,
+    // for the reason [`take_offer`] gives for the same shape: leg one answered and
+    // left the walker at [`people_travel::AWAY`], so [`back`] is owed the way home
+    // exactly as it is owed when the region refused a create it was sent. The two are
+    // told apart by the note and by nothing else, and the note is the difference
+    // between a circuit that would not write and a region that answered no.
+    let created = if let Err(error) = owner
         .send(
             &first_hour_inventory::create_item(
                 agent,
@@ -486,16 +492,19 @@ async fn landmark(
         heard
             .wrong
             .get_or_insert_with(|| format!("the region refused the landmark's create: {error}"));
-        return Knock::Heard(heard);
-    }
-    let created = people_travel::wait(
-        owner,
-        chat,
-        built,
-        first_hour::STEP_WAIT,
-        |packet, arrived| landmark_answer(packet, arrived, agent.agent_id, &want, &item, &asset),
-    )
-    .await;
+        Heard::default()
+    } else {
+        people_travel::wait(
+            owner,
+            chat,
+            built,
+            first_hour::STEP_WAIT,
+            |packet, arrived| {
+                landmark_answer(packet, arrived, agent.agent_id, &want, &item, &asset)
+            },
+        )
+        .await
+    };
     heard.error = heard.error.or(created.error);
     heard.wrong = heard.wrong.or(created.wrong);
     let mut landed = Heard::default();
@@ -526,9 +535,10 @@ async fn landmark(
     }
     // Leg one put the walker at [`people_travel::AWAY`] and nothing between here and
     // there brings it back, so [`back`] is owed whatever happens to the two legs of
-    // the row: a create the region never numbered, a create it refused, a landmark
-    // request it refused. Only `row` changes, and `row` is leg three -- a landing the
-    // region sent for the way back is not the landmark's answer.
+    // the row: a create the region never numbered, a create it refused, a create the
+    // circuit would not write, a landmark request it refused, a landmark request the
+    // circuit would not write. Only `row` changes, and `row` is leg three -- a landing
+    // the region sent for the way back is not the landmark's answer.
     back(
         owner,
         chat,
@@ -683,8 +693,8 @@ struct Offer {
 /// the row's answer. [`back`] walks the offerer home and the acceptor does not: nothing
 /// after step 18 reads the observer's place, and a walk back for both would spend
 /// another [`people_travel::RETURN_WAIT`] on a fact no later step consults. The offerer
-/// is walked home whether or not leg three was answered, because leg one left it at
-/// [`AWAY`] and the next step starts from there.
+/// is walked home whether or not leg two or leg three was answered, because leg one
+/// left it at [`AWAY`] and the next step starts from there.
 async fn offer(
     harness: &Harness,
     owner: &mut Session,
@@ -749,21 +759,27 @@ async fn offer(
         }],
         omitted_trailing_blocks: 0,
     };
-    if let Err(error) = owner.send(&request, true).await {
+    let dest: Cell<Uuid> = Cell::new(Uuid::nil());
+    // The same shape as [`landmark`]'s create and for the same reason, and the reason
+    // [`take_offer`] is its own function and not three statements at the end of this
+    // one: leg one answered and left the offerer at [`people_travel::AWAY`], so a
+    // `return` here would leave it there with no way back and the step after this one
+    // would start from [`AWAY`].
+    let offered = if let Err(error) = owner.send(&request, true).await {
         heard
             .wrong
             .get_or_insert_with(|| format!("the region refused the offer: {error}"));
-        return Knock::Heard(heard);
-    }
-    let dest: Cell<Uuid> = Cell::new(Uuid::nil());
-    let offered = people_travel::wait(
-        owner,
-        chat,
-        built,
-        first_hour::STEP_WAIT,
-        |packet, arrived| offer_read(packet, arrived, Where::Chat, &offer, &dest),
-    )
-    .await;
+        Heard::default()
+    } else {
+        people_travel::wait(
+            owner,
+            chat,
+            built,
+            first_hour::STEP_WAIT,
+            |packet, arrived| offer_read(packet, arrived, Where::Chat, &offer, &dest),
+        )
+        .await
+    };
     heard.error = heard.error.or(offered.error);
     heard.wrong = heard.wrong.or(offered.wrong);
     // The silence a region with no arm for the (70) leaves is left as [`Heard`]'s
@@ -811,10 +827,10 @@ async fn offer(
 ///
 /// Its own function and not three statements at the end of [`offer`], because the
 /// offerer has already walked out to [`people_travel::AWAY`] by the time it is spent
-/// and a `return` out of [`offer`] would leave the offerer there with no way back. The
-/// leg hands its [`Heard`] back and [`offer`] decides; a send the circuit refused is
-/// the leg's own wrong answer and not a refusal of the step, for the reason
-/// [`super::people_travel`] gives for the same shape there.
+/// and a `return` out of [`offer`] anywhere past that would leave the offerer there
+/// with no way back. The leg hands its [`Heard`] back and [`offer`] decides; a send the
+/// circuit refused is the leg's own wrong answer and not a refusal of the step, for the
+/// reason [`super::people_travel`] gives for the same shape there.
 async fn take_offer(
     owner: &mut Session,
     chat: &mut Session,
