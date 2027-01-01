@@ -542,9 +542,10 @@ mod tests {
 
         // The plan is the recording's whole member list — the pin's layout,
         // settings and landdata included — and the written members are that
-        // list less the `settings/` and `landdata/` members: the pin wrote
-        // their bodies and P5.66 owns them, so this save answers `None` for
-        // them and the writer skips them (Q676's rule).
+        // list less the `settings/` and `landdata/` members: this closure is
+        // about the terrain and object bodies and answers `None` for the two
+        // P5.66 owns, which `save_parcels_settings.rs` writes, so the writer
+        // skips them (Q676's rule).
         let all_recorded: Vec<String> = bodies["save"]["members"]
             .as_array()
             .unwrap()
