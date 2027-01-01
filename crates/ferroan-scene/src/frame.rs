@@ -162,12 +162,14 @@ use ferroan_scripting::{
     HostSay,
     HttpReleaseHook,
     ItemFacts,
+    LandFacts,
     LinkMessagePost,
     ListValue,
     NoWorld,
     ObjectEvent,
     OsslError,
     OsslGate,
+    OsslWorld,
     POST_DATASERVER_BYTES,
     POST_LINK_TEXT_BYTES,
     // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
@@ -777,8 +779,19 @@ mod scene_part_camera;
 // name order and the `mod tests` line beside it. The two stored motion fields
 // the writes land on are `ScriptFieldEdit::Velocity` and
 // `ScriptFieldEdit::AngularVelocity` in `crate::stored_scene`. `llGetAccel`
-// is Q465b's and is not bound here: binding id 46501 stays free for it.
+// is Q465b's and is not bound here: its tenth name of the family is the next
+// module's, at binding id 46501.
 mod scene_velocity_mass;
+// Q934's (P4.G8.2b) own module, and Q465b's next part: the one handler `llGetAccel`
+// needs — the pin's three gates at `LSLSystemAPI.cs` 2130-2131 and the
+// actor-or-cache read at `SceneObjectPart.cs` 1126-1134 — lives in its own
+// `impl Scene` from the start, and this file carries only the declaration, the
+// one dispatch arm below in name order and no body of one. The binding is
+// `crates/ferroan-scripting/src/bindings/get_accel.cpp` at id 46501, the id
+// Q465 left free for this row out of its own 46500-46509 block, and the
+// `scene_ids` name the arm matches on arrives by the glob above as every row's
+// does.
+mod scene_acceleration;
 
 // Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
 // `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
@@ -902,6 +915,13 @@ mod scene_object_owner;
 // dispatch arms below are the only edits it carries, as Q474's and Q533's rows
 // set.
 mod scene_ossl_health;
+// Q534's wind-parameter row: the three `os*` wind calls of P4.G18.5 — the
+// active model's name, the parameter write and the parameter read — whose
+// bodies, the weather's door and the host-owner resolver live in their own
+// module. New methods of this row land there and not in this file, which is
+// busy; the declaration above and the dispatch arms below are the only edits
+// it carries, as Q532's and Q474's rows set.
+mod scene_ossl_wind;
 mod scene_position;
 // Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
 // below is: the row adds no banner group to this file, so the face, material and
@@ -29140,6 +29160,23 @@ impl Scene {
             SCENE_OS_GET_HEAL_RATE => self.scene_os_get_heal_rate(call),
             SCENE_OS_SET_HEALTH => self.scene_os_set_health(call),
             SCENE_OS_SET_HEAL_RATE => self.scene_os_set_heal_rate(call),
+            // Q534's three wind calls (P4.G18.5): the active model's name
+            // `osWindActiveModelPluginName`, the parameter write
+            // `osSetWindParam` and the parameter read `osGetWindParam`. All
+            // three bodies are `frame/scene_ossl_wind.rs`, this row's own
+            // module, and no body of one lives here; each opens with the pin's
+            // own `OsslCheck` level — `TlNone` for the name and `TlVeryLow`
+            // for the two parameter calls — which `scene_ossl_check` resolves
+            // against the calling part's owner and item. The write is the
+            // row's one gated call with a second door: with the weather store
+            // on, `osSetWindParam` admits only the estate staff or a god
+            // (`WindVolumeRules.cs` 144-148) and refuses every other script
+            // silently, while the name and the read carry no door.
+            SCENE_OS_GET_WIND_PARAM => self.scene_os_get_wind_param(call),
+            SCENE_OS_SET_WIND_PARAM => self.scene_os_set_wind_param(call),
+            SCENE_OS_WIND_ACTIVE_MODEL_PLUGIN_NAME => {
+                self.scene_os_wind_active_model_plugin_name(call)
+            }
             // Q490's six prim media bindings (P4.G10.4): the set, the get and
             // the clear on the script's own part and on one link. The bodies
             // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
@@ -29243,6 +29280,14 @@ impl Scene {
             SCENE_GET_VEL => self.scene_get_vel(call, physics),
             SCENE_SET_ANGULAR_VELOCITY => self.scene_set_angular_velocity(call, physics),
             SCENE_SET_VELOCITY => self.scene_set_velocity(call, physics),
+            // Q934's (P4.G8.2b) one arm, and the tenth name of the family above:
+            // `llGetAccel` (`LSLSystemAPI.cs` 2128-2133 at Pin10) over
+            // `SceneObjectPart.Acceleration` 1123-1149 and `JoltPrim.Acceleration`
+            // 1989-1991, with the pin's three gates at 2130-2131; the handler is
+            // this row's own module, `frame/scene_acceleration.rs`, and no body of
+            // one lives here. The row's edit to this file is this comment, the one
+            // arm, the `mod` line above and no `mod tests` line of its own.
+            SCENE_GET_ACCEL => self.scene_get_accel(call, physics),
             // Q542's ten sit-range and stand-target calls (P4.G21.3): the two
             // sit-target reads over Q479's fields, the two stand-offset writes
             // and their two link forms, and the two sit active range reads and
@@ -40605,12 +40650,30 @@ impl Scene {
     /// [`SceneCall::item`] shape — read the pin's null item. The position is
     /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
     /// fail closed whatever the position holds — Q418's and Q546's stances,
-    /// as the gate row in `ossl_gate.rs` records.
+    /// as the gate row in `ossl_gate.rs` records. The one exception is Q534's
+    /// wind write, which reads the estate tokens through
+    /// [`Self::scene_ossl_check_world`] and its own world; D229 records the
+    /// limitation for every other caller and closes it one row at a time.
     fn scene_ossl_check(
         &self,
         level: ThreatLevel,
         function: &'static str,
         call: &SceneCall,
+    ) -> Result<(), OsslError> {
+        self.scene_ossl_check_world(level, function, call, &NoWorld)
+    }
+
+    /// [`Self::scene_ossl_check`] with the world the caller supplies, so a row
+    /// whose grant reads a fact this frame can answer answers it instead of
+    /// refusing. The host owner, the item and the `[0.0; 3]` position are the
+    /// same three the [`NoWorld`] path builds: only the world's six reads
+    /// differ, and a world that answers none of them is [`NoWorld`] again.
+    fn scene_ossl_check_world(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        call: &SceneCall,
+        world: &dyn OsslWorld,
     ) -> Result<(), OsslError> {
         let host_owner = self
             .scene_owner_local(&call.owner)
@@ -40622,7 +40685,7 @@ impl Scene {
             host_position: [0.0; 3],
             item: item.as_ref(),
         };
-        self.ossl.check_call(level, function, &caller, &NoWorld)
+        self.ossl.check_call(level, function, &caller, world)
     }
 
     // ---- Q511 (P4.G14.1): the six `os` teleport bodies ----
@@ -45469,6 +45532,12 @@ mod tests {
     mod ossl_health_replay;
     mod ossl_info_replay;
     mod ossl_terrain_replay;
+    // Q534's wind row's own tests: the three `os*` wind calls' gates at the
+    // three levels the pin names, the weather's door and the swallowed writes.
+    // The name is the row's and not the fixture's, which the replay module
+    // beside it carries, as Q532's `ossl_health` and `ossl_health_replay` set.
+    mod ossl_wind;
+    mod ossl_wind_replay;
     mod parcel_experience_entries;
     mod parcel_freeze_eject_replay;
     mod parcel_join;
@@ -45504,6 +45573,15 @@ mod tests {
     mod rez_script_resume;
     mod save_appearance_replay;
     mod scale_replay;
+    // Q934's (P4.G8.2b) handler tests, beside the module they drive rather than
+    // beside `acceleration_worker`, which is this family's witness for the figure
+    // under the call and not for the call. The name is the module's.
+    mod scene_acceleration;
+    // Q934's (P4.G8.2b) replay of `fixtures/script-oracle/acceleration.txt`, the
+    // five sections' recorded lines driven through the frame's own region-start
+    // path rather than through the handler directly, as `velocity_mass_replay` is
+    // beside `velocity_mass_worker`.
+    mod scene_acceleration_replay;
     mod scene_admin;
     mod scene_grab_movement;
     mod scene_grab_replay;

@@ -103,16 +103,17 @@
 //! `SetAngularVelocity` 2266-2288, `GetMass` 2712-2716, `GetCenterOfMass`
 //! 2718-2725 and `GetPartCenterOfMass` 2727-2731.
 //!
-//! `llGetAccel` (`LSLSystemAPI.cs` 2128-2133) is **Q465b's** and this row
-//! does not bind it: id 46501 stays free for it. What Q465b's first half
-//! landed is the primitive under it — `ScenePrimState.acceleration`, drained
-//! per step by `RegionScene::drain_accelerations` in `ferroan-physics` — so a
-//! handler now has a body's acceleration to read. The stored
-//! `ObjectPart.acceleration` (`objects.rs` 202) is still written only by the
-//! archive and store loaders and read only by the outbound encoders, and the
-//! pin's own Jolt actor still answers `Vector3.Zero` from a setter that
-//! discards its argument (`JoltPrim.cs` 1991). The binding, the three gates
-//! and the recording are the row's next part.
+//! `llGetAccel` (`LSLSystemAPI.cs` 2128-2133) is **not this row's**: Q465b's
+//! first half landed the primitive under it — `ScenePrimState.acceleration`,
+//! drained by `RegionScene::drain_accelerations` in `ferroan-physics` — and
+//! Q934 took id 46501 and bound it, its handler in `frame/scene_acceleration.rs`
+//! and its recording in `fixtures/script-oracle/acceleration.txt`. The stored
+//! `ObjectPart.acceleration` (`objects.rs` 202) was written only by the archive
+//! and store loaders and read only by the outbound encoders when this row was
+//! written; Q934's handler reads it, as the pin's getter answers the part's own
+//! cache wherever its actor is not physical (`SceneObjectPart.cs` 1128-1133),
+//! and the pin's own Jolt actor still answers `Vector3.Zero` from a setter that
+//! discards its argument (`JoltPrim.cs` 1991).
 //!
 //! The three attachment branches — `llGetVel`'s and `llGetMass`'s wearer
 //! read and `llGetObjectMass`'s presence arm — are **Q465a's**, over the
