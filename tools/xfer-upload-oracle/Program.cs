@@ -337,6 +337,12 @@ public static class Program
                     "and what the pin does instead rather than the refusal.",
             },
             ["scene"] = Measure(),
+            // The spellings the wearable branch's uuid field can carry, each run
+            // through the constructor the pin's own two parse sites use. 592 and
+            // 683 both do `new UUID(parts[1])`, and `UUID` is OpenMetaverse's and
+            // not `Guid`'s, so which text it takes and which it throws on is a
+            // measurement of the package the pin links and not a reading of it.
+            ["uuid_spellings"] = UuidSpellings(),
             ["cases"] = new JsonArray(),
         };
         var cases = (JsonArray)document["cases"];
@@ -354,6 +360,89 @@ public static class Program
         {
             cases.Add(build());
         }
+        return document;
+    }
+
+    /// One row per spelling: what the pin's `new UUID(parts[1])` (592, 683) does
+    /// with it, what it produced when it did not throw, and what
+    /// `UUID.TryParse` — the other face the pin's uuid reads reach, at
+    /// `XInventoryServicesConnector.cs` 709-711 — answers for the same text. The
+    /// two are not the same function and the rows record both, because a spelling
+    /// one takes and the other refuses is a fact a reader needs and a comment
+    /// would hide.
+    ///
+    /// `defaultIDs` 40-54's first entry is among them, in its dashed and in its
+    /// compact-and-padded spelling, so the list the wearable branch short-circuits
+    /// on at 595 is measured through the same constructor as the ids it holds.
+    static JsonObject UuidSpellings()
+    {
+        string texture = "abcdefab-cdef-abcd-efab-cdefabcdefab";
+        string compact = texture.Replace("-", "");
+        string blank = DefaultTexture.ToString();
+        string blankCompact = blank.Replace("-", "");
+
+        string[] spellings =
+        {
+            texture,
+            texture.ToUpperInvariant(),
+            compact,
+            compact.ToUpperInvariant(),
+            " " + texture,
+            texture + " ",
+            "  " + texture + "  ",
+            "\t" + texture,
+            texture + "\t",
+            "{" + texture + "}",
+            "urn:uuid:" + texture,
+            "urn:UUID:" + texture,
+            texture + "x",
+            compact + "x",
+            texture.Substring(0, 35),
+            "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+            "",
+            UUID.Zero.ToString(),
+            UUID.Zero.ToString().Replace("-", ""),
+            blank,
+            " " + blankCompact + " ",
+        };
+
+        var rows = new JsonArray();
+        foreach (string spelling in spellings)
+        {
+            var row = new JsonObject { ["text"] = spelling };
+            try
+            {
+                UUID parsed = new UUID(spelling);
+                row["ctor"] = "took";
+                row["value"] = parsed.ToString();
+                row["is_zero"] = parsed.IsZero();
+            }
+            catch (Exception error)
+            {
+                row["ctor"] = "threw " + error.GetType().Name;
+            }
+
+            row["try_parse"] = UUID.TryParse(spelling, out UUID tried);
+            if (row["try_parse"]!.GetValue<bool>())
+                row["try_parse_value"] = tried.ToString();
+            rows.Add(row);
+        }
+
+        var document = new JsonObject
+        {
+            ["assembly"] = typeof(UUID).Assembly.FullName,
+            ["package"] = "UtopiaSkye.OpenMetaverse 1.2.9, the NuGet build docs/REFERENCES.md "
+                + "pins as libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b",
+            ["why"] = "AssetXferUploader.cs 592 (ValidateAssets) and 683 "
+                + "(ExtractTexturesFromOldData) both read the wire's uuid field with "
+                + "`new UUID(parts[1])` inside the per-line try, so a field the "
+                + "constructor throws on is a line 630-633 skips and a field it "
+                + "takes is the id 596 and 602 then compare and ask about. The "
+                + "port reads the same field through "
+                + "crate::objects::omv_uuid_parsed, and the Rust tests read this "
+                + "block rather than carrying a transcription of it.",
+            ["cases"] = rows,
+        };
         return document;
     }
 

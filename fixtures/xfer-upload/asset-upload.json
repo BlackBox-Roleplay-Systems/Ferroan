@@ -79,6 +79,157 @@
       "1578a2b1-5179-4b53-b618-fe00ca5a5594"
     ]
   },
+  "uuid_spellings": {
+    "assembly": "OpenMetaverse.Types, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null",
+    "package": "UtopiaSkye.OpenMetaverse 1.2.9, the NuGet build docs/REFERENCES.md pins as libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b",
+    "why": "AssetXferUploader.cs 592 (ValidateAssets) and 683 (ExtractTexturesFromOldData) both read the wire\u0027s uuid field with \u0060new UUID(parts[1])\u0060 inside the per-line try, so a field the constructor throws on is a line 630-633 skips and a field it takes is the id 596 and 602 then compare and ask about. The port reads the same field through crate::objects::omv_uuid_parsed, and the Rust tests read this block rather than carrying a transcription of it.",
+    "cases": [
+      {
+        "text": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": "ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": "abcdefabcdefabcdefabcdefabcdefab",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": "ABCDEFABCDEFABCDEFABCDEFABCDEFAB",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": " abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": "abcdefab-cdef-abcd-efab-cdefabcdefab ",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": "  abcdefab-cdef-abcd-efab-cdefabcdefab  ",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "abcdefab-cdef-abcd-efab-cdefabcdefab"
+      },
+      {
+        "text": "\tabcdefab-cdef-abcd-efab-cdefabcdefab",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "abcdefab-cdef-abcd-efab-cdefabcdefab\t",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": false
+      },
+      {
+        "text": "{abcdefab-cdef-abcd-efab-cdefabcdefab}",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "urn:uuid:abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "urn:UUID:abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "abcdefab-cdef-abcd-efab-cdefabcdefabx",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": false
+      },
+      {
+        "text": "abcdefabcdefabcdefabcdefabcdefabx",
+        "ctor": "took",
+        "value": "abcdefab-cdef-abcd-efab-cdefabcdefab",
+        "is_zero": false,
+        "try_parse": false
+      },
+      {
+        "text": "abcdefab-cdef-abcd-efab-cdefabcdefa",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "",
+        "ctor": "threw FormatException",
+        "try_parse": false
+      },
+      {
+        "text": "00000000-0000-0000-0000-000000000000",
+        "ctor": "took",
+        "value": "00000000-0000-0000-0000-000000000000",
+        "is_zero": true,
+        "try_parse": true,
+        "try_parse_value": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "text": "00000000000000000000000000000000",
+        "ctor": "took",
+        "value": "00000000-0000-0000-0000-000000000000",
+        "is_zero": true,
+        "try_parse": true,
+        "try_parse_value": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "text": "5748decc-f629-461c-9a36-a35a221fe21f",
+        "ctor": "took",
+        "value": "5748decc-f629-461c-9a36-a35a221fe21f",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "5748decc-f629-461c-9a36-a35a221fe21f"
+      },
+      {
+        "text": " 5748deccf629461c9a36a35a221fe21f ",
+        "ctor": "took",
+        "value": "5748decc-f629-461c-9a36-a35a221fe21f",
+        "is_zero": false,
+        "try_parse": true,
+        "try_parse_value": "5748decc-f629-461c-9a36-a35a221fe21f"
+      }
+    ]
+  },
   "cases": [
     {
       "name": "upload_request_asks_with_the_derived_asset_id",

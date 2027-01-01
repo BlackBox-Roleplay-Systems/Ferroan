@@ -67,6 +67,7 @@ use ferroan_scene::asset_xfer::{
     self, AgentUploads, AssetXferUploader, DEFAULT_IDS, Held, HeldItem, PacketReply,
     PermissionsUnavailable, UploadState, UploadedAsset, Uploaders,
 };
+use ferroan_scene::omv_uuid_parsed;
 use ferroan_scene::xfer_upload::XferIdSource;
 use serde_json::Value;
 use uuid::Uuid;
@@ -183,6 +184,145 @@ fn the_asset_upload_replays_branch_for_branch_datagram_for_datagram_and_state_fo
         place.reset();
         replay(name, steps, &mut place);
     }
+}
+
+/// The number of spellings the recording's `uuid_spellings` block holds. A
+/// truncated document fails here instead of comparing none.
+const SPELLING_COUNT: usize = 21;
+
+/// The uuid field `AssetXferUploader.cs` 592 and 683 both read with
+/// `new UUID(parts[1])`, recorded rather than transcribed: `uuid_spellings` is
+/// [`SPELLING_COUNT`] spellings run through that constructor against the pinned
+/// OpenMetaverse assembly by `tools/xfer-upload-oracle`, and this compares
+/// [`omv_uuid_parsed`]'s acceptance and its parsed value against the recording
+/// spelling for spelling. The expectation is the recording's and not the port's.
+///
+/// The claim is narrow and is the whole of it: **Ferroan's read agrees with the
+/// pin's constructor on every spelling except the three where the pin's own
+/// constructor and its `UUID.TryParse` disagree.** Those three are taken from the
+/// recording too, as the rows whose `ctor` says `took` and whose `try_parse` says
+/// `false`, so nothing here is written down twice and a re-run of the oracle that
+/// moved one of them reddens this test rather than passing quietly. The three are
+/// a trailing tab and the two over-length fields the constructor truncates to its
+/// first 36 or 32 characters; [`asset_xfer::MAX_OLD_TEXTURES`]'s module records
+/// why the divergence stands, and `a_uuid_field_is_read_by_both_texts_the_same_way`
+/// in `src/asset_xfer.rs` runs the same spellings through the two functions that
+/// consume the field.
+///
+/// Each spelling also goes through `extract_textures_from_old_data`, the function
+/// that consumes the field on the old-texture route, so the measurement is wired
+/// to a read and not only to the port: a parser swapped underneath that read
+/// fails here as well as in the module. A spelling carrying whitespace is left to
+/// the module's own test, because 683's field arrives from `split_whitespace` and
+/// what reaches the parser is then not the recorded text.
+#[test]
+fn the_uuid_spellings_are_read_as_the_pins_constructor_reads_them() {
+    let document: Value = serde_json::from_str(FIXTURE).expect("the fixture parses");
+    let spellings = &document["uuid_spellings"];
+    assert_eq!(
+        spellings["assembly"].as_str(),
+        Some("OpenMetaverse.Types, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null"),
+        "the measurement is of the assembly the pin links and not of a reading of it"
+    );
+    let cases = spellings["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the spellings"));
+    assert_eq!(cases.len(), SPELLING_COUNT, "every spelling compared");
+
+    let mut diverged = Vec::new();
+    let mut wired = 0usize;
+    for case in cases {
+        let text = case["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a spelling: {case}"));
+        let ctor = case["ctor"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{text:?}: the constructor's answer"));
+        let took = match ctor {
+            "took" => true,
+            other => {
+                assert!(
+                    other.starts_with("threw "),
+                    "{text:?}: {other} is neither an answer nor a throw"
+                );
+                false
+            }
+        };
+
+        match omv_uuid_parsed(text) {
+            Some(value) => {
+                assert!(
+                    took,
+                    "{text:?}: Ferroan reads a field the pin's constructor throws on"
+                );
+                assert_eq!(
+                    value,
+                    uuid_text(case["value"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{text:?}: the value the constructor produced"))),
+                    "{text:?}: the id the pin's constructor produced"
+                );
+                assert_eq!(
+                    value == Uuid::nil(),
+                    bool_field(case, "is_zero"),
+                    "{text:?}: whether the id is zero"
+                );
+            }
+            // Refused, as the constructor refuses it, or one of the three the
+            // recorded divergence accounts for.
+            None => {
+                if took {
+                    diverged.push(text.to_owned());
+                }
+            }
+        }
+
+        // The same field through the function that reads it on the old-texture
+        // route, so the measurement is wired to a read and not only to the port.
+        // A spelling carrying whitespace is left out: 683's field arrives from
+        // `split_whitespace`, so what reaches the parser is not the recorded text
+        // and the two would be compared on different inputs.
+        if !text.contains(char::is_whitespace) {
+            wired += 1;
+            let old = format!("textures 1\n0 {text}\n");
+            let pairs = asset_xfer::extract_textures_from_old_data(Some(old.as_bytes()));
+            match omv_uuid_parsed(text) {
+                Some(value) => assert_eq!(
+                    pairs,
+                    vec![(0, value)],
+                    "{text:?}: the old-texture read the recording measures"
+                ),
+                None => assert!(
+                    pairs.is_empty(),
+                    "{text:?}: the old-texture read took a field the recording refuses"
+                ),
+            }
+        }
+    }
+    assert!(
+        wired > SPELLING_COUNT / 2,
+        "the real path was compared on {wired} of the {SPELLING_COUNT} spellings, \
+         so the block moved to ones carrying whitespace"
+    );
+
+    let ctor_took_try_parse_refused: Vec<&str> = cases
+        .iter()
+        .filter(|case| {
+            case["ctor"].as_str() == Some("took") && case["try_parse"].as_bool() == Some(false)
+        })
+        .filter_map(|case| case["text"].as_str())
+        .collect();
+    assert_eq!(diverged.len(), 3, "the divergence is three spellings, not all of them");
+    assert_eq!(
+        diverged,
+        ctor_took_try_parse_refused,
+        "Ferroan follows `UUID.TryParse`'s strictness, so it diverges from the \
+         constructor exactly where the pin's own two parsers diverge"
+    );
+    assert!(
+        diverged.iter().any(|text| text.len() > 36),
+        "the over-length fields the constructor truncates are among them: {diverged:?}"
+    );
 }
 
 /// How many ids the terrain half took from the region's counter.
