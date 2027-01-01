@@ -287,13 +287,24 @@ impl Observer {
     /// the region first put the avatar and not where it had reached by the bound's
     /// end -- the warm leg of the narrowing falls 8.3 m inside its own window and
     /// the last block would record the floor.
+    ///
+    /// Each kind of block is attributed by its own rule and not by the other's. A
+    /// full block carries the agent's full id, so its fullness says nothing about
+    /// whose it is: [`world::avatar_planes`] hands back every avatar block in the
+    /// packet, and one from a region holding a second avatar carries two full
+    /// blocks, the first of which would otherwise be read as this avatar's -- and
+    /// it is the field [`crate::local_teleport::compare`] judges on a refused leg.
+    /// A terse block carries no id at all, so the local id learned from a full one
+    /// is the only rule it has.
     fn note(&mut self, packet: &IncomingPacket) -> Option<Vec3> {
         let mut found = None;
         for plane in world::avatar_planes(packet) {
             if plane.full_id == self.agent {
                 self.id = Some(plane.local_id);
             }
-            if found.is_none() && (plane.full || Some(plane.local_id) == self.id) {
+            let mine =
+                (plane.full && plane.full_id == self.agent) || Some(plane.local_id) == self.id;
+            if found.is_none() && mine {
                 found = Some(plane.position);
             }
         }
@@ -611,6 +622,10 @@ async fn arrival(session: &mut Session, observer: &mut Observer) -> Result<Vec3,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_protocol::msgs::{
+        ImprovedTerseObjectUpdate, ObjectUpdate, improved_terse_object_update, object_update,
+    };
+    use ferroan_protocol::{Msg, MsgId, Writer};
 
     /// A cell of the region's land grid, in metres: `Constants.LandUnit`
     /// (`Constants.cs` 56 at Pin10 `7dbaf74dd6`). `LandObject.cs` puts a
@@ -1376,6 +1391,133 @@ mod tests {
         assert!(
             driven > 0,
             "the loop ended without driving the session once"
+        );
+    }
+
+    /// One `ObjectUpdate` carrying the blocks it is given, encoded the way the
+    /// region encodes one.
+    fn update_of(blocks: Vec<object_update::ObjectData>) -> IncomingPacket {
+        let update = ObjectUpdate {
+            object_data: blocks,
+            ..Default::default()
+        };
+        packet_of(ObjectUpdate::ID, &update)
+    }
+
+    /// One `ImprovedTerseObjectUpdate` carrying the blocks it is given.
+    fn terse_update_of(blocks: Vec<improved_terse_object_update::ObjectData>) -> IncomingPacket {
+        let update = ImprovedTerseObjectUpdate {
+            object_data: blocks,
+            ..Default::default()
+        };
+        packet_of(ImprovedTerseObjectUpdate::ID, &update)
+    }
+
+    /// One packet, encoded the way the region encodes one -- the same helper the
+    /// `first_hour` module's tests carry, restated here because that one is
+    /// private to its own module.
+    fn packet_of<M: Msg>(id: MsgId, message: &M) -> IncomingPacket {
+        let mut writer = Writer::new();
+        message.encode_body(&mut writer);
+        IncomingPacket {
+            flags: 0,
+            sequence: 1,
+            id,
+            body: writer.buf,
+            acks: Vec::new(),
+            extra: Vec::new(),
+            expanded_len: 0,
+        }
+    }
+
+    /// One full avatar block: 76 bytes, the collision plane at 0..16 and the
+    /// position at 16..28. That is the shape [`world::plane_in_object_data`] and
+    /// [`world::position_in_object_data`] read out of it, and the size the pcode
+    /// asks for.
+    fn avatar_block(local: u32, full: uuid::Uuid, at: [f32; 3]) -> object_update::ObjectData {
+        let mut data = vec![0u8; 76];
+        for (index, value) in at.into_iter().enumerate() {
+            let start = 16 + index * 4;
+            data[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        object_update::ObjectData {
+            id: local,
+            full_id: full,
+            p_code: world::PCODE_AVATAR,
+            object_data: data,
+            ..Default::default()
+        }
+    }
+
+    /// One terse avatar block: the local id at 0..4, the avatar flag at 5, the 16
+    /// collision-plane bytes at 6..22 and the position at 22..34, which is the
+    /// shape [`world::terse_position`] and [`world::terse_plane`] read. It carries
+    /// no full id, which is the whole reason the learned local id exists.
+    fn terse_avatar_block(local: u32, at: [f32; 3]) -> improved_terse_object_update::ObjectData {
+        let mut data = vec![0u8; 34];
+        data[0..4].copy_from_slice(&local.to_le_bytes());
+        data[5] = 1;
+        for (index, value) in at.into_iter().enumerate() {
+            let start = 22 + index * 4;
+            data[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        improved_terse_object_update::ObjectData {
+            data,
+            ..Default::default()
+        }
+    }
+
+    /// A full block is this avatar's by its full id and not by its fullness.
+    ///
+    /// [`world::avatar_planes`] hands back every avatar block in a packet, so a
+    /// packet from a region holding two agents carries two full blocks, and the
+    /// guard that read `plane.full` alone took the first of them as this session's
+    /// position -- before it had learned any id, and after. The figure it lands in
+    /// is the one [`crate::local_teleport::compare`] judges on a refused leg, so a
+    /// second avatar's position would have read as a move the door never made.
+    /// Both halves of the rule are witnessed here: the full block by its id, the
+    /// terse one by the local id learned from a full one.
+    #[test]
+    fn a_full_block_for_another_avatar_is_not_this_avatars_position() {
+        let me = uuid::Uuid::from_u128(0x893);
+        let other = uuid::Uuid::from_u128(0x974);
+        let here = [128.0, 128.0, 26.0];
+        let there = [150.0, 128.0, 30.0];
+
+        // Before any full block for this agent has been seen: the packet carries
+        // the other avatar's block first, and it is not taken for this one.
+        let mut observer = Observer::new(me);
+        assert_eq!(
+            observer.note(&update_of(vec![
+                avatar_block(9, other, there),
+                avatar_block(7, me, here),
+            ])),
+            Some(Vec3::from_array(here)),
+            "another avatar's full block went first and was read as this one's"
+        );
+        assert_eq!(observer.id, Some(7), "the agent's own id was not learned");
+
+        // After it has been learned: a packet carrying only the other avatar's
+        // full block attributes nothing, and this agent's terse block still reads.
+        let mut learned = Observer::new(me);
+        assert_eq!(
+            learned.note(&update_of(vec![avatar_block(7, me, here)])),
+            Some(Vec3::from_array(here))
+        );
+        assert_eq!(
+            learned.note(&update_of(vec![avatar_block(9, other, there)])),
+            None,
+            "another avatar's full block was read as this one's move"
+        );
+        assert_eq!(
+            learned.note(&terse_update_of(vec![terse_avatar_block(7, there)])),
+            Some(Vec3::from_array(there)),
+            "a terse block under the learned local id is this avatar's"
+        );
+        assert_eq!(
+            learned.note(&terse_update_of(vec![terse_avatar_block(8, there)])),
+            None,
+            "a terse block under another local id is not"
         );
     }
 }
