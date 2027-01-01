@@ -1395,7 +1395,7 @@ mod tests {
         });
         assert_eq!(
             named, "cases.json",
-            "SHA256SUMS names {named}, which is not the file the four replays read"
+            "SHA256SUMS names {named}, which is not the file Q948's five replays read"
         );
         let bytes =
             std::fs::read(format!("{dir}/cases.json")).expect("the give fixture is committed");

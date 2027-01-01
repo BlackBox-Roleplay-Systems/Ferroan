@@ -9028,11 +9028,14 @@ mod tests {
 
             // Q948 review FIX 2: the adds, entry by entry, against the recording's
             // own account of what the pinned connector posted and what the service
-            // answered. Twenty-one cases carry no entry and post no add, so the
-            // counts agree at zero and the loop below runs for none of them; the
-            // three that do carry entries are the three whose add went out through
+            // answered. Three of the twenty-seven creates carry an entry, and
+            // those three are the three whose add went out through
             // `XInventoryServicesConnector` and a loopback listener in place of the
-            // service's other end.
+            // service's other end. The other twenty-four carry none, seventeen of
+            // them posting an add the fake service served just the same and seven
+            // posting no add at all, which is what the guard below is for: a case
+            // with no entry is not compared against a count of zero when the mock
+            // served it an add anyway.
             //
             // The seed above is not the evidence and is not compared as though it
             // were: it is what this replay told the mock to answer, and comparing
@@ -9785,9 +9788,12 @@ mod tests {
         }
 
         // The four roads counted over the whole array rather than per case, so that
-        // the comparisons above cannot pass vacuously. A worker that answered every
-        // create with a 267 would move `answered` to twenty-three and leave the
-        // other three where they are, and this tuple is what says that is wrong.
+        // the comparisons above cannot pass vacuously. The four are exclusive and
+        // their sum is the twenty-six, so a worker that delivered nothing at all
+        // would move `silent` to twenty-four and empty `answered` and `refused`,
+        // and one that delivered a 267 to every create the door does not stand
+        // aside for would move `answered` to twenty-four and empty `silent` and
+        // `refused`; this tuple is what tells the three runs apart.
         assert_eq!(
             (answered, refused, silent, stood_aside),
             (13, 2, 9, 2),
