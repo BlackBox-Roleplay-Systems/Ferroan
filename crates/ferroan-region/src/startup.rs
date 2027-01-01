@@ -1502,14 +1502,14 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         // Q907: the offer arm's queue and the worker that drains it, in that
         // order and beside the two other region-side workers they follow. The
         // sender is not a handle: the shutdown stage cancels the worker and the
         // arm stops sending on its own, so what the caller holds is the door and
         // not the thread.
         Option<mpsc::Sender<ferroan_region::offer_drive::OfferJob>>,
-        Option<tokio::task::JoinHandle<()>>,
-        Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
