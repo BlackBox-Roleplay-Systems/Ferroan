@@ -127,3 +127,9 @@ tools/script-control-oracle/bin/
 tools/script-control-oracle/obj/
 tools/land-stat-oracle/bin/
 tools/land-stat-oracle/obj/
+tools/pos-oracle/bin/
+tools/pos-oracle/obj/
+tools/sort-oracle/bin/
+tools/sort-oracle/obj/
+tools/group-bytes-oracle/bin/
+tools/group-bytes-oracle/obj/

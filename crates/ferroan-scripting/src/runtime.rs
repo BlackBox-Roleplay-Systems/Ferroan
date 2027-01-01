@@ -1571,6 +1571,37 @@ impl SharedRuntime {
         self.lock_posted().contains_key(&item)
     }
 
+    /// `PhloxEngine.HasOrIsLoading` (`PhloxEngine.cs` 2112-2113 at Pin10
+    /// `7dbaf74dd6`), read from the frame: whether the thread holds a session
+    /// for `item`, or has a load for it posted and not taken up yet. The two
+    /// halves are the pin's own — `IsLoaded` is the admission mark and
+    /// `IsLoading` the posted cell — and they are the same pair [`Self::let_go`]
+    /// already reads, asked as one question rather than as two halves of a
+    /// count.
+    ///
+    /// This exists so the region frame can gate a post on it without asking
+    /// (Q897 FIX 2). The pin takes the read on the scene's own thread inside
+    /// `SceneObjectPartInventory.ResumeScripts` (2024), where it is a lock read
+    /// and costs nothing; Ferroan's sessions belong to the script thread, and a
+    /// command from the frame puts the frame's reply behind a drive that may
+    /// itself be waiting for the frame — the reset's listen release, the
+    /// permission end and every LSL scene call are frame round trips — so a
+    /// command would deadlock the region. This is the same answer to the same
+    /// shape of question that `depths` is (Q372): the thread publishes what the
+    /// frame needs and the frame reads it, a lock read on both sides and no
+    /// round trip.
+    ///
+    /// The two cells are read in this order and not under one guard, as
+    /// [`Self::let_go`] reads them. `HasOrIsLoading` answers true for either
+    /// half on its own, so no order turns one half's absence into a false; what
+    /// the order does keep is the pair atomic with respect to neither, and an
+    /// item admitted between the two reads belongs to a later load exactly as it
+    /// does there.
+    pub fn has_or_is_loading(&self, item: Uuid) -> bool {
+        self.lock_marks().contains_key(&SessionId::Item(item))
+            || self.lock_posted().contains_key(&item)
+    }
+
     /// Publish the detect array the session's running event carries (Q494):
     /// the thread calls this where a drive hands an object event's head to
     /// its handler — and only there, because a drive that resumes a parked

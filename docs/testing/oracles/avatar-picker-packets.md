@@ -2,8 +2,8 @@
 
 `tools/profiles-oracle picker` (Q920, row P6.46) writes
 [fixtures/avatar-picker/picker.json](../../../fixtures/avatar-picker/picker.json),
-and like `botprofile` it is one of that oracle's two modes whose product is a
-datagram rather than a reply body, a grammar or a database row. The difference is
+and like `botprofile` it is one of that oracle's three modes whose product is
+a datagram rather than a reply body, a grammar or a database row. The difference is
 the seam, and it is the whole reason this recording exists. `botprofile`
 overrides `LLUDPServer.SendPacket` (687-709), which is `virtual`, and collects
 what the override is handed; the picker does not go through `SendPacket` at all.
