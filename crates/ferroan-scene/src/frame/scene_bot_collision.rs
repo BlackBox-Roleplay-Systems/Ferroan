@@ -1,0 +1,200 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs
+//   Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! Q639's bot collision registration: the prim group a script registers a
+//! bot's collision events against, and the bridge that registration attaches.
+//!
+//! The pin keeps both on `BotData` (103, 123–126) and reaches them from four
+//! public doors (1802–1815) and one private retry. What lands here is the
+//! registration: the host write and clear, `SubscribeBotCollision` (852–861)
+//! with its three guards, `UnsubscribeBotCollision` (863–870), the lazy attach
+//! the navigation poll's last statements run (823–836), and the unsubscribe the
+//! remove door already cited at `BotManager.cs` 564.
+//!
+//! What does not land is the bridge's delivery. The pin's subscription adds a
+//! handler to `PhysicsActor.OnCollisionUpdate` and `OnBotCollision` (876–976)
+//! turns each update into the host's six collision events behind the
+//! `COLLISION_EVENT_MASK` (168–172), with the remembered collider UUIDs (128–
+//! 134) standing in for a collider the current set no longer names. That is
+//! Q842b1's, and its own row names the mask, the filter, the phase order and
+//! the never-waiting post. So `collision_bridge` here is the state the bridge
+//! will subscribe through and nothing reads it yet, the same standing the
+//! record's `path_scripts` list is in until the path-event half lands.
+//!
+//! The path-event half of the row is not here either. `FirePathEvent` (366–
+//! 417) posts `bot_update`, and `path_update` beside it for three of the four
+//! flags, to every script the record holds; Ferroan's engine names neither
+//! event, so the post has nowhere to go. [found/Q639.md](../../../../docs/found/Q639.md)
+//! records the edit list and the two events' standing in the pinned engine.
+//!
+//! The seat the subscription gates on is Ferroan's own: the pin reads
+//! `sp?.PhysicsActor` off the bot's `ScenePresence`, and a presence here holds
+//! a [`Body`](crate::motion::Body) whose `has_actor` (`motion.rs` 995–997) is
+//! that null test. A fresh body has an actor, so a bot the create made is
+//! physical and the bridge attaches at the door; the not-yet-physical case the
+//! lazy attach exists for is a presence whose actor went away, which sitting
+//! and the pose request both do.
+
+use super::*;
+
+impl Scene {
+    // ── Q639 (P5.47b): bot collision registration ──────────────────────────
+
+    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1802–1806):
+    /// the registration door's body. The gate runs first, as every write door
+    /// reads it — `GetBotWithPermission` (267–282), which is `GetBot` (267–
+    /// 274) and then `NPCModule.CheckPermissions` (`NPCModule.cs` 451–486,
+    /// read through `crate::bot::permits`) — and an id it refuses leaves the
+    /// record untouched, as the pin's null answer leaves it.
+    ///
+    /// The admitted door stores the host and then subscribes (1805–1806), in
+    /// that order: a bot with no physics actor keeps its host and no bridge,
+    /// which is the state [`Self::subscribe_collision_bridges`] exists for. A
+    /// second registration replaces the first host, the pin's plain assignment,
+    /// and re-runs the subscription, whose first guard (853) answers an
+    /// attached bridge without a second write.
+    ///
+    /// The answer is whether the door ran, which is Ferroan's own: the pin's
+    /// method answers void and a refused caller simply gets nothing.
+    pub(super) fn bot_register_collision_events(
+        &mut self,
+        bot: Uuid,
+        host: Uuid,
+        caller: Uuid,
+    ) -> bool {
+        // `GetBotWithPermission` (267–282), read the way `remove_bot` reads it:
+        // the record, the NPC module's membership of the id (453–465), then the
+        // permission predicate (482–486).
+        let Some(owner) = self.bots.record(bot).map(|record| record.owner) else {
+            return false;
+        };
+        if !self.npcs.contains_key(&bot) {
+            return false;
+        }
+        if !crate::bot::permits(bot, owner, caller) {
+            return false;
+        }
+        // 1805: `data.CollisionEventHost = hostGroup;`
+        if !self.bots.store_collision_host(bot, host) {
+            return false;
+        }
+        // 1806: `SubscribeBotCollision(data);`
+        let physical = self.collision_bridge_physical(bot);
+        self.bots.subscribe_collision_bridge(bot, physical);
+        true
+    }
+
+    /// `BotManager.BotDeregisterFromCollisionEvents` (`BotManager.cs`
+    /// 1810–1815): the deregistration door's body, behind the same gate.
+    ///
+    /// The pin does not compare the group it was given against the one the
+    /// record holds: 1814 clears `CollisionEventHost` whatever the argument
+    /// was, so a deregistration from a second script takes the first script's
+    /// host with it. `host` is carried for the shape Q556's binding will call
+    /// this through and reads nothing here, which is the pin's own behaviour
+    /// and not an omission.
+    pub(super) fn bot_deregister_collision_events(
+        &mut self,
+        bot: Uuid,
+        host: Option<Uuid>,
+        caller: Uuid,
+    ) -> bool {
+        // 1810–1815: `hostGroup` is not compared against `CollisionEventHost`.
+        let _ = host;
+        let Some(owner) = self.bots.record(bot).map(|record| record.owner) else {
+            return false;
+        };
+        if !self.npcs.contains_key(&bot) {
+            return false;
+        }
+        if !crate::bot::permits(bot, owner, caller) {
+            return false;
+        }
+        // 1814: `data.CollisionEventHost = null;`
+        if !self.bots.clear_collision_host(bot) {
+            return false;
+        }
+        // 1815: `UnsubscribeBotCollision(data);`
+        self.bots.unsubscribe_collision_bridge(bot);
+        true
+    }
+
+    /// `BotManager.UnsubscribeBotCollision` (`BotManager.cs` 863–870), from
+    /// the remove door's own call at 564. The pin clears the two bridge fields
+    /// and leaves `CollisionEventHost` (103) standing, which matters only while
+    /// the record lives: 569–570 drops it two statements later, so the host
+    /// goes with it and nothing observes a record with a host and no bridge
+    /// after a remove.
+    pub(super) fn unsubscribe_bot_collision(&mut self, bot: Uuid) {
+        self.bots.unsubscribe_collision_bridge(bot);
+    }
+
+    /// `BotManager.NavPollTick`'s last statements (`BotManager.cs` 823–836):
+    /// the lazy attach. Every record that holds a host and no bridge is
+    /// collected first and subscribed after, which is the pin's own two passes
+    /// — it takes the list under `m_bots`'s lock and subscribes outside it, so
+    /// a subscription that reaches the module cannot re-enter the walk. The
+    /// frame thread holds the session for the whole poll, so the two passes
+    /// are the same two passes here.
+    ///
+    /// A bot the collect finds and the subscription refuses — no physics actor
+    /// yet — stays in the same state and is collected again next tick, which
+    /// is what 834's comment is for: the host was registered before the bot
+    /// was physical, and the poll retries until it is.
+    pub(super) fn subscribe_collision_bridges(&mut self) {
+        let needing: Vec<Uuid> = self
+            .bots
+            .ids()
+            .into_iter()
+            .filter(|id| self.bots.needs_collision_bridge(*id))
+            .collect();
+        for bot in needing {
+            let physical = self.collision_bridge_physical(bot);
+            self.bots.subscribe_collision_bridge(bot, physical);
+        }
+    }
+
+    /// The pin's `sp?.PhysicsActor != null` (`BotManager.cs` 856–858), read off
+    /// the bot's presence. A bot with no seat is the pin's null `GetBotSP`,
+    /// which answers no actor either; a seat with no actor is a presence whose
+    /// physics went away, and both answer false, which leaves the bridge
+    /// unattached for the poll to retry.
+    fn collision_bridge_physical(&self, bot: Uuid) -> bool {
+        self.presences
+            .get(&bot)
+            .is_some_and(|avatar| avatar.body.has_actor())
+    }
+}

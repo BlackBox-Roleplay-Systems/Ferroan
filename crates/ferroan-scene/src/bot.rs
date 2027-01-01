@@ -131,8 +131,20 @@
 //! `WanderWithin` (1324–1333) runs at its door. The doors themselves, the
 //! wander point pick (`NewWanderPath` 1341–1373) and the poll's pause skip,
 //! elapsed stamps and teleport fallback (761, 781–802) are the frame's scene
-//! methods, which cite their pin lines there. The collision and path-event
-//! fields (101–103, 123–134) are P5.47b's and are not here.
+//! methods, which cite their pin lines there.
+//!
+//! Q639 (P5.47b) adds the collision registration half of the record:
+//! [`BotRecord::collision_event_host`] (103) and
+//! [`BotRecord::collision_bridge`] (123–126), with [`BotSession::store_collision_host`],
+//! [`BotSession::clear_collision_host`], [`BotSession::subscribe_collision_bridge`],
+//! [`BotSession::unsubscribe_collision_bridge`] and
+//! [`BotSession::needs_collision_bridge`] behind the two registration doors
+//! (1802–1815), `UnsubscribeBotCollision` (863–870) and the poll's lazy attach
+//! (823–836). The doors themselves are the frame's scene methods in
+//! `frame/scene_bot_collision.rs`, which cite their pin lines there. The
+//! remembered collider UUIDs the delivery keeps (128–134) and the path event
+//! the record's list exists for are Q842b1's and this row's event half, and
+//! are not here.
 //!
 //! Q638 (P5.47c) adds the outfit writes the create's read belonged to and the
 //! tag set the same record carries: [`OutfitStore::remove_outfit`] for
@@ -592,8 +604,9 @@ pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
 /// create stores them (541–547), the tag set Q638 adds (67), the navigation and
 /// follow state Q634 adds (76–91, 108–121), and the wander, pause, speed and
 /// teleport-fallback state Q635 adds (68, 75, 92–99, 111–114) and the four
-/// profile fields Q637 adds (69–72). The collision-host fields the same class
-/// carries (103, 123–134) belong to P5.47b and are not here.
+/// profile fields Q637 adds (69–72) and the collision registration Q639 adds
+/// (103, 123–126). The remembered collider state the same class carries beside
+/// them (128–134) belongs to the bridge's delivery, Q842b1's, and is not here.
 #[derive(Clone, Debug)]
 pub struct BotRecord {
     /// `BotData.BotID` (543): the NPC's agent id, which `CreateNPC` drew or
@@ -623,6 +636,27 @@ pub struct BotRecord {
     /// for `bot_update` (427–429, 1782–1791), each at most once. The event
     /// itself is P5.47b; nothing reads this list until then.
     pub path_scripts: Vec<Uuid>,
+    /// `BotData.CollisionEventHost` (103): the prim group a script registered
+    /// the bot's collision events against (`BotRegisterForCollisionEvents`
+    /// 1802–1806), or `None` for the pin's null. `BotRegisterForCollisionEvents`
+    /// stores the group before it subscribes the bridge, so a host with no
+    /// bridge is the state the poll's lazy attach (823–836) exists for, and
+    /// `BotDeregisterFromCollisionEvents` (1810–1815) clears it without
+    /// comparing the group it was given.
+    ///
+    /// The bridge itself is Q842b1's: nothing reads this id until then, and the
+    /// delivery the pin's `OnBotCollision` (876–976) runs off it — the host's
+    /// script-event mask (883–884), the three phase gates, the remembered
+    /// collider UUIDs (128–134) — is that row's.
+    pub collision_event_host: Option<Uuid>,
+    /// `BotData.CollisionPhysActor` and `CollisionHandler` (123–126): whether
+    /// the bridge is attached. The pin keeps the two together — `Subscribe`
+    /// (852–861) sets both or neither, `Unsubscribe` (863–870) clears both — so
+    /// one flag carries the pair, and the actor's identity is the presence's
+    /// `Body::has_actor` (`motion.rs` 995–997), Ferroan's stand-in for the pin's
+    /// `sp?.PhysicsActor != null`, which is the whole of what the subscription
+    /// gates on.
+    pub collision_bridge: bool,
     /// `BotData.NavPoints` (76): the waypoint list `SetBotNavigationPoints`
     /// stores (628), or `None` for the pin's null — before the first set and
     /// after `StopAllMovement` (334) clears it.
@@ -784,6 +818,10 @@ impl BotRecord {
             script_item,
             tags: TagSet::new(),
             path_scripts: Vec::new(),
+            // The pin's two collision fields default to null (103, 123–126), so
+            // a create registers no host and attaches no bridge.
+            collision_event_host: None,
+            collision_bridge: false,
             nav_points: None,
             nav_modes: Vec::new(),
             nav_index: 0,
@@ -1500,6 +1538,80 @@ impl BotSession {
             record.path_scripts.push(script);
         }
     }
+
+    /// `BotManager.cs` 1802–1806's host write, from the collision door: the
+    /// group is stored as given, a second registration replacing the first, and
+    /// the door then runs [`Self::subscribe_collision_bridge`]. The pin's
+    /// `GetBotWithPermission` gate (267–282) has run by the time this is
+    /// reached, so the answer is only whether the record was there — the same
+    /// split [`Self::register_path_script`] takes.
+    pub(crate) fn store_collision_host(&mut self, bot: Uuid, host: Uuid) -> bool {
+        match self.bots.get_mut(&bot) {
+            Some(record) => {
+                record.collision_event_host = Some(host);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `BotManager.cs` 1810–1815's host clear, from the collision door. The pin
+    /// does not compare the group the door was given against the stored one, so
+    /// this clears whatever host the record holds.
+    pub(crate) fn clear_collision_host(&mut self, bot: Uuid) -> bool {
+        match self.bots.get_mut(&bot) {
+            Some(record) => {
+                record.collision_event_host = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `BotManager.cs` 852–861's subscription, with the pin's three guards in
+    /// its order: an attached bridge answers without a second write, a bot with
+    /// no seat answers nothing, and a seat with no physics actor leaves the
+    /// bridge unattached for the poll's lazy attach (823–836) to retry.
+    /// `physical` is the pin's `sp?.PhysicsActor != null` — Ferroan's
+    /// `Body::has_actor` (`motion.rs` 995–997) stand-in for it, which the
+    /// caller reads off the presence, the session holding no seat of its own.
+    ///
+    /// The answer is whether the bridge is attached after the call, which is
+    /// the pin's `data.CollisionHandler != null`. The attachment itself is
+    /// Q842b1's: the pin's `pa.OnCollisionUpdate += data.CollisionHandler`
+    /// reaches an event Ferroan's stand-in actor does not carry, so what this
+    /// writes is the state the bridge will subscribe through.
+    pub(crate) fn subscribe_collision_bridge(&mut self, bot: Uuid, physical: bool) -> bool {
+        let Some(record) = self.bots.get_mut(&bot) else {
+            return false;
+        };
+        if record.collision_bridge {
+            return true;
+        }
+        if !physical {
+            return false;
+        }
+        record.collision_bridge = true;
+        true
+    }
+
+    /// `BotManager.cs` 863–870's dissubscription: the handler comes off the
+    /// actor and both fields go null. A record that is not there answers nothing,
+    /// as the pin's `UnsubscribeBotCollision` leaves its two null fields alone.
+    pub(crate) fn unsubscribe_collision_bridge(&mut self, bot: Uuid) {
+        if let Some(record) = self.bots.get_mut(&bot) {
+            record.collision_bridge = false;
+        }
+    }
+
+    /// The pin's lazy-attach predicate (826): the record holds a host and no
+    /// bridge, which is the state `BotRegisterForCollisionEvents` leaves when
+    /// the bot had no physics actor at the door.
+    pub(crate) fn needs_collision_bridge(&self, bot: Uuid) -> bool {
+        self.bots
+            .get(&bot)
+            .is_some_and(|record| record.collision_event_host.is_some() && !record.collision_bridge)
+    }
 }
 
 /// `NPCModule.cs` 451–486's predicate, which the remove door's gate reads
@@ -1932,6 +2044,103 @@ mod tests {
         assert_eq!(record.path_scripts, vec![first, second]);
         session.register_path_script(Uuid::new_v4(), first);
         assert_eq!(session.record_count(), 1, "an unknown id stores nothing");
+    }
+
+    /// `BotManager.cs` 1802–1806 stores the host and 852–861 attaches the
+    /// bridge, so a bot the create made — physical, as a fresh Ferroan body is
+    /// (`motion.rs` 541) — carries both after one door. A create registers no
+    /// host of its own (423–431 and 454–471 register for path events only), so
+    /// both fields start at the pin's null and false.
+    #[test]
+    fn the_collision_registration_stores_the_host_and_attaches_a_physical_bot() {
+        let mut session = BotSession::new();
+        let bot = Uuid::new_v4();
+        let host = Uuid::new_v4();
+        session.store(BotRecord::new(bot, Uuid::new_v4(), Uuid::new_v4()));
+        let record = session.record(bot).expect("the record");
+        assert_eq!(
+            record.collision_event_host, None,
+            "a create registers no host"
+        );
+        assert!(!record.collision_bridge, "and attaches no bridge");
+
+        assert!(session.store_collision_host(bot, host));
+        assert!(!session.record(bot).expect("the record").collision_bridge);
+        assert!(session.subscribe_collision_bridge(bot, true));
+        let record = session.record(bot).expect("the record");
+        assert_eq!(record.collision_event_host, Some(host));
+        assert!(record.collision_bridge);
+    }
+
+    /// The subscription's three guards in the pin's order (853, 856–858): an
+    /// attached bridge answers without a second write, a bot with no physics
+    /// actor keeps its host and stays unattached, and the poll's retry then
+    /// attaches it. The middle case is what 823–836's lazy attach exists for.
+    #[test]
+    fn the_collision_subscription_guards_the_way_the_pins_does() {
+        let mut session = BotSession::new();
+        let bot = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        session.store(BotRecord::new(bot, Uuid::new_v4(), Uuid::new_v4()));
+        session.store_collision_host(bot, first);
+
+        // 856–858: no actor, no attach, and the host stands.
+        assert!(!session.subscribe_collision_bridge(bot, false));
+        assert!(!session.record(bot).expect("the record").collision_bridge);
+        assert!(session.needs_collision_bridge(bot), "the poll retries it");
+
+        // 853: the second subscription attaches, and a third is the early
+        // return — the host the second door replaced is the one stored, and the
+        // bridge does not go with it.
+        assert!(session.subscribe_collision_bridge(bot, true));
+        assert!(session.subscribe_collision_bridge(bot, true));
+        session.store_collision_host(bot, second);
+        assert!(session.subscribe_collision_bridge(bot, true));
+        let record = session.record(bot).expect("the record");
+        assert_eq!(record.collision_event_host, Some(second));
+        assert!(record.collision_bridge);
+        assert!(!session.needs_collision_bridge(bot));
+    }
+
+    /// `BotManager.cs` 1810–1815 clears the host without comparing the group it
+    /// was given, and 863–870 takes the bridge off; 564's remove call runs the
+    /// second alone and leaves the host standing until the record drops.
+    #[test]
+    fn the_collision_deregistration_clears_the_host_and_the_bridge() {
+        let mut session = BotSession::new();
+        let bot = Uuid::new_v4();
+        session.store(BotRecord::new(bot, Uuid::new_v4(), Uuid::new_v4()));
+        session.store_collision_host(bot, Uuid::new_v4());
+        session.subscribe_collision_bridge(bot, true);
+
+        assert!(session.clear_collision_host(bot));
+        session.unsubscribe_collision_bridge(bot);
+        let record = session.record(bot).expect("the record");
+        assert_eq!(record.collision_event_host, None);
+        assert!(!record.collision_bridge);
+        assert!(!session.needs_collision_bridge(bot));
+    }
+
+    /// A bot the remove took (569–570) leaves every door answering nothing: the
+    /// two host writes answer false, the subscription answers false, and the
+    /// dissubscription writes nothing, as the pin's null record and its two
+    /// null fields leave the pair alone.
+    #[test]
+    fn a_bot_the_session_does_not_hold_answers_no_collision_registration() {
+        let mut session = BotSession::new();
+        let gone = Uuid::new_v4();
+        session.store(BotRecord::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ));
+        assert!(!session.store_collision_host(gone, Uuid::new_v4()));
+        assert!(!session.clear_collision_host(gone));
+        assert!(!session.subscribe_collision_bridge(gone, true));
+        session.unsubscribe_collision_bridge(gone);
+        assert!(!session.needs_collision_bridge(gone));
+        assert_eq!(session.record_count(), 1, "nothing was stored");
     }
 
     /// The bound is charged before the name is folded or kept, and reports once
