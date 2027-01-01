@@ -1,0 +1,5 @@
+# `bot.cap-body`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `bot.cap-body` | 8 MiB | `tools/bot/src/scenario.rs` | hard | no | No matching bound. The bot reads four replies a region writes whole -- a `FetchInventoryDescendents2` listing, one collection per folder asked for with every item row under `items` (`OpenSim.Capabilities.Handlers/FetchInventory/FetchInvDescHandler.cs` 188-230 at Pin10 `7dbaf74dd6`), the `UploadBakedTexture` completion poll, a `GetTexture` asset and the bake exchange -- and none of the four is a function of the size of what was asked for, so a reply past the bound is a listing the store holds more of than the bot can read. libopenmetaverse reads a body whole and caps nothing; the bound is the bot's own and refuses the exchange. |

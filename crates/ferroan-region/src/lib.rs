@@ -72,6 +72,7 @@ pub mod landmark_drive;
 pub mod light_share_push;
 pub mod lsl_http;
 pub mod map_upload;
+pub mod materials;
 pub mod mesh_upload_flag;
 pub mod names;
 pub mod notecard_drive;

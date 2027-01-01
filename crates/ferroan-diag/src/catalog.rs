@@ -1294,6 +1294,18 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many entries of one run's presence call log a failed settle's error
+/// lists, in the order the run's proxies saw them (`probe.presence-call-log`,
+/// Q974). An entry is one call, or one run of consecutive calls that posted the
+/// same form, and a dropped call never extends the entry listed before it. The
+/// rest are counted and named as a count and never as text, and the drop is reported
+/// through this id because the bound is the one place the line can lose the call
+/// that explains a leftover row. The pin has no matching cap -- it has no
+/// harness, no settle and no failure text -- so the bound is ours, and it is a
+/// count and a width because the two grow from different places: an unbounded
+/// `getagents` poll runs every 100 ms for the whole 40-second settle window, and
+/// a session id is a credential.
+pub const PROBE_PRESENCE_CALL_LOG: &str = "probe.presence-call-log";
 /// How many of one principal's logged-in sessions a single lost-logout
 /// recovery probes and clears (`grid.recovery-candidates`, Q812). The
 /// invocation's ledger holds one entry per login the bot made, so the bound is
@@ -2642,6 +2654,23 @@ pub const BOT_LOGIN_BODY: &str = "bot.login-body";
 pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
 pub const BOT_SEED_BODY: &str = "bot.seed-body";
 pub const BOT_EVENT_BODY: &str = "bot.event-body";
+/// The bytes of one HTTP reply the scenario's own readers accept: the folder
+/// listing behind the first hour's four fetch steps, the texture upload's
+/// completion poll, the texture walk's get, and the two-stage bake exchange.
+/// One id for all four, because the bound is one bound -- `BODY_LIMIT` at
+/// `tools/bot/src/scenario.rs` 66, which `bakes.rs` used to hold a second copy
+/// of -- and a readout that named the call site would say which of the four
+/// crossed it rather than how far past the limit the reply went.
+///
+/// The bound was already there and was already 8 MiB; what it did not do was
+/// stop the read. `Response::bytes()` buffers the whole body and the length was
+/// compared with the limit afterwards, so a region behind a proxy -- which sends
+/// no `Content-Length`, and a folder listing large enough to matter arrives one
+/// way or the other -- could put the reply in memory before the check ran. The
+/// read now goes through `crate::body::read_limited`, which checks a declared
+/// length first and then every chunk, so the limit bounds how much is held and
+/// not only which reply is accepted.
+pub const BOT_CAP_BODY: &str = "bot.cap-body";
 pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 /// The bytes of one Q922 first-hour expected-gap list, read back from
@@ -4650,3 +4679,148 @@ pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme
 /// The configured count is the bound and the observed count is the ids the
 /// capture registered when the check ran.
 pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";
+
+/// The largest one `Zipped` element may inflate to (Q923): the cap's envelope,
+/// which `MaterialsModule.ZDecompressBytesToOsd` (805-813 at Pin10
+/// `7dbaf74dd6`) decompresses straight into a `MemoryStream` with no bound at
+/// all, so a few hundred compressed bytes carry a gigabyte of LLSD. The bound is
+/// on the **inflated** size and not on the compressed one, and it is checked
+/// before a single LLSD node exists; a hit refuses the request, which the pin's
+/// own decompress `catch` answers with HTTP 400 (534-539, 718-723). The
+/// configured value is the byte cap and the observed value is the compressed
+/// length the element carried, the two numbers that say whether the payload was
+/// large or merely dense.
+pub const MATERIALS_ZIPPED_BYTES: &str = "materials.zipped-bytes";
+
+/// The most material ids one `RenderMaterials` POST may name (Q923): the pin's
+/// `RenderMaterialsPostCap` (498-531 at Pin10 `7dbaf74dd6`) loops over whatever
+/// the viewer sent with no count in sight, and every element is a dictionary
+/// lookup and a seventeen-key encode. `[Materials] MaxMaterialsPerTransaction`
+/// (58, read at 78) is published as a simulator feature and never compared
+/// against anything, so the pin has no count bound to reproduce; this is the
+/// bound AGENTS.md §6 asks for instead. A hit refuses the whole request rather
+/// than answering the first N ids, because a short reply would tell the viewer
+/// its materials were absent.
+pub const MATERIALS_REQUEST_IDS: &str = "materials.request-ids";
+
+/// The most distinct `osmaterial` assets one region start reads into the
+/// materials store (Q923): `EventManager_OnObjectAddedToScene` (212-219 at Pin10
+/// `7dbaf74dd6`) walks every part of every group the scene admits and
+/// `GetStoredMaterialInFace` (377-435) fetches the asset each face's
+/// `MaterialID` names, so the count is whatever the region's stored objects
+/// reference. The pin counts nothing and blocks its scene-load thread for every
+/// fetch; here the start would block too, so this pass stops fetching at this
+/// many distinct ids and also runs under a wall-time ceiling, and a hit on either
+/// ends the pass rather than failing the start — a region that comes up with
+/// fewer legacy materials is degraded, and one that never comes up is not.
+///
+/// **The ids past the bound are deferred, not dropped.** An earlier reading of
+/// this figure ended the walk's collection with it, so a region holding two
+/// hundred and fifty six references whose assets were absent or slow lost the
+/// two hundred and fifty seventh for the life of the region: the review at
+/// `codex-review-auto-20261231-0056.md` put the recorded face's asset in place
+/// behind two hundred and fifty six dead references and it appeared in neither
+/// reply. The walk now collects to `MATERIALS_TRACKED_IDS` and this figure
+/// bounds only what one pass fetches; what the pass leaves is carried on the
+/// capability's outstanding list and worked on by the next read, under
+/// `MATERIALS_CONTINUATION_FILL`. The configured value is this pass's bound and
+/// the observed value is the number of distinct ids still outstanding when the
+/// pass ended, which is the count the next read inherits and not the count the
+/// walk named.
+pub const MATERIALS_STARTUP_ASSETS: &str = "materials.startup-assets";
+
+/// The most `{ID, Material}` elements one part's `OpenSim`/`Materials`
+/// dictionary attribute contributes to the store (Q923): `GetLegacyStoredMaterialsInPart`
+/// (269-334 at Pin10 `7dbaf74dd6`) walks `foreach (OSD elemOsd in matsArr)` with
+/// no count, and the attribute is a `DynAttrs` document that came out of a
+/// database column or an OAR member, so its length is outside input and nothing
+/// in the pin bounds it. Every element is a dictionary lookup and a
+/// `FaceMaterial` decode under the `materialslock`, and it runs before the face
+/// walk at 352, so a part carrying a thousand of them would hold that lock a
+/// thousand times before the first face is read. The bound is per part, and a
+/// hit stops the read and not the walk: the elements past it are not adopted and
+/// not written anywhere, so the next start reaches the same cut. The configured
+/// value is the cap and the observed value is the length of the array the
+/// attribute held, which says whether one part carried more than the cap or the
+/// cap is simply too small for the region's archives.
+pub const MATERIALS_LEGACY_ENTRIES: &str = "materials.legacy-entries";
+
+/// The most material ids the parts admitted since the last drain may leave for
+/// the capability to resolve (Q923): the depth of `StoredScene`'s pending queue
+/// (`crates/ferroan-scene/src/stored_scene.rs`).
+///
+/// A Ferroan bound and not a port. The pin raises `OnObjectAddedToScene` on the
+/// scene-load thread (`Scene.cs` 2843 at Pin10 `7dbaf74dd6`) and
+/// `MaterialsModule` fetches every asset each new part names before the next
+/// part arrives, so the pin holds no queue: it holds the work, and a resident
+/// rezzing faster than the asset service answers slows their own rez down.
+/// Ferroan admits on the frame thread and fetches on the region's tokio side, so
+/// the ids have to wait for something and what waits is bounded here rather than
+/// by however many objects arrive in a second. The queue dedups, so the figure
+/// counts distinct ids and not queue entries.
+///
+/// A hit reports `drop_bound` and the admission stands: the alternative is
+/// refusing a rez over a material the viewer can ask for again on its next read,
+/// and the id is simply not resolved until one does. The configured value is the
+/// depth and the observed value is how many ids the queue would have held, which
+/// says whether one burst outgrew it or the capability is not draining.
+pub const MATERIALS_PENDING_ADMISSIONS: &str = "materials.pending-admissions";
+
+/// The most distinct material ids the capability carries between reads (Q923):
+/// the count the region start collects before its fetch bound and the length of
+/// the outstanding list it works through on each later read
+/// (`crates/ferroan-region/src/materials.rs`).
+///
+/// The pin counts nothing: `GetStoredMaterialsInPart` (339-372 at Pin10
+/// `7dbaf74dd6`) walks every part of every group the scene admits and 392
+/// attempts the lookup for each id it meets, so a region whose stored objects
+/// reference a hundred thousand materials reads a hundred thousand assets before
+/// it answers its first request. AGENTS.md §6 asks for the figure instead, and
+/// it bounds two things at once: the ids the start's walk keeps, and the ids the
+/// continuation carries until an asset answers. Past the first, an id is dropped
+/// and named in the readout; past the second, the admission stands and the id
+/// waits behind one the capability can still reach.
+///
+/// The configured value is the bound and the observed value is the count that
+/// crossed it, which is either the number of distinct ids the region's stored
+/// objects reference or the size of a backlog the asset service is not answering.
+pub const MATERIALS_TRACKED_IDS: &str = "materials.tracked-ids";
+
+/// How many times the capability fetches one outstanding material id before it
+/// gives up on it (Q923) (`crates/ferroan-region/src/materials.rs`).
+///
+/// AGENTS.md §6 names retries among the sizes to bound, and the continuation is
+/// a retry: an id the asset service refused once is refused again on the next
+/// read, and without a figure a region holding one thousand dead references
+/// spends a thousand fetches on every request forever. The pin has no such
+/// figure because it has no such loop — 392 attempts the lookup once, on the
+/// scene-load thread, and 396 returns from that face on a miss, so a material
+/// whose asset is absent is absent for the life of the region rather than
+/// re-asked about.
+///
+/// The configured value is the attempt count and the observed value is the count
+/// the id reached, so a readout says an asset was asked for as many times as the
+/// figure allows and then dropped. Giving up is not a refusal: the id leaves the
+/// outstanding list, the store answers the empty document for it as it did
+/// before, and a later restart reads it again from the parts.
+pub const MATERIALS_TRACK_ATTEMPTS: &str = "materials.track-attempts";
+
+/// The wall time one capability read may spend resolving outstanding material
+/// ids (Q923) (`crates/ferroan-region/src/materials.rs`).
+///
+/// The count bound beside this one is not enough on its own: every fetch carries
+/// its own thirty-second timeout (`crates/ferroan-region/src/remote_asset.rs`
+/// 104), so a thousand outstanding ids against an asset service that accepts and
+/// never answers is a request that hangs for hours. The ceiling is checked
+/// between fetches and not inside one, so the worst case is the ceiling plus that
+/// one in-flight timeout, and the ids it leaves are carried to the next read
+/// rather than dropped — the same way `MATERIALS_STARTUP_ASSETS` carries the ids
+/// its own ceiling leaves, which is what makes that figure the end of a pass and
+/// not of the region's chance.
+///
+/// The configured value is the ceiling in milliseconds and the observed value is
+/// the elapsed time that crossed it, so a hit says either that the asset service
+/// is slow or that the region is carrying a backlog. The two are told apart by
+/// the length of the list the next read inherits, which is the count
+/// `MATERIALS_TRACKED_IDS` bounds and reports.
+pub const MATERIALS_CONTINUATION_FILL: &str = "materials.continuation-fill";
