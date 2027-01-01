@@ -2475,12 +2475,13 @@ fn a_gate_applied_for_part_of_a_root_is_resent_when_the_word_comes_back() {
 // How many times the refused-read rig below runs before the case gives up on the
 // refusal it needs. The refusal is a race between the filler thread's next post
 // and the frame's wake on the batch's answer, and the filler does not take it
-// every time. Measured on this tip over 60 runs the filler won it on the first
-// attempt 29 times, the mean was 3.1 attempts and the most 15; a bound of twelve
-// failed 6 of the 90 runs measured beside those under the record-only verdict,
-// every one on this constant and none on the delivery. Ninety-six is the measured
-// worst case with a factor of over six over it, and a run in which every attempt
-// loses costs under four seconds.
+// every time. Measured on this tip over 180 runs the filler won it on the first
+// attempt 80 times, the mean was 4.3 attempts, the median 3 and the most 27, and
+// the whole-refusal door never once; a bound of twelve failed 6 of the 90 runs
+// measured beside those under the record-only verdict, every one on this constant
+// and none on the delivery, and it would fail 5 of these 180, which is the figure
+// that retires it. Ninety-six is 3.5 times the worst of the 180 and not a multiple
+// of it, and a run in which every attempt loses costs under four seconds.
 const CS_RIG_ATTEMPTS: usize = 96;
 
 /// A confirmation read the request queue refuses leaves the gate the worker
@@ -2557,11 +2558,12 @@ const CS_RIG_ATTEMPTS: usize = 96;
 /// is the slot the hold was left for.
 ///
 /// **Which is why the rig runs up to `CS_RIG_ATTEMPTS` times.** The two are that
-/// close and the filler does not take it every time — 29 of the 60 runs measured
-/// on this tip won it on the first attempt, the mean was 3.1 attempts and the most
-/// 15, which is the figure the bound is a multiple of. The verdict is the record's
-/// own reading and not an assertion that reddens: the struck part at the gate it
-/// was **placed** with and the part the worker does not hold at the gate
+/// close and the filler does not take it every time — 80 of the 180 runs measured
+/// on this tip won it on the first attempt, the mean was 4.3 attempts, the median
+/// 3 and the most 27, which is the figure the bound is 3.5 times over and not a
+/// multiple of. The verdict is the record's own reading and not an assertion that
+/// reddens: the struck part at the gate it was **placed** with and the part the
+/// worker does not hold at the gate
 /// the script last published for it is a refused read, and the struck part at
 /// `false` — the gate the script asked for, vouched from a read that answered —
 /// is the accepted case the rig beside this one witnesses. A lost race runs the
