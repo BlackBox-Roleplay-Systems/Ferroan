@@ -729,10 +729,44 @@ fn record_report(found: &mut Vec<Report>, report: &Report) {
 /// difference is an error, and the error names the axis, the distance from the
 /// border and the band.
 ///
+/// **A coordinate that is not a finite number gets no allowance.** Every
+/// coordinate this comparison reads is checked before any of them is compared,
+/// Z included. A NaN maps to cell 0 through [`csharp_byte`] and the band's
+/// distance reads false of it rather than outside it, so a dot one cell from
+/// that 0 was admitted through a band it never earned; an infinity names no cell
+/// of its own, and a dot agreeing with what its byte conversion produced was
+/// accepted as an exact agreement. The error names the avatar, the axis and the
+/// value.
+///
 /// Returns `Ok(true)` when the dot equalled the truncation and `Ok(false)` when
 /// the band admitted it, so the report line says which of the two happened and
 /// a run that needed the band does not look like a run that did not.
 fn judge_dot(side: &str, agent: Uuid, dot: [u8; 3], report: &Report) -> Result<bool, String> {
+    for (axis, value) in [
+        ("X", report.position[0]),
+        ("Y", report.position[1]),
+        ("Z", report.position[2]),
+    ] {
+        if value.is_finite() {
+            continue;
+        }
+        return Err(format!(
+            "{side}'s minimap dot for {} was not judged: that avatar's own last \
+             reported position ({}, {}, {}) carries {axis} {value}, which is not a \
+             finite number. The pin scales a position and truncates it to a byte \
+             (SceneGraph.cs 253-262, LLClientView.cs 4865-4867), and a reading that \
+             is not a number has no cell of its own to truncate to: the byte \
+             conversion maps a NaN to 0, and the band's distance from the border \
+             reads false of a NaN rather than outside it, so a dot one cell from \
+             that 0 would be admitted by the {CELL_BORDER_BAND} m band at a cell \
+             border. A coordinate that is not a number is not a position a dot can \
+             be judged against, so the walk fails here and names it",
+            agent.simple(),
+            report.position[0],
+            report.position[1],
+            report.position[2]
+        ));
+    }
     let expected = dot_cell(report.position, REGION_METRES);
     if [dot[0], dot[1]] == expected {
         return Ok(true);
@@ -872,6 +906,13 @@ fn rows_clause(side: &str, rows: &Rows) -> String {
 /// side of a cell border the spawn lies exactly on. The dot must therefore equal
 /// its truncation, or sit in the cell beside it on an axis whose reported
 /// coordinate lies within [`CELL_BORDER_BAND`] of the border the two share.
+///
+/// **A coordinate that is not a finite number is neither.** [`judge_dot`] reads
+/// every coordinate of the report before it compares any of them, and refuses a
+/// report carrying one on any axis - Z included, which reaches no cell and no
+/// border - naming the avatar, the axis and the value. The band admits a creep
+/// across a border and nothing else, and a reading that is not a number has no
+/// cell of its own for a dot to sit in.
 ///
 /// A dot is matched to its avatar by the agent id its list names. Where the
 /// scrub replaced a list's `AgentID` fields with the placeholder - the committed
@@ -2292,6 +2333,179 @@ mod tests {
             clause.contains("1 of them admitted by the 0.01 m band at a cell border"),
             "the clause: {clause}"
         );
+    }
+
+    /// One resting avatar terse block carrying `position`, built the way the pin
+    /// writes one: the local id at 0..4, the avatar's kind byte 1 at 5, the
+    /// position at [`TERSE_POSITION`] and the three velocity words at
+    /// [`TERSE_VELOCITY`] each reading [`ZERO_SHORT`], the pin's own zero
+    /// (`LLClientView.cs` 7378-7380). The block is
+    /// [`ferroan_scene::terse::AVATAR_TERSE_LEN`] bytes and travels in a
+    /// datagram of its own; the comparator reads no other field of the packet.
+    fn resting_terse(local_id: u32, position: [f32; 3]) -> Record {
+        use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
+        let mut block = vec![0u8; ferroan_scene::terse::AVATAR_TERSE_LEN];
+        block[0..4].copy_from_slice(&local_id.to_le_bytes());
+        block[5] = 1;
+        for (index, component) in position.into_iter().enumerate() {
+            let at = TERSE_POSITION.start + index * 4;
+            block[at..at + 4].copy_from_slice(&component.to_le_bytes());
+        }
+        block[TERSE_VELOCITY.start..TERSE_VELOCITY.end]
+            .copy_from_slice(&[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f]);
+        let message = ImprovedTerseObjectUpdate {
+            region_data: RegionData {
+                region_handle: 0,
+                time_dilation: 0,
+            },
+            object_data: vec![ObjectData {
+                data: block,
+                texture_entry: Vec::new(),
+            }],
+            omitted_trailing_blocks: 0,
+        };
+        record(Kind::UdpOut, datagram(&message))
+    }
+
+    /// The capture's own records with one resting terse update carrying
+    /// `position` inserted before the capture's owner-alone list, and that list
+    /// rebuilt carrying `dot` on its one row with the owner named in its
+    /// `AgentID`, so the dot is judged against the owner's own report and
+    /// against nothing else. Every other record is the capture's: the reports
+    /// this walk reads are its own blocks and the inserted block is the only one
+    /// that is not, so what these cases witness is the comparator and not the
+    /// wire format the block was re-encoded with.
+    fn walk_over_the_capture(position: [f32; 3], dot: [u8; 3]) -> Vec<Record> {
+        let records = super::super::login_capture::records(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+        )
+        .unwrap();
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+
+        // Every list the capture sent is set aside, and the blocks that carry
+        // its reports are kept; the owner's alone is the one rebuilt.
+        let mut kept: Vec<Record> = Vec::new();
+        let mut alone: Option<CoarseLocationUpdate> = None;
+        for record in &records {
+            let list = outgoing(std::slice::from_ref(record))
+                .into_iter()
+                .find(|packet| packet.id == CoarseLocationUpdate::ID)
+                .map(|packet| packet.decode::<CoarseLocationUpdate>().unwrap());
+            match list {
+                Some(message) if message.location.len() == 1 => {
+                    assert!(alone.is_none(), "the capture sent two one-avatar lists");
+                    alone = Some(message);
+                }
+                Some(_) => {}
+                None => kept.push(record.clone()),
+            }
+        }
+        let mut alone = alone.expect("the capture's owner-alone list");
+
+        // A terse block names a local id and no uuid, and only an id the capture
+        // has already reported is recorded, so the owner's own id comes from the
+        // full block the capture carries for it.
+        let mut local_id = None;
+        for packet in outgoing(&kept) {
+            if packet.id == ObjectUpdate::ID {
+                if let Some(report) =
+                    full_avatar(&packet, &[owner, chat]).expect("a full block decodes")
+                {
+                    if report.agent == Some(owner) {
+                        local_id = Some(report.local_id);
+                    }
+                }
+            }
+        }
+        let local_id = local_id.expect("the capture carries a full block for the owner");
+
+        let mut one = kept;
+        one.push(resting_terse(local_id, position));
+        alone.location[0].x = dot[0];
+        alone.location[0].y = dot[1];
+        alone.location[0].z = dot[2];
+        alone.agent_data =
+            vec![ferroan_protocol::msgs::coarse_location_update::AgentData { agent_id: owner }];
+        one.push(record(Kind::UdpOut, datagram(&alone)));
+        one
+    }
+
+    /// The case the independent review reproduced, and the hole it found: a
+    /// coordinate that is not a finite number gets no allowance. The wire reader
+    /// carries a NaN through (`block_float`), `csharp_byte` maps it to cell 0,
+    /// and every comparison the band makes reads false of a NaN, so
+    /// `NaN > CELL_BORDER_BAND` is false and a dot one cell away from that 0 was
+    /// admitted through the band. The review inserted a resting terse update
+    /// carrying Y = NaN before the capture's owner-alone list, set that list's
+    /// dot to row 1, and got one admission counted, all five dots passed and the
+    /// walk check still passing at cell 132. A coordinate that is not a number
+    /// is not a position a dot can be judged against, so the walk fails here and
+    /// names the avatar and the value.
+    #[test]
+    fn a_reported_y_of_nan_is_refused_and_not_banded() {
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let records = walk_over_the_capture([128.0, f32::NAN, 26.0], [128, 1, 6]);
+        let error = judge_minimap(&records, "Ferroan", &[owner, chat])
+            .expect_err("a reported coordinate that is not a finite number must fail the walk");
+        assert!(
+            error.contains(&owner.simple().to_string()),
+            "the avatar: {error}"
+        );
+        assert!(error.contains("NaN"), "the value: {error}");
+        assert!(error.contains("not a finite number"), "the reason: {error}");
+    }
+
+    /// The same refusal on the coordinate the dot never scales. Z reaches no cell
+    /// of the comparison and no border, so a dot agreeing with X and Y exactly
+    /// was accepted outright against an infinite Z: the hole on this axis is the
+    /// acceptance and not the reason, which is why every coordinate the
+    /// comparison reads is checked and not only the two it scales.
+    #[test]
+    fn a_reported_infinite_z_is_refused_where_a_dot_agrees_exactly() {
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let records = walk_over_the_capture([128.0, 128.0, f32::INFINITY], [128, 128, 6]);
+        let error = judge_minimap(&records, "Ferroan", &[owner, chat])
+            .expect_err("an infinite Z is not a position a dot can be judged against");
+        assert!(
+            error.contains(&owner.simple().to_string()),
+            "the avatar: {error}"
+        );
+        assert!(error.contains("Z inf"), "the axis and the value: {error}");
+        assert!(error.contains("not a finite number"), "the reason: {error}");
+    }
+
+    /// The two infinities on the axes the dot does scale. Neither is a NaN, so
+    /// the band's own distance reads true of them and the dot was already
+    /// refused - but refused as a distance, naming a border an infinite reading
+    /// is not near and printing `inf` metres from it. The refusal now names the
+    /// coordinate as the reason, on each axis by itself.
+    #[test]
+    fn a_reported_infinite_coordinate_is_refused_by_its_own_name() {
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        for (axis, position, value) in [
+            ("X", [f32::INFINITY, 128.0, 26.0], "X inf"),
+            ("Y", [128.0, f32::NEG_INFINITY, 26.0], "Y -inf"),
+        ] {
+            let records = walk_over_the_capture(position, [128, 128, 6]);
+            let error = judge_minimap(&records, "Ferroan", &[owner, chat])
+                .expect_err("a coordinate that is not a finite number must fail the walk");
+            assert!(
+                error.contains(&owner.simple().to_string()),
+                "{axis}: the avatar: {error}"
+            );
+            assert!(
+                error.contains(value),
+                "{axis}: the axis and the value: {error}"
+            );
+            assert!(
+                error.contains("not a finite number"),
+                "{axis}: the reason: {error}"
+            );
+        }
     }
 
     /// One `UUIDNameReply` for each bot, on the other's circuit, and one for
