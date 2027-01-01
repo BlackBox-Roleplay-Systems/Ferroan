@@ -24369,6 +24369,113 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The carry-forward the same look records, walked through the door that
+    /// moves it. `Scene::set_appearance` rebuilds `AvatarLook` as a whole and
+    /// copies `outfit` across from the look the arrival built, because the pin's
+    /// viewer-side `SetAppearance` has no `SetWearable` caller: an
+    /// `AgentSetAppearance` packet moves the size, the visual parameters and the
+    /// texture and leaves what the resident wears as it was. The case above is
+    /// the only other witness this look has and it never edits one, so replacing
+    /// that clone with `Default::default()` — or with a fresh `Outfit` built from
+    /// the arrival's own rows, which is what a port that re-read the service
+    /// would write — leaves every test in the tree green. This case reddens.
+    ///
+    /// The height is waited for before the outfit is read back, and it is the
+    /// packet's landing and not decoration: `set_appearance` replaces the look,
+    /// so a comparison made against the look the packet missed would pass on a
+    /// frame that never read it at all. The size is the one field the arrival's
+    /// look holds a value for that `set_appearance` moves, so the wait for a
+    /// height the read did not record is the proof the look read back is the
+    /// packet's. Both byte fields are empty, which is what this read leaves —
+    /// the recorded fields carry no `VisualParams` — so the packet is the size
+    /// alone and no deferred row write is armed behind it.
+    #[tokio::test]
+    async fn an_appearance_packet_moves_the_look_and_leaves_the_outfit_it_wears() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("empty and extended slots"))
+            .expect("the recorded read this case answers");
+
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let before = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+        // Not vacuous: an outfit the read left empty would compare equal to one
+        // the packet dropped, and the case above is what says this read fills it.
+        assert!(
+            !before.outfit.wearables.is_empty() && !before.outfit.attachments.is_empty(),
+            "the read dressed the viewer with layers and an attachment record, \
+             so the comparison below has something to lose"
+        );
+
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput {
+                size: [0.45, 0.6, 2.5],
+                visual_params: Vec::new(),
+                texture_entry: Vec::new(),
+            }),
+        )
+        .reply()
+        .await
+        .expect("the packet is applied");
+
+        let after = scene_until(
+            &frame,
+            |f| f.presence_look(agent).unwrap(),
+            |look| look.as_ref().is_some_and(|look| look.height == 2.5),
+        )
+        .await
+        .expect("the packet moved the look's height, so the look read back is the packet's");
+        assert_ne!(
+            before.height, 2.5,
+            "the height the wait waits for is not a height the read could have \
+             left, or the wait above would pass on the look the packet missed"
+        );
+        assert_eq!(
+            after.outfit, before.outfit,
+            "an `AgentSetAppearance` packet moves the size and leaves what the \
+             resident wears: the layers and the attachment records the read \
+             answered are still in the look the packet replaced (`AvatarFactoryModule.SetAppearance`, 201–221)"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// A reply with no record in it: the shape `AvatarServerPostHandler` answers
     /// when the service holds no row, and the shape a transport failure leaves
     /// the connector with. This is the failed login read of Q571g.
