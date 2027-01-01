@@ -246,6 +246,20 @@ const CS_UNHELD_AT: [f32; 3] = [129.0, 128.0, 0.5];
 /// could stand in the second, where nothing falls.
 const CS_TURNED_UUID: u128 = 0x932_B019;
 
+/// The two linksets the two cases below carry, a pair of uuids to each.
+///
+/// A pair per rig and not one shared, for the reason [`CS_TURNED_UUID`]'s own doc
+/// gives: [`cs_item`] derives an item's uuid from a part's own, so two parts that
+/// share a uuid share the item too, and the item is what a rig publishes to. The
+/// first rig publishes to one part and gives the other none, which is why its pair
+/// has to differ from every other rig's; the second carries no script at all, and
+/// its two are here for the same reason read the other way -- a part that shares a
+/// uuid with another rig's shares the item that rig publishes to.
+const CS_MOVED_UUID: u128 = 0x932_B01A;
+const CS_STOOD_UUID: u128 = 0x932_B01B;
+const CS_SHORT_ROOT_UUID: u128 = 0x932_B01C;
+const CS_SHORT_CHILD_UUID: u128 = 0x932_B01D;
+
 /// The local the full-queue rig's fill sits on: one the region holds no part for,
 /// so `sit_part` answers `None` and every queued job is a query that reports a
 /// miss. The rig fills the worker's request queue and nothing else, and a fill
@@ -877,7 +891,11 @@ fn cs_refused_handoff(physics: &Physics, scene: &mut Scene, wait: Duration) -> u
 /// In both cases below the mark read is the replacement's own and not FIX 3's as
 /// well: each turns a part whose root therefore takes the fall-through, and a root
 /// that falls through builds no gate group, so the chunks FIX 3's mark reads off
-/// `held` are none.
+/// `held` are none. A refused **placement** is the third shape and needs no call
+/// here: the error arm's mark reads `replaced_roots` (968) and the fall-through is
+/// the only thing that extends it, so a root the record held nothing for marks
+/// nothing and there is nothing to read and raise again. The case beside this one
+/// measures that and drives the retry off the word's own refresh instead.
 fn cs_marked_for_retry(scene: &Scene, root: u32) {
     let marked = scene.objects.take_physics_dirty();
     assert!(
@@ -3563,12 +3581,21 @@ fn a_refused_body_replacement_keeps_the_local_when_nothing_was_unconfirmed_befor
 /// sends again. So the pass ends on `take_physics_dirty()` being empty, which is
 /// the same read the retry is driven by and the only read of the two that tells
 /// the difference — and it is empty on a tree that never asked the question either,
-/// which is why the last stage moves a script's word. The word is what puts the
-/// root in the pass at all: the record and the descriptor are otherwise the same,
-/// and the equality test skips the root however it was marked, so no chunk is sent
-/// and no probe answers. Without it the case would pass on a tree carrying neither
-/// `absent` nor the refused replacement, reading a mark nobody raised as a mark
-/// that stopped being raised.
+/// which is why the last stage moves a script's word.
+///
+/// **What the word does, and what puts the root in the pass.** Not the second of
+/// those: [`cs_marked_for_retry`] raised that mark one stage above, and the
+/// uncertain set is what keeps the root out of the equality test's skip,
+/// `old == prims && uncertain.is_empty()` (`run.rs:241`), the assertion at the top
+/// of the stage having just proved the set holds this local. The word's work is
+/// the gate the chunk carries — the store's `hassound` half alone, which stands at
+/// `false` for a soundless part, against that half ORed with a script's
+/// subscription — so the pass answers a gate a subscription asked for and not one
+/// the descriptor was born with. And a word that stores nothing reads exactly as
+/// no word at all: `publish_subscription` writes into a mark that stands and
+/// publishes to an id with none nothing (`runtime.rs` 2230-2246), so the stage
+/// registers the mark and asserts the mask landed rather than assuming the
+/// publication took.
 ///
 /// **Two refusals and no race.** The set is entered through the placement's live
 /// error arm and not through a refused confirmation read, so the whole case is
@@ -3590,14 +3617,12 @@ fn a_local_the_worker_holds_no_body_for_leaves_the_set_and_its_root_stops_being_
         .expect("the terrain is laid");
 
     // One part, and a script on it whose word stands at zero until the last stage.
-    // The word is there for one reason and it is the case's own: it is what puts the
-    // root in the pass below for a reason the uncertain set is not. Without it the
-    // record and the descriptor are the same, the equality test at the top of
-    // `sync_prim_bodies` skips the root however it was marked, no chunk is sent and
-    // no probe answers — and a case whose witness is a mark the pass did not raise
-    // reads as empty on a tree that never asked. The gate stands at the store's
-    // `hassound` half alone until the word rises, which is `false` for a soundless
-    // part.
+    // The word is there for one reason and it is the case's own: it is what makes
+    // the gate the chunk carries one a subscription asked for and not the store's
+    // `hassound` half alone, which stands at `false` for a soundless part. It is
+    // not what puts the root in the pass — [`cs_marked_for_retry`] raised that mark
+    // in the stage above, and the uncertain set keeps the root out of the equality
+    // test's skip however the two lists stand.
     let thread = ScriptThread::start().expect("the script thread starts");
     let runtime = thread.shared_runtime();
     let phantom_item = cs_item(CS_TURNED_UUID);
@@ -3672,13 +3697,28 @@ fn a_local_the_worker_holds_no_body_for_leaves_the_set_and_its_root_stops_being_
     cs_marked_for_retry(&scene, phantom);
 
     // ── The word moves, and the pass that is answered ─────────────────────────
-    // The word rising is what puts the root in the pass for a reason the uncertain
-    // set is not, and the gate it moves to is the one the batch sends to a local the
-    // worker holds nothing for. The mark [`cs_marked_for_retry`] raised is there as
-    // well and the two drive the same root into the same pass.
+    // The gate the word moves to is the one the batch sends to a local the worker
+    // holds nothing for. The mark [`cs_marked_for_retry`] raised is what puts the
+    // root in the pass, and the two drive the same root into the same pass.
+    //
+    // The mark has to stand before the publication, because `publish_subscription`
+    // stores into a mark that stands and publishes to an id with none nothing at
+    // all (`runtime.rs` 2230-2246). Without it the call is a no-op, the flag never
+    // rises, the refresh marks no root and the gate never moves — and this stage
+    // then reads as the pass it is on a tree that never took the word, which is
+    // why the mask is asserted and not assumed.
+    runtime.mark(SessionId::Item(phantom_item), 0);
     runtime.publish_subscription(
         SessionId::Item(phantom_item),
         cs_bit(ObjectEvent::CollisionStart),
+    );
+    assert_ne!(
+        runtime.subscription_mask(&[phantom_item]),
+        0,
+        "the publication stored nothing, so no mark stood under the item and the word \
+         moved no gate: the refresh marked no root, the gate below is the store's \
+         `hassound` half alone, and the pass runs on the retry mark whatever the word \
+         does"
     );
     hand_to_physics(&physics, &mut scene);
     assert!(
@@ -3708,6 +3748,600 @@ fn a_local_the_worker_holds_no_body_for_leaves_the_set_and_its_root_stops_being_
         marked
             .iter()
             .map(|(root, reason)| (*root, format!("{reason:?}")))
+            .collect::<Vec<_>>(),
+    );
+}
+
+// ── The part that travels in no chunk ────────────────────────────────────────
+
+/// A linkset part whose gate did not move travels in no chunk, and the retry
+/// mark tells it from a part the worker saw and did not answer (Q932's second
+/// self-review, on `asked.contains(&prim.local)` in the mark's filter).
+///
+/// **The burn the conjunct exists for, and the reason no case reached it.**
+/// `gate_deferred` carries a root's **whole descriptor** (`run.rs` 368) while
+/// `gates` carries only the parts whose gate moved and that root's uncertain
+/// ones (275-304), so a part of the root in neither never leaves this thread: it
+/// is in no chunk, and `asked` is the set of the locals the chunks **carried**
+/// (576). `vouched` is the subset the worker answered and `absent` the subset the
+/// probe answered `Missing` for, so a test over those two alone reads that part
+/// as one the worker saw and did not answer, and the root is marked for a resend
+/// every frame for the life of the region -- which is the frame the mark exists
+/// to skip. `e09c293795` added the conjunct for exactly that burn and the entry
+/// states it as the reason the set exists, and no case reached it: every mark
+/// assertion in the file then sat on a root whose every part was asked. Measured
+/// rather than reasoned, twice, and `run.rs`'s hash verified restored after each:
+/// the conjunct lifted on the tree with no case to reach it, the crate's whole
+/// library run **5651 passed, 0 failed, 1 ignored**; and the conjunct lifted alone
+/// on this tree, **5652 passed, 1 failed, 1 ignored**, the one failure this case,
+/// reading `the short pass raised 1 mark(s) over a root whose one part the chunk
+/// carried … [(1, "Flags")]`. The root is re-derived and its gate resent, which is
+/// the burn.
+///
+/// **How a part comes to travel in no chunk.** [`cs_weld`] gives every member the
+/// invalid collision sound, so the root's gate stands at `false` and one word
+/// published on it moves the root's own gate: 5425-5429's merge carries the root's
+/// word to every member, and `apply_contact_subscription` ORs it into each
+/// descriptor (`frame/scene_contact_subscription.rs` 193-203). The child here
+/// keeps the **zero** sound instead, which is what a fresh part holds
+/// (`stored_scene.rs` 24663) and what 5439's first disjunct subscribes on its
+/// own, so its gate already stands at the value the merge writes to it. It is in
+/// no `moved` list, the root holds no local of its in the uncertain set, and the
+/// chunk carries the root alone. The child is the one part of the record no set
+/// covers.
+///
+/// **Why the chunk has to be answered short.** The filter's first conjunct is
+/// `held.contains(root)`, and `held` is extended at 639 and 710 and nowhere else:
+/// the short arm and the chunk's error arm. A chunk answered **whole** (583-586)
+/// vouches and extends neither, so `held` stands empty and the filter marks no root
+/// whatever the other two conjuncts say. The first rig of this case did exactly
+/// that -- the linkset placed, the word rising, the chunk answered whole -- and
+/// lifting the conjunct left it green: the module's run came back **16 passed, 1
+/// failed**, and the failure was the case beside this one. So the worker has to
+/// hold no body for the part the record claims, which is what a refused placement
+/// leaves, and the chunk answers `Missing` and the short arm runs.
+///
+/// **What puts the root in the pass, and what does not.** Not the refusal. The
+/// error arm's mark reads `replaced_roots` (968), which 394 extends on the
+/// fall-through alone, and a root the record holds nothing for is in `place`
+/// alone, so a refused **placement** owes no mark at all; the case measures that
+/// too, and it is the same contract the open point at the bottom of
+/// `docs/found/Q932.md` is about one door later. The word raises it instead, by
+/// the route production uses: `publish_subscription` lifts the flag and
+/// `refresh_contact_subscriptions` marks every root the record holds
+/// (`frame/scene_contact_subscription.rs` 233-245) before `sync_prim_bodies`
+/// reads the dirty set.
+///
+/// **And the readings that make it a witness.** A root the pass never reached
+/// leaves `take_physics_dirty()` empty exactly as one it reached and answered
+/// does, so the case carries the fact that the word moved the descriptor instead
+/// of assuming it, and does it twice. The word's own landing is asserted off
+/// `subscription_mask`, because `publish_subscription` stores into a mark that
+/// stands and publishes to an id with none nothing at all (`runtime.rs`
+/// 2230-2246); and the control at the end turns the root, which takes the
+/// fall-through and places the compound, so the record comes back written at 397
+/// from the descriptor the word had already been ORed into and its gate for the
+/// root reads `true`. That second reading is what licenses the claim that a chunk
+/// was posted: `kept` holds whenever the record and the descriptor differ and only
+/// the gate differs, and `kept` with a root that did not skip at 241 always
+/// builds a non-empty `gates` -- the difference is a gate, so `moved` carries it,
+/// or the two stand equal with `uncertain` non-empty, so the append carries it, and
+/// the third case is the skip. The child's gate is read where it stands **before**
+/// the word rises and again after, so the case carries the fact that it never
+/// moved; and the root's is read after the short pass as well, because a chunk
+/// answered whole vouches the root too and would leave the same mark for a reason
+/// the conjunct has nothing to do with. Without any of the four, a tree that never
+/// sent a chunk at all passes.
+#[test]
+fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
+    let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let moved_item = cs_item(CS_MOVED_UUID);
+    let mut group = cs_weld(
+        &[CS_MOVED_UUID, CS_STOOD_UUID],
+        CS_STUCK_AT,
+        true,
+        &[Some(moved_item), None],
+    );
+    // The child keeps a collision sound and the root keeps the helper's invalid
+    // one. [`cs_weld`] writes the invalid sound to every member and its own doc
+    // gives the reason -- a rig whose gates rise on its own would witness nothing
+    // about the pass below -- and that is the root's reason here and not the
+    // child's. The two have to differ for one published word to move one gate and
+    // not two, and a soundless child would put both parts in the chunk and leave
+    // the mark reading off `vouched` alone.
+    group.parts[1].collision_sound_type = 0;
+    let mut scene = object_scene(
+        vec![group],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let local = |uuid: u128| {
+        scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(uuid))
+            .unwrap_or_else(|| panic!("the store holds no part for {uuid:#x}"))
+    };
+    let moved = local(CS_MOVED_UUID);
+    let stood = local(CS_STOOD_UUID);
+    assert_ne!(
+        moved, stood,
+        "the two parts are one local, so the record holds one gate and the case has no \
+         second part to leave untravelled"
+    );
+
+    // The gate of one part of the root's record, [`cs_gate`] widened to the whole
+    // linkset: the record is keyed by root and both parts of this case live inside
+    // one entry.
+    let gate_of = |scene: &Scene, part: u32| -> bool {
+        scene
+            .physics_placed
+            .get(&moved)
+            .unwrap_or_else(|| panic!("the frame placed no bodies for the root {moved}"))
+            .iter()
+            .find(|prim| prim.local == part)
+            .unwrap_or_else(|| panic!("the placed record holds no part for the local {part}"))
+            .wants_contact_events
+    };
+
+    // ── A refused placement claims both parts and places neither ───────────────
+    // The claim is what makes the chunk below answered short: the record names a
+    // part the worker holds neither as a placed part nor as a welded child, so
+    // `set_prim_contact_events` answers `Missing` for it, `found` comes back under
+    // the count, and the short arm runs and puts the root in `held` (639).
+    assert!(
+        scene.physics_placed.is_empty(),
+        "a hand-built scene arrives with its roots already marked for the sync, so this \
+         stage places the whole region and the chunk below is answered whole, `held` stays \
+         empty and the filter never runs"
+    );
+    assert!(
+        scene
+            .objects
+            .set_text(moved, Some("Moved".to_owned()), None),
+        "the edit that marks the root for the sync the full queue refuses"
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert!(
+        scene.physics_placed.contains_key(&moved),
+        "the refused placement took the claim back, so the record names no part and the \
+         pass below finds nothing to diff"
+    );
+    assert!(
+        physics
+            .scene_prim_state(moved)
+            .expect("the read")
+            .is_none(),
+        "the worker holds a body for the part the record claims, so the chunk below is \
+         answered whole, the root is vouched and `held` stays empty: the filter's first \
+         conjunct keeps the root out of the pass whatever the other two say"
+    );
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the refused placement left a local in the uncertain set, which it cannot: a root \
+         the record holds nothing for is in `place` alone, so `surviving` and `departed` \
+         are both empty and the error arm has no local to take. An entry here would put \
+         the child in the chunk through the append at 295-299, and the case would have no \
+         part that travels in no chunk: {:?}",
+        scene.physics_gate_uncertain.iter().copied().collect::<Vec<_>>(),
+    );
+    assert!(
+        !gate_of(&scene, moved),
+        "the root is subscribed by the store's `hassound` alone, whose first conjunct is \
+         `collision_sound_type >= 0`, and [`cs_weld`] gives it the invalid sound, so the \
+         word below has nothing to move"
+    );
+    assert!(
+        gate_of(&scene, stood),
+        "the child is subscribed by the store's `hassound` alone and holds the zero sound, \
+         so its gate does not stand at `true` already, the word below moves two gates and \
+         not one, and the child travels in a chunk like the root"
+    );
+    // The refusal owed no mark, and the case says so where it can be read. The
+    // error arm's mark reads `replaced_roots` (968) and 394 extends that on the
+    // fall-through alone, so a root the record held nothing for -- in `place`
+    // alone, with no old body -- marks nothing, and the record's claim stands
+    // against an equality test that skips it. The word below raises the mark by
+    // the route production uses instead.
+    assert!(
+        scene.objects.take_physics_dirty().is_empty(),
+        "the refused placement marked a root, so this assertion is the refusal's and not \
+         the word's, and the case drives the retry off a mark the error arm owed on a \
+         route it does not cover"
+    );
+
+    // ── The word rises, and the pass is answered short ─────────────────────────
+    // `publish_subscription` lifts the flag and `refresh_contact_subscriptions`
+    // marks every root the record holds before `sync_prim_bodies` reads the dirty
+    // set, so the root is in the pass by the route production puts it there. The
+    // mark registers the session first, and `publish_subscription` stores into a
+    // mark that stands and publishes to an id with none nothing at all
+    // (`runtime.rs` 2230-2246): every rig in this file that moves a gate calls the
+    // two in this order, and the omission is silent -- the flag never rises, the
+    // refresh marks no root, and the pass below never reaches this root at all.
+    runtime.mark(SessionId::Item(moved_item), 0);
+    runtime.publish_subscription(
+        SessionId::Item(moved_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    assert_ne!(
+        runtime.subscription_mask(&[moved_item]),
+        0,
+        "the publication stored nothing, so no mark stood under the item and the word \
+         moved no gate: the record and the descriptor are the same, the equality test at \
+         241 skips the root, and no chunk is built -- the mark below then reads empty on a \
+         tree that never sent one, and the control at the end is what catches it"
+    );
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        !gate_of(&scene, moved),
+        "the root's gate rose, so the chunk was answered whole and the root is vouched: \
+         `held` is extended by the short arm and the chunk's error arm alone (639, 710), a \
+         whole answer extends neither, and the filter marks nothing on that conjunct \
+         alone"
+    );
+    assert!(
+        gate_of(&scene, stood),
+        "the child's gate is not the one the store gave it, so it moved and travelled in a \
+         chunk after all"
+    );
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the short pass left a local in the uncertain set, so the root joins the next diff \
+         on its uncertainty and not on the mark, and the case witnesses a retry the rule \
+         owes and not one the filter raised: {:?}",
+        scene.physics_gate_uncertain.iter().copied().collect::<Vec<_>>(),
+    );
+    let marked = scene.objects.take_physics_dirty();
+    assert!(
+        marked.is_empty(),
+        "the short pass raised {} mark(s) over a root whose one part the chunk carried, \
+         answered `Missing` for and left in `absent`, and whose other part never left this \
+         thread: {:?}. The filter reads off `asked` and not off `vouched` and `absent` \
+         alone, because the record it walks is the root's whole descriptor while the \
+         chunks carry only the parts whose gate moved, and a part in neither is in no set \
+         at all. A root marked is a root the next frame re-derives and resends, so the \
+         frame spends a chunk, a read and a post per frame for the life of the region",
+        marked.len(),
+        marked
+            .iter()
+            .map(|(root, reason)| (*root, format!("{reason:?}")))
+            .collect::<Vec<_>>(),
+    );
+
+    // ── The control: the word did move the gate the record claims ──────────────
+    // A root the pass never reached leaves `take_physics_dirty()` empty exactly as
+    // one it reached and answered does, so the case carries the fact that the word
+    // moved the descriptor instead of assuming it. The turn is not the gate's: it
+    // takes the fall-through, the sync places the compound, and the record comes
+    // back written at 397 from the descriptor the word had already been ORed into.
+    assert!(
+        scene.objects.script_update_rotation(moved, CS_TURNED),
+        "the root did not take the turn, so the record and the descriptor still match and \
+         the control below places nothing"
+    );
+    assert!(
+        scene.objects.mark_changed(moved),
+        "the turn raised no mark of its own, so the root is not in the pass the control \
+         needs"
+    );
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        physics
+            .scene_prim_state(moved)
+            .expect("the read")
+            .is_some(),
+        "the control placed nothing, so the gate below is the one the refused placement \
+         wrote and not the one the worker was given"
+    );
+    assert!(
+        gate_of(&scene, moved),
+        "the record's gate for the root is the store's `hassound` half alone and not the \
+         descriptor the word was ORed into, so the word never moved it: the pass above \
+         skipped the root at 241, sent no chunk, and the mark it read empty was empty \
+         because no chunk ran and not because the filter told the child apart from a part \
+         the worker never saw"
+    );
+}
+
+// ── The short answer whose confirmation read is refused ───────────────────────
+
+/// A placement the worker answers one-short and the read that would correct it is
+/// refused: the batch's locals stay unconfirmed and their roots are marked
+/// (Q932's second self-review, on `reconcile_placed`'s `false` arm at `run.rs`
+/// 917-920).
+///
+/// **The door no case reached.** `reconcile_placed` returns `bool` for one reason
+/// -- so the caller can tell a settled batch from a refused confirmation read --
+/// and its `false` arm is the only new door into `Scene::physics_gate_uncertain`
+/// from the placement side. The refused-read rig beside it refuses the **gate
+/// batch's** read (700); the two refused-replacement cases reach the set through
+/// the live `Err` arm's `surviving` (967) or the probe's `Missing` arm (675);
+/// `a_reconcile_the_stopped_worker_cannot_answer_drops_the_claims` calls
+/// `reconcile_placed` **directly** with a stopped worker and never runs the
+/// caller's pair; and `a_mixed_batch_keeps_the_held_part_and_drops_only_the_refused_claim`
+/// drives this same short `Ok` with a **live** worker, so its read answers and the
+/// `true` arm runs. Lifting either call at 918 or 919 left the suite green.
+///
+/// **Both doors are witnessed now, each by its own mutation and at its own
+/// line.** The pair ran one door at a time on the crate's whole library run,
+/// `run.rs`'s hash verified restored after each, and both legs read the same
+/// figure: `5652 passed, 1 failed, 1 ignored`. Lifting 919 alone leaves the set
+/// filled and the root unmarked, and the case reddens at the mark assertion
+/// inside the drain — `the refused read raised no mark for the root … : []` in
+/// 183.74 s — with the 96-attempt cap **not** firing, so the refusal is still
+/// the refusal and not a rig that never produced one. Lifting 918 alone leaves
+/// the mark rising and the set empty, and the case reddens at the cap instead —
+/// `the rig ran 96 times and no attempt left the batch in the uncertain set` in
+/// 185.55 s — and the mark assertion is never reached. An earlier round lifted
+/// both together, with the filter's `asked` conjunct as well, and reddened at
+/// the cap alone; the pair apart is what tells the two doors.
+///
+/// **Why the fill stops one short, which is the review's prescription corrected.**
+/// The review asked for "a full queue parked through `Physics::hold_worker`, as
+/// `cs_refused_handoff` already does", and a queue **at** the bound refuses
+/// `sync_scene_prims` itself: the match takes the `Err` arm at 930, `surviving` is
+/// empty on a first placement, and the door walked is 967 and not 918 -- the one
+/// the two refused-replacement cases already hold. The sync has to be **posted and
+/// answered short** for the read to be reached at all, so the fill stops at
+/// `REQUEST_QUEUE - 1` and the hold opens after it, which is the same fill the
+/// refused-read rig uses for the same reason and the same deadlock it documents at
+/// 2672-2681: the sync's post takes the slot the hold was left for.
+///
+/// **And the race is the rig's own, not this case's.** The sync's post and the
+/// read's are twenty lines apart inside one call with `Physics::with_scene`
+/// blocking between them, so the queue has to be brought back to the bound by a
+/// thread while the call waits. The loop runs to `CS_RIG_ATTEMPTS` for the reason
+/// the rig above gives, and a lost attempt is one of two the entry tells apart: a
+/// read that answered settles the batch and leaves the entry with the one claim
+/// the worker holds, and a sync the bound refused whole leaves it with both. Only
+/// the refused read leaves the set filled.
+///
+/// **The three readings of the entry, and this is the middle one.** An answered
+/// read keeps one of the batch's two claims (`a_mixed_batch_...`); a read a **live**
+/// worker refused keeps them both, on `worker_is_gone`'s reason -- the worker may
+/// still hold the bodies the sync placed (`reconcile_placed`'s own doc, 1212-1214);
+/// and a read of a worker that is **gone** keeps neither and takes the claims back
+/// (`physics_sit_replay.rs` 582). The entry's length is what tells the three apart,
+/// and it is the reason the assertion below reads it and not only the set.
+///
+/// **The short answer's source is the NaN child**, the same refusal
+/// `a_mixed_batch_...` drives: admission's clamp lets a NaN scale through because
+/// both of its comparisons are false for NaN, and the finite guard refuses it in
+/// `place_prim`. So the batch is two locals and the answer is one.
+#[test]
+fn a_short_answer_whose_read_is_refused_leaves_the_batch_unconfirmed() {
+    let mut attempt = 0usize;
+    let (mut scene, physics, root, child) = loop {
+        attempt += 1;
+        let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+        let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+        let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+        physics
+            .set_scene_terrain(&cells)
+            .expect("the terrain is laid");
+
+        let mut group = cs_weld(
+            &[CS_SHORT_ROOT_UUID, CS_SHORT_CHILD_UUID],
+            CS_STUCK_AT,
+            true,
+            &[None, None],
+        );
+        group.parts[1].shape.scale = [f32::NAN; 3];
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let root = scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(CS_SHORT_ROOT_UUID))
+            .expect("the root admits");
+        let child = scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(CS_SHORT_CHILD_UUID))
+            .expect("the child admits");
+        assert_ne!(child, root, "the refused part is the child, not the root");
+
+        // The arrival marks are spent before the rig and the root is marked after
+        // them, so the only mark the rig can raise is the retry it owes. `all`
+        // would carry every live root without spending them, and a mark the scene
+        // arrived with is indistinguishable from one a refusal raised.
+        scene.objects.take_physics_dirty();
+        assert!(
+            scene.objects.mark_changed(root),
+            "the root is not in the pass the rig drives"
+        );
+
+        // ── The worker parked, and the queue filled to one slot short ──────────
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        physics
+            .hold_worker(entered_tx, release_rx)
+            .expect("the parked heartbeat reaches the worker");
+        entered_rx
+            .recv_timeout(CS_WAIT)
+            .expect("the worker is inside the held heartbeat");
+
+        // The shareable handle and not a `&Physics`, because the fill is a thread
+        // of its own and the pass below runs on this one: `Physics` is `Send` and
+        // not `Sync`, so two `&Physics` on two threads would want `Physics: Sync`.
+        // The rays are [`CS_SIT_LOCAL`]'s, for the reason the rig above gives.
+        let handle = physics.handle();
+        let stop = AtomicBool::new(false);
+        let stop_flag = &stop;
+        let mut waiting = std::thread::scope(|scope| {
+            // The guard puts the store **before** the join: the filler's only exit
+            // is the flag and the scope joins it, so a panic inside
+            // `sync_prim_bodies` below -- a dead worker makes `with_scene`'s answer
+            // recv fail, and the call carries `.expect`s of its own -- unwinds past
+            // any store and leaves the filler spinning on refusals for the life of
+            // the process, with the join then blocking on it.
+            struct FillStop<'a>(&'a AtomicBool);
+            impl Drop for FillStop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let filler = scope.spawn(move || {
+                let mut waiting = Vec::new();
+                let mut opened = false;
+                while !stop_flag.load(Ordering::Acquire) {
+                    let receiver = handle.sit_ray_post(
+                        CS_SIT_LOCAL,
+                        CS_FALL_AT,
+                        [0.0, 0.0, 1.0],
+                        [0.0, 0.0, 0.0],
+                    );
+                    // Four outcomes and not two, because `try_recv` takes the answer
+                    // with it: a post the worker has already served answers
+                    // `Ok(Ok(_))` **at the check**, and pushing that receiver hands
+                    // the drain below one with nothing in it. The rig above carries
+                    // the measurement that makes the arm load bearing.
+                    match receiver.try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => waiting.push(receiver),
+                        Ok(Err(_)) | Ok(Ok(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
+                    }
+                    if !opened && waiting.len() >= REQUEST_QUEUE - 1 {
+                        opened = true;
+                        let _ = release_tx.send(());
+                    }
+                }
+                waiting
+            });
+            // The pass, on this thread: it posts the sync, blocks inside
+            // `Physics::with_scene` on the answer, and posts the read.
+            {
+                let _stop = FillStop(stop_flag);
+                sync_prim_bodies(&physics, &mut scene, false);
+            }
+            filler.join().expect("the filler thread")
+        });
+        let total = waiting.len();
+        assert!(
+            total >= REQUEST_QUEUE - 1,
+            "the filler took only {total} posts, so the queue was never at the bound when \
+             the pass below ran and the read was not refused for the reason this case names"
+        );
+        // The queue has to be empty again before the answered pass below, or its
+        // batch and its read are refused for a reason this case does not name. The
+        // answers come in the order the posts went in, so the scan runs forward
+        // from a cursor and not from the front every time.
+        let mut pending = total;
+        let mut cursor = 0usize;
+        let drained = Instant::now() + Duration::from_secs(30);
+        while pending > 0 {
+            for receiver in &mut waiting[cursor..] {
+                if receiver.try_recv().is_ok() {
+                    cursor += 1;
+                    pending -= 1;
+                } else {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < drained,
+                "{pending} of the {total} sit rays the filler queued were never answered once \
+                 the pass finished, so the worker is not serving the request queue again and \
+                 the answered pass below would be refused for a reason this case does not name"
+            );
+            if pending > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // ── The attempt's verdict ──────────────────────────────────────────────
+        if scene.physics_gate_uncertain.contains(&root)
+            && scene.physics_gate_uncertain.contains(&child)
+        {
+            break (scene, physics, root, child);
+        }
+        assert!(
+            attempt < CS_RIG_ATTEMPTS,
+            "the rig ran {CS_RIG_ATTEMPTS} times and no attempt left the batch in the \
+             uncertain set, so no attempt refused a confirmation read: the sync's post and \
+             the read's are twenty lines apart inside one call and the filler's post never \
+             landed between them. The entry holds {} of the batch's two claims, which is a \
+             read that answered and not a sync the bound refused whole -- a whole refusal \
+             leaves both and a settled one leaves the single claim the worker holds",
+            scene
+                .physics_placed
+                .get(&root)
+                .map_or(0, |entry| entry.len()),
+        );
+    };
+
+    // ── The entry a live worker's refusal leaves ───────────────────────────────
+    let entry = scene
+        .physics_placed
+        .get(&root)
+        .expect("a live worker's refusal keeps the batch's claims, so the entry goes only on \
+                 a read of a worker that is gone");
+    assert_eq!(
+        entry.len(),
+        2,
+        "the entry keeps {} of the batch's two claims and an answered read would have kept \
+         one: the refused child's claim goes only on a read that names it, and this one was \
+         refused",
+        entry.len()
+    );
+    assert_eq!(
+        entry[0].local, root,
+        "the held root keeps its claim, and the record is the descriptor's order"
+    );
+    assert_eq!(
+        entry[1].local, child,
+        "the refused child keeps its claim beside the root's, which is the live worker's \
+         refusal and not the gone worker's retraction"
+    );
+
+    // ── The retry the refusal owes ─────────────────────────────────────────────
+    // Read where it can still be read and raised again, as [`cs_marked_for_retry`]
+    // does: `take_physics_dirty` spends what it returns and the retry is driven by
+    // exactly that mark.
+    let marked = scene.objects.take_physics_dirty();
+    let named: Vec<_> = marked
+        .iter()
+        .map(|(marked_root, reason)| (*marked_root, format!("{reason:?}")))
+        .collect();
+    assert!(
+        marked.iter().any(|(marked_root, _)| *marked_root == root),
+        "the refused read raised no mark for the root, so nothing looks at it again while \
+         both of its locals stand unconfirmed and the record claims a body for a part the \
+         worker may not hold: {named:?}"
+    );
+    scene.objects.mark_subscription_refresh(&[root]);
+
+    // ── The next pass, answered ────────────────────────────────────────────────
+    // The root joins the diff on its uncertainty and not on a descriptor that
+    // differs -- the record and the store agree on both parts -- and the chunk it
+    // sends carries both at the gate they stand at. The child's entry answers
+    // `Missing` from the setter and `None` from the read, so the probe arm takes it
+    // out as a local holding no body, and the pass's intersection of the set with
+    // the vouched locals takes the root out. A rig that stopped at the refusal
+    // would witness a set nothing ever empties.
+    sync_prim_bodies(&physics, &mut scene, false);
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the answered pass left {} of the batch uncertain: {:?}, so the retry the refusal \
+         owed is a retry the frame pays every frame for as long as the desync stands",
+        scene.physics_gate_uncertain.len(),
+        scene.physics_gate_uncertain.iter().copied().collect::<Vec<_>>(),
+    );
+    let left = scene.objects.take_physics_dirty();
+    assert!(
+        left.is_empty(),
+        "the answered pass raised {} mark(s) over a root it had just settled: {:?}, so the \
+         mark the refusal owed is re-raised by the pass that spent it",
+        left.len(),
+        left.iter()
+            .map(|(marked_root, reason)| (*marked_root, format!("{reason:?}")))
             .collect::<Vec<_>>(),
     );
 }
