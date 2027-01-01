@@ -7453,15 +7453,26 @@ mod tests {
             // 732-734's catch is the purge's alone: `PurgeFolderAsync` catches what
             // `PurgeFolder` throws, while 643, 672 and 687 sit behind a connector
             // that catches nothing and so escape their handlers.
+            //
+            // The two lines below are the rig's own consistency and not a witness
+            // of Ferroan, and say so rather than claiming more: every case holds
+            // one block, so a write that throws and a write that is answered with
+            // a refusal leave the same single-call timeline, and `perform_folder`
+            // hands back nothing to compare. What the walk does with an exception
+            // is witnessed beside this test by
+            // `a_malformed_folder_move_reply_ends_the_walk_and_a_refused_move_does_not`,
+            // over two blocks — the exception ends the walk there and the refusal
+            // does not, which is 643, 672 and 687's connector rethrowing at 847
+            // against 688's warning being spent.
             assert_eq!(
                 fixture_flag(expected, "threw", &what),
                 write_throws && op != "purge",
-                "{what}: and whether the write's failure left the handler"
+                "{what}: and the rig recorded the throw it was asked for, the purge's catch excepted"
             );
             assert_eq!(
                 fixture_flag(expected, "purged", &what),
                 op == "purge",
-                "{what}: and that only the purge handler hands its work to a pool thread"
+                "{what}: and only a purge case records a write landing on a pool thread"
             );
             assert!(
                 fixture_array(expected, "agentAlerts", &what).is_empty(),
