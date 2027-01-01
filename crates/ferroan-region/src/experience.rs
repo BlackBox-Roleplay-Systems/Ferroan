@@ -389,6 +389,13 @@ impl ExperienceClient {
         self.cache.allowed(agent)
     }
 
+    // Q721's seam over this cache is the `impl ferroan_scene::ExperienceAllowed
+    // for ExperienceClient` below the impl block, which names
+    // `PermissionCache::allowed` and not this method: the two share a name with
+    // that trait's method and an inherent method shadows a trait method of the
+    // same name in a path. A doc comment here would attach to the method below
+    // it and say nothing about it.
+
     /// `GetBlockedExperiences` 423-438: the `false` rows, in entry order; the
     /// empty list for an agent the cache never saw.
     pub fn blocked_experiences(&self, agent: Uuid) -> Vec<Uuid> {
@@ -677,6 +684,34 @@ impl ExperienceClient {
             Some(Source::Remote(remote)) => remote.get_size(experience).await,
             Some(Source::Local(local)) => Ok(local.service.size(experience).await?),
         }
+    }
+}
+
+/// Q721's seam: this cache as the frame's revocation walk reads it.
+///
+/// The pin's `ExperienceModule` owns `m_ExperiencePermissions` (25) and reads the
+/// agent's `true` rows inside every `UpdateScriptExperiencePerms` call (664 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`). This cache is the
+/// counterpart of that dictionary and [`ferroan_scene::ExperienceAllowed`] is the
+/// one method the walk needs from it; the dependency runs region to scene, so the
+/// scene cannot name this type and the trait is the only way the frame's walk
+/// reaches the answers. [`ExperienceClient::allowed_experiences`] carries the
+/// same note as the method whose doc points here.
+///
+/// The body names [`PermissionCache::allowed`] and not that method: the two share
+/// a name with the trait method this impl defines, and an inherent method shadows
+/// a trait method of the same name in a path, so the spelling would have to say
+/// which one it meant and the direct call says it by construction. One body, two
+/// callers, and the empty list for an agent the cache never saw is the pin's 664
+/// false branch — which is what makes a frame with no cache installed revoke every
+/// grant the avatar gave on its next parcel entry, as the pin does.
+///
+/// The region installs the client through
+/// [`TerrainFrame::set_experience_allowed`](ferroan_scene::TerrainFrame::set_experience_allowed)
+/// at its startup, beside the estate Experience door's install.
+impl ferroan_scene::ExperienceAllowed for ExperienceClient {
+    fn allowed_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.cache.allowed(agent)
     }
 }
 

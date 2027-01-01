@@ -38,7 +38,7 @@
 //!    shutdown closes at `startup.rs` 1868; then the viewers are told, and there
 //!    are two ways to tell them. A handle holding the circuits-watch sender
 //!    flips it (1869), which is what makes every connected viewer's dispatch task
-//!    send `CircuitStop::Shutdown` (`circuit_dispatch.rs` 657): a
+//!    send `CircuitStop::Shutdown` (`circuit_dispatch.rs` 658): a
 //!    reliable `KickUser` carrying the pin's own text `The simulator is going
 //!    down.` (`crates/ferroan-client/src/circuit.rs` 2863–2874) and then
 //!    `DisableSimulator` (2855–2862), the two packets `Scene.Close`'s kick loop

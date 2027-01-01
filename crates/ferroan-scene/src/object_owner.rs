@@ -79,12 +79,18 @@
 //! loops, so a caller who is not a god and names an owner gets nothing at
 //! all, properties included.
 //!
-//! Four of the pin's words have no counterpart here and are recorded in
-//! `docs/found/Q757.md`: `TaskInventoryItem.OwnerChanged` (254, 1827), which no
-//! Ferroan item carries and which the pin reads only in `ResumeScripts`
-//! (1999–2034), the reader at 2027 and the clear at 2030 — so the pin posts an
-//! inventory script's owner event when the script resumes, and Ferroan does not
-//! port that resume; `InvalidateEffectivePerms` (3634), whose cached masks
+//! Three of the pin's words have no counterpart here and are recorded in
+//! `docs/found/Q757.md`. The fourth, `TaskInventoryItem.OwnerChanged` (254,
+//! 1827), had none when this module was written and Q897's review carried it
+//! over: [`crate::InventoryItem::owner_changed`] is the row's word now, both
+//! setters below write it as 254 and 1827 do, and
+//! [`crate::StoredScene::owner_changed_scripts`] is the read the pin's
+//! `ResumeScripts` (1999–2034) takes at 2027 and
+//! [`crate::StoredScene::clear_item_owner_changed`] the clear it takes at 2030;
+//! the walk that runs both is `frame/scene_rez_new_script.rs`'s
+//! `resume_group_scripts`. `docs/found/Q757.md`
+//! records the gap and its closing. What is left without a counterpart:
+//! `InvalidateEffectivePerms` (3634), whose cached masks
 //! Ferroan does not keep — `client_flags::LinksetPermissions::from_parts` folds
 //! the linkset's on read; `HasGroupChanged` and `HasInventoryChanged`
 //! (257–258, 284–285, 6610), no aggregate to flip; and
@@ -261,10 +267,13 @@ pub fn set_owner_id(parts: &mut [ObjectPart], owner: Uuid) {
 /// The pin's two early returns are the null part (236–237), which a Ferroan
 /// part always has, and the empty inventory (240–244), which returns before
 /// the serial moves — so a part with no contents keeps the serial it loaded
-/// with. `item.OwnerChanged = true` (254) has no counterpart: no Ferroan item
-/// carries the word, and `docs/found/Q757.md` records it. The two grant words
-/// the pin zeroes (252–253) land here as they do on the buy path
-/// (`crate::StoredScene::give_to_temp_wearer`), which records the same reading.
+/// with. The two grant words the pin zeroes (252–253) land here as they do on the
+/// buy path (`crate::StoredScene::give_to_temp_wearer`), which records the same
+/// reading, and so does `item.OwnerChanged = true` (254), which Q897's review
+/// carried over: the row carries the word now and
+/// [`crate::StoredScene::owner_changed_scripts`] reads it. The pin sets it for
+/// every item in the loop and not only the ones whose owner moved, so it is set
+/// here too and not inside the `owner != item.owner_id` test.
 pub fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
     if part.items.is_empty() {
         return;
@@ -276,6 +285,7 @@ pub fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
         item.owner_id = owner;
         item.perms_mask = 0;
         item.perms_granter = Uuid::nil();
+        item.owner_changed = true;
     }
     // The serial moves last here and first in [`change_inventory_group`], as
     // the pin's two methods order it (259 against 278).
@@ -310,8 +320,11 @@ pub fn change_inventory_group(part: &mut ObjectPart, group: Uuid) {
 /// words and inventory fold [`crate::prim_flags::apply_next_owner`] already
 /// ports, and whose `Inventory.ApplyNextOwnerPermissions`
 /// (`SceneObjectPartInventory.cs` 1820–1831) narrows the three item words and
-/// zeroes the two grant words. `item.OwnerChanged = true` (1827) has no
-/// counterpart, as on [`change_inventory_owner`].
+/// zeroes the two grant words, and sets `item.OwnerChanged` (1827) as
+/// [`change_inventory_owner`] sets it at 254: the fold is an owner change as far
+/// as the script thread is concerned, and
+/// [`crate::StoredScene::owner_changed_scripts`] reads it, so the next group-wide
+/// resume posts the item's `changed(CHANGED_OWNER)`.
 ///
 /// `AggregateInnerPerms()` (5656) is not run: it recomputes the group's
 /// aggregated inner permission words, which [`crate::prim_flags::
@@ -321,6 +334,9 @@ fn apply_next_owner_permissions(parts: &mut [ObjectPart]) {
     crate::prim_flags::apply_next_owner(parts);
     for part in parts.iter_mut() {
         for item in &mut part.items {
+            // 1827, between the three folds `prim_flags::apply_next_owner` ran
+            // and the two grant words below.
+            item.owner_changed = true;
             item.perms_mask = 0;
             item.perms_granter = Uuid::nil();
         }
@@ -873,6 +889,7 @@ mod tests {
             running: true,
             perms_granter: granter,
             perms_mask: 7,
+            owner_changed: false,
         }
     }
 

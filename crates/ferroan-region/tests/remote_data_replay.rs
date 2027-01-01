@@ -348,6 +348,7 @@ fn replay_part(part_id: u128, item: u128, asset: u128) -> ObjectPart {
         // carries them; the remote-data handlers read the item id alone.
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     });
     part
 }

@@ -19,7 +19,7 @@ use std::fs;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -517,10 +517,22 @@ fn status_of(case: &Value) -> u16 {
 /// `posted=0` would then read as a gate rather than as a harness fault.
 struct StoreProbe {
     url: String,
-    posts: Arc<AtomicUsize>,
-    body: Arc<Mutex<Option<String>>>,
+    log: Arc<Mutex<Log>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// What this probe has taken: the requests it accepted and the body of the last
+/// one it could read.
+///
+/// Both go up in the one critical section and never apart, as
+/// `tests/offline_message.rs`'s log does (Q964): a reader that waits for one
+/// witness and reads the other must not be able to see one and not the other, in
+/// either direction. A count that can be read without the body beside it is a
+/// count a reader can be ahead of.
+struct Log {
+    posts: usize,
+    body: Option<String>,
 }
 
 impl StoreProbe {
@@ -532,10 +544,12 @@ impl StoreProbe {
         // interval is short enough that the wait a case does not use costs nothing
         // and the one it does is not visible.
         listener.set_nonblocking(true).unwrap();
-        let posts = Arc::new(AtomicUsize::new(0));
-        let body = Arc::new(Mutex::new(None));
+        let log = Arc::new(Mutex::new(Log {
+            posts: 0,
+            body: None,
+        }));
         let stop = Arc::new(AtomicBool::new(false));
-        let (served, seen, halted) = (Arc::clone(&posts), Arc::clone(&body), Arc::clone(&stop));
+        let (taken, halted) = (Arc::clone(&log), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
             while !halted.load(Ordering::SeqCst) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -550,17 +564,29 @@ impl StoreProbe {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
-                served.fetch_add(1, Ordering::SeqCst);
-                if let Some(text) = request_body(&mut stream) {
-                    *seen.lock().unwrap() = Some(text);
+                // The read runs outside the lock: it waits on a socket for up to
+                // the five seconds above, and the log is held for an assignment
+                // and an increment.
+                let text = request_body(&mut stream);
+                // The body and the count that stands for it go up in the one
+                // critical section, and not one after the other, as
+                // `tests/offline_message.rs`'s probe does (Q964): a reader that
+                // waits for one witness and reads the other must not be able to
+                // see one and not the other.
+                let mut log = taken.lock().unwrap();
+                if let Some(text) = text {
+                    log.body = Some(text);
                 }
+                // A connection whose body could not be read is still a request
+                // this store took, and the count has always counted it.
+                log.posts += 1;
+                drop(log);
                 let _ = write_reply(&mut stream, status, &reply);
             }
         });
         Self {
             url,
-            posts,
-            body,
+            log,
             stop,
             thread: Some(thread),
         }
@@ -583,13 +609,14 @@ impl StoreProbe {
     }
 
     fn posts(&self) -> usize {
-        self.posts.load(Ordering::SeqCst)
+        self.log.lock().unwrap().posts
     }
 
     fn body(&self) -> String {
-        self.body
+        self.log
             .lock()
             .unwrap()
+            .body
             .clone()
             .unwrap_or_else(|| "-".to_owned())
     }
