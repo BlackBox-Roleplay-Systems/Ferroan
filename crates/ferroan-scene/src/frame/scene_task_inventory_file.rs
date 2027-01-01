@@ -1044,7 +1044,15 @@ impl Scene {
     /// map and `friend_grant` answers `false`, the pair the neighbouring handlers
     /// on main pass, so a friend of the owner with `CanModifyObjects` is not yet
     /// told here what 969 would tell them.
-    fn can_edit_object_inventory(&self, agent: Uuid, local_id: u32) -> bool {
+    ///
+    /// Two callers, and the second is the reason this is `pub(super)` and not
+    /// private: Q856's `RequestTaskInventory` (289) reads it to decide whether the
+    /// file's asset ids and privileged mask are the privileged ones, and Q938's
+    /// `RemoveTaskInventory` (287) reads it at `Scene.Inventory.cs` 1909 as the
+    /// pin's own gate before the row is looked up at 1912 — the same method, the
+    /// same two arguments and the same silent refusal, reached from the other side
+    /// of the same inventory.
+    pub(super) fn can_edit_object_inventory(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);

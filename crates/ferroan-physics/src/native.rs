@@ -938,15 +938,15 @@ struct HeldPrim {
     /// non-physical writes it from the body it removes.
     motion: RetainedMotion,
     /// Q465b: the actor's `_acceleration`, and the `_velocity` the last drain
-    /// compared against to work it out. [`Self::drain_accelerations`] is the
-    /// per-step half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10) that this
-    /// scene does not otherwise keep: `prim_state` reads a body's pose and
+    /// compared against. [`RegionScene::drain_accelerations`] is the
+    /// once-per-heartbeat half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10)
+    /// this scene does not otherwise keep: `prim_state` reads a body's pose and
     /// motion live, so nothing here writes them between two reads, and an
-    /// acceleration is a difference between two steps and has to be stored to
-    /// be answered. A static or kinematic part is never drained and answers the
-    /// zero this starts at, as `ApplyStepState`'s own guards leave
-    /// `_acceleration` there (682-683 and 706-707, Pin10) and the `IsPhysical`
-    /// setter zeroes it on the way out (1387, Pin10).
+    /// acceleration is a difference across the whole heartbeat over the
+    /// heartbeat's own seconds, so it has to be stored. A static or kinematic
+    /// part is never drained and answers the zero this starts at: the guards
+    /// leave it there (682-683 and 706-707, Pin10) and the `IsPhysical` setter
+    /// zeroes it on the way out (1387, Pin10).
     drain: DrainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
@@ -1063,10 +1063,10 @@ struct DrainedMotion {
     acceleration: [f32; 3],
     /// Whether the body was active at the last drain. The pin reads the same
     /// fact off `BodyStateFlags.JustDeactivated` (727, Pin10), which only a
-    /// body the step buffer holds can carry; this scene walks every dynamic
-    /// part, so it keeps the flag itself to tell a body that slept **this**
-    /// step — which the pin zeroes — from one that was already asleep and out
-    /// of the buffer, whose `_acceleration` the pin leaves alone.
+    /// body the step buffer holds can carry, and that buffer is filled on the
+    /// last step of a heartbeat alone (3288): the pin's flag names a body that
+    /// slept in that step only, while this one is the wider and names one that
+    /// slept anywhere in the heartbeat, and the pin leaves the earlier report.
     active: bool,
 }
 
@@ -1094,29 +1094,33 @@ fn approx_zero(vector: [f32; 3], epsilon: f32) -> bool {
 
 /// `StepAcceleration` (`JoltPrim.cs` 1222-1234, Pin10: the ubODE rule comment
 /// 1222-1225 over the method 1226-1234), the arithmetic `ApplyStepState` runs
-/// at 727 to fill `_acceleration`: the change of velocity over the last step,
-/// "as ubODE works it out" in the file's own words at 1989.
+/// at 727 to fill `_acceleration`: the change of velocity over the time the
+/// drain covers, "as ubODE works it out" in the file's own words at 1989.
 ///
 /// The three guards are the pin's and in its order. A new velocity within
 /// `0.005` of zero is snapped to the zero first, so a body that has come to
-/// rest divides by a step that changed nothing; a body that went to sleep this
-/// step, or a step of no positive length — `!(stepSeconds > 0f)` also takes a
-/// NaN, as C#'s `>` does — answers the zero without dividing; and a result
-/// within `0.01` of zero is snapped to it, which is what makes a resting body
-/// answer exactly `Vector3.Zero` rather than a float residue of the contact
-/// solver. The multiply is OpenMetaverse's: `(newVel - oldVel) * (1f /
-/// stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already spells.
+/// rest divides by a span that changed nothing; a body that went to sleep
+/// during it, or a span of no positive length — `!(stepSeconds > 0f)` also
+/// takes a NaN, as C#'s `>` does — answers the zero without dividing; and a
+/// result within `0.01` of zero is snapped to it, which is what makes a resting
+/// body answer exactly `Vector3.Zero` rather than a float residue of the
+/// contact solver. The multiply is OpenMetaverse's: `(newVel - oldVel) *
+/// (1f / stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already
+/// spells.
 ///
 /// The `stepSeconds` handed in is the time the drained velocity change spans,
-/// which in this crate is the step and not the solver slice inside it:
+/// which in this crate is the **heartbeat** and not either of the two figures
+/// inside it — the fixed step and the solver slice the step divides into:
 /// [`RegionScene::drain_accelerations`] carries the pin's two paths and why.
 ///
 /// Neither arm of that guard has a test, and the two reasons differ. `no_span`
 /// is unreachable by construction: this function's only caller is
 /// [`RegionScene::drain_accelerations`], and its one call site sits behind
-/// `thread.rs` 3745's `dt.is_finite() && dt > 0.0` gate on `advance`, so the
-/// `step_seconds` handed down is finite and positive at every call and this
-/// half is a contract rather than a case. `went_to_sleep` is reachable in
+/// `thread.rs`'s `dt.is_finite() && dt > 0.0` gate on `advance` and behind
+/// `steps > 0`, which a heartbeat only satisfies when its own `frame_seconds`
+/// was finite and positive (`SubstepAccumulator::advance` returns 0 otherwise),
+/// so the `step_seconds` handed down is finite and positive at every call and
+/// this half is a contract rather than a case. `went_to_sleep` is reachable in
 /// production — the engine's deactivation listener `on_body_deactivated`
 /// queues a delta when Jolt puts a body to sleep inside a step, and the
 /// vehicle rest rule calls `deactivate` once `held_time` passes
@@ -3706,10 +3710,28 @@ impl RegionScene {
         (self.last_time_step, self.push_force_scale)
     }
 
+    /// One heartbeat: `steps` fixed steps of `dt`, and then the one report the
+    /// pin makes for the whole of it.
+    ///
+    /// `heartbeat` is the `timeStep` `Simulate` was called with
+    /// (`JoltScene.cs` 2923, Pin10) and not the `n * dt` the steps cover: the
+    /// pin collects the body state on the last step only
+    /// (`backend.Step(dt, last ? _bodyBuf : Span<BodyState>.Empty, ...)`, 3288)
+    /// and hands every entry it collected to `ApplyStepState` with the
+    /// heartbeat's own duration (`ReportStep(backend, in r, timeStep, ...)`,
+    /// 3300, over `p?.ApplyStepState(in bs, timeStep)`, 3199), so
+    /// `StepAcceleration` divides the change of velocity across the whole
+    /// heartbeat by the heartbeat. `DrainCoversSeconds = n * dt` one line above
+    /// (3299) is the covered time and the pin keeps the two apart — it is what
+    /// `_arrivalStepped` accumulates (`JoltPrim.cs` 710) and what a slow-step
+    /// warning reads (998), never the acceleration's divisor. A heartbeat that
+    /// steps nothing reports nothing: `if (n == 0) return 1f;` (3262-3263), which
+    /// leaves the last report standing.
     pub(crate) fn advance(
         &mut self,
         steps: i32,
         dt: f32,
+        heartbeat: f32,
         collision_steps: i32,
     ) -> Result<(), NativeError> {
         // The record's buffer holds this advance's steps and nothing before
@@ -3725,6 +3747,7 @@ impl RegionScene {
         // step that consumes the moves (`JoltScene.cs` 2806–2834): the pin's
         // `timeStep` at rate 0, `n * dt` on the substepping path (3119).
         self.step_supports(steps as f32 * dt);
+        let mut result = Ok(());
         for index in 0..steps {
             // `Simulate`'s order (`JoltScene.cs` 2818–2822, Pin9): the
             // script forces arm and apply once per heartbeat, after the drains
@@ -3732,18 +3755,44 @@ impl RegionScene {
             // collision slice of this update and a region-axes force is on the
             // body before `Update2` accumulates it.
             self.step_script_forces(dt);
-            self.update(dt, collision_steps)?;
+            // A step that failed ends the heartbeat as `?` ended this loop, but
+            // the report still runs: the pin's `ReportStep` reads what
+            // `backend.Step` returned and is not guarded on its error, and the
+            // drain used to run inside [`Self::update`] ahead of that check.
+            if let Err(error) = self.update(dt, collision_steps) {
+                result = Err(error);
+                break;
+            }
             // Q909's second FIX: a heartbeat that runs more than one backend
             // step records each of them but the last, which is the one
             // `SimulateSubsteps` gives the character buffer and therefore the one
             // the drain reports (`JoltScene.cs` 3288 and 3300 at Pin10). The
             // last step's readout is taken after this returns, so capturing it
-            // here too would write one character twice under two numbers.
+            // here too would write one character twice under two numbers. A step
+            // that failed takes the break above and captures nothing, as the
+            // `?` this replaced did.
             if self.step_record && index + 1 < steps {
                 self.capture_step_record(index);
             }
         }
-        Ok(())
+        // Q934 (P4.G8.2b, FIX 3): the one sample of the heartbeat, after the
+        // last step and not after each one, over the whole heartbeat and not the
+        // last step's slice. `ReportStep` is called once per heartbeat
+        // (`JoltScene.cs` 3300, Pin10) from the buffer the last step filled
+        // (3288), and a heartbeat that ran no step returns before either
+        // (3262-3263) and leaves the prior report standing.
+        //
+        // Under [`system_lock`] for the reason [`Self::update`] holds it: the
+        // pass reads two Jolt entry points per dynamic body, and every Jolt call
+        // in this repository runs under that lock so no two systems share
+        // joltc's global allocator. The lock is free here — `update` dropped its
+        // guard on returning, and this is the physics thread between jobs, so no
+        // scene write can land between the last step and this pass.
+        if steps > 0 {
+            let _guard = system_lock();
+            self.drain_accelerations(heartbeat);
+        }
+        result
     }
 
     /// `DrainDirtyLinksets` (`JoltScene.cs` 2768–2783): rebuild each root a
@@ -3865,19 +3914,17 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.drain_activations();
         }
-        // Q465b: the drain's `_acceleration` write, after the solve and after
-        // the activation drain, as the pin's order puts it: `StepLocked` solves
-        // (`JoltPhysicsBackend.cs` 5180-5182, Pin10), folds the activation
-        // deltas (5191-5216) and fills the state buffer (5221 onward) before it
-        // returns, and only then does `JoltScene.ReportStep`'s loop (3192-3201,
-        // Pin10) hand each entry to `ApplyStepState` (3199).
-        //
-        // The argument is this call's `delta_time` and not the `step_seconds`
-        // slice computed above it: `Update2` covers the whole `delta_time` in
-        // `collision_steps` sub-steps, so the velocity the drain reads has moved
-        // by all of it. [`Self::drain_accelerations`] carries the pin's two
-        // paths and the arithmetic.
-        self.drain_accelerations(delta_time);
+        // Q465b put the drain's `_acceleration` write here, after the solve and
+        // after the activation drain, which is the pin's order within one step:
+        // `StepLocked` solves (`JoltPhysicsBackend.cs` 5180-5182, Pin10), folds
+        // the activation deltas (5191-5216) and fills the state buffer (5221
+        // onward) before it returns, and only then does `JoltScene.ReportStep`'s
+        // loop (3192-3201, Pin10) hand each entry to `ApplyStepState` (3199).
+        // Q934 (P4.G8.2b, FIX 3) moved it out to [`Self::advance`], which calls
+        // it once per heartbeat: the pin fills the state buffer on the **last**
+        // step of a heartbeat (3288) and reports once (3300), so a per-step write
+        // here threw away the first `n - 1` steps' change of velocity and divided
+        // what was left by one step instead of by the heartbeat.
         self.note(format!(
             "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
             delta_time.to_bits()
@@ -3889,39 +3936,47 @@ impl RegionScene {
         }
     }
 
-    /// Q465b: the per-step half of `ApplyStepState` this scene does not
-    /// otherwise keep — the `_acceleration` write at `JoltPrim.cs` 727, Pin10,
-    /// worked out by `StepAcceleration` (1222-1234, Pin10) from the velocity the
-    /// body held at the last drain and the one it holds now. `Run`'s own order
-    /// puts it after the solve and after the activation drain: `StepLocked`
-    /// solves, folds the deltas and fills the state buffer
+    /// Q465b: the half of `ApplyStepState` this scene does not otherwise keep —
+    /// the `_acceleration` write at `JoltPrim.cs` 727, Pin10, worked out by
+    /// `StepAcceleration` (1222-1234, Pin10) from the velocity the body held at
+    /// the last drain and the one it holds now. `Run`'s own order puts it after
+    /// the solve and after the activation drain: `StepLocked` solves, folds the
+    /// deltas and fills the state buffer
     /// (`JoltPhysicsBackend.cs` 5180-5182, 5191-5216 and 5221 onward, Pin10),
     /// and `JoltScene.ReportStep`'s loop over what came back is what calls the
-    /// pin's drain (3192-3201, Pin10). [`Self::update`] is where this one runs.
+    /// pin's drain (3192-3201, Pin10). [`Self::advance`] is where this one runs,
+    /// once per heartbeat and not once per step (Q934, P4.G8.2b FIX 3).
     ///
-    /// The denominator is the time this pass's solve covers — [`Self::update`]'s
-    /// `delta_time` — and not the solver slice it divides that into. `Update2`
-    /// runs `collision_steps` sub-steps of `delta_time / collision_steps` inside
-    /// one call, so the velocity read here has moved by the whole `delta_time`,
-    /// and dividing by a slice overstates the answer by `collision_steps`:
-    /// twice the acceleration in a region at the shipped 45 Hz step rate, which
-    /// runs two (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin
-    /// hands the two to the solver as separate arguments —
-    /// `_system.Update(deltaTime, collisionSteps, pool.System)`
-    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the whole of the
-    /// rule: the time and its divisor are two figures, not one.
+    /// The denominator is the **heartbeat** — [`Self::advance`]'s `heartbeat`,
+    /// the `timeStep` `Simulate` was called with — and neither the solver slice
+    /// nor the span of the steps. `Update2` runs `collision_steps` sub-steps of
+    /// `delta_time / collision_steps` inside one call, so the velocity read here
+    /// has moved by the whole `delta_time`, and dividing by a slice overstates
+    /// the answer by `collision_steps`: twice the acceleration in a region at the
+    /// shipped 45 Hz step rate, which runs two (`jolt_config.rs` 209 through
+    /// [`collision_steps_at`]). The pin hands the two to the solver as separate
+    /// arguments — `_system.Update(deltaTime, collisionSteps, pool.System)`
+    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the rule for the
+    /// inner figure: the time and its divisor are two figures, not one.
     ///
-    /// The pin's two paths agree on it even though they differ in how often they
-    /// drain. `StepOnce` hands `backend.Step` and `ReportStep` the same
-    /// `timeStep` (`JoltScene.cs` 3030 and 3034, Pin10, inside 3023-3034), so
-    /// there the divisor is exactly what its velocity spans. `SimulateSubsteps`
-    /// takes `n` steps of `dt` (3258-3259 and the loop at 3281-3291) and then
-    /// drains once, handing `ReportStep` the whole `timeStep` at 3300 while
-    /// naming `DrainCoversSeconds = n * dt` one line above at 3299: on that path
-    /// the divisor is the heartbeat and the steps cover slightly less, the
-    /// accumulator's remainder carrying into the next. Ferroan drains once per
-    /// `update` rather than once per heartbeat, so it has no remainder to allow
-    /// for and the figure that spans it is `delta_time`.
+    /// The outer figure is the heartbeat, and the pin's two paths agree on it
+    /// even though they differ in how often they drain. `StepOnce` hands
+    /// `backend.Step` and `ReportStep` the same `timeStep` (`JoltScene.cs` 3030
+    /// and 3034, Pin10, inside 3023-3034), so there the divisor is exactly what
+    /// its velocity spans. `SimulateSubsteps` takes `n` steps of `dt`
+    /// (3258-3259 and the loop at 3281-3291), fills the state buffer on the last
+    /// one alone (3288) and then drains once, handing `ReportStep` the whole
+    /// `timeStep` at 3300 while naming `DrainCoversSeconds = n * dt` one line
+    /// above at 3299: the divisor is the heartbeat and the steps cover slightly
+    /// less, the accumulator's remainder carrying into the next. So the velocity
+    /// this pass compares against is the one the **previous heartbeat's** report
+    /// left — [`DrainedMotion::prev_linear`] — and the change it divides spans
+    /// every step of the heartbeat, including one whose force or contact moved
+    /// the body while the steps after it were already at rest. Q465b drained per
+    /// `update` and so had no remainder to allow for; that per-step sample was
+    /// the defect Q934's third finding names. `acceleration_worker.rs`'s
+    /// `a_force_applied_in_the_first_step_is_reported_over_the_whole_heartbeat`
+    /// measures it on a real body and `docs/found/Q934.md` carries the figures.
     ///
     /// The pin reads its bodies off the step result's buffer, one entry per body
     /// Jolt reported, and maps each to its prim through `bs.UserData`. This
@@ -3932,19 +3987,23 @@ impl RegionScene {
     /// `ApplyStepState`'s own guards return on (682-683 and 706-707, Pin10).
     /// What the walk costs
     /// over the pin's buffer is every dynamic part in the region rather than
-    /// every part Jolt reported this step, so a region whose dynamic parts are
-    /// mostly asleep pays two reads per body per step where the pin pays none.
+    /// every part Jolt reported, so a region whose dynamic parts are mostly
+    /// asleep pays two reads per body per heartbeat where the pin pays one set
+    /// per step.
     ///
     /// Walking the whole map rather than [`Self::active_rigid_ids`] is what
     /// lets sleep be told from stillness. The pin's zeroing case is
     /// `BodyStateFlags.JustDeactivated` (727, Pin10): a body that deactivated
-    /// **during** this step is in the buffer and answers `Vector3.Zero`, while
-    /// one that was already asleep is not in it at all and keeps the
-    /// `_acceleration` it already holds. A post-step active list has dropped the
-    /// first before this pass can see it, so [`DrainedMotion::active`] keeps the
-    /// fact: drained while active, zeroed on the step that goes inactive, and
-    /// left alone afterwards — which is the pin's two cases in one flag.
-    fn drain_accelerations(&mut self, delta_time: f32) {
+    /// **during** the step whose state the buffer holds is in it and answers
+    /// `Vector3.Zero`, while one that was already asleep is not in it at all and
+    /// keeps the `_acceleration` it already holds. A post-step active list has
+    /// dropped the first before this pass can see it, so
+    /// [`DrainedMotion::active`] keeps the fact: drained while active, zeroed on
+    /// the heartbeat that goes inactive, and left alone afterwards — which is the
+    /// pin's two cases in one flag. One sample per heartbeat makes it wider
+    /// than the pin's, whose buffer is filled on the last step alone (3288):
+    /// the pin names a sleeper of that step and leaves an earlier one alone.
+    fn drain_accelerations(&mut self, heartbeat: f32) {
         for held in self.prims.values_mut() {
             if held.weld.is_none() {
                 continue;
@@ -3958,9 +4017,10 @@ impl RegionScene {
             // Lifetime: the velocity is a stack local Jolt fills before the
             // call returns and is copied out of it; neither call retains the
             // pointer or outlives the call.
-            // Threading: `update` holds `system_lock` across this pass, so no
-            // create, destroy, weld or second update runs alongside, and the
-            // job workers inside `Update2` have finished.
+            // Threading: [`Self::advance`] holds `system_lock` across this pass,
+            // so no create, destroy, weld or second update runs alongside, the
+            // job workers inside `Update2` have finished, and no other thread is
+            // inside joltc's system map.
             // Bounds: `held.id` is one this system issued and still holds a
             // body for — an entry whose body was destroyed leaves `prims` at
             // the same site — and the two out values are finite solver state.
@@ -3974,10 +4034,11 @@ impl RegionScene {
             };
             let went_to_sleep = held.drain.active && !active;
             held.drain.acceleration =
-                step_acceleration(held.drain.prev_linear, velocity, delta_time, went_to_sleep);
+                step_acceleration(held.drain.prev_linear, velocity, heartbeat, went_to_sleep);
             // `_velocity = newVel` (728, Pin10) runs after the acceleration on
             // every body the buffer holds, asleep or not, so the previous
-            // velocity is written back whether or not this step drained one.
+            // velocity is written back whether or not this heartbeat drained
+            // one, and it is the `oldVel` of the next heartbeat's report.
             held.drain.prev_linear = velocity;
             held.drain.active = active;
         }
@@ -8555,9 +8616,23 @@ impl RegionScene {
                 motion: RetainedMotion::default(),
                 // Q465b: a welded child had no actor of its own and was never
                 // drained (`JoltPrim.cs` 2010-2011 over `SyncFromLink`
-                // 1521-1537), so the part this makes dynamic starts where its
-                // retained motion does — at the zero the new body is born with.
-                drain: DrainedMotion::default(),
+                // 1521-1537). Q934 (P4.G8.2b, FIX 5): the part this makes
+                // dynamic is born carrying `linear`, the velocity the delink
+                // computed for it above, and the pin seeds its `_velocity` with
+                // that same figure **before** it recreates the independent body
+                // (`JoltPrim.cs` 2226 over 2235, Pin10) — so the first report's
+                // `oldVel` is the motion it inherited and not the zero a fresh
+                // history starts at. A zero history counted the inheritance as a
+                // change of velocity: a child detached from a root falling at
+                // -5.201841 m/s reached -5.417383 m/s one 1/45 s step later and
+                // reported -243.7822 m/s², where the pin's arithmetic on those
+                // two measured velocities gives -9.6994. The retained motion
+                // above stays at the zero this comment used to describe, because
+                // a dynamic part's answer is its body's and never the cache.
+                drain: DrainedMotion {
+                    prev_linear: linear,
+                    ..DrainedMotion::default()
+                },
                 link_root: local,
                 prim,
                 cook,
@@ -8847,6 +8922,19 @@ impl RegionScene {
         // reaches the body when the part turns physical again, exactly as
         // the angular setter's does.
         held.motion.velocity = linear;
+        // Q934 (P4.G8.2b, FIX 4): the drain compares against the same field the
+        // pin's setter writes. `JoltPrim.Velocity`'s setter takes `_velocity = v`
+        // (`JoltPrim.cs` 1806, Pin10) ahead of the push to the body at 1807, and
+        // `ApplyStepState` reads that field back as `StepAcceleration`'s `oldVel`
+        // at 727 — so a speed a script writes is the baseline the next report
+        // subtracts from, and not a change of velocity the report counts. Left at
+        // the pre-write velocity it turned the write itself into an acceleration:
+        // one 1/45 s step after an X write of 10 m/s reached 9.995557 m/s and
+        // reported +449.8001 m/s², where the pin's arithmetic on that same
+        // measured velocity gives -0.1999. The welded-child branch above has no
+        // entry of its own and so no drain; the pin's part cache is what that
+        // branch writes, and `m_velocity` is not `oldVel` for a child either.
+        held.drain.prev_linear = linear;
         let id = held.id;
         let _guard = system_lock();
         // SAFETY:
@@ -25059,7 +25147,7 @@ mod tests {
             );
             assert_eq!(placed, 2);
             scene.drain_dirty_links();
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             // An id the scene does not hold.
             assert_eq!(
                 scene.add_force(5399, [1.0, 0.0, 0.0], false),
@@ -25217,7 +25305,7 @@ mod tests {
             // 1/11 s, is 20 N·s on 20 kg, about 1 m/s east, and the 25 N m
             // torque turns the compound at about a tenth of a radian per
             // second.
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5311).expect("root state");
             assert!(
                 root.velocity[0] > 0.5,
@@ -25238,7 +25326,7 @@ mod tests {
                 scene.add_angular_force(5312, [0.0, 25.0, 0.0], true),
                 Ok(())
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5311).expect("root state");
             assert!(
                 root.velocity[0] > 1.0,
@@ -25310,7 +25398,7 @@ mod tests {
                 scene.add_angular_force(5411, [0.0, 25.0, 0.0], true),
                 Ok(())
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let held = scene.prim_body_state(5401).expect("held state");
             let live = scene.prim_body_state(5411).expect("live state");
             // Both moved, so neither action was dropped on the way.
@@ -25377,7 +25465,7 @@ mod tests {
             scene.note_rebuild_pending(5421);
             scene.rebuild(5421, &[5422]);
             scene.release_held_forces(5421, 1);
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5421).expect("state");
             assert!(
                 root.velocity[0].abs() < 1e-4,
@@ -25387,7 +25475,7 @@ mod tests {
             // The mark's own rebuild spends the pair, and the two held actions
             // then move the root east and turn it.
             scene.release_held_forces(5421, 2);
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5421).expect("state");
             assert!(
                 root.velocity[0] > 0.5,
@@ -25440,7 +25528,7 @@ mod tests {
             scene.drain_dirty_links();
             // Pair B's force, after its own hold is spent.
             assert_eq!(scene.add_force(5451, [20.0, 0.0, 0.0], false), Ok(()));
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let held = scene.prim_body_state(5441).expect("held state");
             let live = scene.prim_body_state(5451).expect("live state");
             assert!(
@@ -25519,7 +25607,7 @@ mod tests {
             // The drain rebuilds both roots: A's has nothing held for it, B's
             // spends the pair its mark waited for.
             scene.drain_dirty_links();
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let replaced = scene.prim_body_state(5471).expect("A's new body");
             let held = scene.prim_body_state(5472).expect("B's body");
             assert!(
@@ -25588,7 +25676,7 @@ mod tests {
                 scene.prim_body_state(5471).is_none(),
                 "a root removed inside the window still has a body"
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let stayed = scene.prim_body_state(5472).expect("the root that stayed");
             assert!(
                 stayed.velocity[0] > 0.5,
@@ -26619,7 +26707,7 @@ mod tests {
                     scene.set_water_height(water)?;
                     // The warm-up step the harness runs before Setup, ahead of
                     // the box's first step.
-                    scene.advance(1, heartbeat, collision_steps)?;
+                    scene.advance(1, heartbeat, heartbeat, collision_steps)?;
                     let prim = script_force_box(recording, block, local);
                     assert_eq!(
                         scene.sync_prims(&[], std::slice::from_ref(&prim)),
@@ -26644,7 +26732,7 @@ mod tests {
                         for step in plan.iter().filter(|step| step.beat == beat) {
                             apply_script_cmd(scene, local, &step.cmd);
                         }
-                        scene.advance(1, heartbeat, collision_steps)?;
+                        scene.advance(1, heartbeat, heartbeat, collision_steps)?;
                         let states = scene.read_prims()?;
                         assert_eq!(states.len(), 1, "{name} beat {beat}: one placed prim");
                         let (state, active) = (states[0].1, states[0].2);
@@ -27039,7 +27127,12 @@ mod tests {
             assert!(!held.script.torque_local);
             assert_eq!(held.script.torque_in_body, [0.0; 3]);
             assert_eq!(scene.script_forced, vec![5150]);
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             assert!(
                 scene.prims[&5150].script.attachment.is_some(),
                 "the forwarded vectors did not attach the provider on the root"
@@ -27197,7 +27290,12 @@ mod tests {
             assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
             // A local script force; the walk attaches the provider on the step.
             assert!(scene.set_script_force(5150, [25.0, 0.0, 0.0], true));
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             assert!(
                 scene.prims[&5150].script.attachment.is_some(),
                 "the walk did not attach the script-force provider"
@@ -27217,7 +27315,12 @@ mod tests {
             );
             // The next walk re-arms the attachment on the rebuilt body, the
             // recreation path the recording's recreate case runs.
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             assert!(
                 scene.prims[&5150].script.attachment.is_some(),
                 "the walk did not re-arm the attachment after the rebuild"
@@ -27248,7 +27351,7 @@ mod tests {
             scene.set_height_map(&level_map(25.0))?;
             let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
             // The warm-up step the harness runs before Setup.
-            scene.advance(1, heartbeat, 6)?;
+            scene.advance(1, heartbeat, heartbeat, 6)?;
             let prim = ScenePrim {
                 local: 5152,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -27277,7 +27380,7 @@ mod tests {
             // box sleeps at heartbeat 42, so the bound is generous.
             let mut slept = None;
             for beat in 0..120 {
-                scene.advance(1, heartbeat, 6)?;
+                scene.advance(1, heartbeat, heartbeat, 6)?;
                 let states = scene.read_prims()?;
                 assert_eq!(states.len(), 1, "the placed box left the scene");
                 if !states[0].2 {
@@ -27290,7 +27393,7 @@ mod tests {
             // provider, arms it and wakes the body (1736-1737).
             let before = listener_fires(scene);
             assert!(scene.set_script_force(5152, [25.0, 0.0, 0.0], true));
-            scene.advance(1, heartbeat, 6)?;
+            scene.advance(1, heartbeat, heartbeat, 6)?;
             let states = scene.read_prims()?;
             assert_eq!(states.len(), 1, "the placed box left the scene");
             let (state, active) = (states[0].1, states[0].2);
@@ -27392,7 +27495,12 @@ mod tests {
             // drives one heartbeat — the walk arms and applies, then the
             // backend step integrates the force, as `JoltScene.Simulate` does.
             assert!(scene.set_script_force(5150, [1.0e6, 0.0, 0.0], true));
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             let prims = scene.read_prims()?;
             let (_, state, _) = prims
                 .iter()
@@ -27691,7 +27799,7 @@ mod tests {
                     _ => [0.0, 0.0, 100.0],
                 };
                 scene.add_angular_force(local, torque, true)?;
-                scene.advance(1, 1.0 / 11.0, 6)?;
+                scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
                 let state = scene.prim_state(local).expect("state");
                 assert!(
                     crate::vehicle_math::len(state.angular) < 0.001,
@@ -27706,7 +27814,7 @@ mod tests {
                     "the unlock left a record byte"
                 );
                 scene.add_angular_force(local, torque, true)?;
-                scene.advance(1, 1.0 / 11.0, 6)?;
+                scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
                 let state = scene.prim_state(local).expect("state");
                 let axis = match bit {
                     0x02 => 0,
@@ -27757,7 +27865,7 @@ mod tests {
             );
             // The body turns again: the unlock restored the free tensor.
             scene.add_angular_force(5511, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5511).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) > 0.5,
@@ -27877,7 +27985,7 @@ mod tests {
                 scene.set_prim_density(5531, 500.0),
                 PrimSet::Applied
             ));
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             assert_eq!(
                 scene.prims[&5531].axis_locks, 0x02,
                 "the rebuild dropped the stored byte"
@@ -27888,7 +27996,7 @@ mod tests {
             );
             // The new body still holds the locked axis.
             scene.add_angular_force(5531, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5531).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -27948,7 +28056,7 @@ mod tests {
                 "the toggle back did not re-apply the stored byte"
             );
             scene.add_angular_force(5541, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5541).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -27991,7 +28099,7 @@ mod tests {
                 "the re-cook's mass write dropped the record"
             );
             scene.add_angular_force(5551, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5551).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28038,7 +28146,7 @@ mod tests {
                 rescaled.mass
             );
             scene.add_angular_force(5561, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5561).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28066,7 +28174,7 @@ mod tests {
                 1
             );
             scene.add_angular_force(5571, [0.0, 100.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let turning = scene.prim_state(5571).expect("state");
             assert!(
                 turning.angular[1].abs() > 0.5,
@@ -28081,7 +28189,7 @@ mod tests {
                 "the lock did not stop the turning: {:?}",
                 stopped.angular
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let later = scene.prim_state(5571).expect("state");
             assert!(
                 crate::vehicle_math::len(later.angular) < 0.001,
@@ -28187,7 +28295,7 @@ mod tests {
             for local in [5581u32, 5582, 5583] {
                 scene.add_angular_force(local, [0.0, 0.0, 100.0], true)?;
             }
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let still = scene.prim_state(5583).expect("state");
             assert!(
                 crate::vehicle_math::len(still.angular) < 0.001,
@@ -28273,7 +28381,7 @@ mod tests {
                 "the first body did not take the stored byte"
             );
             scene.add_angular_force(5591, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5591).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28307,7 +28415,7 @@ mod tests {
             );
             // The locked axis holds on the new body; the other two are free.
             scene.add_angular_force(5601, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5601).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28315,7 +28423,7 @@ mod tests {
                 state.angular
             );
             scene.add_angular_force(5601, [0.0, 100.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5601).expect("state");
             assert!(
                 state.angular[1].abs() > 0.5,
@@ -28351,7 +28459,7 @@ mod tests {
                 "the placed body did not take the stored byte"
             );
             scene.add_angular_force(5611, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5611).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28435,7 +28543,7 @@ mod tests {
             // them with a spin of its own.
             scene.drain_dirty_links();
             scene.add_angular_force(5622, [0.0, 100.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5622).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -33280,7 +33388,7 @@ mod tests {
                     ));
                 }
                 scene
-                    .advance(1, heartbeat, collision_steps as i32)
+                    .advance(1, heartbeat, heartbeat, collision_steps as i32)
                     .expect("the step");
             }
             Ok((setup, snaps))
@@ -33566,7 +33674,7 @@ mod tests {
             assert_eq!(scene.set_prim_density(9101, 2000.0), PrimSet::Applied);
             let marks = (scene.dirty_roots.len(), scene.dirty_seen.len());
             // The drain at the top of the next simulate rebuilds the root.
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let rebuilds = scene
                 .calls
                 .iter()
@@ -37807,6 +37915,24 @@ mod tests {
         active: u32,
     }
 
+    /// One `rider` line of a channel that carries a second avatar
+    /// (Q946's review FIX 1): the rider's pose and velocity at the same moment
+    /// the actor's state line was taken, and the ground under it. The rider is
+    /// what stops the actor at the rise it would otherwise climb, so its own
+    /// trace is recorded and closed line by line and not merely present.
+    /// `ground` is `None` for every line of the recorded channel: a character
+    /// standing on another character has no ground *body* to name, and the
+    /// `supported` flag beside it is the whole of the pin's answer that the
+    /// rider is standing at all.
+    struct AvatarRider {
+        index: usize,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        ground: Option<u32>,
+        terrain: bool,
+        supported: bool,
+    }
+
     /// One avatar recording: the provenance, the terrain rows, the descriptor
     /// and settings block, the state lines and the sample lines.
     struct AvatarRecording {
@@ -37817,6 +37943,10 @@ mod tests {
         fields: std::collections::BTreeMap<String, String>,
         states: Vec<AvatarState>,
         samples: Vec<AvatarSample>,
+        /// The second avatar's own lines, one per frame where the channel
+        /// carries one and none at all elsewhere. Empty for every recording
+        /// this repository held before Q946's review FIX 1.
+        riders: Vec<AvatarRider>,
     }
 
     impl AvatarRecording {
@@ -37825,6 +37955,7 @@ mod tests {
             let mut rows = Vec::new();
             let mut states = Vec::new();
             let mut samples = Vec::new();
+            let mut riders = Vec::new();
             let mut slope = None;
             let mut frames = None;
             let mut terrain_sha256 = None;
@@ -37837,6 +37968,7 @@ mod tests {
                     Some("row") => rows.push(u32::from_str_radix(words[2], 16).expect("row bits")),
                     Some("state") => states.push(parse_avatar_state(&words)),
                     Some("sample") => samples.push(parse_avatar_sample(&words)),
+                    Some("rider") => riders.push(parse_avatar_rider(&words)),
                     _ => {
                         if let Some((key, rest)) = line.split_once(' ') {
                             fields.insert(key.to_string(), rest.to_string());
@@ -37866,6 +37998,19 @@ mod tests {
             for (position, state) in states.iter().enumerate() {
                 assert_eq!(state.index, position, "state line order");
             }
+            // A channel carries the rider's lines or none of them, and where it
+            // carries them there is one per frame, in the actor's own order. The
+            // all-or-nothing half is the point: a fixture that lost some of its
+            // rider lines would otherwise replay a rider that quietly stopped
+            // being compared.
+            assert!(
+                riders.is_empty() || riders.len() == frames,
+                "rider lines: {} for {frames} frames",
+                riders.len()
+            );
+            for (position, rider) in riders.iter().enumerate() {
+                assert_eq!(rider.index, position, "rider line order");
+            }
             Self {
                 slope: slope.expect("slope"),
                 frames,
@@ -37874,6 +38019,7 @@ mod tests {
                 fields,
                 states,
                 samples,
+                riders,
             }
         }
 
@@ -37969,6 +38115,55 @@ mod tests {
             velocity: [hex(4), hex(5), hex(6)],
             touching: words[8] == "1",
             active: words[10].parse().expect("sample active"),
+        }
+    }
+
+    /// One `rider` line, by the same key-and-value walk `parse_avatar_state`
+    /// uses. The shape is asserted rather than trusted: a line that lost a word
+    /// would otherwise read the next key's value as this one's.
+    fn parse_avatar_rider(words: &[&str]) -> AvatarRider {
+        const KEYS: [&str; 9] = [
+            "px",
+            "py",
+            "pz",
+            "vx",
+            "vy",
+            "vz",
+            "ground",
+            "terrain",
+            "supported",
+        ];
+        assert_eq!(words.len(), 2 + KEYS.len() * 2, "rider shape");
+        for (slot, key) in KEYS.iter().enumerate() {
+            assert_eq!(words[2 + slot * 2], *key, "rider shape at {slot}");
+        }
+        let mut values = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        let mut at = 2;
+        while at < words.len() {
+            let key = words[at];
+            values.entry(key).or_default().push(words[at + 1]);
+            at += 2;
+        }
+        let one = |key: &str| {
+            values
+                .get(key)
+                .and_then(|taken| taken.first().copied())
+                .unwrap_or_else(|| panic!("rider {key}"))
+        };
+        let hex = |key: &str| {
+            u32::from_str_radix(one(key), 16).unwrap_or_else(|e| panic!("rider {key}: {e}"))
+        };
+        AvatarRider {
+            index: words[1].parse().expect("rider index"),
+            position: [hex("px"), hex("py"), hex("pz")],
+            velocity: [hex("vx"), hex("vy"), hex("vz")],
+            ground: if one("ground") == "none" {
+                None
+            } else {
+                Some(one("ground").parse().expect("rider ground handle"))
+            },
+            terrain: one("terrain") == "1",
+            supported: one("supported") == "1",
         }
     }
 
@@ -38146,6 +38341,41 @@ mod tests {
         );
         near_floats(label, "sample position", got.position, want.position);
         near_floats(label, "sample velocity", got.linear_velocity, want.velocity);
+    }
+
+    /// One `rider` line against the port's own read of the second character.
+    /// The witness is not a ground body but the pair `supported` and the pose:
+    /// every line of the recorded channel holds `ground none`, because a
+    /// character standing on another character has no body to name, and a port
+    /// that let the two characters pass through one another would answer a body
+    /// instead — the terrain's, once the rider had fallen to it — with
+    /// `supported` clear. So `none` beside `supported` is what tells the two
+    /// answers apart, and it is told apart by the recording and not by
+    /// inference. A discarded first capture of this channel measured the other
+    /// answer directly: its rider was left uncommanded, fell 2.11 m past a
+    /// walker that walked out from under it and came to rest on the terrain's
+    /// body. That run is not in the tree and this fixture does not witness it.
+    fn compare_avatar_rider(
+        label: &str,
+        index: usize,
+        got: &SceneCharacterState,
+        want: &AvatarRider,
+    ) {
+        assert_eq!(
+            got.ground,
+            want.ground.unwrap_or(0),
+            "{label} rider {index} ground"
+        );
+        assert_eq!(
+            got.ground_is_terrain, want.terrain,
+            "{label} rider {index} terrain"
+        );
+        assert_eq!(
+            got.supported, want.supported,
+            "{label} rider {index} supported"
+        );
+        near_floats(label, "rider position", got.position, want.position);
+        near_floats(label, "rider velocity", got.linear_velocity, want.velocity);
     }
 
     /// The descriptor, the intent and the native settings the port rebuilds,
@@ -38366,37 +38596,81 @@ mod tests {
         }
     }
 
+    /// One fixed box on the course, at `x` and resting on the surface under it:
+    /// `half_z` is the box's own half-height, so its centre sits `half_z` above
+    /// the ground and its bottom on it. Non-physical, as a rezzed course piece
+    /// is — `ObjectAdd` carries no physics flag, `SceneObjectPart.ApplyPhysics`
+    /// 2350 reads `PrimFlags.Physics` clear and `JoltPrim.BodyLayer` 241-245
+    /// gives the result the Static layer with `BodyMotionType.Static` (581-615).
+    /// `local` continues the harness's ids (actor 1000, other 1001, child 1002)
+    /// and fixes the registration order, which is the order the state lines'
+    /// ground bodies name: one fewer part between the character and its query
+    /// marker moves `marker_handle` down by one body.
+    fn course_box(x: f32, half: [f32; 2], half_z: f32, ground: f32, local: u32) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [half[0], half[1], half_z],
+            }),
+            position: [x, 60.0, ground + half_z],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        }
+    }
+
     /// Q148's staircase (`AvatarOracle.NewStairsScenario`): three fixed boxes
     /// east of the avatar on the course, each resting on the course under it
     /// (`ground + half` at its centre). Tread A's top is 0.3 m above the
     /// ground, tread B's 0.6 m — a 0.3 m riser from A — and the wall's 1.2 m,
     /// a 0.6 m riser from B: the first two risers inside the descriptor's
-    /// StepHeight (0.45), the wall's over it. The local ids continue the
-    /// harness's (actor 1000, other 1001, child 1002); the registration order
-    /// is the order the state lines' ground bodies name.
+    /// StepHeight (0.45), the wall's over it.
     fn stairs_prims(ground: f32) -> Vec<ScenePrim> {
-        [(172.0, 0.15, 1003), (174.0, 0.3, 1004), (176.0, 0.6, 1005)]
-            .into_iter()
-            .map(|(x, half_z, local)| ScenePrim {
-                local,
-                shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                    half: [1.0, 2.0, half_z],
-                }),
-                position: [x, 60.0, ground + half_z],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                sensor: false,
-                phantom: false,
-                physical: false,
-                convex: false,
-                shape_none: false,
-                dynamics: None,
-                link_root: local,
-                friction: 0.6,
-                restitution: 0.5,
-                rotation_axis_locks: 0,
-                wants_contact_events: false,
-            })
-            .collect()
+        [
+            (172.0, [1.0, 2.0], 0.15, 1003),
+            (174.0, [1.0, 2.0], 0.3, 1004),
+            (176.0, [1.0, 2.0], 0.6, 1005),
+        ]
+        .into_iter()
+        .map(|(x, half, half_z, local)| course_box(x, half, half_z, ground, local))
+        .collect()
+    }
+
+    /// Q946's rise, as the three numbers the live course's `step` piece carries:
+    /// 1.0 x 3.0 x 0.25 m whose centre stands at x 172.5, so its bottom rests on
+    /// the course under it, its near face is [`LOW_STEP_NEAR_FACE`] — 2.0 m east
+    /// of the avatar's arrival at 170 — and its riser is [`LOW_STEP_RISE`].
+    const LOW_STEP_X: f32 = 172.5;
+    const LOW_STEP_HALF_X: f32 = 0.5;
+    const LOW_STEP_HALF_Z: f32 = 0.125;
+    const LOW_STEP_RISE: f32 = 2.0 * LOW_STEP_HALF_Z;
+    const LOW_STEP_NEAR_FACE: f32 = LOW_STEP_X - LOW_STEP_HALF_X;
+    const LOW_STEP_FAR_FACE: f32 = LOW_STEP_X + LOW_STEP_HALF_X;
+
+    /// Q946: the live physics course's own rise, at the live course's own size.
+    /// `physics_course.rs` COURSE stands one `step` piece — 1.0 x 3.0 x 0.25 m,
+    /// its bottom on the surface the avatar walks on, its near face 2.0 m east
+    /// of where the avatar arrives — and this is that one box and nothing else
+    /// (`AvatarOracle.NewLowStepScenario`), so the numbers a live run's geometry
+    /// rests on are rebuilt here from the recording's own scenario name and the
+    /// course under it, and the replay has to land on the same bits.
+    fn low_step_prims(ground: f32) -> Vec<ScenePrim> {
+        vec![course_box(
+            LOW_STEP_X,
+            [LOW_STEP_HALF_X, 1.5],
+            LOW_STEP_HALF_Z,
+            ground,
+            1003,
+        )]
     }
 
     /// What one replayed avatar channel asks of the driver beyond the recording.
@@ -38627,6 +38901,54 @@ mod tests {
         (vertical, horizontal)
     }
 
+    /// The fixed boxes a scenario's `Setup` places before its avatar arrives,
+    /// and so before the character and the query marker — the registration order
+    /// the state lines' ground bodies name.
+    enum FixedScene {
+        /// A scenario whose Setup adds no part.
+        None,
+        /// Q148's staircase (`AvatarOracle.NewStairsScenario`): three boxes.
+        Stairs,
+        /// Q946: the live physics course's own rise
+        /// (`AvatarOracle.NewLowStepScenario`): one box.
+        LowStep,
+    }
+
+    /// The user data the driver gives the actor's marker descriptor: the
+    /// harness's own `Run.ActorLocalId` (Harness.cs 492), which the recording's
+    /// `desc_user_data` line carries and what tells the actor's character apart
+    /// from the rider's on a channel that has one.
+    const ACTOR_USER_DATA: u32 = 1000;
+
+    /// One drain split into the actor's state and, where the channel carries a
+    /// second avatar, the rider's. The two are told apart by the user data the
+    /// recording names and not by their place in the drain, which is the port's
+    /// and not the pin's; `rider_data` is zero on a channel with one avatar.
+    fn drain_pair<'states>(
+        name: &str,
+        states: &'states [SceneCharacterState],
+        rider_data: u32,
+    ) -> (
+        &'states SceneCharacterState,
+        Option<&'states SceneCharacterState>,
+    ) {
+        assert_eq!(
+            states.len(),
+            usize::from(rider_data != 0) + 1,
+            "{name} character count"
+        );
+        let pick = |data: u32| {
+            states
+                .iter()
+                .find(|state| state.user_data == data)
+                .unwrap_or_else(|| panic!("{name} drain holds no character with user data {data}"))
+        };
+        (
+            pick(ACTOR_USER_DATA),
+            (rider_data != 0).then(|| pick(rider_data)),
+        )
+    }
+
     /// Drives one recorded avatar channel through the real thread API and
     /// closes every line of the recording: the terrain, the descriptor and
     /// the settings the port rebuilds, every state line and every sample. The
@@ -38634,7 +38956,7 @@ mod tests {
     /// then its buoyancy, then the intent the record already holds — and an
     /// intent a scenario asks for mid-run is set before that heartbeat's step.
     fn run_avatar_channel(spec: AvatarSpec) -> AvatarReplay {
-        run_avatar_channel_with(spec, None, false)
+        run_avatar_channel_with(spec, None, FixedScene::None, None)
     }
 
     /// The driver with Q148's two additions: `platform_spawn`, the harness's
@@ -38642,12 +38964,20 @@ mod tests {
     /// the platform's middle and the height above its top, both added to the
     /// standing half-height (`AddPlatform(r) + PlatformDrop + r.AvatarStandHalf`,
     /// Harness.cs 1154-1169) — on the same platform box the ledge builds; and
-    /// `stairs`, the three fixed boxes `AvatarOracle.NewStairsScenario` places
-    /// east of the avatar before it arrives.
+    /// `fixed`, the boxes a scenario's own Setup places east of the avatar before
+    /// it arrives: Q148's three staircase treads or Q946's one course rise.
+    ///
+    /// `rider` is Q946's review FIX 1's third: how many stand half-heights above
+    /// the actor a second avatar stands, which the scenario's Setup adds after
+    /// the actor through the scene's own `AddAvatar` overload
+    /// (`AvatarOracle.NewLowStepRiderScenario`). `None` is a channel with one
+    /// avatar, and every recording this repository held before that review
+    /// carries one.
     fn run_avatar_channel_with(
         spec: AvatarSpec,
         platform_spawn: Option<(f32, f32)>,
-        stairs: bool,
+        fixed: FixedScene,
+        rider: Option<f32>,
     ) -> AvatarReplay {
         let name = spec.name;
         let rec = AvatarRecording::parse(spec.fixture);
@@ -38734,17 +39064,20 @@ mod tests {
                 "{name} platform"
             );
         }
-        if stairs {
-            // The staircase's Setup places its three boxes before the avatar
-            // (`AvatarOracle.NewStairsScenario`), resting on the course under
-            // them, in registration order.
-            let prims = stairs_prims(course_height(60.0, rec.slope));
+        let prims = match fixed {
+            FixedScene::None => Vec::new(),
+            FixedScene::Stairs => stairs_prims(course_height(60.0, rec.slope)),
+            FixedScene::LowStep => low_step_prims(course_height(60.0, rec.slope)),
+        };
+        if !prims.is_empty() {
+            // The scenario's Setup places its boxes before the avatar, resting
+            // on the course under them, in registration order.
             assert_eq!(
                 physics
                     .sync_scene_prims(Vec::new(), prims.clone())
                     .expect("sync"),
                 prims.len(),
-                "{name} stairs"
+                "{name} fixed boxes"
             );
         }
         let desc = crate::marker_descriptor(crate::MarkerRequest {
@@ -38753,7 +39086,7 @@ mod tests {
             size: crate::DEFAULT_AVATAR_SIZE,
             jump_speed: jolt.avatar_jump_speed,
             subscribed_ms: 100,
-            user_data: 1000,
+            user_data: ACTOR_USER_DATA,
         });
         let handle = physics.add_scene_character(desc).expect("character");
         // The attachment's buoyancy, after the create and before any step: the
@@ -38818,6 +39151,46 @@ mod tests {
             always_run: spec.always_run,
             factors,
         });
+        // Q946's review FIX 1: the second avatar, created after the actor and
+        // asked for the intent the actor is asked for, which is the order
+        // `AvatarOracle.NewLowStepRiderScenario` leaves them in and the reason the
+        // rider stays on the head. Created after the actor, so the actor's own
+        // handles are the ones `avatar-low-step` holds and the rider takes the
+        // next ones; its centre is the number of stand half-heights the caller
+        // named above the actor's at the same x and y, so the two capsules touch
+        // and neither starts in penetration. Its user data is the recording's own
+        // `rider_user_data` line, which is what tells the two characters apart in
+        // the drain below.
+        //
+        // The request is the actor's and not zero, and that is measured and not
+        // assumed: the first recording of this channel left the rider uncommanded
+        // and got a rider whose x never left its spawn while it fell 2.11 m past a
+        // walker that walked out from under it, landing on the terrain's body, and
+        // a walker that then climbed the rise exactly as `avatar-low-step` does.
+        // `docs/found/Q909.md` 53 is the carried case: C#'s second presence logged
+        // the walker's own velocity (1.9185, 0.0817, 0.0) on 44 to 45 of its steps
+        // under a `want` of zero.
+        let rider_data = match rider {
+            None => 0,
+            Some(halves) => {
+                let recorded = rec.field_u32("rider_user_data");
+                let rider_desc = crate::marker_descriptor(crate::MarkerRequest {
+                    position: [spawn[0], spawn[1], spawn[2] + halves * stand_half],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: jolt.avatar_jump_speed,
+                    subscribed_ms: 100,
+                    user_data: recorded,
+                });
+                let rider_handle = physics
+                    .add_scene_character(rider_desc)
+                    .expect("rider character");
+                physics
+                    .set_scene_character_movement(rider_handle, desired, false, false)
+                    .expect("rider movement");
+                recorded
+            }
+        };
         // Q146: the fly-off a channel records mid-run. The beat is the
         // recording's own (`walk_at` — the first input at or after 1 s in the
         // harness's timeline, Heartbeats still counting the beats run), and
@@ -38884,8 +39257,8 @@ mod tests {
         // untouched by it, because the clamp writes nothing back when the
         // position is already inside.
         let states = physics.scene_character_drain().expect("drain");
-        assert_eq!(states.len(), 1, "{name} character count");
-        let marker_handle = states[0].marker_handle;
+        let (actor, rider) = drain_pair(name, &states, rider_data);
+        let marker_handle = actor.marker_handle;
 
         // Every variant of a recording now has a recording of its own, the two
         // flight runs included: each compares its own descriptor block, so
@@ -38904,8 +39277,15 @@ mod tests {
 
         // State 0 is the state at creation, before the first heartbeat; state
         // k is the state after heartbeat k-1; sample k is the harness read
-        // after heartbeat k.
-        compare_avatar_state(name, 0, &states[0], &rec.states[0]);
+        // after heartbeat k. A rider's lines are taken inside the same capture
+        // as the state's, so rider k is state k's moment and not a beat apart
+        // from it.
+        compare_avatar_state(name, 0, actor, &rec.states[0]);
+        match (rider, rec.riders.first()) {
+            (Some(got), Some(want)) => compare_avatar_rider(name, 0, got, want),
+            (None, None) => {}
+            _ => panic!("{name} rider lines against the channel"),
+        }
         let mut positions = Vec::with_capacity(rec.frames);
         let mut velocities = Vec::with_capacity(rec.frames);
         // The scenario's own `Released` flag: a push it makes once is made once.
@@ -39040,13 +39420,16 @@ mod tests {
                 compare_avatar_extended_update(name, &rec, &physics, handle);
             }
             let states = physics.scene_character_drain().expect("drain");
-            assert_eq!(states.len(), 1, "{name} character count");
-            compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
+            let (actor, rider) = drain_pair(name, &states, rider_data);
+            compare_avatar_sample(name, beat, actor, &rec.samples[beat]);
             if beat + 1 < rec.frames {
-                compare_avatar_state(name, beat + 1, &states[0], &rec.states[beat + 1]);
+                compare_avatar_state(name, beat + 1, actor, &rec.states[beat + 1]);
+                if let (Some(got), Some(want)) = (rider, rec.riders.get(beat + 1)) {
+                    compare_avatar_rider(name, beat + 1, got, want);
+                }
             }
-            positions.push(states[0].position);
-            velocities.push(states[0].linear_velocity);
+            positions.push(actor.position);
+            velocities.push(actor.linear_velocity);
             // The harness multiplies rather than divides (`(k + 1) * r.Dt` with
             // `r.Dt = 1.0 / RateHz`), so the two differ in the last ulp.
             times.push((beat + 1) as f64 * (1.0 / HEARTBEAT_HZ));
@@ -39063,14 +39446,23 @@ mod tests {
         // position it reports. Aiming at the marker is also the shorter path
         // to what this check is for; on every channel that never reaches an
         // edge the two poses are equal and the ray is the same ray.
-        let final_state = physics.scene_character_drain().expect("drain")[0];
+        let final_states = physics.scene_character_drain().expect("drain");
+        let (final_state, rider) = drain_pair(name, &final_states, rider_data);
+        // The origin clears whatever stands on the actor's head. The 2 m the
+        // single-avatar channels use starts inside the rider's own capsule on a
+        // channel that has one — its underside is 1.04 m over the actor's marker
+        // at the tail of `avatar-low-step-rider` — and an avatar-filter ray from
+        // there hits the rider's marker first, which is the pin's answer and not
+        // a defect in this check. So the origin moves to the middle of the gap
+        // and the check stays the check: the largest height above the actor's
+        // marker from which nothing but the actor's marker is in the way.
+        let ceiling = match rider {
+            Some(standing) => (standing.position[2] - stand_half + final_state.marker[2]) * 0.5,
+            None => final_state.marker[2] + 2.0,
+        };
         let hit = physics
             .scene_ray(
-                [
-                    final_state.marker[0],
-                    final_state.marker[1],
-                    final_state.marker[2] + 2.0,
-                ],
+                [final_state.marker[0], final_state.marker[1], ceiling],
                 [0.0, 0.0, -1.0],
                 10.0,
                 QUERY_AVATAR,
@@ -43851,7 +44243,7 @@ mod tests {
     fn avatar_platform_matches_the_recording() {
         let spec = platform_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), false);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), FixedScene::None, None);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The stand sits at the platform top plus the stand half — the spawn's
         // own height — and never leaves it: from the first settled state to the
@@ -43907,7 +44299,7 @@ mod tests {
     fn avatar_platform_drop_matches_the_recording() {
         let spec = platform_drop_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), false);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), FixedScene::None, None);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The arrival: 3 m above the seat, in the air with no ground.
         let top = course_height(60.0, rec.slope) + LEDGE_HEIGHT;
@@ -44101,7 +44493,7 @@ mod tests {
     fn avatar_stairs_matches_the_recording() {
         let spec = stairs_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, None, true);
+        let replay = run_avatar_channel_with(spec, None, FixedScene::Stairs, None);
         assert_eq!(replay.positions.len(), rec.states.len());
         let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
         let ground_z = course_height(60.0, rec.slope);
@@ -44191,6 +44583,444 @@ mod tests {
             intent.split(' ').next().expect("the intent's x"),
             format!("{:08X}", rec.states[1].asked[0]),
             "the intent is not the walk the record asked"
+        );
+    }
+
+    /// Q946: the live physics course's own rise — `AvatarOracle.NewLowStepScenario`,
+    /// one 1.0 x 3.0 x 0.25 m non-physical box 2.0 m east of an avatar walking
+    /// east at the walk request.
+    fn low_step_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-low-step",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-low-step.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            // The scenario sets neither Steady nor SteadyFromPath, so the pin's
+            // steady numbers are NaN and the driver leaves them.
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: None,
+        }
+    }
+
+    /// The climb Q909's FIX 6 left open, on the pin's side and at the live
+    /// course's own geometry: the avatar meets the rise's near face already
+    /// walking, the seat goes up by the riser inside one heartbeat, the ground
+    /// body changes from the terrain's to the rise's, and the avatar walks off
+    /// the far face again. What FIX 6 could not carry — the rise's collision body
+    /// where the scenario says it is, and the capsule's own size — the recording
+    /// holds in its header and in the ground body the state lines name, and the
+    /// replay below rebuilds the box from the same numbers or fails.
+    #[test]
+    fn avatar_low_step_matches_the_recording() {
+        let spec = low_step_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel_with(spec, None, FixedScene::LowStep, None);
+        assert_eq!(replay.positions.len(), rec.states.len());
+
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let ground_z = course_height(60.0, rec.slope);
+        let terrain_seat = ground_z + stand_half;
+        let rise_seat = ground_z + LOW_STEP_RISE + stand_half;
+
+        // The rise is inside the descriptor's StepHeight, so the climb is what
+        // the descriptor asks for and not a coincidence of this geometry. The
+        // field is the one the pin's character was built with, and Q909's FIX 6
+        // read the capsule's radius out of `CharacterDesc.Default` instead, where
+        // `JoltCharacter.CreateCharacterInternal` overwrites it: the radius this
+        // recording holds is 0.225 and not the 0.30 that field carries.
+        let step_height =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_step_height"), 16).expect("bits"));
+        assert!(
+            LOW_STEP_RISE < step_height,
+            "the riser {LOW_STEP_RISE} is over the step height {step_height}"
+        );
+        let radius =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_radius"), 16).expect("bits"));
+        assert!(
+            (radius - 0.225).abs() < 1.0e-6,
+            "the capsule's radius is not the derived one: {radius}"
+        );
+
+        // The states that stand on the rise: a body that is not the terrain's, at
+        // the rise's own seat.
+        let on_rise: Vec<usize> = rec
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| {
+                state.ground.is_some()
+                    && !state.terrain
+                    && (f32::from_bits(state.position[2]) - rise_seat).abs() < 1.0e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!on_rise.is_empty(), "the avatar never stood on the rise");
+        assert!(
+            on_rise.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "the states on the rise are not one run: {on_rise:?}"
+        );
+
+        // The climb: the state before is on the terrain at its own seat, the first
+        // state on the rise is the riser higher on a different body, and the whole
+        // lift happened inside one heartbeat's stride.
+        let first = on_rise[0];
+        assert!(first >= 1, "the rise is met on the create frame");
+        let before = first - 1;
+        let before_z = f32::from_bits(rec.states[before].position[2]);
+        let after_z = f32::from_bits(rec.states[first].position[2]);
+        assert!(
+            (before_z - terrain_seat).abs() < 1.0e-3,
+            "the seat before the rise: {before_z}"
+        );
+        assert!(
+            (after_z - rise_seat).abs() < 1.0e-3,
+            "the seat on the rise: {after_z}"
+        );
+        assert!(
+            (after_z - before_z - LOW_STEP_RISE).abs() < 1.0e-3,
+            "the seat rose by not the riser"
+        );
+        assert!(
+            rec.states[before].terrain,
+            "the ground before the rise is not the terrain"
+        );
+        assert_ne!(
+            rec.states[before].ground, rec.states[first].ground,
+            "the rise is not a body of its own"
+        );
+
+        // The crossing: the centre is west of the near face on the state before
+        // and east of it on the state that is already up, so the one heartbeat
+        // that lifted the seat also carried the centre over the face — the avatar
+        // did not stop at it and wait for a second command.
+        let before_x = f32::from_bits(rec.states[before].position[0]);
+        let after_x = f32::from_bits(rec.states[first].position[0]);
+        assert!(
+            before_x < LOW_STEP_NEAR_FACE,
+            "the avatar was already past the face before the rise: {before_x}"
+        );
+        assert!(
+            after_x > LOW_STEP_NEAR_FACE,
+            "the centre never crossed the face: {after_x}"
+        );
+
+        // The footprint: every state on the rise has its centre within a capsule
+        // radius of the box it stands on — past a face the capsule would have
+        // left it — and the run ends past the far face, back on the terrain and
+        // at the terrain's own seat.
+        for index in &on_rise {
+            let x = f32::from_bits(rec.states[*index].position[0]);
+            assert!(
+                x > LOW_STEP_NEAR_FACE - radius && x < LOW_STEP_FAR_FACE + radius,
+                "state {index} on the rise is clear of its footprint: {x}"
+            );
+        }
+        let last = rec.states.len() - 1;
+        let final_x = f32::from_bits(rec.states[last].position[0]);
+        assert!(
+            final_x > LOW_STEP_FAR_FACE,
+            "the avatar never walked off the rise: {final_x}"
+        );
+        assert!(
+            rec.states[last].terrain,
+            "the tail is not back on the terrain"
+        );
+        assert!(
+            (f32::from_bits(rec.states[last].position[2]) - terrain_seat).abs() < 1.0e-3,
+            "the tail is not at the terrain's seat"
+        );
+
+        // Every grounded state is on the ground hold: the step-up never lifted
+        // the avatar into the air and it never slid on the rise.
+        for (index, state) in rec.states.iter().enumerate().skip(1) {
+            if state.ground.is_some() {
+                assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+                assert!(!state.sliding, "state {index} slides");
+                assert!(state.supported, "state {index} unsupported");
+            }
+        }
+
+        // The command held for the whole run, the climb included: every state
+        // after the create frame asks for the same x, so the seat's rise is not
+        // the avatar being re-aimed or pushed part-way up. What those bits are
+        // is not this test's to say, and comparing two lines of one recording
+        // would prove nothing: the driver closes the recording's
+        // `intent_desired` against the desired velocity it built from
+        // `WALK_REQUEST` through `crate::desired_velocity` and fed the port
+        // (`compare_avatar_desc`), and closes every state's asked velocity
+        // against the port's own. A request that was not the walk request fails
+        // there; what is new here is only that the request never changed.
+        let asked_x = rec.states[1].asked[0];
+        for (index, state) in rec.states.iter().enumerate().skip(1) {
+            assert_eq!(
+                state.asked[0], asked_x,
+                "state {index} changed the command mid-run"
+            );
+        }
+    }
+
+    /// Q946's review FIX 1: `AvatarOracle.NewLowStepRiderScenario`, the one box
+    /// of `low_step_spec` with a second avatar asked for the same walk request on
+    /// the walker's head. Twelve seconds and not the single box's six, so the
+    /// hold is in the recording and not only in its first seconds.
+    fn low_step_rider_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-low-step-rider",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-low-step-rider.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: None,
+        }
+    }
+
+    /// How many stand half-heights above the walker's centre the rider starts,
+    /// the number `AvatarOracle.RiderStandHalves` places it at.
+    const RIDER_STAND_HALVES: f32 = 2.0;
+
+    /// The hold the second avatar causes, on the pin's side and at the live
+    /// course's own geometry. With a rider asked for the same walk request on its
+    /// head the walker stops 0.2449 m short of the rise's near face and holds
+    /// there for 128 of the 132 states, never standing on the rise; the same box
+    /// with a clear head is climbed by `avatar_low_step_matches_the_recording`.
+    /// The pair is the claim the review asked for, and a bit compare cannot make
+    /// it: two recordings that share a box, a spawn and a command and differ in
+    /// nothing but the rider.
+    #[test]
+    fn avatar_low_step_rider_matches_the_recording() {
+        let spec = low_step_rider_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay =
+            run_avatar_channel_with(spec, None, FixedScene::LowStep, Some(RIDER_STAND_HALVES));
+        assert_eq!(replay.positions.len(), rec.states.len());
+        assert_eq!(rec.riders.len(), rec.frames);
+
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let ground_z = course_height(60.0, rec.slope);
+        let terrain_seat = ground_z + stand_half;
+        let rise_seat = ground_z + LOW_STEP_RISE + stand_half;
+        let radius =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_radius"), 16).expect("bits"));
+        let step_height =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_step_height"), 16).expect("bits"));
+
+        // The riser is still inside the descriptor's StepHeight, so the hold is
+        // not the step height refusing a rise it cannot take; and the capsule is
+        // still the derived one, the radius `CharacterDesc.Default`'s 0.30 is not.
+        assert!(
+            LOW_STEP_RISE < step_height,
+            "the riser {LOW_STEP_RISE} is over the step height {step_height}"
+        );
+        assert!(
+            (radius - 0.225).abs() < 1.0e-6,
+            "the capsule's radius is not the derived one: {radius}"
+        );
+
+        // The walker never stands on the rise. No state names a body that is not
+        // the terrain's, and no state is at the rise's seat: every one is at the
+        // terrain's own seat or at the centimetre of air the create leaves.
+        for (index, state) in rec.states.iter().enumerate() {
+            if let Some(ground) = state.ground {
+                assert!(
+                    state.terrain,
+                    "state {index} stands on body {ground}, which is not the terrain"
+                );
+            }
+            let z = f32::from_bits(state.position[2]);
+            assert!(
+                (z - rise_seat).abs() >= 1.0e-3,
+                "state {index} is at the rise's seat {z}"
+            );
+            assert!(
+                (z - terrain_seat).abs() < 1.0e-3 || (z - terrain_seat - 0.01).abs() < 1.0e-3,
+                "state {index} is at no seat the course has: {z}"
+            );
+        }
+
+        // The hold: one x from state 4 to the last, which is 128 of the 132, and
+        // supported, not sliding and on the ground hold through all of them. The
+        // four states before it are the 1.7551 m the walker covers to reach the
+        // face, so the hold is the rest of the run and not a pause inside it.
+        let last = rec.states.len() - 1;
+        let held_x = f32::from_bits(rec.states[last].position[0]);
+        let first_held = rec
+            .states
+            .iter()
+            .position(|state| f32::from_bits(state.position[0]) == held_x)
+            .expect("the tail is not at a value the run reached");
+        assert_eq!(first_held, 4, "the walker holds from another state");
+        assert_eq!(
+            rec.frames - first_held,
+            128,
+            "the hold is not the rest of the run"
+        );
+        for (index, state) in rec.states.iter().enumerate().skip(first_held) {
+            assert_eq!(
+                f32::from_bits(state.position[0]),
+                held_x,
+                "state {index} left the hold"
+            );
+            assert!(state.supported, "state {index} unsupported on the hold");
+            assert!(!state.sliding, "state {index} slides on the hold");
+            assert_eq!(state.gstate, "OnGround", "state {index} gstate on the hold");
+        }
+
+        // The hold is a stop at a face and not a pass through it: the centre is
+        // west of the near face by more than the capsule's own radius, and the
+        // margin over that radius sits inside the band a capsule stopped at a
+        // face occupies while the command keeps arriving — the band Q909's FIX 6
+        // read its three hold gaps in, 0.006 to 0.027 m over the real radius.
+        let gap = LOW_STEP_NEAR_FACE - held_x;
+        assert!(
+            gap > radius,
+            "the walker is not short of the face by more than its radius: {gap}"
+        );
+        assert!(
+            gap - radius < 0.027,
+            "the margin over the radius is outside the band: {gap} less {radius}"
+        );
+
+        // The rider stands on the other character and on nothing the backend can
+        // name a body for: `ground` is none on every one of the 132 lines and
+        // `supported` is set from the first state after the create. A port that
+        // let the two characters pass through one another answers the terrain's
+        // body here instead, with `supported` clear.
+        for (index, rider) in rec.riders.iter().enumerate() {
+            assert_eq!(rider.ground, None, "rider {index} names a ground body");
+            assert!(
+                !rider.terrain,
+                "rider {index} claims a terrain it is not on"
+            );
+            if index == 0 {
+                assert!(
+                    !rider.supported,
+                    "rider 0 is supported before the first step"
+                );
+            } else {
+                assert!(rider.supported, "rider {index} unsupported on the head");
+            }
+        }
+
+        // On the head, and not past it: from the first walked state the rider's
+        // centre is no more than a millimetre above the exact two stand
+        // half-heights and no more than 0.02 m inside them, which is the
+        // penetration a supported character settles into and not a fall through.
+        // The recording sits 0.0066 m inside on all 127 states from 5 on.
+        let touch = RIDER_STAND_HALVES * stand_half;
+        for index in 1..rec.frames {
+            let above = f32::from_bits(rec.riders[index].position[2])
+                - f32::from_bits(rec.states[index].position[2]);
+            assert!(
+                above <= touch + 1.0e-3 && touch - above < 0.02,
+                "state {index} has the rider {above} above the walker against {touch} of touch"
+            );
+        }
+
+        // Behind the walker it is pressing on, by less than a capsule radius, and
+        // both held: the rider's x is one value from state 5 to the last, so the
+        // rider is asked for the walk request and cannot have it.
+        let rider_held_x = f32::from_bits(rec.riders[last].position[0]);
+        let first_rider_held = rec
+            .riders
+            .iter()
+            .position(|rider| f32::from_bits(rider.position[0]) == rider_held_x)
+            .expect("the rider's tail is not a value it reached");
+        assert_eq!(first_rider_held, 5, "the rider holds from another state");
+        for index in first_rider_held..=last {
+            assert_eq!(
+                f32::from_bits(rec.riders[index].position[0]),
+                rider_held_x,
+                "rider {index} left the hold"
+            );
+            let behind = f32::from_bits(rec.states[index].position[0]) - rider_held_x;
+            assert!(
+                behind > 0.0 && behind < radius,
+                "the rider is {behind} from the walker on state {index}"
+            );
+        }
+        // Blocked and not merely slow. The rider's x velocity peaks at 6.3943 and
+        // 6.3966 m/s on states 3 and 4, about twice the 3.2 the walk request gives
+        // once the factor is applied, as it settles onto the head, and is zero on
+        // every state from 6 to the last — 126 of them, asked for the walk request
+        // and getting nothing.
+        for (index, rider) in rec.riders.iter().enumerate().take(5).skip(3) {
+            let vx = f32::from_bits(rider.velocity[0]);
+            assert!(
+                (vx - 6.3966).abs() < 1.0e-2,
+                "the rider's settling x on state {index} is not the peak: {vx}"
+            );
+        }
+        for (index, rider) in rec.riders.iter().enumerate().take(last + 1).skip(6) {
+            assert_eq!(rider.velocity[0], 0, "rider {index} still moving");
+        }
+
+        // The pair, and its limit. The two recordings share the spawn and the
+        // first two states bit for bit — the same create frame and the same first
+        // stride on the same body — and diverge from state 2, which is the state
+        // after the rider's first supported one. The rider-free channel then
+        // climbs: it has states on a body that is not the terrain's at the rise's
+        // own seat, and it crosses the near face. This one has neither. What the
+        // pair does not carry is why the second avatar holds the step-up: the
+        // recording names the rider's support and the walker's refusal and no
+        // term between them, so the mechanism is the pin's source's and not the
+        // fixture's.
+        let alone = AvatarRecording::parse(low_step_spec().fixture);
+        for index in 0..2 {
+            assert_eq!(
+                alone.states[index].position, rec.states[index].position,
+                "state {index} of the two channels is not the same walker"
+            );
+            assert_eq!(
+                alone.states[index].ground, rec.states[index].ground,
+                "state {index} of the two channels is not on the same body"
+            );
+        }
+        assert_eq!(
+            alone.frames, 66,
+            "the rider-free channel is not the six-second run"
+        );
+        let climbed: Vec<usize> = alone
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| {
+                state.ground.is_some()
+                    && !state.terrain
+                    && (f32::from_bits(state.position[2]) - rise_seat).abs() < 1.0e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert!(
+            !climbed.is_empty(),
+            "the rider-free channel no longer climbs, so the pair proves nothing"
+        );
+        assert!(
+            f32::from_bits(alone.states[climbed[0]].position[0]) > LOW_STEP_NEAR_FACE,
+            "the rider-free channel meets the rise west of its face"
         );
     }
 
@@ -70235,7 +71065,7 @@ mod tests {
             scene.set_height_map(&level_map(25.0))?;
             let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
             // The warm-up step the harness runs before Setup.
-            scene.advance(1, heartbeat, 6)?;
+            scene.advance(1, heartbeat, heartbeat, 6)?;
             let prim = ScenePrim {
                 local: 9203,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -70265,7 +71095,7 @@ mod tests {
             // generous.
             let mut slept = None;
             for beat in 0..120 {
-                scene.advance(1, heartbeat, 6)?;
+                scene.advance(1, heartbeat, heartbeat, 6)?;
                 let states = scene.read_prims()?;
                 assert_eq!(states.len(), 1, "the placed box left the scene");
                 if !states[0].2 {
@@ -70698,7 +71528,9 @@ mod tests {
             scene.set_height_map(&level_map(25.0)).expect("terrain");
             let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
             // The warm-up step the harness runs before Setup.
-            scene.advance(1, heartbeat, 6).expect("the warm-up");
+            scene
+                .advance(1, heartbeat, heartbeat, 6)
+                .expect("the warm-up");
             assert_eq!(
                 scene.sync_prims(
                     &[],
@@ -70725,7 +71557,7 @@ mod tests {
             // The drain wakes the body the delink made, asleep as a created
             // body is, and the part falls its half metre onto the terrain.
             for _ in 0..150 {
-                scene.advance(1, heartbeat, 6).expect("step");
+                scene.advance(1, heartbeat, heartbeat, 6).expect("step");
             }
             let had = scene.body_had_contact(body);
             Ok((carried, had))
@@ -70802,7 +71634,9 @@ mod tests {
                 scene.set_height_map(&level_map(25.0)).expect("terrain");
                 let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
                 // The warm-up step the harness runs before Setup.
-                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                scene
+                    .advance(1, heartbeat, heartbeat, 6)
+                    .expect("the warm-up");
                 assert_eq!(
                     scene.sync_prims(
                         &[],
@@ -70836,7 +71670,7 @@ mod tests {
                 // frames carry the time the worker's own clock would.
                 let mut time = 0.0f64;
                 for _ in 0..120 {
-                    scene.advance(1, heartbeat, 6).expect("step");
+                    scene.advance(1, heartbeat, heartbeat, 6).expect("step");
                     let contacts = crate::thread::contact_reports(scene);
                     persists += contacts
                         .iter()
@@ -71076,7 +71910,9 @@ mod tests {
             run_scene(|scene| {
                 scene.set_height_map(&level_map(25.0)).expect("terrain");
                 let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
-                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                scene
+                    .advance(1, heartbeat, heartbeat, 6)
+                    .expect("the warm-up");
                 let mut place = Vec::with_capacity(PARTS);
                 for index in 0..PARTS {
                     let column = u16::try_from(index % 20).expect("a column fits");
@@ -71102,7 +71938,7 @@ mod tests {
                 let mut actors = 0usize;
                 for _ in 0..BEATS {
                     let started = std::time::Instant::now();
-                    scene.advance(1, heartbeat, 6).expect("step");
+                    scene.advance(1, heartbeat, heartbeat, 6).expect("step");
                     step += started.elapsed();
                     let started = std::time::Instant::now();
                     let contacts = crate::thread::contact_reports(scene);
