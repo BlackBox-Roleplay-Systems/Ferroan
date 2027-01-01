@@ -2739,9 +2739,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        AssetClient, CreateEnd, EditGates, InventoryClient, create_job, create_update_item,
-        folder_admits, perform_copy, perform_create, perform_folder, perform_link, perform_move,
-        perform_remove, perform_update,
+        AssetClient, CreateEnd, EditGates, InventoryClient, create_gate_admits, create_job,
+        create_update_item, folder_admits, perform_copy, perform_create, perform_folder,
+        perform_link, perform_move, perform_remove, perform_update,
     };
 
     /// [`EditGates`] for a test that is not about a gate: bypass on, so the
@@ -5581,6 +5581,14 @@ mod tests {
         fn seed(&self, id: Uuid, owner: Uuid) {
             lock(&self.folders).insert(id, folder_row(id, owner, Uuid::nil(), 3, 1, "Q911Fixture"));
         }
+        /// The folder the service holds for `id`, with the row the caller built.
+        /// [`MockCreate::seed`] is Q911's own fixed row and serves Q911's own
+        /// cases; a fixture replay seats the row the recording names, because 666
+        /// and 683 read it and 669-671 and 686 mutate what they read, so the row a
+        /// write carries is the seeded one with three fields over it.
+        fn seed_row(&self, id: Uuid, row: String) {
+            lock(&self.folders).insert(id, row);
+        }
         /// The request bodies, in order.
         fn bodies(&self) -> Vec<String> {
             lock(&self.recorded).clone()
@@ -7275,6 +7283,644 @@ mod tests {
             .unwrap_or_else(|| panic!("the fixture carries no {key} case named {case_name}"))
     }
 
+    /// The calls one recorded Q948 folder case says the pin made, mapped to the
+    /// terms [`MockCreate`] records them in. The recording's own `getFolder:` line
+    /// already carries the id, which is why this needs no block enumeration the way
+    /// [`recorded_edit_calls`] does for a read-back.
+    fn recorded_folder_calls(case: &serde_json::Value) -> Vec<String> {
+        let what = name(case);
+        fixture_array(&case["expected"], "calls", &what)
+            .into_iter()
+            .map(|call| {
+                let call = call
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{what}: a recorded call is text"));
+                if let Some(id) = call.strip_prefix("getFolder:") {
+                    return format!("METHOD=GETFOLDER:{id}");
+                }
+                let verb = match call {
+                    "addFolder" => "ADDFOLDER",
+                    "updateFolder" => "UPDATEFOLDER",
+                    "moveFolder" => "MOVEFOLDER",
+                    "purgeFolder" => "PURGEFOLDER",
+                    other => panic!(
+                        "{what}: the recording carries a call this map does not know: {other}"
+                    ),
+                };
+                format!("METHOD={verb}")
+            })
+            .collect()
+    }
+
+    /// The job one recorded Q948 folder case raises. `Update` and `Move` take a
+    /// vector at the pin because `LLClientView.HandleUpdateInventoryFolder` (10381)
+    /// and `…HandleMoveInventoryFolder` (10398) loop their blocks, and every case
+    /// here carries one, which is what a viewer's own packet carries for one folder.
+    fn folder_job_from(case: &serde_json::Value, actor: Uuid) -> FolderJob {
+        let what = name(case);
+        let input = &case["input"];
+        let folder_id = fixture_uuid(&fixture_text(input, "folderId", &what));
+        let parent_id = fixture_uuid(&fixture_text(input, "parentId", &what));
+        let type_code = fixture_number(input, "type", &what) as i8;
+        let label = fixture_text(input, "label", &what);
+        let op = match fixture_text(input, "op", &what).as_str() {
+            "create" => FolderOp::Create(FolderBlock {
+                folder_id,
+                parent_id,
+                type_code,
+                name: label,
+            }),
+            "update" => FolderOp::Update(vec![FolderBlock {
+                folder_id,
+                parent_id,
+                type_code,
+                name: label,
+            }]),
+            "move" => FolderOp::Move(vec![FolderMove { folder_id, parent_id }]),
+            "purge" => FolderOp::Purge(folder_id),
+            other => panic!("{what}: the recording carries an unknown folder operation {other}"),
+        };
+        FolderJob {
+            actor,
+            op,
+            slot: MoveSlot::none(),
+        }
+    }
+
+    /// The verb one recorded folder case's write posts under.
+    fn folder_verb(case: &serde_json::Value) -> &'static str {
+        let what = name(case);
+        match fixture_text(&case["input"], "op", &what).as_str() {
+            "create" => "ADDFOLDER",
+            "update" => "UPDATEFOLDER",
+            "move" => "MOVEFOLDER",
+            "purge" => "PURGEFOLDER",
+            other => panic!("{what}: the recording carries an unknown folder operation {other}"),
+        }
+    }
+
+    /// Q948 (P5.117): every recorded folder case replayed against the recording's
+    /// own facts — what the pinned scene's four handlers
+    /// (`Scene.PacketHandlers.cs` 639-735 at Pin10 `7dbaf74dd6`) asked the inventory
+    /// service for, the row each write carried, and what a refusal, a throw and a
+    /// purge's pool thread did to the order.
+    ///
+    /// The fourteen names are the recording's whole `folders` array and the list
+    /// below is exact, so a case that went missing reddens here rather than dropping
+    /// its comparison behind the floor of the loop. None is listed beside an item:
+    /// every one of the fourteen has a Ferroan path, which is what Q911's row left
+    /// unproved and what [`every_recorded_link_replays`] cannot say of its own
+    /// `link-the-first-add-is-refused`.
+    ///
+    /// Two of the four writes carry fewer terms than the row the recording holds,
+    /// and the difference is the connector's and not Ferroan's: `MoveFolder`
+    /// (`XInventoryServicesConnector.cs` 368-373) posts the parent, the id and the
+    /// principal and nothing else, and `PurgeFolder` (406-411) posts the id alone,
+    /// so a move's and a purge's recorded name, type and version are the stored
+    /// row's and reach no wire. The comparison says so per verb rather than
+    /// comparing six terms against three.
+    #[tokio::test]
+    async fn every_recorded_folder_replays() {
+        let cases = recorded_edit_cases(
+            "folders",
+            &[
+                "create-a-folder",
+                "create-a-folder-of-type-zero",
+                "create-a-folder-the-service-refuses",
+                "create-a-folder-that-throws",
+                "update-a-folder",
+                "update-a-folder-that-is-missing",
+                "update-a-folder-stored-with-type-zero",
+                "update-a-folder-the-service-refuses",
+                "move-a-folder",
+                "move-a-folder-that-is-missing",
+                "move-a-folder-the-service-refuses",
+                "purge-a-folder",
+                "purge-a-folder-the-service-refuses",
+                "purge-a-folder-that-throws",
+            ],
+            &[],
+        );
+
+        for case in &cases {
+            let what = name(case);
+            let input = &case["input"];
+            let expected = &case["expected"];
+            let actor = editor();
+            let folder_id = fixture_uuid(&fixture_text(input, "folderId", &what));
+            let op = fixture_text(input, "op", &what);
+            let write_throws = fixture_flag(input, "writeThrows", &what);
+
+            let mock = MockCreate::new();
+            // The row the service holds is the recording's *input* and not its
+            // `folders`: 666 and 683 read it and 669-671 and 686 mutate what they
+            // read, so a case whose stored type is zero is seeded with the zero and
+            // its write carries the packet's type over it.
+            if !fixture_flag(input, "rowMissing", &what) {
+                mock.seed_row(
+                    folder_id,
+                    folder_row(
+                        folder_id,
+                        actor,
+                        fixture_uuid(&fixture_text(input, "rowParentId", &what)),
+                        fixture_number(input, "rowType", &what) as i32,
+                        1,
+                        &fixture_text(input, "rowName", &what),
+                    ),
+                );
+            }
+            if fixture_flag(input, "writeRefused", &what) {
+                *lock(&mock.answer) = false;
+            }
+            if write_throws {
+                // Q911 finding 3: a status that is not a success is the connector's
+                // 847 rethrow and not [`MockCreate::answer`]'s false, and the
+                // recording's `threw` is that road and not the refusal's.
+                *lock(&mock.write_status) = vec![503];
+            }
+            let (client, _assets) = create_service(mock.clone()).await;
+
+            perform_folder(&folder_job_from(case, actor), &client).await;
+
+            assert_eq!(
+                mock.timeline(),
+                recorded_folder_calls(case),
+                "{what}: Ferroan's calls are the pin's, in the order the pin made them"
+            );
+            // 732-734's catch is the purge's alone: `PurgeFolderAsync` catches what
+            // `PurgeFolder` throws, while 643, 672 and 687 sit behind a connector
+            // that catches nothing and so escape their handlers.
+            assert_eq!(
+                fixture_flag(expected, "threw", &what),
+                write_throws && op != "purge",
+                "{what}: and whether the write's failure left the handler"
+            );
+            assert_eq!(
+                fixture_flag(expected, "purged", &what),
+                op == "purge",
+                "{what}: and that only the purge handler hands its work to a pool thread"
+            );
+            assert!(
+                fixture_array(expected, "agentAlerts", &what).is_empty(),
+                "{what}: and that no folder handler answers the viewer"
+            );
+
+            let rows = fixture_array(expected, "folders", &what);
+            let bodies = mock.of_method(folder_verb(case));
+            assert_eq!(
+                bodies.len(),
+                rows.len(),
+                "{what}: one posted body per recorded row"
+            );
+            for (body, row) in bodies.iter().zip(&rows) {
+                let fields = form_fields(body);
+                match folder_verb(case) {
+                    "ADDFOLDER" | "UPDATEFOLDER" => {
+                        // 344-358's six terms and 360-366's six, in each case the
+                        // row the handler built (642) or mutated (669-671).
+                        assert_eq!(values(&fields, "ID"), [fixture_text(row, "id", &what)]);
+                        assert_eq!(
+                            values(&fields, "Name"),
+                            [fixture_text(row, "name", &what)],
+                            "{what}: the name the packet carried"
+                        );
+                        assert_eq!(
+                            values(&fields, "Owner"),
+                            [fixture_text(row, "owner", &what)],
+                            "{what}: 642's caller and 666's read-back agree"
+                        );
+                        assert_eq!(
+                            values(&fields, "Type"),
+                            [fixture_number(row, "type", &what).to_string()],
+                            "{what}: the type, zero included"
+                        );
+                        assert_eq!(
+                            values(&fields, "ParentID"),
+                            [fixture_text(row, "parent", &what)]
+                        );
+                        assert_eq!(
+                            values(&fields, "Version"),
+                            [fixture_number(row, "version", &what).to_string()],
+                            "{what}: 642's literal 1 and the stored row's own"
+                        );
+                    }
+                    "MOVEFOLDER" => {
+                        assert_eq!(values(&fields, "ID"), [fixture_text(row, "id", &what)]);
+                        assert_eq!(
+                            values(&fields, "PRINCIPAL"),
+                            [fixture_text(row, "owner", &what)]
+                        );
+                        assert_eq!(
+                            values(&fields, "ParentID"),
+                            [fixture_text(row, "parent", &what)],
+                            "{what}: 686's write and nothing else of the row"
+                        );
+                    }
+                    _ => {
+                        assert_eq!(
+                            values(&fields, "ID"),
+                            [fixture_text(row, "id", &what)],
+                            "{what}: 406-411's one term"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rig's region and the place it puts its creator, which are the three the
+    /// landmark text is formatted over (309-312) and which the recording does not
+    /// carry as inputs: `Program.cs`'s `RegionId` and `Position`. A replay supplies
+    /// them as facts and compares the pin's own text against what Ferroan formats
+    /// from them, so the two formatters are what is compared and not the rig's
+    /// constants against themselves.
+    const CREATE_REGION_ID: &str = "00000000-0000-4000-8000-000000000060";
+    const CREATE_POSITION: [f32; 3] = [120.0, 130.0, 25.0];
+    const CREATE_REGION_HANDLE: u64 = 0;
+
+    /// The agent the rig calls `Other` (`Program.cs` 55), which is the owner
+    /// `create-in-a-folder-owned-by-another-agent` seats under so 182-184's
+    /// `folder.Owner.NotEqual(remoteClient.AgentId)` is the test that refuses.
+    const CREATE_OTHER: &str = "00000000-0000-4000-8000-000000000003";
+
+    /// The calls one recorded Q948 create case says the pin made, mapped to the
+    /// terms [`MockCreate`] records them in. The two viewer-side answers 1777 and
+    /// 1781 make are not service calls and are compared where they land, as
+    /// [`recorded_edit_calls`] does for Q912's; `assetGetMetadata` is in no case's
+    /// list today, because no case registers a script engine and 215's
+    /// `AnyEngineAcceptsCompileTarget` is false, and a name outside the map fails
+    /// the replay rather than passing over it.
+    fn recorded_create_calls(case: &serde_json::Value) -> Vec<String> {
+        let what = name(case);
+        fixture_array(&case["expected"], "calls", &what)
+            .into_iter()
+            .filter_map(|call| {
+                let call = call
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{what}: a recorded call is text"));
+                if let Some(id) = call.strip_prefix("getFolder:") {
+                    return Some(format!("METHOD=GETFOLDER:{id}"));
+                }
+                if call.starts_with("folderForType:") {
+                    // 177's read and 629's, which the inventory service answers the
+                    // same way and whose type the call string carries.
+                    return Some("METHOD=GETFOLDERFORTYPE".to_owned());
+                }
+                let verb = match call {
+                    "addItem" => "ADDITEM",
+                    "rootFolder" => "GETROOTFOLDER",
+                    "assetStore" => "STOREASSET",
+                    "createUpdate" | "agentAlert" => return None,
+                    other => panic!(
+                        "{what}: the recording carries a call this map does not know: {other}"
+                    ),
+                };
+                Some(format!("METHOD={verb}"))
+            })
+            .collect()
+    }
+
+    /// The facts one recorded create case's landmark branch and settings branch are
+    /// formatted and answered over: the rig's region and position, the case's own
+    /// presence, and the environment module's two answers (229-232).
+    fn recorded_facts(case: &serde_json::Value) -> InventoryCreateFacts {
+        let what = name(case);
+        let input = &case["input"];
+        InventoryCreateFacts {
+            present: fixture_flag(input, "present", &what),
+            position: CREATE_POSITION,
+            region_id: fixture_uuid(CREATE_REGION_ID),
+            region_handle: CREATE_REGION_HANDLE,
+            environment: fixture_flag(input, "environmentModule", &what),
+            settings_asset: fixture_uuid(&fixture_text(input, "environmentAssetId", &what)),
+        }
+    }
+
+    /// The job one recorded create case raises: the eleven arguments
+    /// `LLClientView.HandleCreateInventoryItem` (10411-10427) raises
+    /// `CreateNewInventoryItem` (162-302) with, and the circuit's own agent as the
+    /// actor. A case whose `creationDate` is null left the date to the decoder's
+    /// `Util.UnixTimeSinceEpoch()` at 10426, which is the circuit's and not this
+    /// door's, so the job carries this run's clock and the row's
+    /// `creationDateIsNow` is what is compared.
+    fn create_job_from(case: &serde_json::Value, actor: Uuid) -> CreateJob {
+        let what = name(case);
+        let input = &case["input"];
+        let creation_date = match input["creationDate"].as_i64() {
+            Some(date) => date as i32,
+            None => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("the clock is after the epoch")
+                .as_secs() as i32,
+        };
+        CreateJob {
+            actor,
+            item: CreateItem {
+                callback_id: fixture_number(input, "callbackId", &what) as u32,
+                folder_id: fixture_uuid(&fixture_text(input, "folderId", &what)),
+                transaction_id: fixture_uuid(&fixture_text(input, "transactionId", &what)),
+                next_owner_mask: fixture_number(input, "nextOwnerMask", &what) as u32,
+                asset_type: fixture_number(input, "type", &what) as i8,
+                inv_type: fixture_number(input, "invType", &what) as i8,
+                sub_type: fixture_number(input, "subType", &what) as u8,
+                name: fixture_text(input, "itemName", &what),
+                description: fixture_text(input, "description", &what),
+                creation_date,
+            },
+            circuit: None,
+            slot: MoveSlot::none(),
+        }
+    }
+
+    /// Q948 (P5.117): every recorded create replayed against the recording's own
+    /// facts — what the pinned `BasicInventoryAccessModule.CreateNewInventoryItem`
+    /// (`InventoryAccessModule.cs` 162-302 at Pin10 `7dbaf74dd6`) asked the
+    /// inventory and asset services for, the item and the asset it built, the masks
+    /// each of 224's six arms set, and the reply or the alert the creator got.
+    ///
+    /// The replay drives the two service doors [`create_job`] opens before
+    /// [`perform_create`] — 170-171's gate and 173-183's folder read — and then the
+    /// switch and the tail call, in the pin's order, over the rig's own facts. It
+    /// does not drive [`create_job`] itself because that takes its facts from the
+    /// frame's seat, and a mapless frame carries no region: the landmark text is
+    /// compared against the pin's own and the two would then be compared over two
+    /// different regions. The Q911 tests beside this one drive [`perform_create`]
+    /// the same way and for the same reason.
+    ///
+    /// Twenty-three of the twenty-four names are the recording's, walked below, and
+    /// one is listed beside the item that owes it. A case in neither list reddens,
+    /// as [`recorded_edit_cases`] asserts.
+    #[tokio::test]
+    async fn every_recorded_create_replays() {
+        let cases = recorded_edit_cases(
+            "creates",
+            &[
+                "create-an-object",
+                "create-a-notecard",
+                "create-a-material",
+                "create-clothing-keeps-its-subtype",
+                "create-a-bodypart-keeps-its-subtype",
+                "create-a-landmark",
+                "create-a-landmark-whose-store-answers-with-another-uuid",
+                "create-a-landmark-whose-store-answers-with-nothing",
+                "create-a-settings-item",
+                "create-a-settings-item-with-no-environment-module",
+                "create-a-settings-item-whose-default-asset-is-nil",
+                "create-a-script",
+                "create-a-script-restricted-to-administrators",
+                "create-refused-by-the-create-gate",
+                "create-with-no-presence",
+                "create-in-a-folder-owned-by-another-agent",
+                "create-in-a-missing-folder",
+                "create-in-a-missing-folder-of-an-undefined-type",
+                "create-the-add-is-refused-and-no-folder-is-found",
+                "create-the-add-throws",
+                "create-an-animation-set",
+                "create-with-a-transaction-id",
+                "create-with-the-decoders-own-creation-date",
+            ],
+            &[(
+                "create-the-first-add-is-refused",
+                "Q941: a first add refused inside a create walks \
+                     `Scene.AddInventoryItem`'s own folder resolution (628-650) and then \
+                     `ChangePlacement` (674-688) — a `getFolder` for the parent (680), \
+                     `SendRemoveInventoryItems` (681), the two-array \
+                     `SendBulkUpdateInventory` (682) and the alert that names both folders \
+                     (686) — and none of those has a Ferroan path, so the recorded sequence \
+                     cannot be walked until that port lands",
+            )],
+        );
+
+        for case in &cases {
+            let what = name(case);
+            let input = &case["input"];
+            let expected = &case["expected"];
+            let actor = editor();
+            let job = create_job_from(case, actor);
+            let facts = recorded_facts(case);
+            let gates = recorded_link_gates(case);
+            let synthetic = !fixture_flag(input, "allowCreate", &what);
+
+            let mock = MockCreate::new();
+            let folder_id = fixture_uuid(&fixture_text(input, "folderId", &what));
+            // The row 173 reads. A case whose folder is missing seeds nothing, and a
+            // case whose folder belongs to somebody else seeds one under the other
+            // agent, which is 182-184's test and not a missing row.
+            if !fixture_flag(input, "folderMissing", &what) {
+                let owner = if fixture_flag(input, "folderOwnedByOther", &what) {
+                    fixture_uuid(CREATE_OTHER)
+                } else {
+                    actor
+                };
+                mock.seed_row(
+                    folder_id,
+                    folder_row(
+                        folder_id,
+                        owner,
+                        Uuid::nil(),
+                        fixture_number(input, "folderType", &what) as i32,
+                        1,
+                        &fixture_text(input, "folderName", &what),
+                    ),
+                );
+            }
+            // 177's and 629's fallbacks, which the rig's two fakes answer for every
+            // case and this one answers for none: `NoFallbackFolder` is the road to
+            // 646-648's log and then to 1781's alert.
+            if !fixture_flag(input, "noFallbackFolder", &what) {
+                *lock(&mock.typed) = Some(folder_row(
+                    fixture_uuid(EDIT_OBJECT_FOLDER),
+                    actor,
+                    Uuid::nil(),
+                    0,
+                    0,
+                    "objects",
+                ));
+                *lock(&mock.root) = Some(folder_row(
+                    fixture_uuid(EDIT_ROOT_FOLDER),
+                    actor,
+                    Uuid::nil(),
+                    0,
+                    0,
+                    "root",
+                ));
+            }
+            if fixture_flag(input, "addThrows", &what) {
+                *lock(&mock.write_status) = vec![503];
+            } else if fixture_number(input, "addRefusals", &what) > 0 {
+                // Every add is refused, which is the only road 1779-1785 has: the
+                // first-add-and-fallback case is the one listed above, and it is the
+                // only one whose adds answer differently to each other.
+                *lock(&mock.answer) = false;
+            }
+            let stored = fixture_array(expected, "storedAssets", &what);
+            if let Some(row) = stored.first() {
+                let answer = match fixture_text(&case["input"], "storeAnswer", &what).as_str() {
+                    "keep" => AssetAnswer::Echo,
+                    "replace" => AssetAnswer::Replaced(fixture_uuid(&fixture_text(row, "storedId", &what))),
+                    "empty" => AssetAnswer::Zero,
+                    other => panic!("{what}: the recording carries an unknown store answer {other}"),
+                };
+                mock.answer_asset_with(answer);
+            }
+            let (client, assets) = create_service(mock.clone()).await;
+            let frame = edit_frame();
+            if facts.present {
+                seated(&frame, actor).await;
+            }
+
+            // 170-171's gate. The rig's two answers are the shipped rule over an LSL
+            // item and a bare handler on the permissions hub over an object, and
+            // Ferroan has the rule and not the handler, so the shipped one is compared
+            // against what the pin did and the synthetic one is the divergence branch.
+            let gate_admits = create_gate_admits(&frame, &gates, actor, job.item.inv_type).await;
+            let pin_spent = !fixture_array(expected, "calls", &what).is_empty();
+            if synthetic {
+                // `create-refused-by-the-create-gate` stands for a region whose hub
+                // carries a handler answering false over an object type. Ferroan's
+                // gate is `PermissionsModule.CanCreateUserInventory` (2478-2488),
+                // whose two clauses refuse an LSL item under `Administrators` and
+                // nothing else, so a stock region makes the item and answers it, and
+                // what is compared here is Ferroan's own answer and not the pin's —
+                // the divergence `every_recorded_link_replays` asserts for its own
+                // synthetic case, over the create's call site.
+                assert!(!pin_spent, "{what}: the pin made no call at all");
+                assert!(gate_admits, "{what}: and Ferroan's gate admits an object type");
+                assert!(
+                    folder_admits(&client, actor, job.item.folder_id, job.item.inv_type).await,
+                    "{what}: and 173-183's read admits the folder the pin's would have"
+                );
+                let end = perform_create(&job, facts, &client, None).await;
+                assert!(
+                    matches!(end, CreateEnd::Made(_)),
+                    "{what}: and Ferroan makes the item the pin refused"
+                );
+                assert_eq!(
+                    mock.timeline(),
+                    [
+                        format!("METHOD=GETFOLDER:{folder_id}"),
+                        "METHOD=ADDITEM".to_owned(),
+                    ],
+                    "{what}: which is the read and the add the pin would have made"
+                );
+                continue;
+            }
+            if !gate_admits {
+                // 171's bare return. The recording's sequences are empty and so is
+                // Ferroan's call list, which is what puts the gate ahead of 173's read
+                // and not merely ahead of the add.
+                assert!(!pin_spent, "{what}: and the pin spent no call either");
+                assert_eq!(
+                    mock.timeline(),
+                    Vec::<String>::new(),
+                    "{what}: Ferroan's gate returned before 173's read"
+                );
+                continue;
+            }
+
+            // 173-183's read, which `create_job` makes before the switch.
+            let folder_ok = folder_admits(&client, actor, job.item.folder_id, job.item.inv_type).await;
+            if !folder_ok {
+                // 181-184: a null row or one the caller does not own, and the pin
+                // returns before 185's transaction branch and before 199's presence
+                // test. The recording's call list ends at the read.
+                assert_eq!(
+                    mock.timeline(),
+                    recorded_create_calls(case),
+                    "{what}: Ferroan's calls are the pin's, in the order the pin made them"
+                );
+                continue;
+            }
+            if !facts.present {
+                // 199's false and 296-301's else: the read is spent and nothing else
+                // is, which is the order this case exists to record.
+                assert_eq!(
+                    mock.timeline(),
+                    recorded_create_calls(case),
+                    "{what}: and that the presence test came after the read and not before"
+                );
+                continue;
+            }
+
+            let end = perform_create(&job, facts, &client, (!stored.is_empty()).then_some(&assets))
+                .await;
+
+            assert_eq!(
+                mock.timeline(),
+                recorded_create_calls(case),
+                "{what}: Ferroan's calls are the pin's, in the order the pin made them"
+            );
+            assert_eq!(
+                fixture_flag(expected, "threw", &what),
+                fixture_flag(input, "addThrows", &what),
+                "{what}: and whether the add's failure left the method, which 1775 has no \
+                 catch for"
+            );
+
+            let rows = fixture_array(expected, "createUpdates", &what);
+            match end {
+                CreateEnd::Nothing => assert!(
+                    rows.is_empty(),
+                    "{what}: the pin made no item and sent nothing, and neither did Ferroan"
+                ),
+                CreateEnd::Refused(_) => {
+                    let alerts = fixture_array(expected, "agentAlerts", &what);
+                    assert_eq!(
+                        alerts.len(),
+                        1,
+                        "{what}: 1781's alert is the only answer a refused add earns"
+                    );
+                    assert!(rows.is_empty(), "{what}: and no create-update went out");
+                }
+                CreateEnd::Made(item) => {
+                    assert!(
+                        fixture_array(expected, "agentAlerts", &what).is_empty(),
+                        "{what}: and a made item raises no alert"
+                    );
+                    let answer = create_update_item(&item);
+                    for row in &rows {
+                        assert_create_update(&answer, row, &what);
+                    }
+                    assert_eq!(
+                        fixture_array(expected, "callbackIds", &what).len(),
+                        rows.len(),
+                        "{what}: one callback id per reply, the packet's own"
+                    );
+                }
+            }
+
+            if let Some(row) = stored.first() {
+                let held = mock.stored_asset();
+                assert_eq!(held.name, fixture_text(row, "name", &what), "{what}: 209-210");
+                assert_eq!(
+                    held.description,
+                    fixture_text(row, "description", &what),
+                    "{what}: 214's description"
+                );
+                assert_eq!(
+                    held.type_code,
+                    fixture_number(row, "assetType", &what) as i8,
+                    "{what}: 1652's asset type"
+                );
+                assert_eq!(
+                    held.creator_id,
+                    fixture_text(row, "creatorId", &what),
+                    "{what}: 214's creator scope"
+                );
+                assert_eq!(
+                    held.data.len(),
+                    fixture_number(row, "dataLength", &what) as usize,
+                    "{what}: 208's bytes"
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&held.data),
+                    fixture_text(row, "dataText", &what),
+                    "{what}: 309-312's text over the rig's own region, position and handle"
+                );
+            }
+        }
+    }
+
     /// The rig's agent, which is `Sender` (`tools/give-oracle/Program.cs` 52) and
     /// the principal every Q912 call names: `remoteClient.AgentId` at 1027, 1605,
     /// 1753 and 1838, and the circuit's authenticated agent and not one the packet
@@ -7602,6 +8248,10 @@ mod tests {
         Seed,
         /// The block's own date, which `input.items` carries by item id.
         Block(i64),
+        /// The row's own `creationDate`, which Q948's `creates` array carries for a
+        /// case that named one: 1769 stores the argument the module was given
+        /// unchanged, so the value is the packet's and not the run's.
+        Fixed(i64),
     }
 
     /// Which of the three a recorded row's date is, reading the block that wrote
@@ -7654,6 +8304,10 @@ mod tests {
             RecordedDate::Block(date) => assert_eq!(
                 value, date,
                 "{what}: the creation date is the block's own, which 1117 assigned over it"
+            ),
+            RecordedDate::Fixed(date) => assert_eq!(
+                value, date,
+                "{what}: the creation date is the one 10426 raised and 1769 stored unchanged"
             ),
         }
     }
@@ -7896,7 +8550,19 @@ mod tests {
             4,
             "{what}: 1756's UUID.Random() is a version 4"
         );
-        assert_eq!(item.asset_id, uuid("assetId"), "{what}: the asset");
+        // Q948's rows carry a null `assetId` where the item's asset is one the run
+        // drew — a landmark's, whose id `CreateAsset` (`Scene.Inventory.cs` 1652)
+        // took from `UUID.Random()` and whose `assetIdDrawn` says so — and Q912's
+        // carry a value in every one. The two are told apart by the null and not by
+        // the version nibble, because two of the pin's own default asset ids are
+        // themselves version 4 (`Constants.cs` 73 and 78).
+        match &row["assetId"] {
+            serde_json::Value::Null => assert!(
+                fixture_flag(row, "assetIdDrawn", what),
+                "{what}: a null asset id is one the run drew, and the row says so"
+            ),
+            _ => assert_eq!(item.asset_id, uuid("assetId"), "{what}: the asset"),
+        }
         assert_eq!(item.folder, uuid("folder"), "{what}: the folder");
         assert_eq!(item.owner_id, uuid("owner"), "{what}: the owner");
         assert_eq!(item.group_id, uuid("groupId"), "{what}: the group");
@@ -7963,8 +8629,14 @@ mod tests {
         );
         assert_eq!(item.flags, number("flags") as u32, "{what}: the flags");
         // 1629, 1642 and 1841 all stamp the run's own time, and `DescribeNew`
-        // carries no `creationDateFromSource` to say otherwise.
-        assert_date(item.creation_date as i64, RecordedDate::Now, what);
+        // carries no `creationDateFromSource` to say otherwise. Q948's rows carry
+        // the date the case named instead, or say that the decoder's own
+        // `Util.UnixTimeSinceEpoch()` (10426) reached 1769, and a Q912 row carries
+        // neither key and so takes the branch it always took.
+        match row["creationDate"].as_i64() {
+            Some(date) => assert_date(item.creation_date as i64, RecordedDate::Fixed(date), what),
+            None => assert_date(item.creation_date as i64, RecordedDate::Now, what),
+        }
     }
 
     /// A frame with no map and no viewers. Q912's link worker posts to one —
