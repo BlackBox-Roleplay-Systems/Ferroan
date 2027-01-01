@@ -356,8 +356,13 @@ pub fn is_library_texture(
 /// only (574), a line starting `textures ` sets the count from everything after
 /// its ninth byte (585-586), and any other line while the count is positive is
 /// split on whitespace and read as an index and a uuid (590-593). A line that
-/// does not parse is skipped, not fatal — the pin's `catch` at 630-633 — and a
-/// uuid field that is not 36 characters of hex fails the same way.
+/// does not parse is skipped, not fatal — the pin's `catch` at 630-633 — and so
+/// is a uuid field OpenMetaverse's own constructor refuses. 593's `new
+/// UUID(parts[1])` is not the standard library's parser, so the field goes
+/// through [`crate::objects::omv_uuid_parsed`], the pin's `UUID.TryParse`: dashed
+/// or compact hex with ASCII space padding, and a tab, braces or a `urn:uuid:`
+/// none of those. `Uuid::parse_str` would have taken the last three and refused
+/// the padding, which is a wire text read differently than the pin reads it.
 ///
 /// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
 /// asset's textures come from [`extract_textures_from_old_data`] and are allowed
@@ -404,7 +409,7 @@ pub fn validate_assets(
         let Ok(index) = index_text.parse::<i32>() else {
             continue;
         };
-        let Ok(texture) = Uuid::parse_str(texture_text) else {
+        let Some(texture) = crate::objects::omv_uuid_parsed(texture_text) else {
             continue;
         };
 
@@ -477,8 +482,15 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
         let (Some(index_text), Some(texture_text)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let (Ok(index), Ok(texture)) = (index_text.parse::<i32>(), Uuid::parse_str(texture_text))
-        else {
+        let Ok(index) = index_text.parse::<i32>() else {
+            continue;
+        };
+        // The pin's own parse, and the two things it is for here: a field
+        // `new UUID` throws on is a line 593's `catch` skips, and a field that
+        // parses to the zero id is a zero the extraction must not carry as a
+        // texture the old asset holds. `omv_uuid_parsed` keeps the two apart,
+        // which `omv_uuid`'s nil collapse would not.
+        let Some(texture) = crate::objects::omv_uuid_parsed(texture_text) else {
             continue;
         };
         result.push((index, texture));
