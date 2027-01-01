@@ -681,19 +681,46 @@ mod tests {
     }
 
     /// A kept recording outlives the grid directory the next run clears, which is
-    /// the whole reason the keeping exists.
+    /// the whole reason the keeping exists, and what outlives it is the run's own
+    /// bytes.
+    ///
+    /// Driven through [`preserve_under`] and not through [`keep`], because that is
+    /// the seam a run reaches and [`keep`] is not: `keep` derives the kept path and
+    /// writes `render()` itself, so a keep that wrote into the wrong folder, or one
+    /// that wrote a re-rendering of the recording instead of the file it read,
+    /// would leave every other test here green. The source carries one comment line
+    /// the driver's own write does not, and [`parse`] skips comments, so the two
+    /// are told apart and the recording still reads back whole. Gated with
+    /// [`preserve_under`], which only Linux's live runner calls.
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_kept_recording_outlives_the_directory_behind_it() {
         let live = temp_live("outlive");
         let record = recording(CASES[0], "ferroan", [128.5, 128.5, 30.0]);
-        keep(&live, CASES[0], &record);
-        let kept = kept_recording(&live, CASES[0], "ferroan");
-        assert!(kept.try_exists().expect("the kept file"));
-        // The directory a run writes beside is cleared at its start; the kept
-        // folder is its sibling and not inside it.
+        // The run's own directory, the one the next run clears.
         let grid = live.join("grid");
         std::fs::create_dir_all(&grid).expect("the grid directory");
-        std::fs::write(grid.join("region.log"), "the run's own log").expect("the run's log");
+        let home = grid.join("region.log");
+        let source = recording_of(&home);
+        let bytes = format!(
+            "{}# a line the driver's write would not carry\n",
+            record.render()
+        );
+        std::fs::write(&source, bytes.as_bytes()).expect("the run's recording");
+
+        let kept = preserve_under(&home, true, CASES[0], &live).expect("the run keeps its own");
+        assert_eq!(
+            kept,
+            kept_recording(&live, CASES[0], "ferroan"),
+            "the kept file is not the one a compare of this case reads"
+        );
+        assert_eq!(
+            std::fs::read(&kept).expect("the kept file"),
+            bytes.as_bytes(),
+            "the kept file is not the run's own bytes"
+        );
+        // The directory a run writes beside is cleared at its start; the kept
+        // folder is its sibling and not inside it.
         std::fs::remove_dir_all(&grid).expect("the cleared grid");
         assert!(
             kept.try_exists().expect("the kept file"),
@@ -702,6 +729,63 @@ mod tests {
         let read_back = ferroan_bot::local_teleport::read_recording(&kept).expect("it parses");
         assert_eq!(read_back, record);
         remove(&live);
+    }
+
+    /// A keep refuses while the run can still make the recording again, which is
+    /// the reason it reads and side-checks at all instead of leaving that to the
+    /// compare: by then the run is gone and a recording of the other side is read
+    /// as one column of a pair. Nothing is kept for a refusal, because the read and
+    /// the check run before the folder is made, so a refused keep leaves the tree
+    /// as the run found it.
+    ///
+    /// Gated with [`preserve_under`] and [`temp_run`], for the reason the outliving
+    /// test gives.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_keep_refuses_a_recording_that_is_not_this_runs_own() {
+        let live = temp_live("keep-refuse");
+        let home = temp_run("keep-refuse");
+        let source = recording_of(&home);
+
+        // The other side's recording of this case. The side is the run's own and
+        // is not the recording's to choose.
+        std::fs::write(
+            &source,
+            recording(CASES[0], "csharp", [128.5, 128.5, 30.0]).render(),
+        )
+        .expect("the other side's recording");
+        let error = preserve_under(&home, true, CASES[0], &live)
+            .expect_err("a ferroan run does not keep the csharp side");
+        assert!(error.contains("claims the side csharp"), "{error}");
+
+        // This case's recording of the other case, under the right side.
+        std::fs::write(
+            &source,
+            recording(CASES[1], "ferroan", [128.5, 128.5, 30.0]).render(),
+        )
+        .expect("the other case's recording");
+        let error =
+            preserve_under(&home, true, CASES[0], &live).expect_err("a run does not keep both");
+        assert!(
+            error.contains("is a recording of script-teleport-refuse"),
+            "{error}"
+        );
+
+        // No recording at all, which is what a run that never reached its script
+        // door leaves behind.
+        std::fs::remove_file(&source).expect("the recording");
+        let error =
+            preserve_under(&home, true, CASES[0], &live).expect_err("there is nothing to keep");
+        assert!(error.contains("could not open"), "{error}");
+
+        let dir = kept_dir(&live, CASES[0], "ferroan");
+        assert!(
+            !dir.try_exists().unwrap_or(false),
+            "a refused keep still made {}",
+            dir.display()
+        );
+        remove(&live);
+        let _ = std::fs::remove_dir_all(home.parent().expect("the run folder"));
     }
 
     /// A folder under a name no case uses is not read by a compare of a case, so
@@ -751,6 +835,16 @@ mod tests {
 
     fn temp_log() -> PathBuf {
         std::env::temp_dir().join(format!("ferroan-q893-sides-{}", std::process::id()))
+    }
+
+    /// The region log of a run in a folder of its own, so a keep has a source that
+    /// is not inside the root the kept folders go under.
+    fn temp_run(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ferroan-q893-{name}-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the run folder");
+        dir.join("region.log")
     }
 
     fn remove(live: &Path) {
