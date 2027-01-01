@@ -1466,6 +1466,36 @@ mod tests {
         );
     }
 
+    /// A block carrying another question's number is traffic, and the block
+    /// after it that carries this one's is still the answer.
+    ///
+    /// Mutating the `find` in [`create_read`] to `first()` reddens this: a
+    /// two-block reply whose first block is the take's zero callback would then
+    /// be read as a create that numbered `0xee` under this step's name, and the
+    /// chain would carry an item no create made.
+    #[test]
+    fn a_block_for_another_question_is_traffic_not_an_answer() {
+        assert_eq!(
+            create_read(
+                &create(AGENT.agent_id, ITEM, 0),
+                AGENT.agent_id,
+                &want(CALLBACK)
+            ),
+            CreateRead::Other
+        );
+        assert_eq!(
+            create_read(
+                &two_blocks(AGENT.agent_id, CALLBACK, 0, ITEM),
+                AGENT.agent_id,
+                &want(CALLBACK)
+            ),
+            CreateRead::Answer(Created {
+                item: ITEM,
+                asset: ASSET,
+            })
+        );
+    }
+
     /// **Q970's addition, and the only test in this module that reads the asset.**
     /// A 267 whose block numbers an asset carries it over into [`Created`], and a
     /// block whose asset is nil carries the nil.
@@ -1519,34 +1549,6 @@ mod tests {
             }),
             "a block that numbers no asset is carried as the nil it is and not \
              refused here: the landmark step is the one that asked for an asset"
-        );
-    }
-    /// after it that carries this one's is still the answer.
-    ///
-    /// Mutating the `find` in [`create_read`] to `first()` reddens this: a
-    /// two-block reply whose first block is the take's zero callback would then
-    /// be read as a create that numbered `0xee` under this step's name, and the
-    /// chain would carry an item no create made.
-    #[test]
-    fn a_block_for_another_question_is_traffic_not_an_answer() {
-        assert_eq!(
-            create_read(
-                &create(AGENT.agent_id, ITEM, 0),
-                AGENT.agent_id,
-                &want(CALLBACK)
-            ),
-            CreateRead::Other
-        );
-        assert_eq!(
-            create_read(
-                &two_blocks(AGENT.agent_id, CALLBACK, 0, ITEM),
-                AGENT.agent_id,
-                &want(CALLBACK)
-            ),
-            CreateRead::Answer(Created {
-                item: ITEM,
-                asset: ASSET,
-            })
         );
     }
 
