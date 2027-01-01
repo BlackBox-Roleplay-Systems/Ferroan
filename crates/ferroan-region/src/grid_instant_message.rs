@@ -598,6 +598,11 @@ impl Handler {
 /// and address checks; any other port, off or refused, leaves the region's own
 /// root dispatch without the name and [`mount`] is the only one carrying it —
 /// which the shipped `[RemoteAdmin]`, off, makes the usual case.
+// The lint's ceiling is seven and this is eight, because the join puts Q942's
+// groups client and delivery handle beside Q907's offer queue. All three come
+// from `serve`, which holds all three, and each is spent once here; a struct
+// would move the same three values across the same call and not reduce them.
+#[allow(clippy::too_many_arguments)]
 pub async fn attach(
     app: Router,
     messaging: &crate::config::Messaging,
