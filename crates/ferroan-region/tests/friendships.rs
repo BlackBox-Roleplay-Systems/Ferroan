@@ -2497,7 +2497,7 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
 /// `queued().saturating_add(packets.len()) > MAX_AVATAR_PACKETS` under **one** lock
 /// hold and refuses the batch whole, which is what the feed answers through
 /// `TerrainFrame::send_viewer_packets`'s `bool` and what `local_grant_rights`
-/// (`friends.rs` 1784) now gates on.
+/// (`friends.rs` 1873) now gates on.
 ///
 /// The second half of the repair is 1047. A refused batch leaves the friend's
 /// `TheirFlags` for the requester where it was, and that matters because a repeat
@@ -3966,7 +3966,7 @@ enum Compare {
     /// [`grant-alert`] alone, and for one reason. 911's `return` sits **above**
     /// 919's echo and 926's leg, so the recording's door stopped at the (134)
     /// and wrote nothing else; the Rust door cannot reach 910, because
-    /// `StoreRights` (1133-1137)'s counterpart at `friends.rs` 1655
+    /// `StoreRights` (1133-1137)'s counterpart at `friends.rs` 1744
     /// answers its own `true` and `grant_asker` discards it, and so carries on
     /// to both. The two agree on the store — the base's `StoreFriend` ran inside
     /// the override in both — and on nothing below it.
