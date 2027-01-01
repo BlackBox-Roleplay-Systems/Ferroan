@@ -35,13 +35,14 @@ passed, as [AGENTS.md](../../../../AGENTS.md) §7 requires:
   a shirt, save it, log out, log in, and find the new asset on the item — has not
   been run, and cannot be until the door is wired.
 * **No live grid and no two-server compare.** Nothing here has run beside a C#
-  region, so the one divergence the item does have is unmeasured against a real
-  peer: the pin salts the derived asset id with the viewer's *secure* session
-  (`LLClientView.cs` 533 and 10340) and Ferroan's circuit carries no session
-  secret at all, so the machine salts with the avatar id instead. A viewer never
-  computes the value, so no byte on the wire changes, but a C# region beside this
-  one would derive a different id for the same transaction. The finding, the two
-  records that hold the secret and the reason threading it to the frame is not a
+  region, so none of the divergences the item records is measured against a
+  real peer, and the first a live grid would settle is the salt: the pin salts
+  the derived asset id with the viewer's *secure* session (`LLClientView.cs`
+  533 and 10340) and Ferroan's circuit carries no session secret at all, so
+  the machine salts with the avatar id instead. A viewer never computes the
+  value, so no byte on the wire changes, but a C# region beside this one would
+  derive a different id for the same transaction. The finding, the two records
+  that hold the secret and the reason threading it to the frame is not a
   change to this item, are in [docs/found/Q931.md](../../../found/Q931.md).
 * **The eight sites the receiving half needs are surveyed and not built.** They
   are named with their anchors in the same file so the next lane starts from a
