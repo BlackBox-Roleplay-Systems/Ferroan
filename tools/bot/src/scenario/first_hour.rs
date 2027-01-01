@@ -46,6 +46,28 @@ use crate::session::Agent;
 #[path = "first_hour_people_travel.rs"]
 mod people_travel;
 
+/// Q970: the five first-hour steps whose doors [`people_travel`] left for a module
+/// of their own -- the landmark, the home, the offer, the people search and the
+/// relogin.
+///
+/// A second child and not three more arms in [`people_travel`], for the reason the
+/// first is a child at all: it reaches the machinery below without any of it becoming
+/// public, and [`knock`] delegates to the two of them before the [`answers`] gate.
+/// Three of Q970's five doors spend [`people_travel`]'s travel machinery -- the
+/// bounded drain, the landing check and the slice -- and a third copy of a landing
+/// check is the one piece of it that would come out subtly different, so
+/// [`people_travel`]'s shared items are `pub(super)` and both children read them.
+/// [`knock`] asks [`people_travel::handled`] first and [`teleports::handled`] second,
+/// and the two lists are disjoint, which a test in each file holds.
+///
+/// Kept out of the two files above by the manager's note of 1 January, because Q937
+/// edits the same three and `fixtures/first-hour/` at the same time and a step list
+/// with two owners is a conflict waiting for a merge: this module holds Q970's five
+/// steps and Q937's rows are the only thing this file has to touch besides the
+/// delegation and [`answers`].
+#[path = "first_hour_teleports.rs"]
+mod teleports;
+
 /// One drive slice inside a step's wait. Short enough that a step whose answer
 /// arrives at once is recorded at once, long enough that the walk does not spin.
 const SLICE: Duration = Duration::from_millis(50);
@@ -784,10 +806,12 @@ struct Built {
     /// The copy the copy step made, which the move step moves and the delete step
     /// deletes.
     ///
-    /// The one item two steps act on, and the reason the chain ends here rather
-    /// than at the notecard: a move and a delete each need an item whose removal
-    /// or relocation the fetch witness can see, and the copy is the item no later
-    /// step reads again.
+    /// The one item of the inventory chain two steps act on, and the reason the chain
+    /// ends here rather than at the notecard: a move and a delete each need an item
+    /// whose removal or relocation the fetch witness can see, and the copy is the item
+    /// no later step of that chain reads again. [`Built::landmark`] is a second item
+    /// two steps act on and not a third one in the chain: the landmark step makes it
+    /// and the relogin step fetches it, and neither is an item step.
     copy: Option<Uuid>,
     /// The move step's fetch witness showed the copy in the root.
     ///
@@ -801,6 +825,23 @@ struct Built {
     /// which is what the first-pass review of this item found, and it was run
     /// against the code before the fix before the guard went in.
     moved: bool,
+    /// Q970: the landmark the landmark step made, which the relogin step fetches.
+    ///
+    /// Held whole and not as an item id alone because the two halves of it are asked
+    /// of two different steps: `teleport-landmark` sends the **asset** id as a
+    /// `TeleportLandmarkRequest` (65), since `Info.LandmarkID` is an asset id and not
+    /// an inventory one (`LLClientView.cs` 10709-10755 at Pin10), and `log-out-in`
+    /// fetches the **item** id, since that is what a folder holds. Both come back off
+    /// the one `UpdateCreateInventoryItem` and one of the two is lost if only it is
+    /// kept.
+    ///
+    /// Set by the landmark step alone, and only when the create came back numbered: a
+    /// region that answered the create with a nil asset is recorded as a wrong answer
+    /// and leaves this `None`, because a nil landmark id is the **home** request at
+    /// 10750 and asking with one would answer a different step's row. [`Knock::Unready`]
+    /// then covers the relogin step on such a run, and the walk's empty hand and not
+    /// the region's silence is what the recording names.
+    landmark: Option<first_hour_inventory::Created>,
     /// A prim the walking account owns and the region still holds, set by the first
     /// of the two steps that need one and read by the second.
     ///
@@ -1418,8 +1459,19 @@ async fn knock(
     if people_travel::handled(step.id) {
         return people_travel::knock(harness, owner, chat, step, built).await;
     }
+    // Q970's five are bounded by a second module and not by [`answers`] either, for
+    // the same reason and in the same order. [`people_travel::handled`] is asked
+    // first because three of the five spend that module's travel machinery, and the
+    // two lists are disjoint: a step named in both would be delegated to the first
+    // and never reach the second, which the two tests at the bottom of each file
+    // hold. `draws` is not passed to either and neither child takes one.
+    if teleports::handled(step.id) {
+        return teleports::knock(harness, owner, chat, step, context, built).await;
+    }
     // One authority for "is this step knocked on", and it asks two lists rather
-    // than one. A step whose answer is not bounded **and** whose witness is not a
+    // than one. The two modules above are asked before this guard and not by it,
+    // which is why a step they name needs no entry in either list below. A step
+    // whose answer is not bounded **and** whose witness is not a
     // fetch is not tried, whatever the match below says: a step added to [`answers`]
     // without an arm here records UNTRIED with the note `no reason recorded for this
     // step`, which the judge refuses as an unlisted step rather than letting it pass
@@ -1990,6 +2042,18 @@ const NO_REASON: &str = "no reason recorded for this step";
 ///   `select-land` needed the recount and the owner request type, which are
 ///   [`PARCEL`], [`SELECT_OWNER`] and [`world::parcel_owners`].
 ///
+/// **Q970 took five more out** and they are not here any more either:
+/// `teleport-landmark`, `teleport-home`, `teleport-offer`, `find-person` and
+/// `log-out-in`, the five of Q936's eight that need no group. None of the five
+/// carried a reason that was false when it was written, and that is the difference
+/// from Q967's nine: each said the walk had not built the door and the reference
+/// would answer it, which was true of the walk that wrote it and is what Q970 went
+/// and built. Two of them were themselves corrections of an earlier reason --
+/// `find-person`'s had said `FindAgent`, which tracks a friend on the map and is not
+/// the people search, and `log-out-in`'s had said the inventory read was a door this
+/// crate does not have -- and both corrections stand as the account of why the step
+/// was untried rather than as a claim about the pin.
+///
 /// What is left below is a step the walk genuinely does not do, and each reason is
 /// one sentence because the recording carries it and a reader should not have to
 /// open this file to read it.
@@ -2012,40 +2076,11 @@ fn no_builder(step: &Step) -> &'static str {
         "wear-attachment" | "take-off-attachment" => {
             "the attachment doors are bounded already, in `scenario/attach.rs`, and this walk has not carried them over"
         }
-        // Q936's teleport steps that are left. `teleport-map` is not here, it is
-        // knocked on by [`people_travel`]. Each of the three below is a door the
-        // *walk* has not built and not a refusal by the pin: the reason each one
-        // used to give said the reference region would not answer it, and each of
-        // those four claims was false against the pin at Pin10. The first review
-        // round of 30 December 2026 found them and cited the handler that answers;
-        // what is left is the work of building the doors, which is DISCUSS 1's
-        // question and not this file's.
-        "teleport-landmark" => {
-            "the pin makes a landmark without an upload -- `CreateInventoryItem` with the \
-             landmark type builds the asset from the avatar's position, stores it and creates \
-             the item with its asset id (`InventoryAccessModule.cs` 205-222 at Pin10) -- so \
-             the walk has not built the door and the reference would answer it"
-        }
-        "teleport-home" => {
-            "the harness's account is the estate owner the home region names (`xtask/src/live.rs` \
-             1537-1551, `xtask/src/grid.rs` 1805) and the default parcel is the estate owner's \
-             (`LandManagementModule.cs` 321 at Pin10), so `ClientOnSetHome`'s land-owner case \
-             lets the reference set home; the walk has not built the door"
-        }
-        "teleport-offer" => {
-            "a viewer sends an offer as `StartLure` (`LLClientView.cs` 12264 at Pin10) and not \
-             as an instant message, `LureModule.OnStartLure` sends the target a \
-             `RequestTeleport` and the module is on by default, so the reference answers it and \
-             the walk has not built the door"
-        }
-        // Q936's other four. `make-friendship` and `end-friendship` are not here,
-        // they are knocked on by [`people_travel`].
-        "find-person" => {
-            "the reason this step used to carry was `FindAgent`'s, which tracks a friend on the \
-             map; the people search is `AvatarPickerRequest` and `HandleAvatarPickerRequest` \
-             always replies (`UserManagementModule.cs` 240-247 at Pin10), so the walk has not \
-             built that door"
-        }
+        // Q936's eight teleport and people steps, of which six are not here any
+        // more: `teleport-map`, `make-friendship` and `end-friendship` are knocked on
+        // by [`people_travel`], and `teleport-landmark`, `teleport-home`,
+        // `teleport-offer` and `find-person` by [`teleports`]. The three groups are
+        // Q971's, which is the item that owns the group module.
         "create-group" | "join-group" | "leave-group" => {
             "the group module is switched off in the pin's region defaults and this row seeds \
              no parcels, so the reference region's three group handlers return before they \
@@ -2058,20 +2093,16 @@ fn no_builder(step: &Step) -> &'static str {
         "upload-texture" | "upload-mesh" => {
             "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
         }
-        // The reason this step used to carry said the inventory read was a door this
-        // crate does not have. It has one: `fetch_folder` (`tools/bot/src/scenario.rs`
-        // 2851), which `scenario/attach.rs` 68 already uses, with `enter` and `leave`
-        // for the relogin beside it.
-        "log-out-in" => {
-            "the walk does not log out inside a run, because logging out ends the session the \
-             remaining steps use, and the pieces it would need are already here (`fetch_folder` \
-             at `tools/bot/src/scenario.rs` 2851, `enter` and `leave`), so this is a door the \
-             walk has not built and not one the crate lacks"
-        }
+        // `log-out-in` was here too, above this one: the reason above it read "a
+        // door this crate does not have" when the walk had no `fetch_folder`, and
+        // [`teleports`] built the rest of it with `Session::logout` and `enter`.
         "edit-shirt-save" => "Q931 owns editing a shirt, and this walk does not edit one",
-        // Reached by nothing today: the test below holds this to the same two
-        // halves [`knock`]'s guard asks, [`answers`] and
-        // [`first_hour_inventory::fetched`].
+        // Reached by nothing today: the test below holds this to the same questions
+        // [`knock`] asks before the match, and the guard it asks is only two of
+        // them. A step named by [`answers`], by [`first_hour_inventory::fetched`] or
+        // by either module's `handled` is knocked on and the test does not ask for a
+        // reason for it; a step named by none of the four does, and this arm is how
+        // the test finds one that was knocked on without a reason recorded.
         _ => NO_REASON,
     }
 }
@@ -2473,7 +2504,20 @@ fn selected_read(packet: &IncomingPacket, local: u32) -> Read {
 /// The name the recording prints for an arriving packet, taken from the message
 /// template and not from a list that could drift from it.
 fn name_of(packet: &IncomingPacket) -> String {
-    message_info(packet.id)
+    name_of_id(packet.id)
+}
+
+/// The same name, taken from a message **number**, and the half of [`name_of`] a
+/// step with no packet to hand can use.
+///
+/// [`super::teleports`]'s relogin step needs it, and the reason is that its witness
+/// is not a packet on the inbox: `Session::dispatch` (`tools/bot/src/session.rs`
+/// 599-729) decodes a `LogoutReply`, sets `logged_out` and returns without pushing
+/// it, so the wait that saw it has nothing to hand a [`name_of`]. The number is
+/// known without a packet and `IncomingPacket` has no `Default` to build one with,
+/// which is why this is the second half and not an argument reordering.
+fn name_of_id(id: MsgId) -> String {
+    message_info(id)
         .map(|info| info.name.to_string())
         .unwrap_or_else(|| "an unnamed message".to_string())
 }
@@ -3151,7 +3195,7 @@ mod tests {
         Verdict, Where, advanced, answers, built_in, circuit_of, drive_both, duplicate_of,
         first_hour_inventory, knock, link_of, no_builder, note_known, people_travel, read_gaps,
         read_of, read_on, read_untried, resolve, resolve_fetch, row_of, selected_read, slice,
-        step_once,
+        step_once, teleports,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -4547,34 +4591,40 @@ mod tests {
         );
     }
 
-    /// The set of steps [`answers`] knocks on, beside the set [`people_travel`]
-    /// knocks on, is the set [`crate::first_hour`] declares, and every step
-    /// outside both has a reason that is not the catch-all. A step in one list and
-    /// not the other is a step the walk would record without saying why.
+    /// The set of steps [`answers`] knocks on, the sets [`people_travel`] and
+    /// [`teleports`] knock on, and the set [`crate::first_hour`] declares are the
+    /// same set, and every step outside all three has a reason that is not the
+    /// catch-all. A step in one list and not another is a step the walk would
+    /// record without saying why.
     ///
-    /// **The filter asks three halves, and the first draft of this test asked only
+    /// **The filter asks four halves, and the first draft of this test asked only
     /// one and so was wrong in the direction that hides things.** A step whose
     /// witness is a fetch names no message in [`answers`], so filtering on
     /// `!answers(id).is_empty()` alone left the four fetch steps out and compared a
     /// fourteen-step list against a twenty-one-step [`crate::first_hour::KNOCKED`].
     /// That failure is the loud one. The quiet one is what happens when `KNOCKED` is
     /// left alone too: the test then passes while [`knock`] has already sent those
-    /// four to their own arms and [`people_travel`]'s three to their module before
-    /// the guard is reached, and the list under test no longer describes the walk.
-    /// The predicate here asks the same three lists the walk asks, so the test and
+    /// four to their own arms and both modules' steps to their modules before the
+    /// guard is reached, and the list under test no longer describes the walk. The
+    /// predicate here asks the same four questions [`knock`] asks, so the test and
     /// the code cannot drift apart.
     ///
-    /// Fourteen, four and three make twenty-one: nine steps were knocked before
-    /// Q967, five more are answered on the circuit and were added with the family
-    /// (three creates and a copy, the task inventory, the land select), the four
-    /// fetch steps are the ones only the second half of the guard names, and the
-    /// three of Q936's are the ones [`people_travel`] knocks on.
+    /// Fourteen, four, three and five make twenty-six: nine steps were knocked
+    /// before Q967, five more are answered on the circuit and were added with the
+    /// family (three creates and a copy, the task inventory, the land select), the
+    /// four fetch steps are the ones only the second half of the guard names, the
+    /// three of Q936's are the ones [`people_travel`] knocks on, and the five of
+    /// Q970's are the ones [`teleports`] knocks on. [`crate::first_hour::KNOCKED`]
+    /// holds them in [`crate::first_hour::STEPS`] order, so the list under test says
+    /// the walk's own order too and not only its membership -- which is what makes
+    /// `log-out-in` last, and [`super::teleports`] holds that from the other side.
     #[test]
     fn the_knocked_steps_and_the_reasons_agree() {
         let does_knock = |id: &str| {
             !answers(id).is_empty()
                 || first_hour_inventory::fetched(id)
                 || people_travel::handled(id)
+                || teleports::handled(id)
         };
         let knocked: Vec<&str> = crate::first_hour::STEPS
             .iter()

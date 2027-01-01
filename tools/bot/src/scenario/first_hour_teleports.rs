@@ -1,0 +1,3669 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q970: the five first-hour steps whose doors [`super::people_travel`] left for
+//! this module -- the landmark, the home, the offer, the people search and the
+//! relogin.
+//!
+//! This file is a child of [`super`] for the reason [`super::people_travel`] is. It
+//! reaches the walk's machinery -- [`super::HERE`], [`super::SLICE`],
+//! [`super::Built`], [`super::Context`], [`super::Heard`], [`super::Knock`],
+//! [`super::Read`], [`super::Where`], [`super::fetch_witness`] and
+//! [`super::name_of_id`] -- without any of it becoming public, and the shared file
+//! carries the delegation and nothing else. Five doors of five different shapes
+//! rather than three of one shape between them, which is why they are a module and
+//! not three more arms there.
+//!
+//! Three of the five spend [`super::people_travel`]'s travel machinery whole --
+//! [`super::people_travel::AWAY`], [`super::people_travel::settle`],
+//! [`super::people_travel::wait`], [`super::people_travel::teleport_read`] and
+//! [`super::people_travel::horizontal_gap`] -- because the brief's rule for a
+//! teleport step is that a teleport which refuses or lands elsewhere is never a
+//! pass, and a second copy of a landing check is the one piece of it that would come
+//! out subtly different. The two that move nobody -- the people search and the
+//! relogin -- write their own bounded wait over the same slice, the same notes and
+//! the same [`super::Read`], and return [`super::Knock::Heard`] so that
+//! [`super::step_once`] runs no second wait behind them.
+//!
+//! * **`teleport-landmark`.** `Info.LandmarkID` is an **asset** id, not an inventory
+//!   one: `LLClientView.HandleTeleportLandmarkRequest` (10709-10755 at Pin10
+//!   `7dbaf74dd6`) takes a non-nil one to `m_assetService.Get(lmid.ToString())`
+//!   (10717), to `FindAssetInUserAssetServer` (10724, defined 10763-10774) and then
+//!   to `SendTeleportFailed("Could not find the landmark asset data")` (10730) or
+//!   `("Could not read the landmark asset data")` (10743); a **nil** one is not a
+//!   failure but the home request, `OnTeleportHomeRequest?.Invoke(c.m_agentId, c)` at
+//!   10750. A readable one goes to `OnTeleportLandmarkRequest` (10754), wired at
+//!   `EntityTransferModule.cs` 539 to `RequestTeleportLandmark` (1643-1668), whose
+//!   `CompareRegionHandles` branch (1660-1664) is the same-region one and so sends
+//!   `SendTeleportStart` and then `SendLocalTeleport` -- the same two packets
+//!   [`super::people_travel::map`] reads. The asset is made without an upload:
+//!   `InventoryAccessModule.CreateNewInventoryItem` (160-302) tests
+//!   `invType == (sbyte)InventoryType.Landmark` at **205** and takes the branch to
+//!   223, calling `GenerateLandmark(presence, ...)` (207, defined 304-313) for the
+//!   text, `CreateAsset(name, description, assetType, data, remoteClient.AgentId)`
+//!   (214) with the **request's** asset type, and `CreateNewInventoryItem` (216-222)
+//!   with the **request's** folder and the new `asset.FullID`. So the door is four
+//!   legs and not one: the walker walks out to [`super::people_travel::AWAY`], plants
+//!   the landmark **where it stands**, asks for the asset id it made, and is landed
+//!   there. `GenerateLandmark` builds the text from `presence.AbsolutePosition` (308)
+//!   and its `prefix` and `suffix` are both empty in the base class (306-307; only
+//!   `HGInventoryAccessModule.cs` 270 overrides them), so the place the walker stands
+//!   when it plants is the place the row witnesses -- and a region that built the text
+//!   from [`super::HERE`] instead would land the walker 16.97 m off the place asked
+//!   for, which [`super::people_travel::LANDING_TOLERANCE`] refuses. [`AWAY`] is
+//!   spent for the reason [`AWAY`] is spent by the map step and not for a new one:
+//!   both of the pin's position substitutions land on [`super::HERE`]'s (128, 128)
+//!   column.
+//! * **`teleport-home`.** `HandleSetStartLocationRequest` (9570-9594) substitutes the
+//!   avatar's own X and Y for the 255.5 sentinel (9577-9590) and then hands
+//!   `LocationPos`, `LocationLookAt` and `LocationID` to `OnSetStartLocationRequest`
+//!   with a region handle of 0, wired at `LandManagementModule.cs` 224 to
+//!   `ClientOnSetHome` (2646-2696): no land at the position or no grid user service
+//!   gives `"Set Home request failed."` (2652), the allow chain at 2662-2673 gives
+//!   `"You are not allowed to set your home location in this parcel."` (2695), and the
+//!   write gives `"Home position set."` (2687) or a second `"Set Home request
+//!   failed."` (2691). Every path sends **exactly one** alert, and it is an
+//!   `AgentAlertMessage` (135) and not the 134 a death message uses, because
+//!   `SendAlertToUser` (`DialogModule.cs` 84-87) calls `SendAgentAlertMessage`
+//!   (3232-3244) -- whose slash rule at 3237 touches none of these six sentences. The
+//!   harness's account is the estate owner and the default parcel is the estate
+//!   owner's (`LandManagementModule.CreateDefaultParcel` 312-325), so the land-owner
+//!   case at 2666 lets the reference write it. The alert is therefore not the row: the
+//!   row is what happens next, `TeleportLandmarkRequest` with a **nil** id, which
+//!   `HandleTeleportLandmarkRequest` turns into the home request at 10750 and
+//!   `EntityTransferModule.TeleportHome` (1679-1757) into a teleport to the grid user's
+//!   own `HomePosition`. [`HOME`] is the place the walk sets home to and lands at, off
+//!   the substitutions' column and not the sentinel.
+//! * **`teleport-offer`.** A viewer sends an offer as `StartLure` (70), not as an
+//!   instant message: `HandleStartLure` (12264-12278) loops `TargetData` and invokes
+//!   `OnStartLure(Info.LureType, Utils.BytesToString(Info.Message),
+//!   TargetData[i].TargetID, c)`, and `LureModule.OnStartLure` (144-190) builds
+//!   `dest = Util.BuildFakeParcelID` (158-162) from the **offerer's** presence and not
+//!   the target's, logs `lureType` and nothing else (164), and sends a
+//!   `GridInstantMessage` in dialog `RequestTeleport` (22) or `GodLikeRequestTeleport`
+//!   (25) through `m_TransferModule.SendInstantMessage` (187-188).
+//!   `LLClientView.SendInstantMessage` (1167-1256) writes it with `MessageBlock.id`
+//!   taking the constructor's `imSessionID` -- which is `dest`, since the
+//!   `fromAgentID ^ toAgentID` at 1197-1202 runs only when the id is zero and the lure
+//!   always passes one. The acceptor then sends `TeleportLureRequest` (71), read at
+//!   `HandleTeleportLureRequest` (12280-12287) and handled by `OnTeleportLureRequest`
+//!   (192-201), which `ParseFakeParcelID`s the lure id and calls
+//!   `RequestTeleportLocation` (200). The offerer is therefore walked out to
+//!   [`super::people_travel::AWAY`] first, for the reason the landmark step walks out:
+//!   `dest` is built from the offerer's presence, so with both viewers at
+//!   [`super::HERE`] a region that built `dest` from the **target** would send the
+//!   acceptor to the same place and the row could not tell the two apart.
+//!   the destination is not a fake parcel id here -- `crates/ferroan-region/src/parcel_id.rs`,
+//!   `crates/ferroan-scene/src/land_id.rs` and `crates/ferroan-client/src/circuit.rs`
+//!   all build one and none of the three is a dependency of this crate -- so the
+//!   region in the tests answers with a constant non-nil id, and what the row
+//!   witnesses is that the step **carries whatever the region answered** into the lure
+//!   request rather than an id of its own.
+//! * **`find-person`.** `AvatarPickerRequest` (26) → `HandleAvatarPickerRequest`
+//!   (9527-9536, dispatch entry 8567) → `UserManagementModule.HandleAvatarPickerRequest`
+//!   (240-247), which searches and then **always** sends `SendAvatarPickerReply`
+//!   (3096-3160) -- an empty user list included, with `data[42] = 0` and
+//!   `DataLength = 43` at 3106-3112. So zero rows is an answer and not silence, and the
+//!   row is a [`crate::first_hour::Verdict::Fail`] and not a
+//!   [`crate::first_hour::Verdict::Missing`]. The search itself is the account
+//!   service's: `GetUserData` (276-323) matches `FirstName.StartsWith(q) ||
+//!   LastName.StartsWith(q)` on the whole query and not per word (317), and
+//!   `UserSearchWords.From` (41-42) drops words shorter than three characters and reads
+//!   **more than two words as no search at all**, so the query is the observer's full
+//!   name and two words, which is what a viewer sends and what the store can answer.
+//! * **`log-out-in`.** `LogoutRequest` (252) → `HandleLogout` (12501-12506) →
+//!   `LLUDPServer.LogoutHandler` (2021-2030), which calls `SendLogoutPacket()` at 2023
+//!   (wired at 1806); `SendLogoutPacket` (`LLClientView.cs` 3414-3437) writes
+//!   `AgentData.AgentID` and `SessionID` and **one** `InventoryData` block whose
+//!   `ItemID` is `UUID.Zero`. The reply never reaches the inbox -- `Session::dispatch`
+//!   decodes it, sets `logged_out` and returns -- so the witness is
+//!   [`crate::session::Session::logout`] and not a packet, and the step's other half is
+//!   a fetch: the region that logged the viewer out has to still hold the item the
+//!   landmark step planted, so the walk logs in again with [`super::enter`] and fetches
+//!   [`Built::folder`] for it. This is why the step is **last** of the five and last of
+//!   the knocked list: what was changed before it has to be there after it.
+//!
+//! The order the walk does them in is the order of [`crate::first_hour::STEPS`], and
+//! `log-out-in` at position 38 follows every other knocked step already -- the highest
+//! of them was `select-land` at 35 -- so no reordering of the list was needed and the
+//! test at the bottom of this file holds that instead.
+//!
+//! Nothing here bounds a size of its own. Every packet is decoded by
+//! `ferroan-protocol`, whose reader bounds every block against the body it was handed;
+//! every string this module puts into a note -- a (135)'s text, a (254)'s author and
+//! body, every row of a (28) -- is cut by [`crate::first_hour::cut_note`] when the row
+//! is rendered; and the number of rows a note can name is the number in the one
+//! datagram it was read from, bounded by the two picker ids `ferroan-diag` already
+//! reports. The waits this module writes itself spend `first_hour::STEP_WAIT` and no
+//! more, so a step it knocks on cannot spend more than
+//! [`super::people_travel::SETTLE`] plus three of them plus
+//! [`super::people_travel::RETURN_WAIT`].
+
+use std::cell::Cell;
+
+use ferroan_protocol::msgs::{
+    AgentAlertMessage, AvatarPickerReply, AvatarPickerRequest, ImprovedInstantMessage, LogoutReply,
+    SetStartLocationRequest, StartLure, TeleportLandmarkRequest, TeleportLureRequest,
+    avatar_picker_reply, avatar_picker_request, set_start_location_request, start_lure,
+    teleport_landmark_request, teleport_lure_request,
+};
+use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
+use glam::Vec3;
+use uuid::Uuid;
+
+use super::people_travel;
+use super::{
+    Built, Context, HERE, Harness, Heard, Knock, Read, Where, fetch_witness, first_hour_inventory,
+};
+use crate::first_hour::{self, Step};
+use crate::scenario::{enter, region_handle};
+use crate::session::{Agent, Session, SessionError};
+use crate::world;
+
+/// `AssetType.Landmark` and `InventoryType.Landmark`, both 3.
+///
+/// The two are the same number and not the same enum, for the reason
+/// [`first_hour_inventory::ASSET_NOTECARD`] gives: the asset type is what
+/// `InventoryAccessModule.CreateNewInventoryItem` tests the inventory type against
+/// (`InventoryAccessModule.cs` 205 at Pin10 `7dbaf74dd6`) and what `CreateAsset`
+/// stamps into the new `AssetBase.Type` (214), and the inventory type is what the item
+/// carries. Neither enum is declared anywhere in the pin's own tree. The item ends up
+/// holding the **asset's** type and not the inventory type anyway, because 216-222
+/// hands `CreateNewInventoryItem` `asset.Type` in the `assetType` position and
+/// `invType` in its own -- and the two are equal here, so which of them a reader
+/// compares against is not a question the wire can answer. Ferroan records both from
+/// `crates/ferroan-scene/src/landmark_asset.rs` 118 and
+/// `crates/ferroan-region/src/inventory_ops_drive.rs` 1217.
+const ASSET_LANDMARK: i8 = 3;
+const INV_LANDMARK: i8 = 3;
+
+/// The callback the landmark's create carries, beside the four the inventory family
+/// uses and none of them.
+///
+/// 901-903 are the notecard, the script and the copy (`super::NOTE_CALLBACK`,
+/// `super::SCRIPT_CALLBACK`, `super::COPY_CALLBACK`), and
+/// [`first_hour_inventory::create_read`] matches a callback and no other, so a
+/// landmark answered with one of those three would be another step's answer read by
+/// the wrong step.
+const LANDMARK_CALLBACK: u32 = 904;
+
+/// What the walk names the landmark, in the "first hour \<Qid\> \<what\>" shape
+/// [`super::CHAT_TEXT`], [`super::IM_TEXT`] and the four inventory steps use. The pin
+/// prefixes nothing to it -- `GenerateLandmark`'s `prefix` is empty at 306 -- so the
+/// name the item carries is this one.
+const LANDMARK_NAME: &str = "first hour 970 landmark";
+
+/// Where the home step sets home to.
+///
+/// Off [`super::HERE`]'s column and inside the region, for the reason [`AWAY`] gives:
+/// the pin replaces a position failing `PositionIsInCurrentRegion` with
+/// `(128, 128, 128)` and one of exactly `(128, 128, 22.5)` with the region's default
+/// landing point (`EntityTransferModule.cs` 709-718), and
+/// [`super::people_travel::horizontal_gap`] drops `Z`, so a home position on that
+/// column would let a landing at the default point satisfy the check at 0.0 m. The
+/// height is the region's anyway: `TeleportAgentWithinRegion` clamps it (726-737).
+/// A test holds all three of those against [`HOME`] and against
+/// [`super::people_travel::AWAY`], and the assertion below holds the region's own
+/// bounds, which is the half a `f32::hypot` cannot be used for at compile time.
+const HOME: Vec3 = Vec3::new(160.0, 96.0, 24.0);
+
+const _: () = assert!(
+    HOME.x > 0.0 && HOME.x < 256.0 && HOME.y > 0.0 && HOME.y < 256.0 && HOME.z > 0.0,
+    "the home step's place is off the region"
+);
+
+/// The alert `ClientOnSetHome` sends when the grid write succeeded, and the one
+/// sentence of the six it sends on the walk's own path.
+///
+/// `LandManagementModule.ClientOnSetHome` (2646-2696 at Pin10): the land lookup or a
+/// missing grid user service gives `"Set Home request failed."` (2652), the allow
+/// chain at 2662-2673 failing gives `"You are not allowed to set your home location in
+/// this parcel."` (2695), `GetUserUUI` failing gives `"(User Lookup)"` (2678), a failed
+/// `UUID.TryParse` gives `"(HG visitor)"` (2682), `SetHome` returning true gives
+/// `"Home position set."` (2687) and returning false gives the first sentence again
+/// (2691). The harness's account is the estate owner the parcel is owned by, so the
+/// walk's own path is the last of the six and the alert the row expects is this one; a
+/// region that sent any other is a wrong answer and the sentence it sent is what the
+/// row carries.
+const HOME_SET: &str = "Home position set.";
+
+/// The text the offer carries, and the dialog byte the pin writes it in.
+///
+/// `InstantMessageDialog.RequestTeleport` is 22, measured and not read: the enum is
+/// not declared under the pin's `Source/` and the bytes are recorded in
+/// `crates/ferroan-region/src/grid_arms.rs` 152-163, where the note says so and names
+/// the assembly they were measured from. `LureModule.OnStartLure` picks
+/// `GodLikeRequestTeleport` (25) over it only when the offerer is an administrator
+/// **and** a viewer-UI god **and** the target is not (`LureModule.cs` 168), which the
+/// harness's estate-owner account is not, so 22 is the dialog and 25 is not.
+const OFFER_TEXT: &str = "first hour 970 offer";
+const OFFER_DIALOG: u8 = 22;
+
+/// `Constants.TeleportFlags.ViaLure`, `OpenSim.Framework/Constants.cs` 109 at Pin10.
+///
+/// The acceptor's lure request carries it, and the pin gates on no lure flag anywhere
+/// on the path -- `OnTeleportLureRequest` (192-201) passes `teleportFlags` through to
+/// `RequestTeleportLocation` and reads nothing else -- so the value witnesses the step
+/// and not the region's answer.
+const VIA_LURE: u32 = 1 << 2;
+
+/// The query id the people search carries, and the one the reply has to echo.
+///
+/// `HandleAvatarPickerRequest` (9527-9536) passes `Requestdata.QueryID` to
+/// `SendAvatarPickerReply`, which writes it at offset 26 of the reply
+/// (`LLClientView.cs` 3114-3120), so a reply numbered for another search is the region
+/// answering a request this step never sent. Non-nil because a nil one is what every
+/// other request in a walk that draws none carries, and a nil here would echo back
+/// from a region that read no query id at all.
+const PICKER_QUERY_ID: Uuid = Uuid::from_u128(0x970);
+
+/// No alert at all for the home position.
+///
+/// Every path of `ClientOnSetHome` sends exactly one, so none is a region that did not
+/// answer and not a door it left closed -- but it is the leg **before** the row, and
+/// the row can still be answered by the nil landmark request behind it. It is recorded
+/// as a wrong answer and not as a silence because a MISSING is the one verdict a gaps
+/// line excuses.
+const NO_HOME_ALERT: &str = "the region sent no alert at all for the home position";
+
+/// A place the offer names that is not a place.
+///
+/// The same fault [`super::people_travel::NO_LANDING`] refuses and not the same
+/// sentence: that one is about a region landing an avatar and this is about a region
+/// writing a position into a packet, so the walk is not standing anywhere near it.
+const NO_OFFER_PLACE: &str = "the offer named a place that is not a finite point";
+
+/// Why a door this module was handed is not one of its doors.
+///
+/// Reached by nothing: [`handled`] and [`door_of`] are the same ladder, and the test
+/// at the bottom of this file holds [`HANDLED`] to it.
+const NO_DOOR_HERE: &str = "Q970's module was handed a step it has no door for";
+
+/// Why the landmark step had no folder to plant in.
+const NO_FOLDER: &str = "the folder step left no folder to make the landmark in";
+
+/// Why the relogin step had no folder to fetch after the relogin.
+const NO_FOLDER_RELOGIN: &str = "the folder step left no folder to fetch after the relogin";
+
+/// Why the relogin step had no item to fetch after the relogin.
+const NO_LANDMARK: &str = "the landmark step left no item to fetch after the relogin";
+
+/// The steps this module knocks on, in the walk's own order.
+///
+/// Read by [`handled`], which is the one question the shared walk asks of this module,
+/// and held to [`door_of`] by the test at the bottom of this file. The second of the
+/// two lists [`super::people_travel::HANDLED`] names, and the two are disjoint: the
+/// walk asks that module first and this one second, so a step named in both would be
+/// delegated to the first and never reach here, and a test in each file holds the pair
+/// apart.
+///
+/// `log-out-in` is last of the five because it ends the session the other four run on.
+/// It is also last of the twenty-six in [`crate::first_hour::STEPS`] order, which is
+/// what makes it last in the walk: the highest knocked position before this item was
+/// `select-land` at 35 and the step is at 38. The test at the bottom of this file
+/// holds that, and holds it in place of a reordering.
+pub(super) const HANDLED: &[&str] = &[
+    "teleport-landmark",
+    "teleport-home",
+    "teleport-offer",
+    "find-person",
+    "log-out-in",
+];
+
+/// Which door a step knocks on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Door {
+    /// Walk out, plant, ask, land, walk back.
+    Landmark,
+    /// Set home, then ask for home with a nil landmark id, walk back.
+    Home,
+    /// Walk the offerer out, offer, let the acceptor take it, walk back.
+    Offer,
+    /// Search for the observer's name. Moves nobody.
+    FindPerson,
+    /// Log out and in again, then fetch. Moves nobody.
+    Relogin,
+}
+
+fn door_of(id: &str) -> Option<Door> {
+    match id {
+        "teleport-landmark" => Some(Door::Landmark),
+        "teleport-home" => Some(Door::Home),
+        "teleport-offer" => Some(Door::Offer),
+        "find-person" => Some(Door::FindPerson),
+        "log-out-in" => Some(Door::Relogin),
+        _ => None,
+    }
+}
+
+pub(super) fn handled(id: &str) -> bool {
+    HANDLED.contains(&id)
+}
+
+/// One step: which door it knocks on, and what the door spends.
+///
+/// The three travel doors are refused [`Knock::Unready`] with
+/// [`people_travel::NO_HOME_REGION`] when the harness named no home region, which is
+/// the standalone shape and not a run the brief asks for; the two that move nobody
+/// never ask for a handle. The landmark and the relogin doors are refused when the
+/// walk has nothing planted, which is the walk's own empty hand and not the region's
+/// silence, and that is the difference [`Knock::Unready`] and [`Knock::Untried`] exist
+/// to keep apart. Both refusals are decided in the match and not beside it, so that a
+/// reader of the match can see which door each note belongs to without holding the
+/// order of the guards in mind.
+///
+/// A door is reached through [`super::knock`], which delegates to it before
+/// [`super::answers`]'s gate, so [`HANDLED`] and this ladder are the only two
+/// questions the shared file asks.
+pub(super) async fn knock(
+    harness: &Harness,
+    owner: &mut Session,
+    chat: &mut Session,
+    step: &'static Step,
+    context: &Context,
+    built: &mut Built,
+) -> Knock {
+    let Some(door) = door_of(step.id) else {
+        return Knock::Untried(NO_DOOR_HERE);
+    };
+    people_travel::settle(owner, chat, built).await;
+    let handle = harness
+        .neighbour
+        .as_ref()
+        .map(|neighbour| region_handle(neighbour.home_x, neighbour.home_y));
+    match (door, handle) {
+        (Door::Landmark, Some(handle)) => match built.folder {
+            Some(folder) => landmark(owner, chat, built, folder, handle).await,
+            None => Knock::Unready(NO_FOLDER),
+        },
+        (Door::Home, Some(handle)) => home(owner, chat, built, handle).await,
+        (Door::Offer, Some(handle)) => offer(harness, owner, chat, built, handle).await,
+        (Door::FindPerson, _) => find_person(harness, owner, chat, built).await,
+        (Door::Relogin, _) => match (built.folder, built.landmark) {
+            (Some(folder), Some(created)) => {
+                relogin(harness, owner, chat, context, built, folder, created).await
+            }
+            (None, _) => Knock::Unready(NO_FOLDER_RELOGIN),
+            (Some(_), None) => Knock::Unready(NO_LANDMARK),
+        },
+        (Door::Landmark, None) | (Door::Home, None) | (Door::Offer, None) => {
+            Knock::Unready(people_travel::NO_HOME_REGION)
+        }
+    }
+}
+
+/// The landmark step: walk out, plant, ask for the asset, land there, walk back.
+///
+/// Four legs. The first is [`people_travel::map`]'s outbound leg over
+/// [`people_travel::AWAY`] and the last is [`back`], its return; the two between them
+/// are the row. Leg two answers with the create the inventory family already reads,
+/// through [`landmark_answer`] over [`first_hour_inventory::create_read`], and leg
+/// three is a (65) naming that create's asset, answered with a (64) landing at
+/// [`people_travel::AWAY`] -- where the region built the landmark text from, so the
+/// landmark carries the walker back to the place it stood in when the item was made.
+///
+/// A nil asset refuses leg three rather than being sent: a nil `LandmarkID` is the
+/// **home** request at `LLClientView.cs` 10750, so sending one would ask a different
+/// question and answer it, and [`landmark_answer`] makes that refusal the leg's own
+/// wrong answer. Leg three is skipped when leg two never answered, and [`back`] is
+/// spent whether or not it was, because leg one left the walker at [`AWAY`] and only
+/// leg three's landing is the row's.
+///
+/// **A hole is named here and not closed.** The legs prove the step asked for the
+/// asset and not the item, that a nil asset is refused, and that the landing is
+/// measured at [`AWAY`] and not at [`HERE`]. What they do not prove is that the
+/// landmark points *somewhere*: a region that answered leg three with a landing at
+/// [`AWAY`] -- where the walker already stands -- would pass, because the landing is
+/// compared against the place asked for and the two are equal. Closing it costs a
+/// fifth leg, five seconds and a fifth answer shape in every test region here, and the
+/// mutations it would catch are region-side rather than step-side. Recorded in
+/// `docs/found/Q970.md`.
+async fn landmark(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    folder: Uuid,
+    handle: u64,
+) -> Knock {
+    let agent = owner.agent();
+    let mut heard = Heard::default();
+
+    if let Err(error) = owner
+        .send(
+            &world::teleport_to(agent, handle, people_travel::AWAY),
+            true,
+        )
+        .await
+    {
+        return Knock::Refused(error.to_string());
+    }
+    let away = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| {
+            people_travel::teleport_read(
+                packet,
+                arrived,
+                Where::Owner,
+                agent.agent_id,
+                people_travel::AWAY,
+            )
+        },
+    )
+    .await;
+    heard.error = away.error;
+    heard.wrong = away.wrong;
+    if away.answer.is_none() {
+        // [`people_travel::map`] returns here with all three fields empty and the row
+        // records MISSING, which is the region's silence and not the walk's: no
+        // landmark was asked for and nothing went out but a teleport.
+        return Knock::Heard(heard);
+    }
+
+    let want = first_hour_inventory::Create {
+        callback: LANDMARK_CALLBACK,
+        folder,
+        source: None,
+    };
+    let item: Cell<Uuid> = Cell::new(Uuid::nil());
+    let asset: Cell<Uuid> = Cell::new(Uuid::nil());
+    if let Err(error) = owner
+        .send(
+            &first_hour_inventory::create_item(
+                agent,
+                folder,
+                LANDMARK_CALLBACK,
+                LANDMARK_NAME,
+                ASSET_LANDMARK,
+                INV_LANDMARK,
+            ),
+            true,
+        )
+        .await
+    {
+        heard
+            .wrong
+            .get_or_insert_with(|| format!("the region refused the landmark's create: {error}"));
+        return Knock::Heard(heard);
+    }
+    let created = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| landmark_answer(packet, arrived, agent.agent_id, &want, &item, &asset),
+    )
+    .await;
+    heard.error = heard.error.or(created.error);
+    heard.wrong = heard.wrong.or(created.wrong);
+    let mut landed = Heard::default();
+    if created.answer.is_some() {
+        built.landmark = Some(first_hour_inventory::Created {
+            item: item.get(),
+            asset: asset.get(),
+        });
+        if let Err(error) = owner
+            .send(&landmark_request(agent, asset.get()), true)
+            .await
+        {
+            landed
+                .wrong
+                .get_or_insert_with(|| format!("the region refused the landmark request: {error}"));
+        } else {
+            landed = people_travel::wait(
+                owner,
+                chat,
+                built,
+                first_hour::STEP_WAIT,
+                landing_at(agent.agent_id, people_travel::AWAY),
+            )
+            .await;
+        }
+        heard.error = heard.error.or(landed.error);
+        heard.wrong = heard.wrong.or(landed.wrong);
+    }
+    // Leg one put the walker at [`people_travel::AWAY`] and nothing between here and
+    // there brings it back, so [`back`] is owed whatever happens to the two legs of
+    // the row: a create the region never numbered, a create it refused, a landmark
+    // request it refused. Only `row` changes, and `row` is leg three -- a landing the
+    // region sent for the way back is not the landmark's answer.
+    back(
+        owner,
+        chat,
+        built,
+        handle,
+        &mut heard,
+        landed.answer.is_some(),
+    )
+    .await;
+    Knock::Heard(heard)
+}
+
+/// The home step: set home, ask for home with a nil landmark id, walk back.
+///
+/// Two legs and a gate, and the gate is the alert. `ClientOnSetHome` writes a row of
+/// grid state and sends no packet of its own on the circuit but the alert, and the
+/// alert is what the pin sends on **six** paths of which five are failures
+/// (`LandManagementModule.cs` 2646-2696 at Pin10), so the sentence is the only witness
+/// of the half of this step the teleport cannot say. It is spent **before** the
+/// teleport and a wrong one ends the step rather than being folded into it, for the
+/// reason [`back`] gives: the round trip owns the row's answer, so a wrong alert behind
+/// a teleport that worked would record PASS and lose the only witness of the set-home
+/// half. The walker has not moved when the gate closes, so no way back is owed either.
+///
+/// The teleport leg is [`landmark_request`] with a nil id, which is
+/// `HandleTeleportLandmarkRequest`'s home request at 10750, and the region resolves
+/// the home from its own grid user -- so no region handle is needed for the leg and
+/// [`HOME`] is only the place the walk asked for it to be set to.
+///
+/// `modal` is not read off the alert. `SendAlertToUser` (`DialogModule.cs` 84-87)
+/// passes a literal `false` and `ClientOnSetHome` has one path to it, so there is no
+/// region that could send the other and no decision to witness.
+async fn home(owner: &mut Session, chat: &mut Session, built: &mut Built, handle: u64) -> Knock {
+    let agent = owner.agent();
+    let mut heard = Heard::default();
+
+    let request = SetStartLocationRequest {
+        agent_data: set_start_location_request::AgentData {
+            agent_id: agent.agent_id,
+            session_id: agent.session_id,
+        },
+        start_location_data: set_start_location_request::StartLocationData {
+            // Not read: `HandleSetStartLocationRequest` (9570-9594 at Pin10) takes the
+            // position, the look-at and `LocationID` off the packet and hands them to
+            // `OnSetStartLocationRequest` with a region handle of 0, and
+            // `ClientOnSetHome`'s body never reads the id it arrives as.
+            sim_name: Vec::new(),
+            location_id: 0,
+            location_pos: HOME,
+            location_look_at: Vec3::X,
+        },
+    };
+    if let Err(error) = owner.send(&request, true).await {
+        return Knock::Refused(error.to_string());
+    }
+    let seen: Cell<Option<String>> = Cell::new(None);
+    let set = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| home_read(packet, arrived, Where::Owner, agent.agent_id, &seen),
+    )
+    .await;
+    heard.error = set.error;
+    heard.wrong = set.wrong;
+    let alert = seen.into_inner();
+    match alert.as_deref() {
+        Some(HOME_SET) => {}
+        Some(text) => {
+            heard.wrong.get_or_insert(if text.is_empty() {
+                people_travel::NO_ALERT_TEXT.to_string()
+            } else {
+                text.to_string()
+            });
+        }
+        None => {
+            heard.wrong.get_or_insert(NO_HOME_ALERT.to_string());
+        }
+    }
+    if heard.wrong.is_some() {
+        // The gate. The alert is the step's own witness of the set-home half and the
+        // round trip behind it would own the row's answer, so a step that got this far
+        // with a wrong sentence is over: the walker has not moved, [`back`] is not
+        // owed, and the region's own sentence is the note.
+        return Knock::Heard(heard);
+    }
+
+    if let Err(error) = owner
+        .send(&landmark_request(agent, Uuid::nil()), true)
+        .await
+    {
+        heard
+            .wrong
+            .get_or_insert_with(|| format!("the region refused the home request: {error}"));
+        return Knock::Heard(heard);
+    }
+    let landed = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        landing_at(agent.agent_id, HOME),
+    )
+    .await;
+    heard.error = heard.error.or(landed.error);
+    heard.wrong = heard.wrong.or(landed.wrong);
+    if landed.answer.is_none() {
+        // Leg three is the only leg of this step that moves the walker, and it did
+        // not, so the walker is still standing at [`super::HERE`] where the set-home
+        // leg left it and owes no way back. The alert leg above has already recorded
+        // which of the six sentences of `ClientOnSetHome` the region sent, which is
+        // the half of this step that the teleport cannot say.
+        return Knock::Heard(heard);
+    }
+    // The alert leg owns the half of the step the teleport cannot say; [`back`] owns
+    // the round trip, and `row` is true because the leg that answered is the leg the
+    // row records.
+    back(owner, chat, built, handle, &mut heard, true).await;
+    Knock::Heard(heard)
+}
+
+/// The four facts the offer step needs from the offerer, and the place it stands in.
+///
+/// Bundled rather than passed as four more arguments, which [`offer_read`] would take
+/// alongside the packet, the circuit it arrived on and the cell carrying the
+/// destination out.
+#[derive(Clone)]
+struct Offer {
+    from: Uuid,
+    to: Uuid,
+    name: String,
+    at: Vec3,
+}
+
+/// The offer step: walk the offerer out, offer, let the acceptor take it, walk back.
+///
+/// Four legs and one witness, and the witness is leg three's landing. Leg one is
+/// [`people_travel::map`]'s outbound leg over [`people_travel::AWAY`], and it is
+/// load-bearing rather than scenic: `LureModule.OnStartLure` builds `dest` from the
+/// **offerer's** presence (158-162), so with the offerer at [`AWAY`] and the acceptor
+/// at [`super::HERE`] a region that built `dest` from the target would send the
+/// acceptor 16.97 m off the place asked for and
+/// [`people_travel::LANDING_TOLERANCE`] would refuse it. With both viewers at
+/// [`HERE`] the hole is invisible, which is why the map step's place is spent here and
+/// not a place of this module's own.
+///
+/// Leg two reads the (254) on the **acceptor's** circuit, because
+/// `MessageTransferModule.SendInstantMessage` sends to `toAgentID`'s client and
+/// `LureModule.OnStartLure` hands it the message (187-188). Leg three is [`take_offer`],
+/// the acceptor's (71) carrying whatever `dest` leg two answered with, and its (64) is
+/// the row's answer. [`back`] walks the offerer home and the acceptor does not: nothing
+/// after step 18 reads the observer's place, and a walk back for both would spend
+/// another [`people_travel::RETURN_WAIT`] on a fact no later step consults. The offerer
+/// is walked home whether or not leg three was answered, because leg one left it at
+/// [`AWAY`] and the next step starts from there.
+async fn offer(
+    harness: &Harness,
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    handle: u64,
+) -> Knock {
+    let offerer = owner.agent();
+    let acceptor = chat.agent();
+    let offer = Offer {
+        from: offerer.agent_id,
+        to: acceptor.agent_id,
+        name: format!("{} {}", harness.owner.first_name, harness.owner.last_name),
+        at: people_travel::AWAY,
+    };
+    let mut heard = Heard::default();
+
+    if let Err(error) = owner
+        .send(
+            &world::teleport_to(offerer, handle, people_travel::AWAY),
+            true,
+        )
+        .await
+    {
+        return Knock::Refused(error.to_string());
+    }
+    let away = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| {
+            people_travel::teleport_read(
+                packet,
+                arrived,
+                Where::Owner,
+                offerer.agent_id,
+                people_travel::AWAY,
+            )
+        },
+    )
+    .await;
+    heard.error = away.error;
+    heard.wrong = away.wrong;
+    if away.answer.is_none() {
+        return Knock::Heard(heard);
+    }
+
+    let request = StartLure {
+        agent_data: start_lure::AgentData {
+            agent_id: offerer.agent_id,
+            session_id: offerer.session_id,
+        },
+        info: start_lure::Info {
+            // Logged and read by nothing else on the path: `OnStartLure` receives it as
+            // `lureType` and writes it into one debug line (164).
+            lure_type: 0,
+            message: str_field(OFFER_TEXT),
+        },
+        target_data: vec![start_lure::TargetData {
+            target_id: offer.to,
+        }],
+        omitted_trailing_blocks: 0,
+    };
+    if let Err(error) = owner.send(&request, true).await {
+        heard
+            .wrong
+            .get_or_insert_with(|| format!("the region refused the offer: {error}"));
+        return Knock::Heard(heard);
+    }
+    let dest: Cell<Uuid> = Cell::new(Uuid::nil());
+    let offered = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| offer_read(packet, arrived, Where::Chat, &offer, &dest),
+    )
+    .await;
+    heard.error = heard.error.or(offered.error);
+    heard.wrong = heard.wrong.or(offered.wrong);
+    if offered.answer.is_none() {
+        heard.wrong.get_or_insert_with(|| {
+            format!(
+                "the offerer sent the offer and the region gave the acceptor no instant message \
+                 within {} s",
+                first_hour::STEP_WAIT.as_secs()
+            )
+        });
+    }
+    // [`take_offer`] is spent only when the offer came back, because a (71) carrying
+    // the nil lure id leg two would have answered with is a question the pin never
+    // asks; [`back`] is spent whether it was or not, because leg one left the offerer
+    // at [`people_travel::AWAY`] either way. `row` is leg three for the same reason it
+    // is in [`landmark`]: the acceptor's landing is this step's answer and the
+    // offerer's way back is not.
+    let mut taken = Heard::default();
+    if offered.answer.is_some() {
+        taken = take_offer(owner, chat, built, dest.get()).await;
+        heard.error = heard.error.or(taken.error);
+        heard.wrong = heard.wrong.or(taken.wrong);
+    }
+    back(
+        owner,
+        chat,
+        built,
+        handle,
+        &mut heard,
+        taken.answer.is_some(),
+    )
+    .await;
+    Knock::Heard(heard)
+}
+
+/// Leg three of [`offer`]: the acceptor takes the offer, and this leg's (64) is the row.
+///
+/// Its own function and not three statements at the end of [`offer`], because the
+/// offerer has already walked out to [`people_travel::AWAY`] by the time it is spent
+/// and a `return` out of [`offer`] would leave the offerer there with no way back. The
+/// leg hands its [`Heard`] back and [`offer`] decides; a send the circuit refused is
+/// the leg's own wrong answer and not a refusal of the step, for the reason
+/// [`super::people_travel`] gives for the same shape there.
+async fn take_offer(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    dest: Uuid,
+) -> Heard {
+    let acceptor = chat.agent();
+    let lure = TeleportLureRequest {
+        info: teleport_lure_request::Info {
+            agent_id: acceptor.agent_id,
+            session_id: acceptor.session_id,
+            lure_id: dest,
+            teleport_flags: VIA_LURE,
+        },
+    };
+    if let Err(error) = chat.send(&lure, true).await {
+        let mut heard = Heard::default();
+        heard.wrong = Some(format!(
+            "the circuit refused the acceptor's lure request: {error}"
+        ));
+        return heard;
+    }
+    people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| {
+            people_travel::teleport_read(
+                packet,
+                arrived,
+                Where::Chat,
+                acceptor.agent_id,
+                people_travel::AWAY,
+            )
+        },
+    )
+    .await
+}
+
+/// The people search: ask for the observer's name and read the reply.
+///
+/// One leg, and the query is the observer's **full name** rather than either word of
+/// it. `UserSearchWords.From` (`OpenSim.Data/UserSearchWords.cs` 41-42 at Pin10)
+/// splits the query, drops every word shorter than three characters and reads **more
+/// than two words as no search at all**, so a single word can be dropped before it
+/// reaches the store and three words are a refusal; two words match
+/// `FirstName like 'w0%' OR LastName like 'w1%'` through
+/// `UserAccountServicesConnector.GetUsers` (133-196) and
+/// `UserManagementModule.GetUserData` (276-323), whose own match at 317 is the whole
+/// query and not a word of it.
+///
+/// The answer is a (28) whose rows include the observer's principal id, and a wrong
+/// answer naming every row it answered with rather than a count: a count says the
+/// search found somebody and not who, which is the whole of the row.
+async fn find_person(
+    harness: &Harness,
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+) -> Knock {
+    let agent = owner.agent();
+    let want = harness.chat.principal_id;
+    let request = AvatarPickerRequest {
+        agent_data: avatar_picker_request::AgentData {
+            agent_id: agent.agent_id,
+            session_id: agent.session_id,
+            query_id: PICKER_QUERY_ID,
+        },
+        data: avatar_picker_request::Data {
+            name: str_field(&format!(
+                "{} {}",
+                harness.chat.first_name, harness.chat.last_name
+            )),
+        },
+    };
+    if let Err(error) = owner.send(&request, true).await {
+        return Knock::Refused(error.to_string());
+    }
+    let heard = people_travel::wait(
+        owner,
+        chat,
+        built,
+        first_hour::STEP_WAIT,
+        |packet, arrived| picker_read(packet, arrived, Where::Owner, agent.agent_id, want),
+    )
+    .await;
+    Knock::Heard(heard)
+}
+
+/// The relogin step: log out, log in again, and fetch the item the landmark step
+/// planted.
+///
+/// The logout is not a packet this module reads. `Session::logout`
+/// (`tools/bot/src/session.rs` 406-420) sends the (252), pumps until `Session::dispatch`
+/// has seen the (253) and set `logged_out`, and returns; a `LogoutReply` is one of the
+/// two packets `dispatch` does not push into the inbox (599-729), so there is nothing
+/// to slice and no [`super::Read`] to write. Everything the three halves can each go
+/// wrong is folded by [`relogin_row`], which is a pure function and has a test per
+/// case, because two of the three halves need a login server and a loopback region
+/// between them.
+///
+/// The relogin is skipped when the logout was not answered, because a session whose
+/// circuit never got a reply is not one worth logging in over, and the fetch is skipped
+/// when the relogin failed, because there is no session to fetch with. Both are
+/// recorded as a circuit failure and not as silence.
+async fn relogin(
+    harness: &Harness,
+    owner: &mut Session,
+    chat: &mut Session,
+    context: &Context,
+    built: &mut Built,
+    folder: Uuid,
+    created: first_hour_inventory::Created,
+) -> Knock {
+    let logout = match owner.logout(first_hour::STEP_WAIT).await {
+        Ok(()) => Logout::Answered,
+        Err(SessionError::Timeout(_)) => Logout::Silent,
+        Err(error) => Logout::Broken(error.to_string()),
+    };
+    let mut reenter = Ok(());
+    if matches!(logout, Logout::Answered) {
+        match enter(&context.http, harness, &harness.owner, "last").await {
+            Ok((session, _reply)) => *owner = session,
+            Err(error) => reenter = Err(error),
+        }
+    }
+    let mut fetched = Heard::default();
+    if reenter.is_ok() {
+        let want = first_hour_inventory::Shown::Present(created.item);
+        fetched = fetch_witness(context, owner, chat, built, folder, &want).await;
+    }
+    Knock::Heard(relogin_row(logout, reenter, fetched, folder, created.item))
+}
+
+/// What the logout returned.
+enum Logout {
+    /// The (253) arrived and the session is closed.
+    Answered,
+    /// The circuit drove to the deadline and the reply never came.
+    Silent,
+    /// The circuit itself broke.
+    Broken(String),
+}
+
+/// The row the relogin step says, out of its three halves.
+///
+/// Split out of [`relogin`] so that all five of the shapes below can be tested without
+/// a login server: the fold is the whole of the step's reasoning and the three calls
+/// above it are one `await` each.
+///
+/// Five shapes and five verdicts. A silent logout is a [`crate::first_hour::Verdict::Missing`]
+/// -- no answer within `first_hour::STEP_WAIT` s -- and it is the one shape a gaps line
+/// could excuse, which is right: the region that never sends a (253) is a region that
+/// did not answer. A broken logout and a failed relogin are both a circuit failure and
+/// both carry the cause, though [`super::resolve`] prefixes the second with "the
+/// circuit failed" and a failed login is not one, which is an imperfect prefix and not
+/// an imperfect note. A fetch that comes back and does not show the item is a wrong
+/// answer, for the reason [`super::fetch_witness`] gives: the write may not have landed
+/// yet. And all three good is a PASS naming the message the step's witness is --
+/// `LogoutReply`'s own name, since the reply is not in the inbox for
+/// [`super::name_of_id`] to be handed a packet of.
+fn relogin_row(
+    logout: Logout,
+    reenter: Result<(), String>,
+    fetched: Heard,
+    folder: Uuid,
+    item: Uuid,
+) -> Heard {
+    let mut heard = Heard::default();
+    match logout {
+        Logout::Answered => {}
+        Logout::Silent => return heard,
+        Logout::Broken(error) => {
+            heard.error = Some(error);
+            return heard;
+        }
+    }
+    if let Err(error) = reenter {
+        heard.error = Some(error);
+        return heard;
+    }
+    heard.error = heard.error.or(fetched.error);
+    let name = super::name_of_id(LogoutReply::ID);
+    match fetched.answer {
+        Some(witness) => heard.answer = Some(format!("{name}, and the fetch shows {witness}")),
+        None => {
+            heard.wrong = Some(format!(
+                "the region answered {name} and the fetch of {folder} after the relogin does not show \
+             the item {item} in it"
+            ))
+        }
+    }
+    heard
+}
+
+/// The walk's way back, spent by the three travel doors.
+///
+/// [`people_travel::map`] writes this leg and it is written once here for three
+/// doors: send the walker home, read the (64) at [`super::HERE`] under
+/// [`people_travel::RETURN_WAIT`], and fold what came back.
+///
+/// **It runs whether or not the step's own leg was answered**, and that is the one
+/// place the three doors differ from [`map`]. `map`'s outbound leg *is* the way
+/// out, so a leg that never answered leaves the avatar where it stood and a second
+/// request would teleport an avatar that is where it already is; here leg one is
+/// the way out and each door's own leg is a second teleport from the same place, so
+/// the avatar is standing at [`people_travel::AWAY`] either way and the walk owes
+/// it a way back either way.
+///
+/// `row` says what the way back is the answer **for**, and it is the step's own
+/// leg's answer that decides it. True: the landmark or the home request carried the
+/// walker somewhere and the return carries it home, so the row is the round trip
+/// and [`map`]'s rule that the return owns the verdict holds -- a row named
+/// "teleport by landmark" that passed on a landmark the region refused and a way
+/// back it did not would not be that behaviour. False: the step's own leg never
+/// answered, so the return's landing would be a PASS for a teleport the step never
+/// got, and only the return's error and wrong answer fold in.
+///
+/// The answer is therefore overwritten and not merged, and the caller's leg answer
+/// is cleared here rather than at three call sites. [`Heard`]'s error and wrong
+/// answer are not: the first of them wins, so a reason the step's own leg left
+/// behind stands in front of one the way back found.
+///
+/// Three assignments and not the `heard.error.or(back.error)` the three doors above
+/// use, because `heard` is behind a mutable reference here and that would move the
+/// receiver out of a borrow.
+async fn back(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    handle: u64,
+    heard: &mut Heard,
+    row: bool,
+) {
+    let agent = owner.agent();
+    heard.answer = None;
+    if let Err(error) = owner
+        .send(&world::teleport_to(agent, handle, HERE), true)
+        .await
+    {
+        heard
+            .wrong
+            .get_or_insert_with(|| format!("the region refused the walk's way back: {error}"));
+        return;
+    }
+    let back = people_travel::wait(
+        owner,
+        chat,
+        built,
+        people_travel::RETURN_WAIT,
+        |packet, arrived| {
+            people_travel::teleport_read(packet, arrived, Where::Owner, agent.agent_id, HERE)
+        },
+    )
+    .await;
+    if heard.error.is_none() {
+        heard.error = back.error;
+    }
+    if heard.wrong.is_none() {
+        heard.wrong = back.wrong;
+    }
+    if !row {
+        return;
+    }
+    heard.answer = back.answer;
+    if heard.answer.is_none() {
+        heard.wrong.get_or_insert_with(|| {
+            format!(
+                "the region teleported the walker away and gave no answer to the way back within \
+                 {} s",
+                people_travel::RETURN_WAIT.as_secs()
+            )
+        });
+    }
+}
+
+/// The (65) a travel door sends: `landmark_id` is an asset id, or [`Uuid::nil`] for the
+/// home request.
+fn landmark_request(agent: Agent, landmark_id: Uuid) -> TeleportLandmarkRequest {
+    TeleportLandmarkRequest {
+        info: teleport_landmark_request::Info {
+            agent_id: agent.agent_id,
+            session_id: agent.session_id,
+            landmark_id,
+        },
+    }
+}
+
+/// The reader the two travel doors hand to [`people_travel::wait`], and the place is
+/// the whole of what they differ in.
+///
+/// [`landmark`] and [`home`] both ask the region to teleport by landmark with a (65)
+/// and read the (64) back on the walker's own circuit through
+/// [`people_travel::teleport_read`]; what they expect is not the same, because
+/// `GenerateLandmark` builds its text from `presence.AbsolutePosition` (`LureModule`-
+/// side `InventoryAccessModule.cs` 308 at Pin10) and so the asset's landmark lands the
+/// walker back at [`people_travel::AWAY`] where it stood, while home lands it at
+/// [`HOME`], the position the set-home leg asked the region to write.
+///
+/// A function and not two inline closures for the reason [`Offer`] is a struct: the
+/// closure is ten lines and the two copies would differ in one argument, and an
+/// argument a reader cannot see at the call site is an argument a mutation can change.
+fn landing_at(who: Uuid, at: Vec3) -> impl Fn(&IncomingPacket, Where) -> Read {
+    move |packet, arrived| people_travel::teleport_read(packet, arrived, Where::Owner, who, at)
+}
+
+/// A reader of the landmark's create answer.
+///
+/// [`first_hour_inventory::create_read`] over the same checks the notecard, script,
+/// copy and rename steps use, with two additions. The circuit is the walker's, and
+/// that is an addition and not a restatement of the family's rule:
+/// [`super::created_item`] drives only that circuit, while this leg waits through
+/// [`people_travel::wait`], which alternates the two, so the filter has to live here.
+/// `SendInventoryItemCreateUpdate` goes to `remoteClient` and not to a broadcast
+/// (`Scene.Inventory.cs` 1775-1777 at Pin10), so a create on the observer's circuit
+/// is the region reporting the walker's own create to the wrong viewer and is traffic
+/// and not a wrong answer.
+///
+/// The second addition is that an answer whose `AssetID` is nil is a wrong answer and not one the step can act on,
+/// because `CreateNewInventoryItem`'s landmark branch stores the asset at 215-216 and
+/// hands `asset.FullID` to the item at 216-222, so a region that numbered no asset has
+/// also made a landmark that points nowhere -- and a nil landmark id sent on to
+/// `HandleTeleportLandmarkRequest` is the **home** request at 10750, so the step would
+/// ask a different question and answer it.
+///
+/// No new check goes inside `create_read` for either. The folder check holds because
+/// `Scene.AddInventoryItem` (`Scene.Inventory.cs` 610-672) returns at 616 as soon as
+/// `item.Folder` is not zero and the add succeeded, so a landmark planted in a folder
+/// is not moved to a folder of its type the way a folderless item is; and the nil asset
+/// is this step's own concern and not the family's, since the other four creates make
+/// an item out of nothing and read no asset back.
+fn landmark_answer(
+    packet: &IncomingPacket,
+    arrived: Where,
+    who: Uuid,
+    want: &first_hour_inventory::Create,
+    item: &Cell<Uuid>,
+    asset: &Cell<Uuid>,
+) -> Read {
+    if arrived != Where::Owner {
+        return Read::Other;
+    }
+    match first_hour_inventory::create_read(packet, who, want) {
+        first_hour_inventory::CreateRead::Answer(created) if created.asset.is_nil() => {
+            Read::Wrong(format!(
+                "an inventory create for callback {LANDMARK_CALLBACK} that numbered no asset for \
+                 the landmark to point at"
+            ))
+        }
+        first_hour_inventory::CreateRead::Answer(created) => {
+            item.set(created.item);
+            asset.set(created.asset);
+            Read::Answer
+        }
+        first_hour_inventory::CreateRead::Wrong(reason) => Read::Wrong(reason),
+        first_hour_inventory::CreateRead::Other => Read::Other,
+    }
+}
+
+/// A reader of the (135) the home step waits for, carrying the alert's text out through
+/// `seen`.
+///
+/// The text cannot be the [`super::Read`]'s payload, because [`super::Read::Wrong`]
+/// does not end a wait and [`super::Read::Answer`] does: a wait that returned the text
+/// as a wrong answer would spend the whole of [`first_hour::STEP_WAIT`] on a region
+/// that had answered in the first millisecond. So the first decodable alert of this
+/// walker's ends the wait and the text decides afterwards whether it became a wrong
+/// answer.
+fn home_read(
+    packet: &IncomingPacket,
+    arrived: Where,
+    on: Where,
+    who: Uuid,
+    seen: &Cell<Option<String>>,
+) -> Read {
+    if arrived != on {
+        return Read::Other;
+    }
+    if packet.id != AgentAlertMessage::ID {
+        return Read::Other;
+    }
+    let Ok(alert) = packet.decode::<AgentAlertMessage>() else {
+        return Read::Wrong(people_travel::UNDECODABLE.to_string());
+    };
+    if alert.agent_data.agent_id != who {
+        return Read::Other;
+    }
+    seen.set(Some(field_str(&alert.alert_data.message)));
+    Read::Answer
+}
+
+/// A reader of the (254) the offer step waits for, carrying the destination out through
+/// `dest`.
+///
+/// Eight checks and the pin's own write order, `LLClientView.SendInstantMessage`
+/// (1167-1256 at Pin10): the sender into `AgentData.AgentID` (1182), the session id
+/// (1183, which the pin writes as `UUID.Zero` with a `// zero?? TO check` beside it),
+/// `toAgentID` (1189), `Position` (1192), `dialog` (1194), `MessageBlock.id`
+/// (1197-1202, which takes the constructor's `imSessionID` -- the lure's `dest` -- and
+/// only XORs two agent ids when that is zero), `fromAgentName` (1206) and `message`
+/// (1211).
+///
+/// Seven fields are not read and each is skipped for a stated reason: `from_group` and
+/// `offline` are the pin's own zero, `parent_estate_id` and `region_id` are
+/// `GridInstantMessage` defaults the lure never sets, `timestamp` is a wall clock and
+/// not a fact about the step, `binary_bucket` is `Array.Empty<byte>()` from the lure's
+/// constructor, and `estate_block` is four zero bytes (1248-1251). A 254 on the
+/// **offerer's** circuit is traffic and not a wrong answer, for the reason the
+/// friendship reads in `people_travel` give: the pin sends an offer to `toAgentID`'s
+/// client, so one that arrives at the offerer is a region routing it to the wrong
+/// viewer, and the circuit check refuses it.
+fn offer_read(
+    packet: &IncomingPacket,
+    arrived: Where,
+    on: Where,
+    offer: &Offer,
+    dest: &Cell<Uuid>,
+) -> Read {
+    if arrived != on {
+        return Read::Other;
+    }
+    if packet.id != ImprovedInstantMessage::ID {
+        return Read::Other;
+    }
+    let Ok(message) = packet.decode::<ImprovedInstantMessage>() else {
+        return Read::Wrong(people_travel::UNDECODABLE.to_string());
+    };
+    if message.agent_data.agent_id != offer.from {
+        if message.agent_data.agent_id.is_nil() {
+            return Read::Wrong("an offer with no sender at all".to_string());
+        }
+        return Read::Other;
+    }
+    if !message.agent_data.session_id.is_nil() {
+        return Read::Wrong(format!(
+            "an offer from {} that carried session {} where the pin writes none",
+            offer.from, message.agent_data.session_id
+        ));
+    }
+    if message.message_block.to_agent_id != offer.to {
+        return Read::Wrong(format!(
+            "an offer from {} addressed to {} and not to the acceptor {}",
+            offer.from, message.message_block.to_agent_id, offer.to
+        ));
+    }
+    let at = message.message_block.position;
+    if !at.is_finite() {
+        return Read::Wrong(NO_OFFER_PLACE.to_string());
+    }
+    let off = people_travel::horizontal_gap(at, offer.at);
+    if off > people_travel::LANDING_TOLERANCE {
+        return Read::Wrong(format!(
+            "an offer that named a place {:.1} m from where the offerer stands",
+            off
+        ));
+    }
+    if message.message_block.dialog != OFFER_DIALOG {
+        return Read::Wrong(format!(
+            "an offer in dialog {} and not the {} the pin's RequestTeleport is",
+            message.message_block.dialog, OFFER_DIALOG
+        ));
+    }
+    if message.message_block.id.is_nil() {
+        return Read::Wrong(
+            "an offer that numbered no destination for the acceptor to teleport to".to_string(),
+        );
+    }
+    dest.set(message.message_block.id);
+    let name = field_str(&message.message_block.from_agent_name);
+    if name != offer.name {
+        return Read::Wrong(format!(
+            "an offer from {} under the name {}",
+            offer.from, name
+        ));
+    }
+    let text = field_str(&message.message_block.message);
+    if text != OFFER_TEXT {
+        return Read::Wrong(format!(
+            "an offer carrying {:?} and not the text the offerer sent",
+            text
+        ));
+    }
+    Read::Answer
+}
+
+/// A reader of the (28) the people search waits for.
+///
+/// `SendAvatarPickerReply` (`LLClientView.cs` 3096-3160 at Pin10) always answers, so a
+/// reply with no row in it is the region's answer and not its silence: zero rows is a
+/// wrong answer naming no rows, and the row is a [`crate::first_hour::Verdict::Fail`]
+/// and not a [`crate::first_hour::Verdict::Missing`].
+fn picker_read(packet: &IncomingPacket, arrived: Where, on: Where, who: Uuid, want: Uuid) -> Read {
+    if arrived != on {
+        return Read::Other;
+    }
+    if packet.id != AvatarPickerReply::ID {
+        return Read::Other;
+    }
+    let Ok(reply) = packet.decode::<AvatarPickerReply>() else {
+        return Read::Wrong(people_travel::UNDECODABLE.to_string());
+    };
+    if reply.agent_data.agent_id != who {
+        return Read::Other;
+    }
+    if reply.agent_data.query_id != PICKER_QUERY_ID {
+        return Read::Wrong(format!(
+            "a people search answered for query {} and not for the {} this step asked",
+            reply.agent_data.query_id, PICKER_QUERY_ID
+        ));
+    }
+    if reply.data.iter().any(|row| row.avatar_id == want) {
+        return Read::Answer;
+    }
+    Read::Wrong(rows_of(&reply.data, want))
+}
+
+/// Every row a people search answered with, and none of them the avatar asked for.
+///
+/// The id and both names of every row and not a count, because the count is what
+/// [`picker_read`] had and it says the search found somebody and not who. The row
+/// count is **this datagram's** and not the search's: `SendAvatarPickerReply` flushes
+/// at `MAXPAYLOAD - 120` (3137), rewriting the count byte and continuing with a fresh
+/// buffer, so a search whose answer needs two datagrams is read here as two searches
+/// and the second still finds the avatar -- a [`super::Read::Wrong`] does not end a
+/// wait.
+///
+/// The note is bounded three times over: `field_str` cuts each name at its first
+/// terminator and lossily, the rows are the ones in one datagram the protocol reader
+/// bounded, and [`crate::first_hour::cut_note`] cuts the finished note when the row is
+/// rendered.
+fn rows_of(rows: &[avatar_picker_reply::Data], want: Uuid) -> String {
+    if rows.is_empty() {
+        return format!("a people search answered with no row at all, none of them {want}");
+    }
+    let listed = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{} {} {}",
+                row.avatar_id,
+                field_str(&row.first_name),
+                field_str(&row.last_name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "a people search answered with {} row(s) and none of them is {want}: {listed}",
+        rows.len()
+    )
+}
+/// The tests of this module: one ladder test per list, one per reader, one per door
+/// over a loopback region that writes the packets the pin writes.
+///
+/// The region is written here and not borrowed from [`super::people_travel::tests`],
+/// for the reason that file's comment on the widening gives: it answers one door over
+/// one peer, and this module has five doors and two viewers on one socket, because the
+/// offer's (254) is routed to the **target's** peer and no other. What is borrowed is
+/// the harness, the two packet builders, the recorder and the read-out.
+///
+/// Every region holds the facts the pin's region holds and reads no step's own: the
+/// place it last landed each avatar, which is what `GenerateLandmark`'s
+/// `presence.AbsolutePosition` (`InventoryAccessModule.cs` 308 at Pin10) plants a
+/// landmark at; the position the last set-home request wrote, which is what
+/// `TeleportHome` reads back out of `uinfo.HomePosition` (1753-1754); the table
+/// `Util.ParseFakeParcelID` looks a lure id up in; and the two accounts its user
+/// management holds. A step that asked for the wrong thing is therefore answered about
+/// the thing it asked for and the row fails, which is the whole of what these tests can
+/// witness without a C# server.
+#[cfg(test)]
+mod tests {
+    use super::super::resolve;
+    use super::people_travel::tests::{
+        Saw, failed_from, harness_with_neighbour, landing, loopback_session_on, packet_of,
+        send_packet, short_body, stranger, wrong_of,
+    };
+    use super::people_travel::{AWAY, LANDING_TOLERANCE, NO_ALERT_TEXT, NO_HOME_REGION};
+    use super::*;
+    use ferroan_protocol::msgs::{
+        CreateInventoryItem, LogoutReply, LogoutRequest, PacketAck, TeleportLocationRequest,
+        TeleportStart, UpdateCreateInventoryItem, logout_reply, logout_request, teleport_start,
+        update_create_inventory_item,
+    };
+    use std::collections::BTreeMap;
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// The folder the walk's folder step left, which is the folder the landmark is made
+    /// in and the folder the relogin step fetches.
+    const FOLDER: Uuid = Uuid::from_u128(0x970_10);
+
+    /// The item the region numbers for the landmark's create.
+    const ITEM: Uuid = Uuid::from_u128(0x970_11);
+
+    /// The asset the region numbers for the landmark's create, and the id the (65)
+    /// carries: `Info.LandmarkID` is an asset id and not an inventory one
+    /// (`LLClientView.cs` 10709-10755 at Pin10).
+    const ASSET: Uuid = Uuid::from_u128(0x970_12);
+
+    /// The fake parcel id the offer's destination stands for.
+    ///
+    /// `LureModule.OnStartLure` builds `dest` with `Util.BuildFakeParcelID` from the
+    /// offerer's presence (158-162 at Pin10) and `OnTeleportLureRequest` takes it apart
+    /// with `Util.ParseFakeParcelID` (197), and neither builder is reachable from this
+    /// crate: `crates/ferroan-region/src/parcel_id.rs`, `crates/ferroan-scene/src/land_id.rs`
+    /// and `crates/ferroan-client/src/circuit.rs` are all server crates. So the
+    /// destination is a non-nil constant and the region holds the place the constant
+    /// stands for -- a lookup of an id in a table, which is the shape
+    /// `ParseFakeParcelID` has, and not a packet carrying a position.
+    const DEST: Uuid = Uuid::from_u128(0x970_01);
+
+    /// What the loopback region answers a `TeleportLocationRequest` with.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Travel {
+        /// The (73) and then the (64) at the place the request itself asked for, which
+        /// is what 752 and 759 send back to back when the teleport succeeds. Each leg's
+        /// request carries that leg's own place, so the region answers a round trip
+        /// without being told there are two legs.
+        LandWhereAsked,
+        /// The (73) and nothing else: the leg is left without the one packet that can
+        /// answer it. 73 carries no agent id and says only that a teleport began, so a
+        /// step that read the announce as the answer would pass here and fail everywhere
+        /// else.
+        Silence,
+    }
+
+    /// What the loopback region answers a non-nil `TeleportLandmarkRequest` with.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Landmark {
+        /// A (64) at the place `GenerateLandmark` planted, which is where the region
+        /// last landed that avatar.
+        Land,
+        /// A (74) carrying "Could not find the landmark asset data", the sentence 10730
+        /// sends when neither the asset service nor the user's own asset server holds
+        /// the id.
+        Refuse,
+    }
+
+    /// What the loopback region's store answers the landmark's create with.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Create {
+        /// A (267) naming the item, the folder and the asset, which is what
+        /// `SendInventoryItemCreateUpdate` writes at 2877-2889.
+        Numbered,
+        /// The same create with `AssetID` zero: a create that numbered no asset, which
+        /// [`landmark_answer`] refuses rather than sending a nil landmark id and asking
+        /// the **home** step's question with it.
+        NoAsset,
+    }
+
+    /// Where the loopback region routes the offer's (254), and whose presence the
+    /// destination it carries is built from.
+    ///
+    /// A separate name from the module's own [`Offer`] struct and not a second spelling
+    /// of it: one is the packet's contents and the other is a region's behaviour about
+    /// it, and the two are read by different sides of a test.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Routing {
+        /// `Position` from the **offerer's** presence (158-162 at Pin10), routed to the
+        /// target's peer (187-188). The pin's own.
+        AsThePinWritesIt,
+        /// `Position` from the **target** instead, which is what a step building `dest`
+        /// from the acceptor would buy: 16.97 m off the place asked for, and
+        /// [`LANDING_TOLERANCE`] would refuse it if the offerer had not been walked out
+        /// to [`AWAY`] first.
+        PositionOfTheTarget,
+        /// The same packet routed to the offerer's own peer, which is a region sending
+        /// an instant message to the wrong viewer and not a wrong answer.
+        RoutedToTheOfferer,
+    }
+
+    /// What the loopback region's user management answers a people search with.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Rows {
+        /// The query looked up in the accounts the region holds, and the avatar whose
+        /// name it is answered with. A name it holds no account for finds nobody, which
+        /// is a reply with no row in it and not a refusal.
+        Found,
+        /// Two strangers and neither of the accounts it holds.
+        SomebodyElse,
+        /// No row at all, which `SendAvatarPickerReply` still sends (3106-3112 at
+        /// Pin10): the count byte is zero and the datagram goes out.
+        Empty,
+    }
+
+    /// What the loopback region answers each of the five doors with. Every field
+    /// defaults to the pin's own behaviour on that door, so a test names the one door
+    /// it breaks and leaves the other four alone.
+    #[derive(Clone, Copy)]
+    struct Shapes {
+        travel: Travel,
+        landmark: Landmark,
+        create: Create,
+        /// The sentence `ClientOnSetHome` sends, and `None` for the region that sends
+        /// no alert at all. `Some("")` is an alert with no text in it, which
+        /// `Util.StringToBytes256` hands back as an empty field.
+        alert: Option<&'static str>,
+        offer: Routing,
+        rows: Rows,
+        /// Whether a `LogoutRequest` is answered with a (253).
+        logout: bool,
+    }
+
+    impl Default for Shapes {
+        fn default() -> Self {
+            Self {
+                travel: Travel::LandWhereAsked,
+                landmark: Landmark::Land,
+                create: Create::Numbered,
+                alert: Some(HOME_SET),
+                offer: Routing::AsThePinWritesIt,
+                rows: Rows::Found,
+                logout: true,
+            }
+        }
+    }
+
+    /// One account the loopback region's user service holds.
+    struct Person {
+        first: String,
+        last: String,
+    }
+
+    // -- the ladder ------------------------------------------------------------------
+
+    #[test]
+    fn the_handled_list_and_the_door_ladder_agree() {
+        // [`HANDLED`] and [`door_of`] are two spellings of one list, and the walk asks
+        // [`handled`] and reaches [`door_of`] through it: a step named in one and not
+        // the other is either delegated to a module that has no door for it or knocked
+        // on by a module that was never told. The pair is held apart from
+        // [`super::people_travel::HANDLED`] in the same loop, because the walk asks that
+        // module first and a step named in both would never reach here.
+        let doors = [
+            ("teleport-landmark", Door::Landmark),
+            ("teleport-home", Door::Home),
+            ("teleport-offer", Door::Offer),
+            ("find-person", Door::FindPerson),
+            ("log-out-in", Door::Relogin),
+        ];
+        for (id, door) in doors {
+            assert_eq!(door_of(id), Some(door), "{id} has no door of its own");
+            assert!(handled(id), "{id} is not in the handled list");
+            assert!(
+                !super::people_travel::handled(id),
+                "{id} is handled by two modules, and the walk asks the first one"
+            );
+        }
+        assert_eq!(
+            doors.len(),
+            HANDLED.len(),
+            "the two lists of this module's own steps are different lengths"
+        );
+        for id in [
+            "",
+            "walk",
+            "teleport-map",
+            "make-friendship",
+            "end-friendship",
+            "select-land",
+            "edit-shirt-save",
+        ] {
+            assert!(
+                door_of(id).is_none(),
+                "{id} has a door it is not handled by"
+            );
+            assert!(!handled(id), "{id} is in the handled list and has no door");
+        }
+    }
+
+    #[test]
+    fn every_handled_step_is_a_step_of_the_walk_and_is_knocked() {
+        // A step this module knocks on that is not in [`crate::first_hour::STEPS`] would
+        // be refused by [`Step::find`] at run time and would never be reached, and one
+        // that is in the list but not in [`crate::first_hour::KNOCKED`] would be read
+        // off the page as untried by the compare side while this walk did it.
+        for id in HANDLED {
+            let step = Step::find(id).unwrap_or_else(|| panic!("{id} is not a step of the walk"));
+            assert_eq!(step.id, *id);
+            assert!(
+                first_hour::KNOCKED.contains(id),
+                "{id} is handled but the walk does not say it knocks on it"
+            );
+        }
+    }
+
+    #[test]
+    fn the_relogin_step_is_the_last_one_the_walk_knocks() {
+        // The item's order rule, held in place of a reordering: `log-out-in` ends the
+        // session the other four run on, so it has to come after every step that
+        // changed something. Nothing reorders [`crate::first_hour::STEPS`] -- the walk
+        // runs them in list order -- so the claim is that its position is the last
+        // knocked one, and `edit-shirt-save` at 38 is the only step behind it and is
+        // not knocked.
+        let last = first_hour::STEPS
+            .iter()
+            .rposition(|step| first_hour::KNOCKED.contains(&step.id))
+            .expect("the walk knocks on something");
+        assert_eq!(first_hour::STEPS[last].id, "log-out-in");
+        assert_eq!(
+            last,
+            first_hour::STEPS.len() - 2,
+            "the last knocked step is not the one before the last step of the list"
+        );
+    }
+
+    #[test]
+    fn the_two_travel_places_are_off_the_column_the_pin_substitutes_on() {
+        // The pin replaces a position failing `PositionIsInCurrentRegion` with
+        // `(128, 128, 128)` and one of exactly `(128, 128, 22.5)` with the region's
+        // default landing point (`EntityTransferModule.cs` 709-718 at Pin10), and
+        // [`super::people_travel::horizontal_gap`] drops `Z`, so both read as
+        // `(128, 128)` and a landing at either satisfies a check for any place on that
+        // column at zero metres.
+        //
+        // [`super::HERE`] **is** on that column and is not in the loop, which is a fact
+        // about the pin and not a hole this module leaves: 709-713 substitutes a
+        // position that is not inside the region, and `HERE` is inside it, so a request
+        // for `HERE` is never the position substituted. The substituted place is a
+        // position read out of a landmark's text or handed over from another region, and
+        // [`super::people_travel`]'s own substituted-place test holds that case for the
+        // leg that asks for [`AWAY`]. What this loop holds is the two places the steps
+        // here ask for that are not `HERE`, neither of which is on the column.
+        for (name, at) in [
+            ("the home place", HOME),
+            ("the away place", AWAY),
+        ] {
+            for (substituted, what) in [
+                (
+                    Vec3::new(128.0, 128.0, 128.0),
+                    "the substitution of 709-713",
+                ),
+                (
+                    Vec3::new(128.0, 128.0, 30.0),
+                    "the default landing point of 709-718",
+                ),
+            ] {
+                let off = super::people_travel::horizontal_gap(at, substituted);
+                assert!(
+                    off > LANDING_TOLERANCE,
+                    "{name} is {off:.1} m from {what} on the same column, so a landing \
+                     there would satisfy the check at zero metres"
+                );
+            }
+        }
+        // And the two places the walk uses are apart, which is what makes the offer
+        // step's load-bearing: a `dest` built from the target would name a place this
+        // far from the offerer's and [`offer_read`] would refuse it.
+        let off = super::people_travel::horizontal_gap(HERE, AWAY);
+        assert!(
+            off > LANDING_TOLERANCE,
+            "the two places the walk teleports between are {off:.1} m apart, so an offer \
+             built from either viewer would name the same place and the hole would be \
+             invisible"
+        );
+    }
+
+    // -- the readers -----------------------------------------------------------------
+
+    /// A (267) naming `who`'s item `item` under `callback`, stored in `folder` and
+    /// pointing at `asset` -- the shape `SendInventoryItemCreateUpdate` writes.
+    fn created(
+        who: Uuid,
+        item: Uuid,
+        callback: u32,
+        folder: Uuid,
+        asset: Uuid,
+    ) -> UpdateCreateInventoryItem {
+        let mut update = UpdateCreateInventoryItem::default();
+        update.agent_data.agent_id = who;
+        update.agent_data.sim_approved = true;
+        update
+            .inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                item_id: item,
+                folder_id: folder,
+                callback_id: callback,
+                asset_id: asset,
+                ..Default::default()
+            });
+        update
+    }
+
+    /// A (135) alerting `who` with `text` **as it goes on the wire**, which is what
+    /// makes this a builder of the packet and not of the sentence.
+    ///
+    /// `SendAgentAlertMessage`'s rule at 3237 at Pin10 puts a slash in front of a
+    /// message that is not modal, carries neither `ALERT: ` nor `NOTIFY: ` and is not
+    /// one of the two sentences the rule names itself -- and `Home position set.` is one
+    /// of those two, so the alert the successful write sends is the sentence with no
+    /// slash while the one a failed write sends is `"/Set Home request failed."`. The
+    /// rule is the region's writer and [`home_read`] is not, which is why the builder
+    /// takes the wire form and the call sites spell the slash themselves.
+    fn alerting(who: Uuid, text: &str) -> AgentAlertMessage {
+        let mut alert = AgentAlertMessage::default();
+        alert.agent_data.agent_id = who;
+        alert.alert_data.message = str_field(text);
+        alert
+    }
+
+    /// A (254) `from` sent to `to`, carrying `name` under the offer's text at `at` and
+    /// [`DEST`] as its destination -- `LureModule.OnStartLure`'s shape, and the one
+    /// every wrong-answer case below starts from and then changes one field of.
+    fn offering(from: Uuid, to: Uuid, name: &str, at: Vec3) -> ImprovedInstantMessage {
+        let mut message = ImprovedInstantMessage::default();
+        message.agent_data.agent_id = from;
+        // 1183 at Pin10: `UUID.Zero.ToBytes(data, 26); // 42  sessionID  zero?? TO check`.
+        message.agent_data.session_id = Uuid::nil();
+        message.message_block.to_agent_id = to;
+        message.message_block.position = at;
+        message.message_block.dialog = OFFER_DIALOG;
+        // 1197-1202: the constructor's `imSessionID`, which the lure hands `dest`, and
+        // the XOR of the two agent ids only when it is zero.
+        message.message_block.id = DEST;
+        message.message_block.from_agent_name = str_field(name);
+        message.message_block.message = str_field(OFFER_TEXT);
+        message
+    }
+
+    /// One row of a (28).
+    fn row(avatar: Uuid, first: &str, last: &str) -> avatar_picker_reply::Data {
+        avatar_picker_reply::Data {
+            avatar_id: avatar,
+            first_name: str_field(first),
+            last_name: str_field(last),
+        }
+    }
+
+    #[test]
+    fn a_landmark_create_numbers_the_asset_and_a_nil_one_refuses_the_request() {
+        let want = first_hour_inventory::Create {
+            callback: LANDMARK_CALLBACK,
+            folder: FOLDER,
+            source: None,
+        };
+        let item = Cell::new(Uuid::nil());
+        let asset = Cell::new(Uuid::nil());
+        let read = landmark_answer(
+            &packet_of(
+                UpdateCreateInventoryItem::ID,
+                &created(walker_of(), ITEM, LANDMARK_CALLBACK, FOLDER, ASSET),
+            ),
+            Where::Owner,
+            walker_of(),
+            &want,
+            &item,
+            &asset,
+        );
+        assert!(
+            matches!(read, Read::Answer),
+            "a create that numbered the asset was not the answer"
+        );
+        assert_eq!(
+            item.get(),
+            ITEM,
+            "the item the step holds is not the one the region numbered"
+        );
+        assert_eq!(
+            asset.get(),
+            ASSET,
+            "the step holds the asset and not the item, because the (65) carries an asset \
+             id at 10709-10755"
+        );
+
+        let item = Cell::new(Uuid::nil());
+        let asset = Cell::new(Uuid::nil());
+        let read = landmark_answer(
+            &packet_of(
+                UpdateCreateInventoryItem::ID,
+                &created(walker_of(), ITEM, LANDMARK_CALLBACK, FOLDER, Uuid::nil()),
+            ),
+            Where::Owner,
+            walker_of(),
+            &want,
+            &item,
+            &asset,
+        );
+        assert_eq!(
+            wrong_of(read),
+            "an inventory create for callback 904 that numbered no asset for the landmark \
+             to point at",
+            "a nil asset is the **home** request at 10750, so sending one would ask a \
+             different step's question and answer it"
+        );
+        assert!(
+            item.get().is_nil() && asset.get().is_nil(),
+            "a refused create wrote ids the step would then send"
+        );
+    }
+
+    #[test]
+    fn a_landmark_create_that_is_not_this_step_s_answer_is_traffic() {
+        let want = first_hour_inventory::Create {
+            callback: LANDMARK_CALLBACK,
+            folder: FOLDER,
+            source: None,
+        };
+        let item = Cell::new(Uuid::nil());
+        let asset = Cell::new(Uuid::nil());
+        // Another callback of this walk's -- 901 to 903 are the notecard, the script and
+        // the copy -- which is `CreateRead::Other` and not a wrong answer.
+        let read = landmark_answer(
+            &packet_of(
+                UpdateCreateInventoryItem::ID,
+                &created(walker_of(), ITEM, LANDMARK_CALLBACK + 1, FOLDER, ASSET),
+            ),
+            Where::Owner,
+            walker_of(),
+            &want,
+            &item,
+            &asset,
+        );
+        assert!(
+            matches!(read, Read::Other),
+            "another step's create was read as this one's"
+        );
+        // A create on the observer's circuit is traffic for the same reason a landing is.
+        let read = landmark_answer(
+            &packet_of(
+                UpdateCreateInventoryItem::ID,
+                &created(walker_of(), ITEM, LANDMARK_CALLBACK, FOLDER, ASSET),
+            ),
+            Where::Chat,
+            walker_of(),
+            &want,
+            &item,
+            &asset,
+        );
+        assert!(
+            matches!(read, Read::Other),
+            "a create on the other circuit was read"
+        );
+        // A create naming another agent is `CreateRead::Wrong` and passes through.
+        let read = landmark_answer(
+            &packet_of(
+                UpdateCreateInventoryItem::ID,
+                &created(stranger(), ITEM, LANDMARK_CALLBACK, FOLDER, ASSET),
+            ),
+            Where::Owner,
+            walker_of(),
+            &want,
+            &item,
+            &asset,
+        );
+        assert!(
+            wrong_of(read).contains("an inventory create for"),
+            "a create for another agent was not passed through as a wrong answer"
+        );
+        assert!(item.get().is_nil());
+        // And one that would not decode is a wrong answer, because the message number
+        // has already been matched.
+        let read = landmark_answer(
+            &short_body(UpdateCreateInventoryItem::ID, 3),
+            Where::Owner,
+            walker_of(),
+            &want,
+            &item,
+            &asset,
+        );
+        assert_eq!(wrong_of(read), "an inventory create that would not decode");
+    }
+
+    #[test]
+    fn the_set_home_alert_ends_the_wait_and_carries_its_text_out() {
+        // The text cannot be the [`super::Read`]'s payload, because a wrong answer does
+        // not end a wait and an answer does: a reader that returned the sentence as a
+        // wrong answer would spend the whole of [`first_hour::STEP_WAIT`] on a region
+        // that had answered in the first millisecond.
+        let seen = Cell::new(None);
+        let read = home_read(
+            &packet_of(AgentAlertMessage::ID, &alerting(walker_of(), HOME_SET)),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert!(
+            matches!(read, Read::Answer),
+            "the alert the pin sends is not the answer"
+        );
+        assert_eq!(
+            seen.take().as_deref(),
+            Some(HOME_SET),
+            "the text was not carried out, so the gate below [`home`] would read the \
+             successful write as a wrong one"
+        );
+
+        // The slash rule is the region's and not the step's: `SendAgentAlertMessage`
+        // writes 3237 and `home_read` reads what it finds, so the failed write's sentence
+        // arrives with a slash in front of it and the reader carries the slash out too.
+        let seen = Cell::new(None);
+        let read = home_read(
+            &packet_of(
+                AgentAlertMessage::ID,
+                &alerting(walker_of(), "/Set Home request failed."),
+            ),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert!(matches!(read, Read::Answer));
+        assert_eq!(seen.take().as_deref(), Some("/Set Home request failed."));
+
+        // An alert with no text at all, which `Util.StringToBytes256` hands back empty.
+        let seen = Cell::new(None);
+        let read = home_read(
+            &packet_of(AgentAlertMessage::ID, &alerting(walker_of(), "")),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert!(matches!(read, Read::Answer));
+        assert_eq!(seen.take().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_alert_that_is_not_this_walker_s_is_traffic() {
+        let seen = Cell::new(None);
+        let read = home_read(
+            &packet_of(AgentAlertMessage::ID, &alerting(stranger(), HOME_SET)),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert!(
+            matches!(read, Read::Other),
+            "an alert for another avatar ended the wait"
+        );
+        assert!(
+            seen.take().is_none(),
+            "another avatar's text was carried out"
+        );
+        // The other circuit.
+        let read = home_read(
+            &packet_of(AgentAlertMessage::ID, &alerting(walker_of(), HOME_SET)),
+            Where::Chat,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert!(matches!(read, Read::Other));
+        // Another message number.
+        let read = home_read(
+            &packet_of(LogoutReply::ID, &LogoutReply::default()),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert!(matches!(read, Read::Other));
+        // A (135) that would not decode.
+        let read = home_read(
+            &short_body(AgentAlertMessage::ID, 3),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            &seen,
+        );
+        assert_eq!(wrong_of(read), super::people_travel::UNDECODABLE);
+    }
+
+    #[test]
+    fn an_offer_the_pin_writes_is_the_answer_and_carries_the_destination_out() {
+        let offer = offer_of(walker_of(), Uuid::from_u128(0xB5), AWAY);
+        let dest = Cell::new(Uuid::nil());
+        let read = offer_read(
+            &packet_of(
+                ImprovedInstantMessage::ID,
+                &offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY),
+            ),
+            Where::Chat,
+            Where::Chat,
+            &offer,
+            &dest,
+        );
+        assert!(
+            matches!(read, Read::Answer),
+            "the pin's own offer was not the answer"
+        );
+        assert_eq!(
+            dest.get(),
+            DEST,
+            "the destination was not carried out, so [`take_offer`] would send a nil lure \
+             id and ask the home step's question"
+        );
+    }
+
+    #[test]
+    fn an_offer_that_is_not_the_pin_s_is_a_wrong_answer() {
+        let offer = offer_of(walker_of(), Uuid::from_u128(0xB5), AWAY);
+        let reader = |message: &ImprovedInstantMessage| {
+            let dest = Cell::new(Uuid::nil());
+            offer_read(
+                &packet_of(ImprovedInstantMessage::ID, message),
+                Where::Chat,
+                Where::Chat,
+                &offer,
+                &dest,
+            )
+        };
+        // `dest` is checked before the name and the text, so a wrong name or text still
+        // answers and the destination is carried out: eight checks in the pin's own
+        // write order and the first seven are all before it.
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.agent_data.session_id = Uuid::from_u128(7);
+        assert!(
+            wrong_of(reader(&message)).contains("carried session"),
+            "a session id where the pin writes none was not refused"
+        );
+        let message = offering(walker_of(), stranger(), "First Resident", AWAY);
+        assert!(
+            wrong_of(reader(&message)).contains("not to the acceptor"),
+            "an offer addressed to another avatar was not refused"
+        );
+        let message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", HERE);
+        assert!(
+            wrong_of(reader(&message)).contains("m from where the offerer stands"),
+            "an offer naming a place 16.97 m off was not refused, which is the hole a `dest` \
+             built from the target opens"
+        );
+        let message = offering(
+            walker_of(),
+            Uuid::from_u128(0xB5),
+            "First Resident",
+            Vec3::NAN,
+        );
+        assert!(
+            wrong_of(reader(&message)) == NO_OFFER_PLACE,
+            "a place that is not finite was not refused in front of the comparison, which \
+             is false against it however far the walker is"
+        );
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.dialog = 25;
+        assert!(
+            wrong_of(reader(&message)).contains("and not the 22"),
+            "the god-like dialog was not refused"
+        );
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.id = Uuid::nil();
+        assert!(
+            wrong_of(reader(&message)).contains("numbered no destination"),
+            "an offer with no destination was not refused, and a nil lure id is the home \
+             request"
+        );
+        let message = offering(walker_of(), Uuid::from_u128(0xB5), "Chat Resident", AWAY);
+        assert!(
+            wrong_of(reader(&message)).contains("under the name"),
+            "an offer under another name was not refused"
+        );
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.message = str_field("some other offer");
+        assert!(
+            wrong_of(reader(&message)).contains("and not the text the offerer sent"),
+            "an offer carrying another text was not refused"
+        );
+        // A (254) that would not decode, and one that is not a (254) at all.
+        let read = offer_read(
+            &short_body(ImprovedInstantMessage::ID, 3),
+            Where::Chat,
+            Where::Chat,
+            &offer,
+            &Cell::new(Uuid::nil()),
+        );
+        assert_eq!(wrong_of(read), super::people_travel::UNDECODABLE);
+    }
+
+    #[test]
+    fn an_offer_on_the_other_circuit_is_traffic_and_not_a_wrong_answer() {
+        // `MessageTransferModule.SendInstantMessage` sends to `toAgentID`'s client, so a
+        // (254) that arrives at the offerer is a region routing it to the wrong viewer.
+        // The circuit check goes in front of every field check, and the sender check
+        // goes in front of the session one: a nil sender is a wrong answer and another
+        // agent's is traffic.
+        let offer = offer_of(walker_of(), Uuid::from_u128(0xB5), AWAY);
+        let read = offer_read(
+            &packet_of(
+                ImprovedInstantMessage::ID,
+                &offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY),
+            ),
+            Where::Owner,
+            Where::Chat,
+            &offer,
+            &Cell::new(Uuid::nil()),
+        );
+        assert!(
+            matches!(read, Read::Other),
+            "an offer on the offerer's circuit was read"
+        );
+        let read = offer_read(
+            &packet_of(LogoutReply::ID, &LogoutReply::default()),
+            Where::Chat,
+            Where::Chat,
+            &offer,
+            &Cell::new(Uuid::nil()),
+        );
+        assert!(matches!(read, Read::Other));
+        let mut message = offering(Uuid::nil(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.id = Uuid::nil();
+        assert!(
+            wrong_of(offer_read(
+                &packet_of(ImprovedInstantMessage::ID, &message),
+                Where::Chat,
+                Where::Chat,
+                &offer,
+                &Cell::new(Uuid::nil()),
+            )) == "an offer with no sender at all",
+            "an offer with no sender was read as another agent's traffic"
+        );
+    }
+
+    #[test]
+    fn a_people_search_that_finds_the_avatar_answers() {
+        let want = Uuid::from_u128(0xB5);
+        let read = picker_read(
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(walker_of(), PICKER_QUERY_ID, &[row(want, "Chat", "Resident")]),
+            ),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert!(matches!(read, Read::Answer));
+        // The row is looked for and not counted: a search that answered with the avatar
+        // in the third place still answers.
+        let read = picker_read(
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(
+                    walker_of(),
+                    PICKER_QUERY_ID,
+                    &[
+                        row(stranger(), "Nobody", "Resident"),
+                        row(want, "Chat", "Resident"),
+                    ],
+                ),
+            ),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert!(matches!(read, Read::Answer));
+    }
+
+    #[test]
+    fn a_people_search_that_finds_somebody_else_is_a_wrong_answer_naming_every_row() {
+        let want = Uuid::from_u128(0xB5);
+        let read = picker_read(
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(
+                    walker_of(),
+                    PICKER_QUERY_ID,
+                    &[
+                        row(stranger(), "Nobody", "Resident"),
+                        row(stranger(), "Nobody", "Else"),
+                    ],
+                ),
+            ),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        let listed = wrong_of(read);
+        assert!(
+            listed.contains("2 row(s) and none of them is"),
+            "the note carries a count and not the rows: {listed}"
+        );
+        assert!(
+            listed.contains("Nobody Resident") && listed.contains("Nobody Else"),
+            "a row's names are not in the note: {listed}"
+        );
+        // No row at all is the region's answer and not its silence, and it names no rows.
+        let read = picker_read(
+            &packet_of(AvatarPickerReply::ID, &picking(walker_of(), PICKER_QUERY_ID, &[])),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert!(
+            wrong_of(read).starts_with("a people search answered with no row at all"),
+            "an empty reply was not named as one"
+        );
+    }
+
+    #[test]
+    fn a_people_search_that_is_not_this_step_s_reply_is_traffic_or_wrong() {
+        let want = Uuid::from_u128(0xB5);
+        // Another query, which is the region answering a search this step never sent.
+        let read = picker_read(
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(
+                    walker_of(),
+                    Uuid::from_u128(9),
+                    &[row(want, "Chat", "Resident")],
+                ),
+            ),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert!(
+            wrong_of(read).contains("and not for the"),
+            "a reply numbered for another query was not refused"
+        );
+        // Another requester, which is traffic.
+        let read = picker_read(
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(
+                    stranger(),
+                    PICKER_QUERY_ID,
+                    &[row(want, "Chat", "Resident")],
+                ),
+            ),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert!(
+            matches!(read, Read::Other),
+            "a reply for another requester was read"
+        );
+        // The other circuit.
+        let read = picker_read(
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(
+                    walker_of(),
+                    PICKER_QUERY_ID,
+                    &[row(want, "Chat", "Resident")],
+                ),
+            ),
+            Where::Chat,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert!(matches!(read, Read::Other));
+        // A (28) that would not decode.
+        let read = picker_read(
+            &short_body(AvatarPickerReply::ID, 3),
+            Where::Owner,
+            Where::Owner,
+            walker_of(),
+            want,
+        );
+        assert_eq!(wrong_of(read), super::people_travel::UNDECODABLE);
+    }
+
+    #[test]
+    fn the_relogin_fold_says_one_thing_per_shape() {
+        // Five shapes and five verdicts, and the fold is the whole of the step's
+        // reasoning: two of its three halves need a login server and a loopback region
+        // between them, so the shapes that need neither are read here and the two that
+        // can be reached without them are read by the two region tests below.
+        let folder = FOLDER;
+        let created = first_hour_inventory::Created {
+            item: ITEM,
+            asset: ASSET,
+        };
+
+        let silent = relogin_row(
+            Logout::Silent,
+            Ok(()),
+            Heard {
+                answer: Some("a fetch".to_string()),
+                wrong: None,
+                error: None,
+            },
+            folder,
+            created.item,
+        );
+        assert!(silent.answer.is_none() && silent.wrong.is_none() && silent.error.is_none());
+        assert!(matches!(
+            resolve(&silent),
+            (first_hour::Verdict::Missing, _)
+        ));
+
+        let broken = relogin_row(
+            Logout::Broken("the circuit went away".to_string()),
+            Ok(()),
+            Heard::default(),
+            folder,
+            created.item,
+        );
+        assert_eq!(broken.error.as_deref(), Some("the circuit went away"));
+        assert!(matches!(resolve(&broken), (first_hour::Verdict::Fail, _)));
+
+        let refused = relogin_row(
+            Logout::Answered,
+            Err("the login endpoint refused".to_string()),
+            Heard::default(),
+            folder,
+            created.item,
+        );
+        assert_eq!(refused.error.as_deref(), Some("the login endpoint refused"));
+
+        let unshown = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            Heard {
+                answer: None,
+                wrong: None,
+                error: None,
+            },
+            folder,
+            created.item,
+        );
+        assert!(unshown.answer.is_none());
+        assert!(
+            unshown
+                .wrong
+                .as_deref()
+                .is_some_and(|note| note.contains("does not show the item")),
+            "the fetch's silence was not recorded as a wrong answer"
+        );
+
+        let shown = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            Heard {
+                answer: Some("the item".to_string()),
+                wrong: None,
+                error: None,
+            },
+            folder,
+            created.item,
+        );
+        assert_eq!(shown.wrong, None);
+        let named = format!(
+            "{}, and the fetch shows the item",
+            super::super::name_of_id(LogoutReply::ID)
+        );
+        assert_eq!(
+            shown.answer.as_deref(),
+            Some(named.as_str()),
+            "the PASS does not name the message the step's witness is"
+        );
+        assert!(matches!(resolve(&shown), (first_hour::Verdict::Pass, _)));
+    }
+
+    /// The (267) [`landmark_answer`] and the readers are handed, for the walker of
+    /// [`super::people_travel::tests`] rather than for one of this module's own.
+    fn walker_of() -> Uuid {
+        super::people_travel::tests::walker()
+    }
+
+    /// The offer the readers are handed: the walker offering to the harness's second
+    /// viewer, standing at [`AWAY`].
+    fn offer_of(from: Uuid, to: Uuid, at: Vec3) -> Offer {
+        Offer {
+            from,
+            to,
+            name: "First Resident".to_string(),
+            at,
+        }
+    }
+
+    /// A (28) answered to `who` for `query`, holding `rows`.
+    fn picking(who: Uuid, query: Uuid, rows: &[avatar_picker_reply::Data]) -> AvatarPickerReply {
+        let mut reply = AvatarPickerReply::default();
+        reply.agent_data.agent_id = who;
+        reply.agent_data.query_id = query;
+        reply.data = rows.to_vec();
+        reply
+    }
+
+    // -- the region ------------------------------------------------------------------
+
+    /// How long a test drives the walker's circuit before the step runs.
+    const SLACK: Duration = Duration::from_secs(1);
+
+    /// How long a loopback region keeps answering.
+    ///
+    /// The most a step can spend is [`super::people_travel::SETTLE`]'s half second, two
+    /// waits of [`first_hour::STEP_WAIT`] and [`super::people_travel::RETURN_WAIT`]'s
+    /// five: a door whose first leg ran out returns without spending the second, and
+    /// the third wait is the way back. A wall clock of its own and not a fixed one, for
+    /// the reason [`super::people_travel::tests`] gives.
+    fn budget() -> Duration {
+        super::people_travel::SETTLE
+            + 2 * first_hour::STEP_WAIT
+            + super::people_travel::RETURN_WAIT
+            + SLACK
+    }
+
+    /// A (73), which `SendTeleportStart` sends before every teleport the pin starts
+    /// (752 at Pin10) and which carries no agent id.
+    fn announcing() -> TeleportStart {
+        TeleportStart {
+            info: teleport_start::Info { teleport_flags: 16 },
+        }
+    }
+
+    /// Answer a teleport: the (73) always, and the (64) only when
+    /// [`Travel::LandWhereAsked`] says so.
+    ///
+    /// Three doors teleport an avatar -- a `TeleportLocationRequest`, a non-nil landmark
+    /// request and the acceptor's lure request -- and all three answer with the same two
+    /// packets, so the announce and the landing go out together here and not at three
+    /// call sites. The announce goes out even in the silent shape, because 752 sends it
+    /// before 759 and a region that skipped it would be answering a question of its own
+    /// about packet order rather than the one this module's readers ask.
+    async fn land(
+        region: &Arc<tokio::net::UdpSocket>,
+        shapes: Shapes,
+        from: SocketAddr,
+        seq: &mut u32,
+        landed: &mut BTreeMap<Uuid, Vec3>,
+        agent: Uuid,
+        at: Vec3,
+    ) {
+        send_packet(region, from, seq, &announcing(), true).await;
+        if shapes.travel == Travel::LandWhereAsked {
+            landed.insert(agent, at);
+            send_packet(region, from, seq, &landing(agent, at), true).await;
+        }
+    }
+
+    /// A loopback region this test owns, and the two viewers on it.
+    struct Stage {
+        owner: Session,
+        chat: Session,
+        region: Region,
+        saw: Arc<Saw>,
+    }
+
+    /// Two viewers on one region socket, and a region that answers the five doors.
+    ///
+    /// `Circuit::bind` binds `127.0.0.1:0` per call, so two calls on one address are two
+    /// peers and not two handles on one, and each viewer's own bound address is the peer
+    /// address the region's `recv_from` reports -- which is the only way the offer's
+    /// (254) can be routed to a target that has sent nothing but its `UseCircuitCode`.
+    async fn stage(harness: &Harness, shapes: Shapes) -> Stage {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (owner, socket) = loopback_session_on(
+            socket,
+            Agent {
+                agent_id: harness.owner.principal_id,
+                session_id: Uuid::from_u128(2),
+                circuit_code: 42,
+            },
+        )
+        .await;
+        let (chat, socket) = loopback_session_on(
+            socket,
+            Agent {
+                agent_id: harness.chat.principal_id,
+                session_id: Uuid::from_u128(3),
+                circuit_code: 43,
+            },
+        )
+        .await;
+        let mut peers: BTreeMap<Uuid, SocketAddr> = BTreeMap::new();
+        peers.insert(owner.agent().agent_id, owner.local_addr().unwrap());
+        peers.insert(chat.agent().agent_id, chat.local_addr().unwrap());
+        let people = BTreeMap::from([
+            (
+                harness.owner.principal_id,
+                Person {
+                    first: harness.owner.first_name.clone(),
+                    last: harness.owner.last_name.clone(),
+                },
+            ),
+            (
+                harness.chat.principal_id,
+                Person {
+                    first: harness.chat.first_name.clone(),
+                    last: harness.chat.last_name.clone(),
+                },
+            ),
+        ]);
+        let saw = Arc::new(Saw::default());
+        let region = Region::start(socket, shapes, peers, people, saw.clone());
+        Stage {
+            owner,
+            chat,
+            region,
+            saw,
+        }
+    }
+
+    /// One door of one step, and the row it recorded.
+    ///
+    /// [`Knock`] carries no `Debug`, so each of the five arms that is not [`Knock::Heard`]
+    /// names itself: a step the ladder does not know, a walk with nothing planted or a
+    /// harness with no home region, and a circuit that would not take the packet.
+    async fn run(
+        stage: &mut Stage,
+        harness: &Harness,
+        context: &Context,
+        id: &str,
+        built: &mut Built,
+    ) -> Heard {
+        let step = Step::find(id).unwrap_or_else(|| panic!("{id} is not a step of the walk"));
+        match knock(
+            harness,
+            &mut stage.owner,
+            &mut stage.chat,
+            step,
+            context,
+            built,
+        )
+        .await
+        {
+            Knock::Heard(heard) => heard,
+            Knock::Sent(_) => panic!("{id} ran no wait"),
+            Knock::Fetched(_) => panic!("{id} was fetched rather than knocked"),
+            Knock::Untried(why) => panic!("{id} was untried: {why}"),
+            Knock::Unready(why) => panic!("{id} was not ready: {why}"),
+            Knock::Refused(why) => panic!("the circuit refused {id}: {why}"),
+        }
+    }
+
+    /// The smallest [`Context`] [`relogin`] can be called with: no gaps and no untried
+    /// list to consult, a client with nothing posted on it, and a root the fetch never
+    /// reaches because the relogin in front of it fails.
+    fn context() -> Context {
+        Context {
+            gaps: Vec::new(),
+            untried: Vec::new(),
+            http: reqwest::Client::new(),
+            root: Uuid::nil(),
+        }
+    }
+
+    struct Region {
+        task: tokio::task::JoinHandle<()>,
+        socket: Arc<tokio::net::UdpSocket>,
+    }
+
+    impl Region {
+        /// Spawn the answering loop. Not an `async fn`: `tokio::spawn` is not awaited,
+        /// and the two viewers are already bound by the time it is called.
+        fn start(
+            socket: tokio::net::UdpSocket,
+            shapes: Shapes,
+            peers: BTreeMap<Uuid, SocketAddr>,
+            people: BTreeMap<Uuid, Person>,
+            saw: Arc<Saw>,
+        ) -> Self {
+            let socket = Arc::new(socket);
+            let task = tokio::spawn(answer_region(
+                Arc::clone(&socket),
+                shapes,
+                peers,
+                people,
+                saw,
+                budget(),
+            ));
+            Self { task, socket }
+        }
+
+        /// Stop the region and require that it answers nothing afterwards.
+        async fn stopped<M: Msg>(&self, owner: &mut Session, saw: &Saw, request: &M) {
+            self.task.abort();
+            assert!(
+                self.socket.local_addr().is_ok(),
+                "the region's port went away, so the request below proves nothing"
+            );
+            let before = saw.count();
+            let _ = owner.send(request, true).await;
+            let _ = owner.drive(Duration::from_millis(400)).await;
+            assert_eq!(
+                saw.count(),
+                before,
+                "the region answered a request sent after the step was over"
+            );
+        }
+    }
+
+    impl Drop for Region {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// Answer every request of the five doors until [`budget`] runs out, recording in
+    /// `saw` each one that was not traffic and the id it named.
+    ///
+    /// The region acks what it receives reliably, because a circuit that is never acked
+    /// resends. A packet of no door of this region is traffic: acked when it asks to be
+    /// and recorded nowhere, because a count of everything read would say nothing about
+    /// what the walk asked for.
+    async fn answer_region(
+        region: Arc<tokio::net::UdpSocket>,
+        shapes: Shapes,
+        peers: BTreeMap<Uuid, SocketAddr>,
+        people: BTreeMap<Uuid, Person>,
+        saw: Arc<Saw>,
+        budget: Duration,
+    ) {
+        // The peer address each viewer's circuit is bound to, and the only way a packet
+        // the region writes can be routed to the right one.
+        let mut by_addr: BTreeMap<SocketAddr, Uuid> = BTreeMap::new();
+        for (agent, addr) in &peers {
+            by_addr.insert(*addr, *agent);
+        }
+        // What `Util.ParseFakeParcelID` looks a lure id up in: the destination the offer
+        // names and the place it stands for. One entry, because the walk offers once,
+        // and an id the table holds no place for is one this region cannot resolve.
+        let mut dests: BTreeMap<Uuid, Vec3> = BTreeMap::new();
+        dests.insert(DEST, AWAY);
+        // Where the region last landed each avatar, which is what
+        // `GenerateLandmark`'s `presence.AbsolutePosition` is and so what a non-nil
+        // landmark request sends an avatar back to. Seeded at [`HERE`], which is where
+        // both viewers stand before the walk moves them: an avatar the region has never
+        // teleported still has a presence position, and a `None` here would make the
+        // offer step's wrong-position case send no (254) at all and be witnessed as
+        // silence rather than as the gap it is there to witness.
+        let mut landed: BTreeMap<Uuid, Vec3> = peers.keys().map(|agent| (*agent, HERE)).collect();
+        // The position the last set-home request wrote, which is what `TeleportHome`
+        // reads back out of `uinfo.HomePosition` (1753-1754).
+        let mut home: Option<Vec3> = None;
+        let mut buf = [0u8; 4096];
+        let mut seq = 1u32;
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            let Ok(Ok((len, from))) =
+                tokio::time::timeout(Duration::from_millis(200), region.recv_from(&mut buf)).await
+            else {
+                continue;
+            };
+            let Ok(packet) = ferroan_protocol::parse_packet(&buf[..len]) else {
+                continue;
+            };
+            if packet.reliable() {
+                let mut ack = PacketAck::default();
+                ack.packets
+                    .push(ferroan_protocol::msgs::packet_ack::Packets {
+                        id: packet.sequence,
+                    });
+                send_packet(&region, from, &mut seq, &ack, false).await;
+            }
+            let Some(agent) = by_addr.get(&from).copied() else {
+                continue;
+            };
+
+            // (63): the walk's way out and its way back, and the only door that is
+            // asked twice by a travel step.
+            if packet.id == TeleportLocationRequest::ID {
+                saw.record(packet.id, Uuid::nil());
+                let Ok(request) = packet.decode::<TeleportLocationRequest>() else {
+                    continue;
+                };
+                let asked = request.info.position;
+                // The place is read out of the request and not taken from a constant, so
+                // the region answers each leg with that leg's own place the way 759 does.
+                land(&region, shapes, from, &mut seq, &mut landed, agent, asked).await;
+                continue;
+            }
+
+            // (324): the set-home request, answered with the alert
+            // `ClientOnSetHome` sends on every one of its six paths.
+            if packet.id == SetStartLocationRequest::ID {
+                saw.record(packet.id, Uuid::nil());
+                let Ok(request) = packet.decode::<SetStartLocationRequest>() else {
+                    continue;
+                };
+                home = Some(request.start_location_data.location_pos);
+                if let Some(text) = shapes.alert {
+                    send_packet(&region, from, &mut seq, &alerting(agent, text), true).await;
+                }
+                continue;
+            }
+
+            // (205): the landmark's create, answered with the (267) on the circuit that
+            // asked. The folder is the region's own and not the request's, so a step
+            // that asked for another folder is answered about this one.
+            if packet.id == CreateInventoryItem::ID {
+                let Ok(request) = packet.decode::<CreateInventoryItem>() else {
+                    continue;
+                };
+                let callback = request.inventory_block.callback_id;
+                saw.record(packet.id, Uuid::from_u128(u128::from(callback)));
+                let asset = match shapes.create {
+                    Create::Numbered => ASSET,
+                    Create::NoAsset => Uuid::nil(),
+                };
+                let mut reply = UpdateCreateInventoryItem::default();
+                reply.agent_data.agent_id = agent;
+                reply.agent_data.sim_approved = true;
+                reply
+                    .inventory_data
+                    .push(update_create_inventory_item::InventoryData {
+                        item_id: ITEM,
+                        folder_id: FOLDER,
+                        callback_id: callback,
+                        asset_id: asset,
+                        ..Default::default()
+                    });
+                send_packet(&region, from, &mut seq, &reply, true).await;
+                continue;
+            }
+
+            // (65): nil is the home request at 10750 and answered out of the home
+            // position, and a non-nil id is the landmark's.
+            if packet.id == TeleportLandmarkRequest::ID {
+                let Ok(request) = packet.decode::<TeleportLandmarkRequest>() else {
+                    continue;
+                };
+                saw.record(packet.id, request.info.landmark_id);
+                if request.info.landmark_id.is_nil() {
+                    // `uinfo.HomePosition`, read back out of what the set-home leg wrote
+                    // and not out of the request, for the reason `TeleportHome` reads it
+                    // out of `uinfo` at 1753-1754. A region that never had a set-home
+                    // request has no home position and answers nothing.
+                    if let Some(at) = home {
+                        land(&region, shapes, from, &mut seq, &mut landed, agent, at).await;
+                    }
+                } else {
+                    match shapes.landmark {
+                        Landmark::Refuse => {
+                            send_packet(&region, from, &mut seq, &announcing(), true).await;
+                            send_packet(
+                                &region,
+                                from,
+                                &mut seq,
+                                &failed_from(agent, b"Could not find the landmark asset data\0"),
+                                true,
+                            )
+                            .await;
+                        }
+                        Landmark::Land => {
+                            // The place `GenerateLandmark` planted the landmark at, which
+                            // is where the region last landed this avatar and not a place
+                            // of this test's own.
+                            if let Some(at) = landed.get(&agent).copied() {
+                                land(&region, shapes, from, &mut seq, &mut landed, agent, at).await;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // (70): the offer, answered with the (254) `OnStartLure` writes.
+            if packet.id == StartLure::ID {
+                let Ok(request) = packet.decode::<StartLure>() else {
+                    continue;
+                };
+                let target = request
+                    .target_data
+                    .first()
+                    .map_or(Uuid::nil(), |block| block.target_id);
+                saw.record(packet.id, target);
+                // `dest` is built from the offerer's presence at 158-162 and not from
+                // the target's, which is the fact the offer step spends.
+                let at = match shapes.offer {
+                    Routing::PositionOfTheTarget => landed.get(&target).copied(),
+                    _ => landed.get(&agent).copied(),
+                };
+                let Some(at) = at else { continue };
+                let to = match shapes.offer {
+                    Routing::RoutedToTheOfferer => agent,
+                    _ => target,
+                };
+                let Some(peer) = peers.get(&to).copied() else {
+                    continue;
+                };
+                let name = people
+                    .get(&agent)
+                    .map(|person| format!("{} {}", person.first, person.last))
+                    .unwrap_or_default();
+                send_packet(
+                    &region,
+                    peer,
+                    &mut seq,
+                    &offering(agent, target, &name, at),
+                    true,
+                )
+                .await;
+                continue;
+            }
+
+            // (71): the acceptor takes the offer, and `ParseFakeParcelID` at 197 takes
+            // the destination apart.
+            if packet.id == TeleportLureRequest::ID {
+                let Ok(request) = packet.decode::<TeleportLureRequest>() else {
+                    continue;
+                };
+                saw.record(packet.id, request.info.lure_id);
+                // `Util.ParseFakeParcelID` at 197 taking the destination apart into the
+                // place `RequestTeleportLocation` is then handed at 200.
+                if let Some(at) = dests.get(&request.info.lure_id).copied() {
+                    land(&region, shapes, from, &mut seq, &mut landed, agent, at).await;
+                }
+                continue;
+            }
+
+            // (26): the people search, answered with the rows the region's user
+            // management holds for the name it was asked.
+            if packet.id == AvatarPickerRequest::ID {
+                let Ok(request) = packet.decode::<AvatarPickerRequest>() else {
+                    continue;
+                };
+                saw.record(packet.id, request.agent_data.query_id);
+                let query = field_str(&request.data.name);
+                let mut reply = picking(agent, request.agent_data.query_id, &[]);
+                match shapes.rows {
+                    Rows::SomebodyElse => {
+                        reply.data = [
+                            row(stranger(), "Nobody", "Resident"),
+                            row(stranger(), "Nobody", "Else"),
+                        ]
+                        .to_vec();
+                    }
+                    Rows::Empty => {}
+                    Rows::Found => {
+                        if let Some((found, person)) = people.iter().find(|(_, person)| {
+                            query == format!("{} {}", person.first, person.last)
+                        }) {
+                            reply.data = vec![row(*found, &person.first, &person.last)];
+                        }
+                    }
+                }
+                send_packet(&region, from, &mut seq, &reply, false).await;
+                continue;
+            }
+
+            // (252): the logout, answered with the (253) `SendLogoutPacket` writes at
+            // 3414-3437 -- the agent id, the session id and one `InventoryData` holding
+            // `UUID.Zero`, sent at once and not queued.
+            if packet.id == LogoutRequest::ID {
+                saw.record(packet.id, Uuid::nil());
+                if shapes.logout
+                    && let Ok(request) = packet.decode::<LogoutRequest>()
+                {
+                    let mut reply = LogoutReply::default();
+                    reply.agent_data.agent_id = request.agent_data.agent_id;
+                    reply.agent_data.session_id = request.agent_data.session_id;
+                    reply.inventory_data.push(logout_reply::InventoryData {
+                        item_id: Uuid::nil(),
+                    });
+                    send_packet(&region, from, &mut seq, &reply, false).await;
+                }
+                continue;
+            }
+        }
+    }
+
+    // -- the refusals decided in the match -------------------------------------------
+
+    #[tokio::test]
+    async fn a_travel_step_with_no_home_region_is_not_ready() {
+        // The standalone shape and not a run the brief asks for: the three travel doors
+        // need a region handle to teleport to and the harness named no home region. The
+        // two that move nobody never ask for one and are not refused here.
+        let harness = Harness {
+            neighbour: None,
+            ..harness_with_neighbour()
+        };
+        let mut stage = stage(&harness, Shapes::default()).await;
+        for id in ["teleport-landmark", "teleport-home", "teleport-offer"] {
+            let mut built = Built::default();
+            built.folder = Some(FOLDER);
+            let step = Step::find(id).expect("every handled step is a step of the walk");
+            match knock(
+                &harness,
+                &mut stage.owner,
+                &mut stage.chat,
+                step,
+                &context(),
+                &mut built,
+            )
+            .await
+            {
+                Knock::Unready(why) => assert_eq!(
+                    why, NO_HOME_REGION,
+                    "{id} was refused for a reason of its own and not for the missing \
+                     home region"
+                ),
+                _ => panic!("{id} ran with no home region"),
+            }
+        }
+        let request = world::teleport_to(stage.owner.agent(), 0, AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn the_landmark_and_the_relogin_steps_with_an_empty_hand_are_not_ready() {
+        // The walk's own empty hand and not the region's silence, which is the
+        // difference [`Knock::Unready`] and [`Knock::Missing`] exist to keep apart. The
+        // relogin step is refused twice over and the two notes are different: no folder
+        // to fetch in, and no item to fetch once there is one.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(&harness, Shapes::default()).await;
+        let mut built = Built::default();
+        for (id, why) in [
+            ("teleport-landmark", NO_FOLDER),
+            ("log-out-in", NO_FOLDER_RELOGIN),
+        ] {
+            let step = Step::find(id).expect("every handled step is a step of the walk");
+            match knock(
+                &harness,
+                &mut stage.owner,
+                &mut stage.chat,
+                step,
+                &context(),
+                &mut built,
+            )
+            .await
+            {
+                Knock::Unready(given) => {
+                    assert_eq!(given, why, "{id} was refused for another reason")
+                }
+                _ => panic!("{id} ran with an empty hand"),
+            }
+        }
+        // A folder and no landmark: the relogin step fetches the **item**, so the two
+        // halves of [`Built::landmark`] are asked of two different steps.
+        built.folder = Some(FOLDER);
+        let step = Step::find("log-out-in").expect("every handled step is a step of the walk");
+        match knock(
+            &harness,
+            &mut stage.owner,
+            &mut stage.chat,
+            step,
+            &context(),
+            &mut built,
+        )
+        .await
+        {
+            Knock::Unready(why) => assert_eq!(why, NO_LANDMARK),
+            _ => panic!("the relogin step ran with a folder and no landmark"),
+        }
+        let request = world::teleport_to(stage.owner.agent(), 0, AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    // -- the landmark door -----------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_region_that_walks_out_plants_a_landmark_asks_for_it_and_walks_back_answers_the_step()
+    {
+        let harness = harness_with_neighbour();
+        let mut stage = stage(&harness, Shapes::default()).await;
+        let mut built = Built::default();
+        built.folder = Some(FOLDER);
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-landmark",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the landmark step recorded {verdict:?} ({note}) against a region that did \
+             every leg of 752, 759, 2877-2889 and 10709-10755"
+        );
+        assert_eq!(
+            built.landmark,
+            Some(first_hour_inventory::Created {
+                item: ITEM,
+                asset: ASSET,
+            }),
+            "the step did not hold both halves of the create, and the relogin step behind \
+             it fetches the item while this one sends the asset"
+        );
+        // The (65) carries the **asset** and not the item: `Info.LandmarkID` is an asset
+        // id (`LLClientView.cs` 10709-10755 at Pin10), and a step that sent the item's
+        // id would be asking for an asset the store never numbered.
+        assert_eq!(
+            stage.saw.named_of(TeleportLandmarkRequest::ID),
+            vec![ASSET],
+            "the landmark request did not name the asset the create numbered"
+        );
+        assert_eq!(
+            stage.saw.named_of(CreateInventoryItem::ID),
+            vec![Uuid::from_u128(u128::from(LANDMARK_CALLBACK))],
+            "the create did not carry the callback this step alone uses"
+        );
+        // Out, create, ask, back.
+        assert_eq!(stage.saw.count(), 4, "the four legs were not four requests");
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_numbers_no_asset_for_the_landmark_does_not_answer_the_step() {
+        // A nil `LandmarkID` is the **home** request at 10750, so a create that
+        // numbered no asset has to refuse leg three rather than send the nil and ask a
+        // different step's question with it. The region then answers no (65) at all.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                create: Create::NoAsset,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        built.folder = Some(FOLDER);
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-landmark",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the landmark step recorded {verdict:?} ({note}) against a create that numbered \
+             no asset"
+        );
+        assert!(
+            note.contains("numbered no asset"),
+            "the note does not carry the create's own fault: {note}"
+        );
+        assert!(built.landmark.is_none(), "a refused create was still held");
+        assert!(
+            stage.saw.named_of(TeleportLandmarkRequest::ID).is_empty(),
+            "a nil landmark id went out, and the region would have answered the home step"
+        );
+        // Out, create, back: the way back is spent whether or not leg three was, because
+        // leg one left the walker at [`AWAY`].
+        assert_eq!(
+            stage.saw.count(),
+            3,
+            "the legs were not out, create and back"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_refuses_the_landmark_request_does_not_let_the_way_back_answer_it() {
+        // The `row` flag of [`back`], witnessed. Leg three is refused with 10730's own
+        // sentence, the way back is answered at [`super::HERE`], and a step that read the
+        // return's landing as the row's would record PASS for a teleport the region
+        // refused and the acceptor... the walker never made.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                landmark: Landmark::Refuse,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        built.folder = Some(FOLDER);
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-landmark",
+            &mut built,
+        )
+        .await;
+        assert!(
+            heard.answer.is_none(),
+            "the way back's landing became the row's answer: {}",
+            heard.answer.unwrap_or_default()
+        );
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the landmark step recorded {verdict:?} ({note}) against a region that refused \
+             the landmark request"
+        );
+        assert!(
+            note.contains("Could not find the landmark asset data"),
+            "the note does not carry the region's own reason: {note}"
+        );
+        assert_eq!(stage.saw.count(), 4, "the four legs were not four requests");
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_silent_on_the_way_out_does_not_answer_the_landmark_step() {
+        // The (73) says only that a teleport began, so a step that read the announce as
+        // the answer would pass here. Leg one unanswered also ends the step before the
+        // create, and the row is MISSING: the region's silence and not the walk's, since
+        // nothing went out but a teleport.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                travel: Travel::Silence,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        built.folder = Some(FOLDER);
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-landmark",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Missing),
+            "the landmark step recorded {verdict:?} ({note}) against a region that sent the \
+             announce and nothing else"
+        );
+        assert_eq!(
+            stage.saw.count(),
+            1,
+            "the create went out behind an unanswered leg"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    // -- the offer door --------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_region_that_offers_and_lets_the_acceptor_take_it_answers_the_step() {
+        let harness = harness_with_neighbour();
+        let mut stage = stage(&harness, Shapes::default()).await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-offer",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the offer step recorded {verdict:?} ({note}) against a region that wrote the \
+             (254) `OnStartLure` writes and resolved the destination `ParseFakeParcelID` \
+             would"
+        );
+        assert_eq!(
+            stage.saw.named_of(StartLure::ID),
+            vec![harness.chat.principal_id],
+            "the offer did not name the acceptor as its target"
+        );
+        // The destination the (254) carried and not a constant of the step's own: leg
+        // three's `lure_id` has to be the one leg two answered with.
+        assert_eq!(
+            stage.saw.named_of(TeleportLureRequest::ID),
+            vec![DEST],
+            "the acceptor's lure request did not carry the destination the offer named"
+        );
+        assert_eq!(
+            stage.saw.count(),
+            4,
+            "out, offer, take and back are four requests"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_builds_the_offer_from_the_target_does_not_answer_the_step() {
+        // `dest` is built from the **offerer's** presence (`LureModule.cs` 158-162 at
+        // Pin10), and the offerer has been walked out to [`AWAY`] first, so a region
+        // building it from the target names a place 16.97 m off and the landing check
+        // refuses it. With both viewers at [`super::HERE`] the hole would be invisible.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                offer: Routing::PositionOfTheTarget,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-offer",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the offer step recorded {verdict:?} ({note}) against an offer built from the \
+             target's presence"
+        );
+        assert!(
+            note.contains("m from where the offerer stands"),
+            "the note does not carry the gap: {note}"
+        );
+        assert!(
+            stage.saw.named_of(TeleportLureRequest::ID).is_empty(),
+            "a destination was sent for an offer that never came back"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_routes_the_offer_to_the_offerer_does_not_answer_the_step() {
+        // `MessageTransferModule.SendInstantMessage` sends to `toAgentID`'s client, so a
+        // (254) at the offerer is a region routing it to the wrong viewer and the
+        // circuit check in [`offer_read`] refuses it as traffic. The acceptor is left
+        // without the one packet that can answer it and the wait runs out.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                offer: Routing::RoutedToTheOfferer,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-offer",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the offer step recorded {verdict:?} ({note}) against a region that routed the \
+             offer to the offerer"
+        );
+        assert!(
+            note.contains("no instant message"),
+            "the note does not name the acceptor's silence: {note}"
+        );
+        assert!(
+            stage.saw.named_of(TeleportLureRequest::ID).is_empty(),
+            "the acceptor took an offer it was never sent"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    // -- the home door ---------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_region_that_sets_home_and_teleports_there_answers_the_step() {
+        let harness = harness_with_neighbour();
+        let mut stage = stage(&harness, Shapes::default()).await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-home",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the home step recorded {verdict:?} ({note}) against a region that wrote the \
+             home position, alerted it and teleported there"
+        );
+        // The nil landmark id, which is `HandleTeleportLandmarkRequest`'s home request
+        // at 10750 and not the landmark step's.
+        assert_eq!(
+            stage.saw.named_of(TeleportLandmarkRequest::ID),
+            vec![Uuid::nil()],
+            "the home request did not carry a nil landmark id"
+        );
+        assert_eq!(
+            stage.saw.count(),
+            3,
+            "set home, teleport and back are three requests"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_sets_home_and_says_the_write_failed_does_not_answer_the_step() {
+        // The gate. `ClientOnSetHome` sends the same sentence when the land lookup fails
+        // (2652) and when `SetHome` returns false (2691), and the alert is the only
+        // witness of the half of the step the teleport cannot say -- so a wrong one ends
+        // the step in front of the round trip that would otherwise own the row's answer
+        // and record PASS. The walker has not moved, so no way back is owed either.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                alert: Some("/Set Home request failed."),
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-home",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the home step recorded {verdict:?} ({note}) against a region that said the \
+             write failed"
+        );
+        assert!(
+            note.contains("Set Home request failed"),
+            "the note does not carry the region's own sentence: {note}"
+        );
+        assert_eq!(
+            stage.saw.count(),
+            1,
+            "the round trip ran behind a wrong alert and would have answered the row"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_sets_home_and_sends_no_alert_does_not_answer_the_step() {
+        // Every one of the six paths sends exactly one alert, so none is a region that
+        // did not answer -- and it is recorded as a wrong answer and not as a silence
+        // because MISSING is the one verdict a gaps line excuses.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                alert: None,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-home",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the home step recorded {verdict:?} ({note}) against a region that sent no alert"
+        );
+        assert!(
+            note.contains("no alert at all"),
+            "the note does not name the missing alert: {note}"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_sends_an_alert_with_no_text_does_not_answer_the_step() {
+        // `Util.StringToBytes256` hands empty content an empty field rather than a lone
+        // terminator (`Util.cs` 2851-2868 at Pin10), so an alert with no text is one the
+        // region sent and this crate could not read an answer out of -- and a note of ""
+        // would be a row that says nothing.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                alert: Some(""),
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-home",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the home step recorded {verdict:?} ({note}) against an alert with no text"
+        );
+        assert!(
+            note.contains(NO_ALERT_TEXT),
+            "the note does not name the empty alert: {note}"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    // -- the people search -----------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_region_that_finds_the_avatar_answers_the_step() {
+        let harness = harness_with_neighbour();
+        let mut stage = stage(&harness, Shapes::default()).await;
+        let mut built = Built::default();
+        let heard = run(&mut stage, &harness, &context(), "find-person", &mut built).await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the people search recorded {verdict:?} ({note}) against a region that holds \
+             the account it was asked for"
+        );
+        assert_eq!(
+            stage.saw.named_of(AvatarPickerRequest::ID),
+            vec![PICKER_QUERY_ID],
+            "the search did not carry the query id the reply has to echo"
+        );
+        assert_eq!(stage.saw.count(), 1, "one search is one request");
+        let request = picking_request(stage.owner.agent());
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_finds_somebody_else_does_not_answer_the_step() {
+        // The row is looked for and not counted, and the note names every row the search
+        // answered with: a count says the search found somebody and not who, which is the
+        // whole of the row.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                rows: Rows::SomebodyElse,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(&mut stage, &harness, &context(), "find-person", &mut built).await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the people search recorded {verdict:?} ({note}) against a region that found \
+             two strangers"
+        );
+        assert!(
+            note.contains("none of them is") && note.contains("Nobody Resident"),
+            "the note carries a count and not the rows: {note}"
+        );
+        let request = picking_request(stage.owner.agent());
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_answers_a_search_with_no_row_does_not_answer_the_step() {
+        // `SendAvatarPickerReply` always answers (3096-3160 at Pin10): an empty user list
+        // still goes out with the count byte at zero, so no row is the region's answer
+        // and the row is a FAIL and not a MISSING.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                rows: Rows::Empty,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(&mut stage, &harness, &context(), "find-person", &mut built).await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the people search recorded {verdict:?} ({note}) against a region that answered \
+             with no row"
+        );
+        assert!(
+            note.contains("no row at all"),
+            "the note does not name the empty reply: {note}"
+        );
+        let request = picking_request(stage.owner.agent());
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    /// A (26) for the `stopped` witness, which is the search's own door and not another
+    /// one's: a region that answers only one door leaves a request of another door
+    /// uncounted however long it runs.
+    fn picking_request(agent: Agent) -> AvatarPickerRequest {
+        AvatarPickerRequest {
+            agent_data: avatar_picker_request::AgentData {
+                agent_id: agent.agent_id,
+                session_id: agent.session_id,
+                query_id: PICKER_QUERY_ID,
+            },
+            data: avatar_picker_request::Data {
+                name: str_field("Chat Resident"),
+            },
+        }
+    }
+
+    // -- the relogin door ------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_region_that_answers_the_logout_and_the_walk_never_gets_back_in_does_not_answer_the_step()
+     {
+        // The logout half and the relogin half, over the real circuit: the (252) goes
+        // out, the (253) comes back, `Session::dispatch` sets `logged_out` and
+        // `Session::logout` returns -- and then there is no login server, because
+        // `harness_with_neighbour` names no endpoint. The relogin is a failed one and is
+        // recorded as a circuit failure and not as silence, since the step went out.
+        let harness = Harness {
+            login_uri: "http://127.0.0.1:1/".to_string(),
+            ..harness_with_neighbour()
+        };
+        let mut stage = stage(&harness, Shapes::default()).await;
+        let mut built = Built::default();
+        built.folder = Some(FOLDER);
+        built.landmark = Some(first_hour_inventory::Created {
+            item: ITEM,
+            asset: ASSET,
+        });
+        let heard = run(&mut stage, &harness, &context(), "log-out-in", &mut built).await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the relogin step recorded {verdict:?} ({note}) against a region that answered \
+             the logout and a grid with no login endpoint"
+        );
+        assert!(
+            note.contains("the circuit failed"),
+            "the note does not carry the failed login: {note}"
+        );
+        assert_eq!(
+            stage.saw.named_of(LogoutRequest::ID),
+            vec![Uuid::nil()],
+            "the logout was not the step's own request"
+        );
+        assert_eq!(stage.saw.count(), 1, "the logout was not one request");
+        let request = LogoutRequest {
+            agent_data: logout_request::AgentData {
+                agent_id: stage.owner.agent().agent_id,
+                session_id: stage.owner.agent().session_id,
+            },
+        };
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_never_answers_the_logout_is_a_missing() {
+        // The one shape of the five a gaps line could excuse, and right that it is: a
+        // region that never sends a (253) did not answer. `Session::logout` drives to
+        // its deadline and returns `SessionError::Timeout`, and the relogin is skipped
+        // because a session whose circuit never got a reply is not one worth logging in
+        // over.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                logout: false,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        built.folder = Some(FOLDER);
+        built.landmark = Some(first_hour_inventory::Created {
+            item: ITEM,
+            asset: ASSET,
+        });
+        let heard = run(&mut stage, &harness, &context(), "log-out-in", &mut built).await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Missing),
+            "the relogin step recorded {verdict:?} ({note}) against a region that never \
+             answered the logout"
+        );
+        assert_eq!(stage.saw.count(), 1, "the logout was not one request");
+        let request = LogoutRequest {
+            agent_data: logout_request::AgentData {
+                agent_id: stage.owner.agent().agent_id,
+                session_id: stage.owner.agent().session_id,
+            },
+        };
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    /// The region handle the travel steps teleport to: the harness's own home tiles,
+    /// read the way [`knock`] reads them and not as a second constant.
+    fn home_handle(harness: &Harness) -> u64 {
+        let neighbour = harness
+            .neighbour
+            .as_ref()
+            .expect("the test harness names a home region");
+        region_handle(neighbour.home_x, neighbour.home_y)
+    }
+}

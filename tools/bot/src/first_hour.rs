@@ -125,9 +125,11 @@ impl Step {
 /// nothing on the circuit for.
 ///
 /// Q922 opened it with nine, Q935 added `take-object` and `rez-object` to those
-/// nine's seven, and Q967 added the nine of the inventory family and the two doors
+/// nine's seven, Q967 added the nine of the inventory family and the two doors
 /// that read a prim: the seven inventory writes, `open-object-contents` and
-/// `select-land`. Every other step the walk does not do yet, and so says `Untried`
+/// `select-land`. Q970 added the five of Q936's eight that need no group:
+/// `teleport-landmark`, `teleport-home`, `teleport-offer`, `find-person` and
+/// `log-out-in`. Every other step the walk does not do yet, and so says `Untried`
 /// on both servers, is named in `fixtures/first-hour/untried.txt`. The test at the
 /// bottom of this file holds the two lists to each other in both directions: a
 /// knocked step in the untried list and an unknocked one out of it are both errors.
@@ -136,9 +138,18 @@ impl Step {
 /// reader of the table expects to find them and the order the walk's own test
 /// compares against: `teleport-map`, `make-friendship` and `end-friendship` are
 /// Q936's, and their answers are bounded by
-/// `tools/bot/src/scenario/first_hour_people_travel.rs` and not by that file's
-/// `answers`, which lists message numbers and cannot say which of them answers on
-/// which circuit.
+/// `tools/bot/src/scenario/first_hour_people_travel.rs`; the other five are Q970's
+/// and are bounded by `tools/bot/src/scenario/first_hour_teleports.rs`. Neither
+/// bound is here, and `answers` in the scenario file cannot say either of them,
+/// because it lists message numbers and cannot say which of them answers on which
+/// circuit.
+///
+/// Q970's five are last in the list because `log-out-in` is, and that is the
+/// brief's rule and not an accident of position: the step ends the session the other
+/// four run on, so what was changed before it has to be there after it. The highest
+/// position Q936 left was `select-land` at 35 and `log-out-in` is at 38, so no
+/// reordering was needed and the test in `first_hour_teleports.rs` holds the order
+/// from the other side rather than the list being rearranged to suit it.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
@@ -150,10 +161,14 @@ pub const KNOCKED: &[&str] = &[
     "move-item",
     "delete-item",
     "teleport-map",
+    "teleport-landmark",
+    "teleport-home",
+    "teleport-offer",
     "make-friendship",
     "end-friendship",
     "instant-message",
     "look-at-profile",
+    "find-person",
     "build-object",
     "link-objects",
     "copy-object",
@@ -161,6 +176,7 @@ pub const KNOCKED: &[&str] = &[
     "rez-object",
     "open-object-contents",
     "select-land",
+    "log-out-in",
 ];
 
 /// The first hour, in the order the brief lists it. Steps 1 to 38 are the
@@ -171,6 +187,16 @@ pub const KNOCKED: &[&str] = &[
 /// answers it is decided by the pin's own handler dictionary,
 /// `LLClientView.cs` 8487-8752 at Pin10 `7dbaf74dd6`, whose 222 entries
 /// [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) surveys.
+///
+/// **Two entries were stale and Q970 corrected both**, each one naming the packet a
+/// reader of the step's name would expect rather than the one a viewer sends:
+/// `teleport-offer` said `ImprovedInstantMessage`, which is how the offer had been
+/// described all the way down into the walk's own untried reason, and `find-person`
+/// said `FindAgent`, which tracks a friend on the map and is not the people search.
+/// `HandleStartLure` (12264 at Pin10) answers a (70) and `HandleAvatarPickerRequest`
+/// (9527) a (26), and the two are in neither row. No test pinned either string:
+/// `every_step_has_a_unique_id_and_a_door` below holds the column non-empty and
+/// nothing else, which is how a stale door sits here for a whole item.
 pub const STEPS: &[Step] = &[
     Step::new("walk", "walk", "AgentUpdate, CompleteAgentMovement", "udp"),
     Step::new("fly", "fly", "AgentUpdate", "udp"),
@@ -247,7 +273,7 @@ pub const STEPS: &[Step] = &[
     Step::new(
         "teleport-offer",
         "teleport by offer",
-        "ImprovedInstantMessage",
+        "StartLure, TeleportLureRequest",
         "udp",
     ),
     Step::new(
@@ -274,7 +300,7 @@ pub const STEPS: &[Step] = &[
         "AvatarPropertiesRequest",
         "udp",
     ),
-    Step::new("find-person", "find a person", "FindAgent", "udp"),
+    Step::new("find-person", "find a person", "AvatarPickerRequest", "udp"),
     Step::new(
         "create-group",
         "create a group",

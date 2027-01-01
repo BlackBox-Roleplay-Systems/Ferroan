@@ -66,6 +66,20 @@
 //! and only the three are a refusal by the pin. The correction is recorded with its
 //! citations in `docs/found/Q936.md`.
 //!
+//! **Q970 has since knocked on the five**, in [`super::teleports`], which is a
+//! sibling child of [`super`] and not three more doors here: the landmark, the
+//! home, the offer, the people search and the relogin are five doors of five
+//! different shapes where this file's three are one shape between them, so
+//! [`HANDLED`] stays a list of three here and a list of five there and a test in
+//! each module holds the two lists disjoint. What Q970 takes from this file is the
+//! machinery and not the ladder -- [`AWAY`], [`RETURN_WAIT`], [`SETTLE`],
+//! [`UNDECODABLE`], [`NO_ALERT_TEXT`], [`settle`], [`wait`] and [`teleport_read`],
+//! with the reproduction scaffolding at the bottom of the file -- because the
+//! brief's own rule for the three travel doors is that they reuse the map step's
+//! round trip, its bounded drain and its landing check, and a landing check that
+//! refuses a teleport which landed elsewhere is the one thing a second copy would
+//! get subtly different.
+//!
 //! Nothing here bounds a size of its own. Every packet is decoded by
 //! `ferroan-protocol`, whose reader bounds every block against the body it was
 //! handed, and the two strings this file puts into a note -- a `TeleportFailed`'s
@@ -98,7 +112,18 @@ use crate::world;
 /// is not either. Choosing them is half of not witnessing a substitution; the other
 /// half is [`LANDING_TOLERANCE`], which reads the place the region says it landed
 /// at and refuses one that is not the place asked for.
-const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
+///
+/// Q970's two other travel doors spend the same place and not one of their own.
+/// [`super::teleports`]'s landmark step walks the walker here before it asks for
+/// the landmark, so that the landmark -- whose text the pin builds from the
+/// avatar's own presence -- sits off [`super::HERE`]'s column and the landing the
+/// row witnesses is measured there rather than on the column both substitutions
+/// land on; its offer step does the same for the offerer, because the offer's
+/// destination is built from the offerer's presence and a destination the step
+/// never chose is not a witness of it. Both legs are [`teleport_read`] over
+/// [`wait`], which is the reuse the row asks for and not a second copy of the
+/// landing check.
+pub(super) const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
 
 /// How near the place a leg asked for, the region's `TeleportLocal` has to land the
 /// walker, measured along the ground in metres.
@@ -131,7 +156,17 @@ const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
 /// would move the walk's own spot. Neither is a question this bound can answer, so
 /// what is witnessed on both legs is the horizontal refusal and the vertical one is
 /// named here.
-const LANDING_TOLERANCE: f32 = 5.0;
+///
+/// [`super::teleports`]'s offer step spends the same bound on a place that is not a
+/// landing. `LureModule.OnStartLure` (158-162 and 181 at Pin10) builds the offer's
+/// destination from the **offerer's** `presence.AbsolutePosition` and then writes that
+/// same position into the (254) at `SendInstantMessage` 1192, so a step that wants to
+/// witness where the offer was made from reads that field, and the height in it is the
+/// one the region clamped the landing to -- the axis this measure leaves out for the
+/// same reason. It is one bound over one question -- how near a place off the wire has
+/// to be to the place the step chose -- and a second copy of it would be a second
+/// answer to that question.
+pub(super) const LANDING_TOLERANCE: f32 = 5.0;
 
 /// The region is 256 metres on each side, so a place inside it is inside on both
 /// axes and above the ground. Held here and not in a test because both halves of
@@ -150,7 +185,13 @@ const _: () = assert!(
 /// `TeleportStart` and `TeleportLocal` back to back (752-759) -- so this is an order
 /// of magnitude past what the round trip needs and far inside
 /// [`first_hour::STEP_WAIT`], which the outbound wait may already have spent.
-const RETURN_WAIT: Duration = Duration::from_secs(5);
+///
+/// Q970's three doors spend it on the same leg the map step spends it on: the one
+/// that puts the walker back where the walk stands. Each of the three has such a
+/// leg, and none of them spends it on the leg the row is about -- the landmark
+/// step's return, the home step's way back and the offer step's way back all get
+/// this bound, and the leg that answers the row gets [`first_hour::STEP_WAIT`].
+pub(super) const RETURN_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a step drives both circuits before it sends its own packet.
 ///
@@ -162,7 +203,12 @@ const RETURN_WAIT: Duration = Duration::from_secs(5);
 /// walker's own agent id, so the leftover has to name the walker to do it -- which is
 /// the case the drain exists for, and not a reason to drop it: a region that had
 /// teleported the walker earlier in the same run leaves exactly that packet behind.
-const SETTLE: Duration = Duration::from_millis(500);
+///
+/// Every door of both travel modules is drained with it, [`super::teleports`]'s
+/// five included, and the reason is the same for all eight: a step whose wait
+/// begins on a circuit that still carries the previous step's answer records that
+/// answer as its own.
+pub(super) const SETTLE: Duration = Duration::from_millis(500);
 
 /// Why a step this module was handed is not one of its doors.
 ///
@@ -179,7 +225,11 @@ const NO_DOOR_HERE: &str = "Q936's module was handed a step it has no door for";
 /// crate's reading of it, so the row records a wrong answer and not silence: a
 /// MISSING is the one verdict a gaps line excuses, and a body this crate cannot
 /// decode is not a door the server left closed.
-const UNDECODABLE: &str = "the region answered and this crate could not decode the body";
+///
+/// [`super::teleports`]'s four predicates that read a body carry the same note for
+/// the same reason: the home step's (135), the offer step's (254), the people
+/// search's (28) and the create answer its landmark step waits for (267).
+pub(super) const UNDECODABLE: &str = "the region answered and this crate could not decode the body";
 
 /// A refusal that carried no reason.
 ///
@@ -189,7 +239,14 @@ const UNDECODABLE: &str = "the region answered and this crate could not decode t
 const NO_REASON_GIVEN: &str = "the region refused and gave no reason";
 
 /// An alert that carried no text.
-const NO_ALERT_TEXT: &str = "the region sent an alert with no text in it";
+///
+/// [`sever_read`] reads this off a (134) and [`super::teleports`]'s home step off
+/// a (135), which is a different packet and the same fault: `SendAgentAlertMessage`
+/// writes `AlertData.Message` through `Util.StringToBytes256`, which hands empty
+/// content an empty field rather than a lone terminator (`Util.cs` 2851-2868), so
+/// an alert with no text is one the region sent and this crate could not read an
+/// answer out of.
+pub(super) const NO_ALERT_TEXT: &str = "the region sent an alert with no text in it";
 
 /// A landing that is not a place.
 ///
@@ -204,15 +261,23 @@ const NO_ALERT_TEXT: &str = "the region sent an alert with no text in it";
 /// decides a verdict rather than dropping a sample.
 const NO_LANDING: &str = "the region landed the walker at a place that is not a finite point";
 
-/// Why the map step had no region handle to teleport to.
+/// Why a travel door had no region handle to teleport within.
 ///
 /// A grid-mode harness always carries the neighbour and with it the home region's
-/// tiles, so this is the standalone shape and not a run the brief asks for. It is a
+/// tiles -- `xtask/src/grid.rs` 3093-3100 fills it from `HOME_X` and `HOME_Y` -- so
+/// this is the standalone shape and not a run the brief asks for. It is a
 /// [`Knock::Unready`] and not a [`Knock::Untried`] because the walk does do the
 /// step: nothing left the circuit, so there is no answer to be missing and the fault
 /// is this bot's, which is the difference the two verdicts exist to keep apart.
-const NO_HOME_REGION: &str = "the harness named no home region, so the walk had no region \
-                              handle to teleport to";
+///
+/// Held here and read by [`super::teleports`] rather than restated there, for the
+/// reason [`UNDECODABLE`] and [`NO_ALERT_TEXT`] are given: it is one fact about one
+/// harness field, both modules record it for the same three doors of the same shape,
+/// and two sentences for it would be two sentences to keep in step. The three of
+/// [`super::teleports`]'s five doors that move the walker are held to it; the people
+/// search and the relogin move nobody and never report it.
+pub(super) const NO_HOME_REGION: &str = "the harness named no home region, so the walk had no \
+                                        region handle to teleport to";
 
 /// The steps this module knocks on, in the walk's own order.
 ///
@@ -224,6 +289,13 @@ const NO_HOME_REGION: &str = "the harness named no home region, so the walk had 
 /// here is delegated to this module and finds no door, records
 /// [`Knock::Untried`] with [`NO_DOOR_HERE`], and the compare says no untried line
 /// names it rather than letting a step pass for a door that was never knocked on.
+///
+/// There is a second such list, [`super::teleports::HANDLED`], and the two are
+/// disjoint. The walk asks this module first and the other second, so a step named
+/// in both would be delegated here and never reach the second, and a step named in
+/// neither falls to the `answers`/`fetched` guard and records [`Knock::Untried`]
+/// with [`super::no_builder`]'s own sentence. The test at the bottom of each file
+/// holds the pair apart.
 pub(super) const HANDLED: &[&str] = &["teleport-map", "make-friendship", "end-friendship"];
 
 /// Which door `id` knocks on, or `None` when it knocks on no door of this module.
@@ -322,7 +394,7 @@ async fn map(
         chat,
         built,
         first_hour::STEP_WAIT,
-        |packet, arrived| teleport_read(packet, arrived, agent.agent_id, AWAY),
+        |packet, arrived| teleport_read(packet, arrived, Where::Owner, agent.agent_id, AWAY),
     )
     .await;
     if heard.answer.is_none() {
@@ -347,7 +419,7 @@ async fn map(
         return Knock::Heard(heard);
     }
     let back = wait(owner, chat, built, RETURN_WAIT, |packet, arrived| {
-        teleport_read(packet, arrived, agent.agent_id, super::HERE)
+        teleport_read(packet, arrived, Where::Owner, agent.agent_id, super::HERE)
     })
     .await;
     heard.error = heard.error.or(back.error);
@@ -460,7 +532,10 @@ async fn sever(
 /// it, so a drain costs the walk nothing: a prim the region reports here is still a
 /// prim the region reported and still a place a draw keeps out of, and an avatar
 /// report is still the walker's position.
-async fn settle(owner: &mut Session, chat: &mut Session, built: &mut Built) {
+///
+/// [`super::teleports`]'s [`knock`](super::teleports::knock) calls it before every
+/// one of its five doors, for the reason [`SETTLE`] gives.
+pub(super) async fn settle(owner: &mut Session, chat: &mut Session, built: &mut Built) {
     let deadline = Instant::now() + SETTLE;
     while Instant::now() < deadline {
         let owner_busy = match drain(owner, built).await {
@@ -503,7 +578,12 @@ async fn drain(session: &mut Session, built: &mut Built) -> Result<bool, ()> {
 /// and not as silence -- over a predicate this file owns, because the three doors'
 /// answers are not the walk's [`super::Seek`] variants and this module cannot add
 /// one.
-async fn wait<F>(
+///
+/// [`super::teleports`]'s five doors wait through it as well, and for the reason
+/// its own paragraph gives: none of their answers is a [`super::Seek`] variant
+/// either, and a second copy of the alternating drive, the notes and the
+/// [`Read`] folding is the copy that drifts.
+pub(super) async fn wait<F>(
     owner: &mut Session,
     chat: &mut Session,
     built: &mut Built,
@@ -598,8 +678,26 @@ where
 /// (2285-2295 at Pin10) -- "You are frozen", "Previous teleport process incomplete.
 /// Please retry shortly.", "Internal error" -- and not the row's answer, because a row
 /// named "teleport on the map" satisfied by a refusal is not that behaviour.
-fn teleport_read(packet: &IncomingPacket, arrived: Where, who: Uuid, at: Vec3) -> Read {
-    if arrived != Where::Owner {
+///
+/// `on` is the circuit this leg's answer arrives on and `arrived` is the one
+/// [`slice`] read it from. The two are the same at every door of this module,
+/// because the walker is the avatar being moved and its circuit is the one that
+/// carries the landing; they differ at [`super::teleports`]'s offer step, whose
+/// second landing is the **observer's**. The offerer sends `StartLure`, the pin's
+/// `LureModule.OnStartLure` (144-190 at Pin10) posts a `GridInstantMessage` to the
+/// target, and the target answers it with `TeleportLureRequest`, so the
+/// `TeleportLocal` that says the teleport happened comes back on the circuit of
+/// the avatar the offer was made **to**. A read with [`Where::Owner`] hardcoded
+/// would have that leg's wait return nothing at all and the row record silence
+/// for a landing the region made.
+pub(super) fn teleport_read(
+    packet: &IncomingPacket,
+    arrived: Where,
+    on: Where,
+    who: Uuid,
+    at: Vec3,
+) -> Read {
+    if arrived != on {
         return Read::Other;
     }
     if packet.id == TeleportLocal::ID {
@@ -645,7 +743,13 @@ fn teleport_read(packet: &IncomingPacket, arrived: Where, who: Uuid, at: Vec3) -
 /// under the place plus half the avatar and a tenth, then clamps it to the
 /// simulation's own limits (726-737 at Pin10), so the height that comes back is the
 /// region's and not the request's.
-fn horizontal_gap(landed: Vec3, asked: Vec3) -> f32 {
+///
+/// [`super::teleports`]'s offer step measures with it too, over the (254) position
+/// against the place the offerer stands in. Two calls and one measure rather than a
+/// second formula: the reason `Z` is out is a fact about what the region writes and
+/// not about which packet it wrote it in, and a step that computed the gap itself
+/// would be one that could put `Z` back in.
+pub(super) fn horizontal_gap(landed: Vec3, asked: Vec3) -> f32 {
     (landed.x - asked.x).hypot(landed.y - asked.y)
 }
 
@@ -724,7 +828,7 @@ fn sever_read(packet: &IncomingPacket, arrived: Where, observer: Uuid) -> Read {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::scenario) mod tests {
     use super::*;
     use crate::scenario::{Account, Neighbour};
     use crate::session::Agent;
@@ -735,7 +839,7 @@ mod tests {
     use ferroan_protocol::{MsgId, Writer};
 
     /// One packet, encoded the way the region encodes one.
-    fn packet_of<M: Msg>(id: MsgId, message: &M) -> IncomingPacket {
+    pub(in crate::scenario) fn packet_of<M: Msg>(id: MsgId, message: &M) -> IncomingPacket {
         let mut writer = Writer::new();
         message.encode_body(&mut writer);
         IncomingPacket {
@@ -753,7 +857,7 @@ mod tests {
     /// it. `len` bytes of zero, which is short and not empty: `Reader::take` fills a
     /// field that starts exactly at the end of a body with zeroes, so an empty body
     /// decodes and a three-byte body cannot.
-    fn short_body(id: MsgId, len: usize) -> IncomingPacket {
+    pub(in crate::scenario) fn short_body(id: MsgId, len: usize) -> IncomingPacket {
         IncomingPacket {
             flags: 0,
             sequence: 1,
@@ -769,12 +873,14 @@ mod tests {
         Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888)
     }
 
-    fn stranger() -> Uuid {
+    /// An avatar that is neither viewer of the harness: the id a landing, a
+    /// notification or a refusal carries when the region named somebody else.
+    pub(in crate::scenario) fn stranger() -> Uuid {
         Uuid::from_u128(0x9999_8888_7777_6666_5555_4444_3333_2222)
     }
 
     /// The reason a read gave, or a panic naming the read it did not give.
-    fn wrong_of(read: Read) -> String {
+    pub(in crate::scenario) fn wrong_of(read: Read) -> String {
         let Read::Wrong(reason) = read else {
             panic!("a read that is not a wrong answer");
         };
@@ -791,7 +897,8 @@ mod tests {
         failed_from(stranger(), reason)
     }
 
-    fn failed_from(agent: Uuid, reason: &[u8]) -> TeleportFailed {
+    /// A (76) naming `agent` and carrying `reason` as its text.
+    pub(in crate::scenario) fn failed_from(agent: Uuid, reason: &[u8]) -> TeleportFailed {
         TeleportFailed {
             info: teleport_failed::Info {
                 agent_id: agent,
@@ -877,7 +984,20 @@ mod tests {
                 step.id
             );
         }
-        for id in ["", "walk", "teleport-home", "find-person"] {
+        // Q970's five, which are steps of the walk and are handled by its own
+        // module and not by this ladder. They are named here and not only over in
+        // [`super::super::teleports`], because the direction that matters is this one:
+        // a second ladder claiming a door this one already answers would leave both
+        // lists true and the walk delegating to whichever module `knock` asks first.
+        for id in [
+            "",
+            "walk",
+            "teleport-landmark",
+            "teleport-home",
+            "teleport-offer",
+            "find-person",
+            "log-out-in",
+        ] {
             assert!(!handled(id), "{id} is not a step of this module");
             assert!(
                 door_of(id).is_none(),
@@ -908,17 +1028,11 @@ mod tests {
             }
             assert!(!handled(step.id), "{} is handled by no door", step.id);
         }
-        // The eight the item names and this module does not knock on.
-        for id in [
-            "teleport-landmark",
-            "teleport-home",
-            "teleport-offer",
-            "find-person",
-            "create-group",
-            "join-group",
-            "leave-group",
-            "log-out-in",
-        ] {
+        // The three that are left of the ones the ladder used to leave: the group
+        // doors, which Q971 takes and neither of the two modules knocks on yet. The
+        // other five of Q936's eight went to Q970's module, and the list that says so
+        // is in [`the_handled_list_and_the_door_ladder_agree`] above.
+        for id in ["create-group", "join-group", "leave-group"] {
             assert!(
                 !handled(id),
                 "{id} is handled and this module does not knock on it"
@@ -939,11 +1053,11 @@ mod tests {
         // refusal that follows it.
         let packet = packet_of(TeleportStart::ID, &start());
         assert!(matches!(
-            teleport_read(&packet, Where::Owner, walker(), AWAY),
+            teleport_read(&packet, Where::Owner, Where::Owner, walker(), AWAY),
             Read::Other
         ));
         assert!(matches!(
-            teleport_read(&packet, Where::Chat, walker(), AWAY),
+            teleport_read(&packet, Where::Chat, Where::Owner, walker(), AWAY),
             Read::Other
         ));
     }
@@ -952,7 +1066,7 @@ mod tests {
     fn a_landing_for_the_walker_at_the_place_asked_for_answers_the_map_step() {
         let packet = packet_of(TeleportLocal::ID, &landing(walker(), AWAY));
         assert!(matches!(
-            teleport_read(&packet, Where::Owner, walker(), AWAY),
+            teleport_read(&packet, Where::Owner, Where::Owner, walker(), AWAY),
             Read::Answer
         ));
         // The pin raises Z to the ground under the place and clamps it to the
@@ -960,7 +1074,7 @@ mod tests {
         // place is still the place asked for.
         let raised = packet_of(TeleportLocal::ID, &landing(walker(), AWAY + Vec3::Z * 9.0));
         assert!(matches!(
-            teleport_read(&raised, Where::Owner, walker(), AWAY),
+            teleport_read(&raised, Where::Owner, Where::Owner, walker(), AWAY),
             Read::Answer
         ));
     }
@@ -973,12 +1087,12 @@ mod tests {
         // for and not a row this step earned.
         let packet = packet_of(TeleportLocal::ID, &landing(stranger(), AWAY));
         assert!(matches!(
-            teleport_read(&packet, Where::Owner, walker(), AWAY),
+            teleport_read(&packet, Where::Owner, Where::Owner, walker(), AWAY),
             Read::Wrong(_)
         ));
         // And on the other circuit it is traffic, as every packet there is.
         assert!(matches!(
-            teleport_read(&packet, Where::Chat, walker(), AWAY),
+            teleport_read(&packet, Where::Chat, Where::Owner, walker(), AWAY),
             Read::Other
         ));
     }
@@ -994,7 +1108,7 @@ mod tests {
             Vec3::new(128.0, 128.0, 30.0),
         ] {
             let packet = packet_of(TeleportLocal::ID, &landing(walker(), substituted));
-            let read = teleport_read(&packet, Where::Owner, walker(), AWAY);
+            let read = teleport_read(&packet, Where::Owner, Where::Owner, walker(), AWAY);
             assert!(
                 matches!(read, Read::Wrong(_)),
                 "the pin's substitution {substituted:?} answered the map step"
@@ -1012,7 +1126,7 @@ mod tests {
             &landing(walker(), AWAY + Vec3::new(1.0, 1.0, 0.0)),
         );
         assert!(matches!(
-            teleport_read(&near, Where::Owner, walker(), AWAY),
+            teleport_read(&near, Where::Owner, Where::Owner, walker(), AWAY),
             Read::Answer
         ));
     }
@@ -1030,7 +1144,7 @@ mod tests {
             Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, 24.0),
         ] {
             let packet = packet_of(TeleportLocal::ID, &landing(walker(), landed));
-            let read = teleport_read(&packet, Where::Owner, walker(), AWAY);
+            let read = teleport_read(&packet, Where::Owner, Where::Owner, walker(), AWAY);
             assert!(
                 matches!(read, Read::Wrong(_)),
                 "the landing {landed:?} answered the map step"
@@ -1042,7 +1156,7 @@ mod tests {
                 "the note does not say what was wrong with the landing"
             );
             assert!(matches!(
-                teleport_read(&packet, Where::Chat, walker(), AWAY),
+                teleport_read(&packet, Where::Chat, Where::Owner, walker(), AWAY),
                 Read::Other
             ));
         }
@@ -1052,7 +1166,13 @@ mod tests {
         let raised = landing(walker(), AWAY + Vec3::new(0.0, 0.0, f32::NAN));
         let packet = packet_of(TeleportLocal::ID, &raised);
         assert_eq!(
-            wrong_of(teleport_read(&packet, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &packet,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             NO_LANDING
         );
     }
@@ -1061,11 +1181,17 @@ mod tests {
     fn a_teleport_failure_is_a_wrong_answer_carrying_the_reason() {
         let packet = packet_of(TeleportFailed::ID, &failed_with(b"You are frozen\0"));
         assert_eq!(
-            wrong_of(teleport_read(&packet, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &packet,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             "You are frozen"
         );
         assert!(matches!(
-            teleport_read(&packet, Where::Chat, walker(), AWAY),
+            teleport_read(&packet, Where::Chat, Where::Owner, walker(), AWAY),
             Read::Other
         ));
     }
@@ -1074,7 +1200,13 @@ mod tests {
     fn a_refusal_with_no_reason_is_wrong_and_says_so() {
         let packet = packet_of(TeleportFailed::ID, &failed_with(Vec::new().as_slice()));
         assert_eq!(
-            wrong_of(teleport_read(&packet, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &packet,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             NO_REASON_GIVEN
         );
     }
@@ -1113,12 +1245,24 @@ mod tests {
         // is one: a truncated 64 must fail the step and not pass it.
         let refused = short_body(TeleportFailed::ID, 3);
         assert_eq!(
-            wrong_of(teleport_read(&refused, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &refused,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             UNDECODABLE
         );
         let landed = short_body(TeleportLocal::ID, 3);
         assert_eq!(
-            wrong_of(teleport_read(&landed, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &landed,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             UNDECODABLE
         );
         let echoed = short_body(TerminateFriendship::ID, 3);
@@ -1128,11 +1272,11 @@ mod tests {
         );
         // The same bodies on the other circuit are traffic and not this row's.
         assert!(matches!(
-            teleport_read(&refused, Where::Chat, walker(), AWAY),
+            teleport_read(&refused, Where::Chat, Where::Owner, walker(), AWAY),
             Read::Other
         ));
         assert!(matches!(
-            teleport_read(&landed, Where::Chat, walker(), AWAY),
+            teleport_read(&landed, Where::Chat, Where::Owner, walker(), AWAY),
             Read::Other
         ));
         assert!(matches!(
@@ -1146,7 +1290,13 @@ mod tests {
         // the property the row needs either way.
         let blank = short_body(TeleportFailed::ID, 0);
         assert_eq!(
-            wrong_of(teleport_read(&blank, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &blank,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             NO_REASON_GIVEN
         );
         // An empty 64 decodes to a landing at the origin for the nil avatar, so the
@@ -1157,7 +1307,13 @@ mod tests {
         // that half.
         let empty_landing = short_body(TeleportLocal::ID, 0);
         assert_eq!(
-            wrong_of(teleport_read(&empty_landing, Where::Owner, walker(), AWAY)),
+            wrong_of(teleport_read(
+                &empty_landing,
+                Where::Owner,
+                Where::Owner,
+                walker(),
+                AWAY
+            )),
             "the region landed an avatar this step did not ask for"
         );
     }
@@ -1276,8 +1432,21 @@ mod tests {
     // ---------------------------------------------------------------------
     // Reproduction scaffolding: a loopback region and the smallest harness.
     // ---------------------------------------------------------------------
+    //
+    // **Q970's module reads this scaffolding too**, which is why the helpers below
+    // are `pub(in crate::scenario)` and the module itself is too. [`super::super::
+    // teleports`] is a sibling child of [`super`], and its tests knock on the same
+    // five doors against the same loopback region rather than against a second copy
+    // of it: a region that answers one module and answers the other differently is a
+    // region one of the two has not been tested against, and the copy is the one
+    // that drifts. What is widened is the harness, the packet builders and the
+    // read-out. [`Region`] and [`answer_region`] are not, because the offer routes
+    // its 254 to the *target's* peer and [`teleports`]'s loop has to hold two
+    // sessions on one socket, so it writes its own.
 
-    fn walker() -> Uuid {
+    /// The agent id [`harness_with_neighbour`] gives its owner account, and the
+    /// avatar every landing in this file is read for.
+    pub(in crate::scenario) fn walker() -> Uuid {
         Uuid::from_u128(0xA1)
     }
 
@@ -1285,10 +1454,10 @@ mod tests {
     /// circuit is bound, `UseCircuitCode` has gone out, and no handshake has run.
     /// [`map`] sends one packet and reads the answer to it, so the rest of a
     /// login is not what these tests are about.
-    async fn loopback_session() -> (Session, tokio::net::UdpSocket) {
+    pub(in crate::scenario) async fn loopback_session() -> (Session, tokio::net::UdpSocket) {
         let region = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let session = Session::connect(
-            region.local_addr().unwrap(),
+        loopback_session_on(
+            region,
             Agent {
                 agent_id: walker(),
                 session_id: Uuid::from_u128(2),
@@ -1296,14 +1465,28 @@ mod tests {
             },
         )
         .await
-        .unwrap();
+    }
+
+    /// [`loopback_session`] with the socket chosen by the caller and the agent named
+    /// by it, which is the shape [`teleports`]'s offer test needs: the lure's
+    /// instant message is sent to the *target's* peer, so two viewers share one
+    /// region socket and each is a different agent. `Session::connect` binds a
+    /// circuit of its own per call, so two calls on one address are two peers and
+    /// not two handles on one.
+    pub(in crate::scenario) async fn loopback_session_on(
+        region: tokio::net::UdpSocket,
+        agent: Agent,
+    ) -> (Session, tokio::net::UdpSocket) {
+        let session = Session::connect(region.local_addr().unwrap(), agent)
+            .await
+            .unwrap();
         (session, region)
     }
 
     /// The smallest [`Harness`] [`map`] can be called with. It reads
     /// `harness.neighbour` and nothing else -- no login, no seed, no ledger -- so
     /// the rest is filled in because [`Harness`] has no `Default`.
-    fn harness_with_neighbour() -> Harness {
+    pub(in crate::scenario) fn harness_with_neighbour() -> Harness {
         let account = |first_name: &str, principal: u128| Account {
             first_name: first_name.to_string(),
             last_name: "Resident".to_string(),
@@ -1412,8 +1595,8 @@ mod tests {
     }
 
     /// What the loopback region saw: one entry per request it answered that was not
-    /// traffic, carrying the packet's message number and the friend id that packet
-    /// named, [`Uuid::nil`] for one that names no friend.
+    /// traffic, carrying the packet's message number and the id that packet named,
+    /// [`Uuid::nil`] for one that names none.
     ///
     /// The id is the half a count cannot witness, and it is the half the two
     /// friendship doors turn on. A step that named the walker instead of the standing
@@ -1422,15 +1605,21 @@ mod tests {
     /// differently: the count of the first is one and of the last is none, and neither
     /// says *whose* friend was asked for. One region task writes these and one test
     /// reads them, and neither holds the lock across an `await`.
+    ///
+    /// Q970's module reads the same recorder, so the field stays private and the
+    /// three methods below are the whole of it: a second module writing entries of
+    /// its own shape through a private field would be a second recorder wearing one
+    /// name, and the "id the packet names" is the landmark asset, the picker query and
+    /// the offer's destination in that module and a friend id here.
     #[derive(Default)]
-    struct Saw {
+    pub(in crate::scenario) struct Saw {
         answered: std::sync::Mutex<Vec<(MsgId, Uuid)>>,
     }
 
     impl Saw {
-        /// Record one request the region answered: its message number and the friend
-        /// it named, [`Uuid::nil`] for one that names none.
-        fn record(&self, id: MsgId, named: Uuid) {
+        /// Record one request the region answered: its message number and the id it
+        /// named, [`Uuid::nil`] for one that names none.
+        pub(in crate::scenario) fn record(&self, id: MsgId, named: Uuid) {
             self.answered
                 .lock()
                 .expect("the recorder is held by one region task and never across a wait")
@@ -1438,7 +1627,7 @@ mod tests {
         }
 
         /// Everything recorded so far, oldest first.
-        fn entries(&self) -> Vec<(MsgId, Uuid)> {
+        pub(in crate::scenario) fn entries(&self) -> Vec<(MsgId, Uuid)> {
             self.answered
                 .lock()
                 .expect("the recorder is held by one region task and never across a wait")
@@ -1446,12 +1635,12 @@ mod tests {
         }
 
         /// How many requests the region answered that were not traffic.
-        fn count(&self) -> usize {
+        pub(in crate::scenario) fn count(&self) -> usize {
             self.entries().len()
         }
 
-        /// The friend ids the requests of message number `want` named, in order.
-        fn named_of(&self, want: MsgId) -> Vec<Uuid> {
+        /// The ids the requests of message number `want` named, in order.
+        pub(in crate::scenario) fn named_of(&self, want: MsgId) -> Vec<Uuid> {
             self.entries()
                 .into_iter()
                 .filter(|(id, _)| *id == want)
@@ -1618,13 +1807,21 @@ mod tests {
     }
 
     /// One drive slice, and a circuit that broke is the test's own fault.
-    async fn drive_or_panic(owner: &mut Session) {
+    pub(in crate::scenario) async fn drive_or_panic(owner: &mut Session) {
         if let Err(error) = owner.drive(SLICE).await {
             panic!("the walker's circuit broke while the leftover was put on it: {error}");
         }
     }
 
-    async fn send_packet<M: Msg>(
+    /// One packet out of the region to one peer, numbered by `seq` and reliable or
+    /// not as the caller says.
+    ///
+    /// A loopback region writes packets itself rather than going through a session,
+    /// so this is the region's own encoder call and not a second way of building one:
+    /// `build_packet` is the same function the region crate calls, and the `unwrap` is
+    /// on the encoder of a message this crate built and not on anything read from
+    /// outside.
+    pub(in crate::scenario) async fn send_packet<M: Msg>(
         region: &tokio::net::UdpSocket,
         peer: std::net::SocketAddr,
         seq: &mut u32,
@@ -1805,7 +2002,10 @@ mod tests {
         }
     }
 
-    fn landing(agent: Uuid, at: Vec3) -> TeleportLocal {
+    /// A (759) putting `agent` at `at`. The location id and the flags are the ones a
+    /// region of this shape sends and nothing in the walk reads them, so they are a
+    /// constant here and not a field of every call.
+    pub(in crate::scenario) fn landing(agent: Uuid, at: Vec3) -> TeleportLocal {
         TeleportLocal {
             info: teleport_local::Info {
                 agent_id: agent,
