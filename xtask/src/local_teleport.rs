@@ -838,7 +838,10 @@ mod tests {
     }
 
     /// The region log of a run in a folder of its own, so a keep has a source that
-    /// is not inside the root the kept folders go under.
+    /// is not inside the root the kept folders go under. Gated with the two tests
+    /// that call it, which only Linux's live runner has: ungated, it is a function
+    /// no Windows build reaches and the lint says so.
+    #[cfg(target_os = "linux")]
     fn temp_run(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("ferroan-q893-{name}-run-{}", std::process::id()));
