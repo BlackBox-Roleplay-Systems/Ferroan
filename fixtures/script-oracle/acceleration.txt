@@ -1,0 +1,46 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section rest
+engine InWorldz.Phlox
+run read
+script 10af121b2edfcc1b213bbc755fefeeca2c893ee8d001396a13b7b0af818dd77e
+said 0 616363656c203c2b302c2b302c2b303e
+queue 0
+actor BasicPhysicsPrim
+section body
+engine InWorldz.Phlox
+run read
+script 10af121b2edfcc1b213bbc755fefeeca2c893ee8d001396a13b7b0af818dd77e
+said 0 616363656c203c2b38333838363038702d32332c2b38333838363038702d32322c2d3132353832393132702d32323e
+queue 0
+physical 1
+actor-accel 1 2 -3
+host-accel 1 2 -3
+section nonphysical
+engine InWorldz.Phlox
+run read
+script 10af121b2edfcc1b213bbc755fefeeca2c893ee8d001396a13b7b0af818dd77e
+said 0 616363656c203c2b302c2b302c2b303e
+queue 0
+physical 0
+actor-accel 1 2 -3
+host-accel 0 0 0
+section child
+engine InWorldz.Phlox
+run root
+script 10af121b2edfcc1b213bbc755fefeeca2c893ee8d001396a13b7b0af818dd77e
+said 0 616363656c203c2b38333838363038702d32332c2b38333838363038702d32322c2d3132353832393132702d32323e
+queue 0
+run child
+script 10af121b2edfcc1b213bbc755fefeeca2c893ee8d001396a13b7b0af818dd77e
+said 0 616363656c203c2b302c2b302c2b303e
+queue 0
+child-accel 0 0 5
+root-accel 1 2 -3
+section attachment
+engine InWorldz.Phlox
+run worn
+script 10af121b2edfcc1b213bbc755fefeeca2c893ee8d001396a13b7b0af818dd77e
+said 0 616363656c203c2b302c2b302c2b303e
+queue 0
+worn 1
+host-accel 0 0 5
