@@ -34,17 +34,43 @@
 //! 80-81 carry the door's own two answers. Two servers that agree on a wrong
 //! answer agree, and this module says so rather than hiding it.
 //!
-//! # The four fields
+//! # The five fields
 //!
-//! Per leg: the position before, the position after, whether a local-teleport
-//! packet was sent, and the script's answer. The first two are the region's own
-//! statement and the viewer's arrival respectively; the third is
-//! `TeleportLocal`'s presence or absence inside the leg's bound; the fourth is
-//! the line the object said after `osLocalTeleportAgent` returned, which
-//! witnesses that the call ran and is not a report of its outcome, because
-//! `ScenePresence.LocalTeleport` discards the reason `TestLandRestrictions`
-//! hands it (`ScenePresence.cs` 1940 at Pin10
+//! Per leg: the position before, the position after, the position the region's
+//! own avatar blocks observed, whether a local-teleport packet was sent, and the
+//! script's answer. The first is the region's own statement and the viewer's
+//! arrival respectively; the second is `TeleportLocal`'s own `info.position`; the
+//! third is where the region's next avatar block for the agent put it, read out
+//! of `ObjectUpdate` and `ImprovedTerseObjectUpdate` alike and **whether or not
+//! any packet arrived**; the fourth is `TeleportLocal`'s presence or absence
+//! inside the leg's bound; and the fifth is the line the object said after
+//! `osLocalTeleportAgent` returned, which witnesses that the call ran and is not
+//! a report of its outcome, because `ScenePresence.LocalTeleport` discards the
+//! reason `TestLandRestrictions` hands it (`ScenePresence.cs` 1940 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, `out string _`).
+//!
+//! # Why the observed position is a field of its own
+//!
+//! Because the other four cannot tell a refusal that moved the avatar from one
+//! that did not. `ScenePresence.cs` 1940 returns before writing the pose and
+//! before the send gate at 1955, so a leg the door refused records no packet and
+//! `-` for the position after, and a leg whose region refused it *and* moved the
+//! avatar anyway records exactly the same row. The review's first finding made
+//! that concrete: a private build moved the refused test leg a metre east without
+//! sending a packet, the region recorded X changing from `128.00021` to
+//! `129.00021`, and the live scenario still passed with both script replies, zero
+//! packets and an absent position after each call. The avatar's own block is the
+//! one witness that does not come from the packet under test, so it is read
+//! independently of it.
+//!
+//! [`compare`] turns on that field only where neither side's leg sent a packet.
+//! Where the door did move the avatar the two figures measure different things --
+//! `after` is the position the door wrote and `observed` is where the region's
+//! next block found the avatar, which for a leg it had just teleported is a few
+//! decimetres below it because the avatar is in flight: measured on the narrowing,
+//! the door's figure is `150 128 30` and the region's first block for the avatar
+//! reads `150 128 29.455175`. Comparing those would compare two servers' fall
+//! rates at an arbitrary instant rather than their land rules.
 
 use std::io::Read;
 use std::path::Path;
@@ -63,10 +89,12 @@ pub const RECORD_NAME: &str = "local-teleport";
 /// so its size is bounded before a line of it is parsed, and the bound runs
 /// inside the read rather than after it, so a file past the bound costs the
 /// comparator one byte over and a refusal rather than an allocation of the whole
-/// file. The cap is 16 KiB and the file it holds is about 700 bytes: four header
-/// lines, one position line and two leg rows whose longest field is the 45-byte
-/// answer. The headroom is for a note a future field carries and not for a row
-/// count.
+/// file. The cap is 16 KiB and the file it holds is about a kilobyte: six comment
+/// lines, four `key=value` headers, one position line and two leg rows whose
+/// longest field is the 45-byte answer. The headroom is for a note a future field
+/// carries and not for a row count, which [`LEGS`] fixes at two, and it is what
+/// lets a fifth position be added -- as the observed position was -- without
+/// moving this cap or the limit file beside it.
 ///
 /// There is no row id beside this one, and the absence is deliberate: a
 /// recording holds exactly [`LEGS`] rows, one per leg, in the order the legs were
@@ -128,6 +156,22 @@ pub struct Leg {
     /// Where the region put it, from the leg's own `TeleportLocal`, or `None`
     /// when no packet came.
     pub after: Option<[f32; 3]>,
+    /// Where the region's own avatar blocks put it inside the leg's bound, or
+    /// `None` when the region broadcast nothing for the agent while the leg ran.
+    ///
+    /// Read independently of [`Leg::packet`], and that independence is the whole
+    /// reason the field exists: a refusal records no packet and no `after`
+    /// whether the avatar stood still or the region moved it anyway, because
+    /// `ScenePresence.LocalTeleport` returns at `ScenePresence.cs` 1940 before
+    /// writing the pose and before the send gate at 1955. The avatar's own block
+    /// is the one witness that does not come from the packet under test.
+    ///
+    /// A leg whose region sent nothing for the agent -- an avatar that had settled
+    /// before the ask went out, which is what the refused test leg of
+    /// `script-teleport-refuse` records -- carries `None` here too, and the two
+    /// absences are different statements: no packet says the door sent nothing,
+    /// and no block says the region had nothing to say about the avatar.
+    pub observed: Option<[f32; 3]>,
     /// Whether a `TeleportLocal` arrived inside the leg's bound.
     pub packet: bool,
     /// The answer line heard, or `None` when the object said nothing.
@@ -158,7 +202,7 @@ impl Recording {
     /// one `key=value` line per header figure, and then one row per leg.
     ///
     /// ```text
-    /// # columns: case side region object leg before_x before_y before_z after_x after_y after_z packet answer
+    /// # columns: case side region object leg before_x before_y before_z after_x after_y after_z observed_x observed_y observed_z packet answer
     /// ```
     ///
     /// The answer is the last field because it is the only one that carries
@@ -167,7 +211,9 @@ impl Recording {
     /// [`parse`] accepts in a position field: it is the row's own statement that
     /// the region sent nothing, and a leg whose `packet` says `sent` with a `-`
     /// after it, or one whose `packet` says `none` with figures after it, is
-    /// refused rather than read.
+    /// refused rather than read. The observed position has no such agreement to
+    /// keep with the packet column, because the two are independent facts: a leg
+    /// can carry a packet and no block, a block and no packet, both, or neither.
     ///
     /// Figures are rendered the way Rust renders an `f32`, the shortest string
     /// that reads back as the same value, so `128.5` stays `128.5` and a
@@ -178,10 +224,11 @@ impl Recording {
     pub fn render(&self) -> String {
         let mut text = String::new();
         text.push_str("# Q893, row P4.G14.1c1: one server's recording of the scripted local\n");
-        text.push_str("# teleport. Written by `cargo xtask live run <case> grid`, read by\n");
-        text.push_str("# `cargo xtask live compare <case>`, whose verdict is a function of the\n");
-        text.push_str("# two sides and not of the order they are given in.\n");
-        text.push_str("# columns: case side region object leg before_x before_y before_z after_x after_y after_z packet answer\n");
+        text.push_str("# teleport. Written by `cargo xtask live run <case> grid --scripted\n");
+        text.push_str("# local-teleport`, read by `cargo xtask live compare <case>`, whose\n");
+        text.push_str("# verdict is a function of the two sides and not of the order they are\n");
+        text.push_str("# given in.\n");
+        text.push_str("# columns: case side region object leg before_x before_y before_z after_x after_y after_z observed_x observed_y observed_z packet answer\n");
         for (key, value) in [
             ("case", self.case.as_str()),
             ("side", self.side.as_str()),
@@ -206,14 +253,15 @@ impl Recording {
     /// a row from a different recording, which is the one corruption a two-file
     /// comparison cannot see for itself.
     ///
-    /// Nine arguments and thirteen whitespace-delimited fields: the four header
+    /// Ten arguments and sixteen whitespace-delimited fields: the four header
     /// figures, the leg's name, then each position as one argument that renders
-    /// three figures, then the packet word and the answer. The two positions are
-    /// the reason the count differs, and [`RECORD_BYTES`]'s own note about the
-    /// row's shape is the reason the answer is last.
+    /// three figures, then the packet word and the answer. The three positions
+    /// are the reason the count differs from the argument count, and
+    /// [`RECORD_BYTES`]'s own note about the row's shape is the reason the answer
+    /// is last.
     pub fn row(&self, leg: &Leg) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {}",
             self.case,
             self.side,
             self.region,
@@ -221,6 +269,7 @@ impl Recording {
             leg.name,
             point(leg.before),
             leg.after.map_or_else(|| "- - -".to_string(), point),
+            leg.observed.map_or_else(|| "- - -".to_string(), point),
             if leg.packet { "sent" } else { "none" },
             leg.answer.clone().unwrap_or_else(|| "-".to_string()),
         )
@@ -302,18 +351,24 @@ fn read_within(
 /// because a header's value carries commas and a row's carries spaces, and the
 /// one thing neither does is hold a space before its `=`.
 ///
-/// A row holds thirteen fields and the answer is the thirteenth and the rest of
+/// A row holds sixteen fields and the answer is the sixteenth and the rest of
 /// the line, because the answer is the only field that carries spaces. The four
 /// leading fields must repeat the header's own `case`, `side`, `region` and
 /// `object`; the fifth must be a name of [`LEGS`] and the two names must arrive
 /// in that order, once each; the sixth to eighth are the three before, the ninth
-/// to eleventh the three after, the twelfth the packet word and the thirteenth
-/// the answer.
+/// to eleventh the three after, the twelfth to fourteenth the three observed,
+/// the fifteenth the packet word and the sixteenth the answer.
 ///
-/// `-` stands for a figure the region did not send, and the packet word has to
-/// agree with it: `sent` with `- - -` after it and `none` with three figures
-/// after it are both refused, because they are two statements about one leg that
-/// cannot both be true and a recording that holds them is not a measurement.
+/// `-` stands for a figure the region did not send, and two of the three position
+/// triples have an agreement to keep and one does not. The packet word has to
+/// agree with the position after: `sent` with `- - -` after it and `none` with
+/// three figures after it are both refused, because they are two statements about
+/// one leg that cannot both be true and a recording that holds them is not a
+/// measurement. The observed position agrees with nothing, because the region's
+/// avatar block and the door's packet are independent facts and a leg can hold a
+/// packet and no block, a block and no packet, both, or neither. Each triple is
+/// still all `-` or all figures, and a triple that is partly `-` is refused: a
+/// position has three figures or it is absent, and half of one is not a figure.
 pub fn parse(bytes: &[u8]) -> Result<Recording, String> {
     if bytes.len() > RECORD_BYTES {
         ferroan_diag::refuse(
@@ -409,16 +464,9 @@ pub fn parse(bytes: &[u8]) -> Result<Recording, String> {
         let before_fields: Vec<&str> = fields.by_ref().take(3).collect();
         let before = point_of(&before_fields, number + 1, "before")?;
         let after_fields: Vec<&str> = fields.by_ref().take(3).collect();
-        let after = if after_fields.iter().all(|figure| *figure == "-") {
-            None
-        } else if after_fields.contains(&"-") {
-            return Err(format!(
-                "recording line {} holds some but not all of the leg's position after",
-                number + 1
-            ));
-        } else {
-            Some(point_of(&after_fields, number + 1, "after")?)
-        };
+        let after = point_or_none(&after_fields, number + 1, "after")?;
+        let observed_fields: Vec<&str> = fields.by_ref().take(3).collect();
+        let observed = point_or_none(&observed_fields, number + 1, "observed")?;
         // The row's own text for the position after, so the refusal below quotes
         // what the line says and not a second reading of it.
         let after_text = after.map_or_else(|| "- - -".to_string(), point);
@@ -476,6 +524,7 @@ pub fn parse(bytes: &[u8]) -> Result<Recording, String> {
             name: LEGS[order],
             before,
             after,
+            observed,
             packet: packet == "sent",
             answer,
         });
@@ -517,11 +566,42 @@ pub fn parse(bytes: &[u8]) -> Result<Recording, String> {
     })
 }
 
+/// One position triple of a recording: `- - -` is the whole of an absence and
+/// three figures are the whole of a position.
+///
+/// The length is tested first and not left to [`point_of`], because a row that
+/// ends early would otherwise read its one or two dashes as a complete absence
+/// and carry on to the packet column, where the refusal would name the wrong
+/// field. A triple that is partly `-` is refused here as well: it names one
+/// position and not another, and half a position is not a figure.
+fn point_or_none(
+    fields: &[&str],
+    line: usize,
+    what: &'static str,
+) -> Result<Option<[f32; 3]>, String> {
+    if fields.len() != 3 {
+        return Err(format!(
+            "recording line {line} holds {} figures where the leg's {what} needs three",
+            fields.len()
+        ));
+    }
+    if fields.iter().all(|figure| *figure == "-") {
+        return Ok(None);
+    }
+    if fields.contains(&"-") {
+        return Err(format!(
+            "recording line {line} holds some but not all of the leg's {what}"
+        ));
+    }
+    Ok(Some(point_of(fields, line, what)?))
+}
+
 /// Three figures into a position. `line` is the 1-based line number the caller
 /// has already computed and `what` names the field in the refusal, so a message
-/// says which of a leg's two positions was not a number. `-` is refused here and
-/// not accepted: the triple of `- - -` is the whole of a leg's absence and it is
-/// handled by the caller, which knows whether the packet column agrees with it.
+/// says which of a leg's positions was not a number. `-` is refused here and not
+/// accepted: the triple of `- - -` is the whole of a leg's absence and it is
+/// handled by [`point_or_none`], which knows whether the packet column agrees
+/// with the triple it came back from.
 fn point_of(fields: &[&str], line: usize, what: &'static str) -> Result<[f32; 3], String> {
     if fields.len() != 3 {
         return Err(format!(
@@ -548,7 +628,8 @@ fn point_of(fields: &[&str], line: usize, what: &'static str) -> Result<[f32; 3]
 pub struct Difference {
     /// The leg the field belongs to.
     pub leg: &'static str,
-    /// Which of the four fields it is.
+    /// Which of the five fields it is, named as [`Recording::row`] writes it:
+    /// `before`, `after`, `observed`, `packet` or `answer`.
     pub field: &'static str,
     /// The side the first argument claimed.
     pub first_side: String,
@@ -563,7 +644,9 @@ pub struct Difference {
 /// The verdict on a pair of recordings.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
-    /// Both sides recorded the same four things for both legs.
+    /// Both sides recorded the same five things for both legs, save the two
+    /// figures the comparison leaves out and names: a `before` that is the login
+    /// arrival, and an `observed` on a leg either side's door moved.
     Agree,
     /// The two recordings are not of the same thing, so there is nothing to
     /// compare: a different case, a different object, or a set standing somewhere
@@ -637,6 +720,18 @@ impl std::fmt::Display for Verdict {
 /// refusal records. Every other field of every leg is compared, in both orders,
 /// and `the_arrival_is_left_out_and_everything_else_is_not` says so over a pair
 /// that parts in each of them.
+///
+/// The second left out is the `observed` position, and it is left out on the legs
+/// that moved rather than on the ones that did not -- the reverse of the arrival,
+/// and for the same kind of reason. Where either side's door sent a `TeleportLocal`
+/// the avatar is in flight and the region's next block for it reads a few
+/// decimetres below the figure the door wrote, so the two fields measure different
+/// things and comparing them would compare two servers' fall rates at an arbitrary
+/// instant. Where neither door sent one the avatar is still, `after` is `- - -` on
+/// both sides and turns on nothing, and `observed` is then the only field left
+/// that can tell a refusal which moved the avatar from one that did not -- the
+/// finding this field was added for. `the_observed_position_is_judged_where_no_leg_moved`
+/// says so over both halves.
 pub fn compare(first: &Recording, second: &Recording) -> Verdict {
     if first.case != second.case {
         return Verdict::Uncomparable(format!(
@@ -697,6 +792,25 @@ pub fn compare(first: &Recording, second: &Recording) -> Verdict {
                 second: two.after.map_or_else(|| "- - -".to_string(), point),
             });
         }
+        // The avatar's own block is judged only where neither side's door moved
+        // it. Where either did, `after` is the position the door wrote and
+        // `observed` is where the region's next block found the avatar, which for
+        // a leg it had just teleported is a few decimetres below it because the
+        // avatar is in flight; the two fields measure different things and a
+        // comparison of them is a comparison of two servers' fall rates. Where
+        // neither did the avatar is still, `after` is `- - -` on both sides and
+        // turns on nothing, and this is the only field left that can tell a
+        // refusal which moved the avatar from one that did not.
+        if !one.packet && !two.packet && one.observed != two.observed {
+            differences.push(Difference {
+                leg: name,
+                field: "observed",
+                first_side: first.side.clone(),
+                first: one.observed.map_or_else(|| "- - -".to_string(), point),
+                second_side: second.side.clone(),
+                second: two.observed.map_or_else(|| "- - -".to_string(), point),
+            });
+        }
         if one.packet != two.packet {
             differences.push(Difference {
                 leg: name,
@@ -734,11 +848,33 @@ mod tests {
     const ANSWER_WARM: &str = "ferroan local-teleport asked warm 150 128 30 2";
     const ANSWER_TEST: &str = "ferroan local-teleport asked test 40 128 30 2";
 
+    /// Where the region's own avatar block put it inside the refused warm leg's
+    /// bound, measured off a live `script-teleport-refuse` run: X having drifted
+    /// from the arrival figure while the avatar settled.
+    const WARM_OBSERVED: [f32; 3] = [128.000214, 128.000214, 26.049849];
+
+    /// The same avatar one metre further east on the refused test leg, moved
+    /// without any packet saying so -- the review's private build, whose region
+    /// recorded X changing from `128.00021` to `129.00021` while the recording it
+    /// wrote was indistinguishable from one that moved nothing.
+    const MOVED_OBSERVED: [f32; 3] = [129.000214, 128.000107, 26.049849];
+
+    /// One leg of a fixture recording, with the observed position left empty.
+    ///
+    /// The helper is a shape and not a measurement, and the empty observed is part
+    /// of the shape: every recording it builds has a leg the door moved or no leg
+    /// at all, and `compare` turns on `observed` only where no leg moved, so a
+    /// fixture that filled it in would have to fill it in with a fall rate and two
+    /// sides that agreed about one. The measured figures are in
+    /// `the_observed_position_is_judged_where_no_leg_moved`, which builds its own
+    /// legs, and in `the_arrival_is_left_out_and_everything_else_is_not`, which
+    /// puts one on a leg that sent nothing.
     fn leg(name: &'static str, after: Option<[f32; 3]>, answer: Option<&str>) -> Leg {
         Leg {
             name,
             before: [128.0, 128.0, 30.0],
             after,
+            observed: None,
             packet: after.is_some(),
             answer: answer.map(str::to_owned),
         }
@@ -778,13 +914,31 @@ mod tests {
             ..recording("csharp", "script-teleport-refuse")
         };
         let text = refused.render();
-        assert!(text.contains("warm 128 128 30 - - - none "), "{text}");
+        assert!(text.contains("warm 128 128 30 - - - - - - none "), "{text}");
         let back = parse(text.as_bytes()).expect("a refusal parses");
         assert_eq!(back, refused);
         assert_eq!(back.legs[0].after, None);
         assert_eq!(back.legs[1].after, None);
+        assert_eq!(back.legs[0].observed, None);
         assert!(!back.legs[0].packet);
         assert!(!back.legs[1].packet);
+        // An absence in one position field is not an absence in the other two.
+        // The review's first finding is a leg with no packet, no position after
+        // and a position the region's own blocks observed, and the trip has to
+        // carry all three statements separately.
+        let mut observed = refused.clone();
+        observed.legs[0].observed = Some([128.000214, 128.000214, 26.049849]);
+        let back = parse(observed.render().as_bytes()).expect("an observed refusal parses");
+        assert_eq!(back, observed);
+        assert_eq!(back.legs[0].after, None);
+        assert_eq!(
+            back.legs[0].observed,
+            Some([128.000214, 128.000214, 26.049849])
+        );
+        assert!(
+            !back.legs[0].packet,
+            "an avatar block is not a teleport packet, and the two fields stay apart"
+        );
     }
 
     /// **The verdict does not depend on the order of its arguments**, which is the
@@ -861,7 +1015,7 @@ mod tests {
 
     /// The arrival leg loses one field and not the leg: its `before` is the only
     /// difference the verdict does not turn on, in either order, and its other
-    /// three fields and the next leg's `before` are each still judged. The
+    /// four fields and the next leg's `before` are each still judged. The
     /// measured pair this was written for differs in exactly that field, and it is
     /// the login arrival and not the door: row P3.15k owns it.
     #[test]
@@ -909,6 +1063,18 @@ mod tests {
                 "answer",
                 Leg {
                     answer: None,
+                    ..arrived_leg.clone()
+                },
+            ),
+            // `observed` is judged only where neither side's door moved the
+            // avatar, so this entry is a refused leg like the `after` one above
+            // and parts in one field more than that one does.
+            (
+                "observed",
+                Leg {
+                    after: None,
+                    packet: false,
+                    observed: Some([128.000214, 128.000214, 26.049849]),
                     ..arrived_leg.clone()
                 },
             ),
@@ -984,6 +1150,139 @@ mod tests {
         );
     }
 
+    /// **The observed position is the refusal made visible**, and it is judged
+    /// only where neither side's door moved the avatar.
+    ///
+    /// Both halves are measured. The refusal is `script-teleport-refuse` on the
+    /// Ferroan region, whose warm leg's window holds the region's own terse block
+    /// for the avatar at [`WARM_OBSERVED`] and whose test leg's window holds no
+    /// block at all, the avatar having settled before the ask went out. Neither
+    /// leg sent a packet, which is the door's refusal, and every other field of
+    /// the pair is the same on both sides by construction: `after` is `- - -`
+    /// twice and `packet` is `none` twice, so [`WARM_OBSERVED`] against nothing
+    /// is the only statement a refused pair has left to make about the avatar.
+    ///
+    /// The in-flight half is the measured narrowing, where both doors sent on
+    /// both legs: the warm leg's `after` is `150 128 30` and the region's first
+    /// block for the avatar reads `150 128 29.455175`, half a metre below it,
+    /// because the avatar is falling. Judging that figure would compare two
+    /// servers' fall rates at an arbitrary instant rather than their land rules.
+    #[test]
+    fn the_observed_position_is_judged_where_no_leg_moved() {
+        let refused = |side: &str, observed: Option<[f32; 3]>| Recording {
+            case: "script-teleport-refuse".to_string(),
+            legs: vec![
+                Leg {
+                    observed: Some(WARM_OBSERVED),
+                    ..leg("warm", None, Some(ANSWER_WARM))
+                },
+                Leg {
+                    observed,
+                    ..leg("test", None, Some(ANSWER_TEST))
+                },
+            ],
+            ..recording(side, "script-teleport-refuse")
+        };
+        let still = refused("ferroan", None);
+        let moved = refused("ferroan", Some(MOVED_OBSERVED));
+        let other_still = refused("csharp", None);
+        let other_moved = refused("csharp", Some(MOVED_OBSERVED));
+
+        // The recording carries the difference, which is the whole of the finding
+        // and not only the verdict: the two files are of one side, one case, one
+        // object and one set, and the single thing between them is the test leg's
+        // observed position.
+        let (quiet, loud) = (still.render(), moved.render());
+        assert!(
+            quiet.contains(&format!(
+                " warm 128 128 30 - - - {} none ",
+                point(WARM_OBSERVED)
+            )),
+            "{quiet}"
+        );
+        assert!(
+            quiet.contains(" test 128 128 30 - - - - - - none "),
+            "{quiet}"
+        );
+        assert!(
+            loud.contains(&format!(
+                " test 128 128 30 - - - {} none ",
+                point(MOVED_OBSERVED)
+            )),
+            "{loud}"
+        );
+        assert_ne!(quiet, loud, "the two recordings read the same");
+
+        // Two recordings of the same refusal agree, in either order.
+        assert_eq!(kind(&compare(&still, &other_still)), "agree");
+        assert_eq!(kind(&compare(&other_still, &still)), "agree");
+
+        // A refusal that moved the avatar parts from one that did not, in that
+        // field and that field alone, and in either order. Whichever side is given
+        // first carries the figure and the other carries the absence.
+        let moved_figure = point(MOVED_OBSERVED);
+        for (one, two, first_side, second_side, first, second) in [
+            (
+                &still,
+                &other_moved,
+                "ferroan",
+                "csharp",
+                "- - -",
+                moved_figure.as_str(),
+            ),
+            (
+                &other_moved,
+                &still,
+                "csharp",
+                "ferroan",
+                moved_figure.as_str(),
+                "- - -",
+            ),
+        ] {
+            let Verdict::Differ(differences) = compare(one, two) else {
+                panic!("a refusal that moved the avatar must part: {one:?} vs {two:?}");
+            };
+            assert_eq!(
+                differences
+                    .iter()
+                    .map(|difference| (difference.leg, difference.field))
+                    .collect::<Vec<_>>(),
+                vec![("test", "observed")],
+                "{differences:?}"
+            );
+            assert_eq!(differences[0].first_side, first_side);
+            assert_eq!(differences[0].second_side, second_side);
+            assert_eq!(differences[0].first, first);
+            assert_eq!(differences[0].second, second);
+        }
+
+        // And the field is left out where a door moved the avatar, so two servers
+        // whose regions caught the falling avatar at different instants still
+        // agree about the land rule.
+        let in_flight = |side: &str, fall: f32| Recording {
+            legs: vec![
+                Leg {
+                    observed: Some([150.0, 128.0, 30.0 - fall]),
+                    ..leg("warm", Some([150.0, 128.0, 30.0]), Some(ANSWER_WARM))
+                },
+                Leg {
+                    observed: Some([128.5, 128.5, 30.0 - fall]),
+                    ..leg("test", Some([128.5, 128.5, 30.0]), Some(ANSWER_TEST))
+                },
+            ],
+            ..recording(side, "script-teleport-narrow")
+        };
+        let verdict = compare(
+            &in_flight("ferroan", 0.544825),
+            &in_flight("csharp", 0.021795),
+        );
+        assert_eq!(
+            kind(&verdict),
+            "agree",
+            "two servers' fall rates are not their land rules: {verdict:?}"
+        );
+    }
+
     /// The variant a verdict is, for a comparison whose value carries figures.
     /// `Agree` carries nothing and so compares equal in either order; `Differ`
     /// and `Uncomparable` carry text that names the arguments, and the property
@@ -1014,7 +1313,8 @@ mod tests {
 
     /// A recording that is not this row's is refused rather than read: an unknown
     /// leg, a repeated leg, the legs the wrong way round, a packet column that
-    /// contradicts the position after it, a header repeated, a header that is not
+    /// contradicts the position after it, two position fields that are partly
+    /// absent, two that are not numbers, a header repeated, a header that is not
     /// one of the five, a position that is not three figures, and a file past the
     /// bound.
     #[test]
@@ -1036,11 +1336,19 @@ mod tests {
             ("a missing header", good.replace("side=ferroan\n", "")),
             (
                 "a packet column that contradicts the position",
-                good.replace("150 128 30 sent", "- - - sent"),
+                good.replace("150 128 30 - - - sent", "- - - - - - sent"),
             ),
             (
                 "a position after that is partly absent",
-                good.replace("150 128 30 sent", "150 - 30 sent"),
+                good.replace("150 128 30 - - - sent", "150 - 30 - - - sent"),
+            ),
+            (
+                "an observed position that is partly absent",
+                good.replace("150 128 30 - - - sent", "150 128 30 128 - - sent"),
+            ),
+            (
+                "an observed position that is not a number",
+                good.replace("150 128 30 - - - sent", "150 128 30 here - - sent"),
             ),
             (
                 "a packet column that is not a word",

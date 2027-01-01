@@ -42,7 +42,8 @@
 //!
 //! # What one leg records
 //!
-//! Four things, which are the four the item asks for:
+//! Five things, of which the first four are the four the item asks for and the
+//! fifth is the one a refusal cannot do without:
 //!
 //! * the position **before**, which is either the arrival the region posted in
 //!   `AgentMovementComplete` or the position the previous leg's own packet
@@ -56,6 +57,17 @@
 //! * **whether a local-teleport packet was sent**, which is the same fact read
 //!   as an absence: a refusal returns at 1940, before the send gate at 1955, so
 //!   nothing arrives inside the leg's bound and the field says `none`,
+//! * the **observed position**, which is the region's own `ObjectUpdate` or
+//!   `ImprovedTerseObjectUpdate` block for this avatar inside the leg's bound,
+//!   read without asking for any packet. The two absence fields are different
+//!   statements and only together they are a fact: `LocalTeleport` returns at
+//!   1940 before the send gate, so a refusal sends nothing, but so does a leg
+//!   whose avatar never moved and whose region simply had no update block to
+//!   send -- and it is the second that a review's private build produced, where
+//!   the avatar was moved a metre east by hand with no packet and the region
+//!   recorded the new figure at 129.00021 against the old 128.00021 while the
+//!   live scenario still passed. `after` cannot carry that, because it is
+//!   `TeleportLocal`'s payload and not the region's measure of the avatar.
 //! * the **script's answer**, the fixed line the object says after the call
 //!   returned.
 //!
@@ -67,8 +79,13 @@
 //! A leg with no packet therefore records `-` for the position after and not a
 //! repetition of the position before. Repeating it would be the bot claiming the
 //! region confirmed a position it never sent. The witness that the avatar stood
-//! still is the absence of the packet inside the bound, beside the answer line
-//! that says the call returned.
+//! still is the absence of the packet inside the bound beside an observed
+//! position that did not move, and the answer line that says the call returned.
+//! The observed figure is not compared where a packet was sent, because there
+//! the avatar is in flight: the warm leg's door says `150 128 30` and the
+//! region's first block for the avatar reads `150 128 29.455175`, half a metre
+//! below, because the avatar is falling. [`crate::local_teleport::compare`]
+//! judges the field only where neither side's door moved the avatar.
 //!
 //! # Why the object stands where it stands
 //!
@@ -107,6 +124,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ferroan_protocol::IncomingPacket;
 use glam::Vec3;
 
 use crate::local_teleport::{Leg, Recording, point};
@@ -225,9 +243,67 @@ impl Window {
     }
 }
 
+/// Which avatar blocks in a packet are this session's, and the local id the region
+/// has most recently numbered it under.
+///
+/// A terse block carries no full id at all, so the local id has to be learned from
+/// a full `ObjectUpdate` block that does, and the id is learned here rather than
+/// inside [`leg`] for two measured reasons.
+///
+/// The region renumbers the avatar between the block that arrives with the login
+/// and the one that follows its `AgentMovementComplete`: 347586010 then 347586012
+/// on one run, 686144098 then 686144100 on the next. The newest wins and the
+/// older is dropped rather than kept, because a stale id is not necessarily free
+/// and a terse block matching one that another avatar had taken would be read as
+/// this avatar's move.
+///
+/// And no full block arrives inside either leg's window: the block that follows
+/// the movement complete arrives about a second and a half before the first ask,
+/// so an id learned inside a window would be learned only on a run whose region
+/// renumbered again. The wait is created before [`arrival`] and fed by it and by
+/// both legs, which is the whole span the region's blocks arrive in.
+struct Observer {
+    /// The agent the session logged in as, which is the full id of the blocks that
+    /// are its.
+    agent: uuid::Uuid,
+    /// The local id the region has most recently numbered it under, and `None`
+    /// until a full block has been seen.
+    id: Option<u32>,
+}
+
+impl Observer {
+    /// An observer for the agent `agent`, with no id learned yet.
+    fn new(agent: uuid::Uuid) -> Self {
+        Self { agent, id: None }
+    }
+
+    /// The position of the first block in `packet` that is this session's avatar,
+    /// learning the id from any full block the packet carries.
+    ///
+    /// `None` is not the absence of a move: it is the absence of a block this
+    /// observer could attribute, which happens before the first full block and on
+    /// a region that sends none. The position of a *later* block is not taken when
+    /// an earlier one has already been recorded, because a leg's figure is where
+    /// the region first put the avatar and not where it had reached by the bound's
+    /// end -- the warm leg of the narrowing falls 8.3 m inside its own window and
+    /// the last block would record the floor.
+    fn note(&mut self, packet: &IncomingPacket) -> Option<Vec3> {
+        let mut found = None;
+        for plane in world::avatar_planes(packet) {
+            if plane.full_id == self.agent {
+                self.id = Some(plane.local_id);
+            }
+            if found.is_none() && (plane.full || Some(plane.local_id) == self.id) {
+                found = Some(plane.position);
+            }
+        }
+        found
+    }
+}
+
 /// One leg of [`run`]: send the ask from wherever the avatar stands, then drive
 /// the session until the answer has arrived or the bound passes, keeping every
-/// `TeleportLocal` the window holds.
+/// `TeleportLocal` the window holds and the first avatar block it carries.
 ///
 /// The packet is collected for the whole window and the window runs on for
 /// [`SETTLE_AFTER_ANSWER`] past the answer line, because the call is synchronous
@@ -237,6 +313,12 @@ impl Window {
 /// collect nothing and record a door that fired as a door that did not. That
 /// extension is spent once, at the first answer line, and [`LEG_BUDGET`] is the
 /// longest the leg can run: see [`Window`].
+///
+/// The block is collected apart from the packet, and for a fact the packet cannot
+/// carry: `LocalTeleport` returns at 1940 before the send gate, so a refusal sends
+/// nothing, but so does a leg whose region simply had no block to send, and the
+/// second is what a review's private build produced when the avatar was moved a
+/// metre east by hand with no packet. See [`Observer`].
 async fn leg(
     session: &mut Session,
     name: &'static str,
@@ -244,6 +326,7 @@ async fn leg(
     answer: &str,
     object: uuid::Uuid,
     before: Vec3,
+    observer: &mut Observer,
 ) -> Result<Leg, String> {
     let mut request = world::say(session.agent(), ask);
     request.chat_data.channel = 0;
@@ -254,6 +337,7 @@ async fn leg(
     let mut landed: Option<Vec3> = None;
     let mut heard: Option<String> = None;
     let mut failed: Option<String> = None;
+    let mut observed: Option<Vec3> = None;
     let mut window = Window::new(Instant::now());
     while !window.expired(Instant::now()) {
         session
@@ -265,6 +349,10 @@ async fn leg(
                 landed = Some(position);
             }
             failed = world::teleport_failure(&packet).or(failed);
+            // Not guarded on `observed`: a packet that carries no block of its own
+            // still carries the id, and the id is what the next packet's blocks are
+            // matched by.
+            observed = observed.or(observer.note(&packet));
             if let Some((_, source, chat_type, message)) = world::chat_heard(&packet)
                 && chat_type == world::CHAT_SAY
                 && source == object
@@ -286,6 +374,7 @@ async fn leg(
         name,
         before: [before.x, before.y, before.z],
         after: landed.map(|landed| [landed.x, landed.y, landed.z]),
+        observed: observed.map(|observed| [observed.x, observed.y, observed.z]),
         packet: landed.is_some(),
         answer: heard,
     })
@@ -304,7 +393,13 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     let expected = &witnesses[0];
     let object_position = Vec3::from(expected.position);
     let (mut session, _login) = enter(http, harness, &harness.chat, "last").await?;
-    let arrived = match arrival(&mut session).await {
+    // Created before the arrival wait and not inside a leg, because the region
+    // renumbers the avatar between the block that arrives with the login and the
+    // one that follows its `AgentMovementComplete`, both of which arrive inside
+    // this wait's polls, and no full block arrives inside either leg's window.
+    // See [`Observer`].
+    let mut observer = Observer::new(session.agent().agent_id);
+    let arrived = match arrival(&mut session, &mut observer).await {
         Ok(position) => position,
         Err(error) => {
             let _ = leave(harness, &mut session, &harness.chat).await;
@@ -341,7 +436,17 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
         // following `enter(…, "last")` -- the form this scenario uses -- there, so a
         // stranded session is a figure the next run inherits and a logout that
         // would have failed is never reported.
-        let asked = match leg(&mut session, leg_name, ask, answer, expected.object, before).await {
+        let asked = match leg(
+            &mut session,
+            leg_name,
+            ask,
+            answer,
+            expected.object,
+            before,
+            &mut observer,
+        )
+        .await
+        {
             Ok(asked) => asked,
             Err(error) => {
                 let _ = leave(harness, &mut session, &harness.chat).await;
@@ -362,8 +467,11 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     let path = crate::local_teleport::recording_path(&harness.region_log);
     // Held until after the write below, so the evidence outlives the refusal, and
     // until after `logged_out?`, so a leave that failed is reported as the first
-    // thing wrong with the run.
+    // thing wrong with the run. Both are raised after the recording is on the
+    // disk, because a recording that shows two legs in one place is the evidence
+    // for the refusal that says so.
     let silence = refuse_silence(name, &legs, legs_asked, &path);
+    let landed = refuse_a_landing_that_moved_nothing(name, &legs);
     let recording = Recording {
         case: name.to_string(),
         side: if harness.home_ferroan {
@@ -381,6 +489,7 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     logged_out?;
     silence?;
+    landed?;
     Ok(format!(
         "{name}: pass ({legs_asked} legs asked, {heard} answer lines heard, {sent} \
          local-teleport packets sent, the recording is at {})",
@@ -420,10 +529,66 @@ fn refuse_silence(name: &str, legs: &[Leg], asked: usize, path: &Path) -> Result
     ))
 }
 
+/// The landings that witness no move, and the refusal they raise.
+///
+/// Q893's second finding reached the grid as a green. The committed source's
+/// tested branch was changed to ask for the warm target, so both legs landed at
+/// `150 128 30`, both servers recorded the same two landings, and the comparison
+/// agreed -- because it compares the two sides with each other and every static
+/// check read a *declaration*, which the mutation left alone.
+///
+/// [`branch_call`] in the tests below catches the mutation in the fixture. This
+/// catches its shape in a recording, and the shape is the same whatever the
+/// mutation was: a leg whose door sent a packet and put the avatar back where it
+/// already stood, and two legs that landed in one place while asking for two
+/// different targets.
+///
+/// Both hold on the row with no free parcel, whose legs send nothing and are so
+/// skipped: a refusal records `-` for the position after, and an absence is not a
+/// landing. Pure over the legs and not inline in [`run`], for the reason
+/// [`refuse_silence`] gives.
+fn refuse_a_landing_that_moved_nothing(name: &str, legs: &[Leg]) -> Result<(), String> {
+    for leg in legs {
+        let Some(after) = leg.after else { continue };
+        if leg.packet && after == leg.before {
+            return Err(format!(
+                "{name}: the {} leg's door sent a TeleportLocal and put the avatar back where it \
+                 already stood, {}, so the packet witnesses a call that moved nothing and the \
+                 leg witnesses a door that refused and said so",
+                leg.name,
+                point(after)
+            ));
+        }
+    }
+    let landed: Vec<(&str, [f32; 3])> = legs
+        .iter()
+        .filter_map(|leg| leg.after.map(|after| (leg.name, after)))
+        .collect();
+    for (index, (first, first_at)) in landed.iter().enumerate() {
+        for (second, second_at) in &landed[index + 1..] {
+            if first_at == second_at {
+                return Err(format!(
+                    "{name}: the {first} and {second} legs both landed at {}, and the two \
+                     branches ask for two different targets, so one of the two calls moved the \
+                     avatar nowhere",
+                    point(*first_at)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The position the region put the avatar at, from the `AgentMovementComplete`
 /// every login posts. `script_teleport.rs`'s settle loop waits on the same packet
 /// for the same reason and the witness's `arrival` reads it the same way.
-async fn arrival(session: &mut Session) -> Result<Vec3, String> {
+///
+/// Every packet in the wait is also fed to the [`Observer`], and not only the one
+/// that ends it: the full block that renumbers the avatar follows this one by a
+/// millisecond on both measured runs, and the wait's drain reads both, but a wait
+/// that stopped reading at the packet it came for would leave the legs with no id
+/// on a region that sent the two a step apart.
+async fn arrival(session: &mut Session, observer: &mut Observer) -> Result<Vec3, String> {
     let deadline = Instant::now() + ARRIVAL;
     let mut position = None;
     while position.is_none() && Instant::now() < deadline {
@@ -433,6 +598,7 @@ async fn arrival(session: &mut Session) -> Result<Vec3, String> {
             .map_err(|error| error.to_string())?;
         while let Some(packet) = session.poll_inbox() {
             position = world::movement_position(&packet).or(position);
+            observer.note(&packet);
         }
     }
     position.ok_or_else(|| {
@@ -470,6 +636,11 @@ mod tests {
     /// files, so a fixture that moved the object or a target reddens here and
     /// not on the grid, where [`run`]'s range gate would meet it and refuse a
     /// run that reads like a door which did not fire.
+    ///
+    /// The whole source is carried and not only the eight figures read out of
+    /// it, because [`branch_call`] reads a ninth thing out of it -- which
+    /// constant each branch of the handler calls the door with -- and that is
+    /// read at the call site and not at the declaration beside it.
     struct Committed {
         position: Vec3,
         warm_at: Vec3,
@@ -479,6 +650,7 @@ mod tests {
         test: String,
         answer_warm: String,
         answer_test: String,
+        text: String,
     }
 
     /// The set's folder, named from this crate's own folder the way the bot's
@@ -550,6 +722,7 @@ mod tests {
             test: declared_string(&text, "TEST"),
             answer_warm: declared_string(&text, "ANSWER_WARM"),
             answer_test: declared_string(&text, "ANSWER_TEST"),
+            text,
         }
     }
 
@@ -636,6 +809,93 @@ mod tests {
         text.parse::<i64>().unwrap_or_else(|error| {
             panic!("{name} is declared {text:?}, which is not an integer: {error}")
         })
+    }
+
+    /// One branch of the committed source's `listen` handler, read at its call
+    /// site and not at the declarations above it.
+    struct Call {
+        /// The arguments of the branch's `osLocalTeleportAgent` call, in order:
+        /// the agent, the target, the velocity, the look-at and the flags.
+        arguments: Vec<String>,
+        /// The arguments of the branch's `llSay` call, in order: the channel and
+        /// the constant carrying the answer line.
+        say: Vec<String>,
+    }
+
+    /// One line of the committed source with its trailing comment stripped and
+    /// its leading whitespace removed. The source carries no `//` inside a string
+    /// -- every string it declares is a fixed line with no slash in it -- so
+    /// splitting on the marker is enough here and is not a general LSL reader.
+    fn code_of(line: &str) -> &str {
+        line.split_once("//")
+            .map_or(line, |(head, _)| head)
+            .trim_start()
+    }
+
+    /// The arguments of one call on a line of code: the text between the call's
+    /// own `(` and the `)` that closes it, split on the comma. No argument may
+    /// carry a comma of its own; the five the committed set passes do not, and
+    /// neither do the two the `llSay` takes.
+    fn args_of(code: &str, name: &str) -> Vec<String> {
+        let head = format!("{name}(");
+        let open = code
+            .find(head.as_str())
+            .map(|at| at + head.len())
+            .unwrap_or_else(|| panic!("{code:?} carries no {name} call"));
+        let close = code[open..]
+            .find(')')
+            .map(|at| open + at)
+            .unwrap_or_else(|| panic!("{code:?} opens a {name} call and never closes one"));
+        code[open..close]
+            .split(',')
+            .map(|argument| argument.trim().to_string())
+            .collect()
+    }
+
+    /// The branch of `source` that tests for the ask constant `ask`, and the two
+    /// calls inside it.
+    ///
+    /// Read at the call site because the declaration beside it is what a mutation
+    /// leaves alone: `fixtures/scripted-objects/local-teleport/teleport.lsl` 110,
+    /// the tested branch's own call, changed from `TEST_AT` to `WARM_AT` and
+    /// every check that read a declaration still passed -- `TEST_AT` still said
+    /// `40 128 30`, the answer line still named it, and the comparison compared
+    /// two landings both servers made and found them equal. Only the handler
+    /// knows which constant the door is called with.
+    ///
+    /// A line whose code contains `message == ASK)` opens a branch, and the
+    /// branch runs to the next line whose code starts with `}`: in an if/else-if
+    /// chain that line is the next branch's head or the handler's own close, and
+    /// no statement inside a branch starts with one. The two ask constants the
+    /// legs match on are `WARM` and `TEST` and both make a call; the third
+    /// branch, the witness's, says the witness line and makes none, so it is not
+    /// asked for here.
+    fn branch_call(source: &str, ask: &str) -> Call {
+        let lines: Vec<&str> = source.lines().collect();
+        let head = format!("message == {ask})");
+        let start = lines
+            .iter()
+            .position(|line| code_of(line).contains(head.as_str()))
+            .unwrap_or_else(|| panic!("the committed source has no branch testing for `{head}`"));
+        let body: Vec<&&str> = lines[start + 1..]
+            .iter()
+            .take_while(|line| !code_of(line).starts_with('}'))
+            .collect();
+        let arguments = body
+            .iter()
+            .find(|line| code_of(line).contains("osLocalTeleportAgent("))
+            .map(|line| args_of(code_of(line), "osLocalTeleportAgent"))
+            .unwrap_or_else(|| {
+                panic!("the {ask} branch of the committed source makes no door call")
+            });
+        let say = body
+            .iter()
+            .find(|line| code_of(line).contains("llSay("))
+            .map(|line| args_of(code_of(line), "llSay"))
+            .unwrap_or_else(|| {
+                panic!("the {ask} branch of the committed source says no answer line")
+            });
+        Call { arguments, say }
     }
 
     /// A component the way the source's own answer line spells it: `150.0` is
@@ -768,6 +1028,92 @@ mod tests {
         );
     }
 
+    /// Q893's second finding: the narrowing check passed without asking for a
+    /// banned destination. The review changed one line of the committed source --
+    /// `teleport.lsl` 110, the tested branch's own call, from `TEST_AT` to
+    /// `WARM_AT` -- and all nineteen focused scenario and recording tests passed,
+    /// because every one of them read a *declaration*: `TEST_AT` still said
+    /// `40 128 30`, the answer line still named it, the geometry tests still
+    /// measured the declaration, and the comparison compared two landings both
+    /// servers made and found them equal. On fresh grids both returned
+    /// `150 128 30` twice.
+    ///
+    /// So the branch is read at its call site and not at the declaration beside
+    /// it. Each branch asks the door for the target constant its own name says,
+    /// says the answer line the same source declares beside it, and carries the
+    /// five arguments in the order the pin's `osLocalTeleportAgent` takes them.
+    /// The boundary is then read *through* the constant the call names and not
+    /// through the one beside it, which is what establishes that the recorded
+    /// control and the recorded narrowing are two asks standing on either side of
+    /// the parcel edge rather than two asks for one place. The link from each
+    /// constant name to the ask string the scenario matches on is
+    /// `the_four_lines_and_the_two_targets_are_the_committed_sets_own` above.
+    #[test]
+    fn each_branch_asks_for_the_target_its_own_name_declares() {
+        let set = committed_set();
+        for (ask, target, answer, east) in [
+            ("WARM", "WARM_AT", "ANSWER_WARM", true),
+            ("TEST", "TEST_AT", "ANSWER_TEST", false),
+        ] {
+            let call = branch_call(&set.text, ask);
+            assert_eq!(
+                call.arguments,
+                ["id", target, "NO_VELOCITY", "LOOK_AT", "FLAGS"],
+                "the {ask} branch does not call the door with the five arguments the pin's \
+                 osLocalTeleportAgent takes and the one its own name declares"
+            );
+            assert_eq!(
+                call.say,
+                ["0", answer],
+                "the {ask} branch does not say the answer line the same source declares"
+            );
+            let standing = declared_vector(&set.text, target);
+            if east {
+                assert!(
+                    standing.x >= PARCEL_EDGE,
+                    "the control's target is in the banned half, at {}",
+                    standing.x
+                );
+            } else {
+                assert!(
+                    standing.x < PARCEL_EDGE,
+                    "the tested target is in the free half, at {}",
+                    standing.x
+                );
+            }
+        }
+    }
+
+    /// The reader's own sensitivity, driven on the committed source: the one line
+    /// the review changed, and what the reader answers to it. Without this the
+    /// test above could pass while reading nothing -- a handler renamed, or a
+    /// branch the reader silently skipped -- and the mutation would then be caught
+    /// by no test at all, which is how it reached a grid the first time.
+    #[test]
+    fn the_reader_reddens_on_the_one_line_the_review_changed() {
+        let set = committed_set();
+        let before = branch_call(&set.text, "TEST").arguments[1].clone();
+        assert_eq!(before, "TEST_AT");
+        let changed = set.text.replace(
+            "osLocalTeleportAgent(id, TEST_AT,",
+            "osLocalTeleportAgent(id, WARM_AT,",
+        );
+        assert_ne!(
+            changed, set.text,
+            "the line the review changed is not the one in the committed source"
+        );
+        let after = branch_call(&changed, "TEST").arguments[1].clone();
+        assert_eq!(
+            after, "WARM_AT",
+            "the tested branch still names the target it declares, so the mutation is caught \
+             nowhere"
+        );
+        // The warm branch is untouched by it, which is why the mutation reads as a
+        // narrowing that narrowed nothing rather than as a missing call, and why
+        // both legs landing in one place is the shape it leaves behind.
+        assert_eq!(branch_call(&changed, "WARM").arguments[1], "WARM_AT");
+    }
+
     /// The three distances this row's geometry depends on stay inside the gate
     /// the driver applies. The object is the committed set's own position and
     /// the warm target the source's own `WARM_AT`; the arrival is the harness's
@@ -839,6 +1185,10 @@ mod tests {
             name,
             before: [128.0, 128.0, 26.0],
             after: None,
+            // A shape and not a measurement: [`refuse_silence`] reads the answer
+            // and nothing else, so the two positions are absent on both legs and
+            // the guard cannot be talking about a leg that moved.
+            observed: None,
             packet: false,
             answer: answer.map(str::to_string),
         };
@@ -874,6 +1224,88 @@ mod tests {
             error.contains(&format!("({}, {})", legs[0], legs[1])),
             "{error}"
         );
+    }
+
+    /// A leg whose door sent a packet and put the avatar back where it already
+    /// stood, and two legs that landed in one place: the shape Q893's second
+    /// finding reached the grid as. Both legs answered, both servers made the same
+    /// two landings and the comparison agreed, so no other check in the row
+    /// reddened -- the static reader above catches the mutation in the fixture and
+    /// this catches its shape in a recording.
+    #[test]
+    fn a_landing_that_witnesses_no_move_is_an_error() {
+        let legs = crate::local_teleport::LEGS;
+        let moved = |name: &'static str, before: [f32; 3], after: [f32; 3]| Leg {
+            name,
+            before,
+            after: Some(after),
+            observed: None,
+            packet: true,
+            answer: Some(ANSWER_WARM.to_string()),
+        };
+        let arrived = [128.0, 128.0, 26.0];
+        let stood = [150.0, 128.0, 30.0];
+        let narrowed = [128.5, 128.5, 30.0];
+
+        // The mutation's own shape. The warm leg moves to the warm target, the
+        // tested leg's `before` is carried forward from that landing, and its door
+        // then asks for the same place, so the packet says a call ran and the two
+        // figures say it moved nothing.
+        let mutated = [moved(legs[0], arrived, stood), moved(legs[1], stood, stood)];
+        let error = refuse_a_landing_that_moved_nothing("script-teleport-narrow", &mutated)
+            .expect_err("a leg that landed where it stood is an error");
+        assert!(
+            error.contains(&format!("the {} leg's door", legs[1])),
+            "{error}"
+        );
+        assert!(error.contains("150 128 30"), "{error}");
+
+        // The same pair read as two legs in one place, with the carried-forward
+        // `before` taken off the second leg so the first check does not fire
+        // first: the pair still lands twice in one place, and this is the check
+        // that names both legs.
+        let same_place = [
+            moved(legs[0], arrived, stood),
+            Leg {
+                before: arrived,
+                ..moved(legs[1], arrived, stood)
+            },
+        ];
+        let error = refuse_a_landing_that_moved_nothing("script-teleport-narrow", &same_place)
+            .expect_err("two legs in one place are an error");
+        assert!(
+            error.contains(&format!("the {} and {} legs", legs[0], legs[1])),
+            "{error}"
+        );
+        assert!(error.contains("both landed at 150 128 30"), "{error}");
+
+        // A pair that moved, which is the narrowing this row expects, and a pair
+        // that sent nothing at all, which is the row with no free parcel: an
+        // absence is not a landing and neither pair is an error.
+        let narrowing = [
+            moved(legs[0], arrived, stood),
+            moved(legs[1], stood, narrowed),
+        ];
+        assert!(refuse_a_landing_that_moved_nothing("script-teleport-narrow", &narrowing).is_ok());
+        let refused = [
+            Leg {
+                name: legs[0],
+                before: arrived,
+                after: None,
+                observed: None,
+                packet: false,
+                answer: Some(ANSWER_WARM.to_string()),
+            },
+            Leg {
+                name: legs[1],
+                before: arrived,
+                after: None,
+                observed: None,
+                packet: false,
+                answer: Some(ANSWER_TEST.to_string()),
+            },
+        ];
+        assert!(refuse_a_landing_that_moved_nothing("script-teleport-refuse", &refused).is_ok());
     }
 
     /// The leg's wait ends on an instant, and a region that keeps saying the answer
