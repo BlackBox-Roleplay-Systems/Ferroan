@@ -683,11 +683,18 @@ const LIMITS_REGION: &str = "the limits scenario runs on the Ferroan region";
 /// at `Scene.cs` 6655-6660 -- and with no parcel free
 /// `Scene.GetNearestAllowedParcel` (`Scene.cs` 6211-6248) scans every parcel
 /// without bound and returns null, so the login is refused and the script door
-/// never fires. The branch this case was for is unreachable on the pin for an
-/// account the harness carries; it is reachable there only for one
-/// `CheckLandPositionAccess` lets past it, a god or an estate manager, since
-/// `TestLandRestrictions` checks god and not estate. Ferroan admits the login the
-/// pin refuses, which is a divergence at the login and not at the door.
+/// never fires. The branch this case was for is unreachable on the pin for any
+/// account and not only for the two the harness carries: it needs one that
+/// `CheckLandPositionAccess` lets past and `TestLandRestrictions` then turns away,
+/// and every route past admission is a route through the door. A god is admitted at
+/// `Scene.cs` 6564-6565 and passes the door's own god test at 4606-4607, the same
+/// predicate at both. An estate manager is admitted at 6572-6575 by
+/// `Permissions.IsEstateManager`, which `PermissionsModule` 674-680 resolves to
+/// `RegionInfo.EstateSettings.IsEstateManagerOrOwner` -- the call
+/// `LandObject.IsBannedFromLand` 881-882 and `IsRestrictedFromLand` 912-913 exempt
+/// on before either walks a ban list, `LandObject.cs` 331 taking the region's own
+/// estate settings as its. Ferroan admits the login the pin refuses, which is a
+/// divergence at the login and not at the door.
 const SCRIPT_TELEPORT_REFUSE_CSHARP: &str = "the script-teleport-refuse scenario runs on the \
  Ferroan region: the pinned region refuses the login of an account banned on every parcel, \
  before its script door can fire, so it records nothing to compare";
