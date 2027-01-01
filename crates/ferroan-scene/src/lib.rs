@@ -127,6 +127,7 @@ pub mod estate_flag_write;
 pub mod estate_floater;
 mod estate_store;
 pub mod estate_write;
+mod experience_revoke;
 pub mod features;
 pub mod fixed6;
 mod frame;
@@ -294,6 +295,9 @@ pub use estate_store::{
     EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, estates_by_owner,
     link_region, load_estate, load_estate_by_id, write_estate,
 };
+pub use experience_revoke::{
+    EXPERIENCE_GRANT_MASK, ExperienceAllowed, XP_ERROR_NOT_PERMITTED, XP_ERROR_NOT_PERMITTED_LAND,
+};
 // The grid identity, re-exported where it now lives: `GridInfo` and its
 // `OSHHTPHost` parse moved down into `ferroan-config` with Q37a2a, because the
 // grid service's hypergrid linker has to reach it and `ferroan-services` sits
@@ -337,9 +341,9 @@ pub use frame::{
     HeightmapInstallRefusal, HopReturn, Leaving, LocalTeleport, MovedAway,
     OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
     OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence, PresenceRead, PresenceRow,
-    SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored,
-    TerrainDecodeJob, TerrainFrame, TerrainSaveJob, ViewerAlert, ViewerLink, landed_z,
-    object_chat_packet,
+    Reservation, RevokeWalk, SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot,
+    TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame, TerrainSaveJob,
+    ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame::{
     BuildGroupCosts, BuildPartPhysics, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList,

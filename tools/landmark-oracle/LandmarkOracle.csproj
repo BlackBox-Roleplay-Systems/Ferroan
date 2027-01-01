@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.LandmarkOracle</RootNamespace>
     <AssemblyName>LandmarkOracle</AssemblyName>
-    <Description>AssetLandmark decode, TryParseScalar cultures, Util.CompareRegionHandles and the two teleport sentences from the pinned landmark code.</Description>
+    <Description>AssetLandmark decode, TryParseScalar cultures, Util.CompareRegionHandles, the teleport sentences and the region-handle delivery category from the pinned landmark code.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -29,6 +29,8 @@
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing EntityTransferModule.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/HGEntityTransferModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing HGEntityTransferModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing LLClientView.cs." />
   </Target>
 
   <ItemGroup>
@@ -37,15 +39,18 @@
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
-    <!-- The three pinned files the two sentences are read out of. They are content,
-         not compiled code: the oracle reads their text at run time and records the
-         sentence, its line and a digest of the whole file, so a pin move that rewrites
-         either sentence fails verify instead of silently changing the recording.
-         LSLSystemAPI.cs and EntityTransferModule.cs are not compiled here because
-         llTeleportAgent and RequestTeleportLandmark need a script host, a scene, a
-         grid service and a client, none of which an oracle can stand up. -->
+    <!-- The four pinned files the sentences and the delivery category are read out
+         of. They are content, not compiled code: the oracle reads their text at run
+         time and records the sentence or category, its line and a digest of the whole
+         file, so a pin move that rewrites any of them fails verify instead of silently
+         changing the recording. LSLSystemAPI.cs, EntityTransferModule.cs and
+         LLClientView.cs are not compiled here because llTeleportAgent,
+         RequestTeleportLandmark and HandleTeleportLandmarkRequest need a script host,
+         a scene, a grid service and a client, none of which an oracle can stand up. -->
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/Phlox.ScriptEngine/LSLSystemAPI.cs"
              Link="pinned/LSLSystemAPI.cs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs"
+             Link="pinned/LLClientView.cs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs"
              Link="pinned/EntityTransferModule.cs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/HGEntityTransferModule.cs"
