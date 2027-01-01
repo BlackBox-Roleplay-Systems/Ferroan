@@ -159,14 +159,73 @@ internal sealed class Recorder : IDisposable
     /// </para>
     ///
     /// <para>
-    /// The seven content types are the seven the pin can set from a script
-    /// (LSLSystemAPI.cs 15360-15370, against <c>SlConst.cs</c> 48-55). The eighth,
-    /// HTML, is recorded too and comes back <c>text/plain</c>: the pin serves text
-    /// and html only to the object's own owner in the region, and the gate that
-    /// checks it needs an owner present whose viewer sent the request
-    /// (LSLSystemAPI.cs 15381-15390), which a recording over a raw socket cannot
-    /// have. There is no image content type at all, so <c>image/png</c> is not
-    /// reachable from a script and is not recorded.
+    /// Every request that reaches the script produces two lines and not one. The
+    /// first is what the module put into the request's own <c>x-</c> headers; the
+    /// second reads back the seven fields a listener has to expose for the script
+    /// to be of any use to a viewer, and the point of it is that the pin does not
+    /// treat those seven alike. <c>HttpRequest.AddHeader</c> (303-408) consumes
+    /// <c>accept</c>, <c>content-length</c> and <c>host</c> into its own
+    /// properties and adds nothing to <c>m_headers</c>, so
+    /// <c>llGetHTTPHeader</c> answers <c>string.Empty</c> for all three
+    /// (UrlModule.cs 436-451 tries the lower-cased name and falls back to empty);
+    /// <c>user-agent</c> falls to the <c>default</c> arm, because its own case sits
+    /// inside the comment block at 393-401, and is stored; and <c>remote_addr</c>
+    /// and <c>remote_port</c> are added by <c>HttpClientContext.OnRequestLine</c>
+    /// (185-192) from the endpoint of the peer that connected — the field is named
+    /// <c>LocalIPEndPoint</c> and holds the client's, as the constructor's
+    /// documentation of its parameter says (97-109) — so they are stored too. A
+    /// listener that exposed <c>Host</c> and <c>Accept</c> and lost the two
+    /// endpoint fields would answer the first line exactly as one that lost
+    /// nothing does, which is why the second line exists.
+    /// </para>
+    ///
+    /// <para>
+    /// Both lines are bounded, and that is not decoration. The pin caps a chat
+    /// message at 1,024 bytes (LSLSystemAPI.cs 1530-1546, <c>CapChatBytes</c>)
+    /// before the recorder ever sees it, so a line that runs past the cap is
+    /// recorded as its first 1,024 bytes and everything after them is gone. The
+    /// first version echoed <c>x-path-info</c> whole, and the at-limit URI case
+    /// carries a 4,151-character path: the cut landed inside the run of <c>a</c>
+    /// that follows the granted address, so the run's count depended on how many
+    /// digits the listener's port had, and the fixture changed between a four-digit
+    /// and a five-digit port with nothing in the recording having altered. Every
+    /// variable-length field is now echoed as at most 64 characters with its length
+    /// beside it, which puts the longest line near 350 characters and leaves no
+    /// case within a factor of three of the cap.
+    /// </para>
+    ///
+    /// <para>
+    /// The eight <c>llSetContentType</c> cases are the eight constants of
+    /// <c>SlConst.cs</c> 48-55 and no more, because that call takes an integer and
+    /// its switch has no image arm (LSLSystemAPI.cs 15354-15380). HTML is recorded
+    /// too and comes back <c>text/plain</c>: the pin serves text and html only to
+    /// the object's own owner in the region, and the gate that checks it needs an
+    /// owner present whose viewer sent the request (LSLSystemAPI.cs 15381-15390),
+    /// which a recording over a raw socket cannot have.
+    /// </para>
+    ///
+    /// <para>
+    /// <c>image/png</c> is reachable after all, and recorded — not through that
+    /// enum but through <c>osSetContentType</c> (LSLSystemAPI.cs 12681-12686),
+    /// which takes the MIME string verbatim and hands it to
+    /// <c>UrlModule.HttpContentType</c> (UrlModule.cs 381-391) with no table
+    /// behind it. The earlier version of this comment concluded from the missing
+    /// enum constant that no script could serve an image, which conflated the two
+    /// calls; the enum bounds <c>llSetContentType</c> and nothing else.
+    /// </para>
+    ///
+    /// <para>
+    /// That call is gated, though: <c>OsslCheck(TlSevere, "osSetContentType")</c>
+    /// against a gate whose default threat level is <c>VeryLow</c> (OsslGate.cs
+    /// 96-108), which would refuse it. So the recorder grants the one function in
+    /// the <c>[OSSL]</c> section — <c>Allow_osSetContentType = true</c> sets
+    /// <c>AllowedControlFlags.ALL</c> and the gate then permits it whatever the
+    /// threat level (OsslGate.cs 138-149 and 214-215) — and adding that section is
+    /// what the harness's <c>configure</c> hook is documented for
+    /// (SchedulerHarness.cs 52). A content type holding <c>image</c> sends the
+    /// answer down the binary arm (PollServiceHttpRequest.cs 160-171), which
+    /// base64-decodes the script's reply, so the case answers <c>AQID</c> and the
+    /// wire carries the three bytes <c>01 02 03</c> and a length of 3.
     /// </para>
     /// </summary>
     private const string Script =
@@ -197,7 +256,8 @@ internal sealed class Recorder : IDisposable
         + "        string path = llGetHTTPHeader((string)id, \"x-path-info\");\n"
         + "        string query = llGetHTTPHeader((string)id, \"x-query-string\");\n"
         + "        string from = llGetHTTPHeader((string)id, \"x-remote-ip\");\n"
-        + "        llSay(0, \"saw \" + status + \" \" + (string)id + \" at \" + here + \" path [\" + path + \"] query [\" + query + \"] from \" + from + \" bytes \" + (string)llStringLength(body) + \" body [\" + llGetSubString(body, 0, 63) + \"]\");\n"
+        + "        llSay(0, \"saw \" + status + \" \" + (string)id + \" at \" + here + \" pathlen \" + (string)llStringLength(path) + \" path [\" + llGetSubString(path, 0, 63) + \"] querylen \" + (string)llStringLength(query) + \" query [\" + llGetSubString(query, 0, 63) + \"] from \" + from + \" bytes \" + (string)llStringLength(body) + \" body [\" + llGetSubString(body, 0, 63) + \"]\");\n"
+        + "        llSay(0, \"hdr host [\" + llGetHTTPHeader((string)id, \"host\") + \"] accept [\" + llGetHTTPHeader((string)id, \"accept\") + \"] clen [\" + llGetHTTPHeader((string)id, \"content-length\") + \"] ua [\" + llGetHTTPHeader((string)id, \"user-agent\") + \"] raddr [\" + llGetHTTPHeader((string)id, \"remote_addr\") + \"] rport [\" + llGetHTTPHeader((string)id, \"remote_port\") + \"] xferroan [\" + llGetHTTPHeader((string)id, \"x-ferroan-case\") + \"]\");\n"
         + "        if (path == \"/silent\")\n"
         + "            return;\n"
         + "        if (path == \"/release-other\")\n"
@@ -220,6 +280,7 @@ internal sealed class Recorder : IDisposable
         + "        if (path == \"/form\") { llSetContentType((string)id, 7); llHTTPResponse((string)id, 200, \"form=1\"); return; }\n"
         + "        if (path == \"/rss\") { llSetContentType((string)id, 8); llHTTPResponse((string)id, 200, \"rss=1\"); return; }\n"
         + "        if (path == \"/html\") { llSetContentType((string)id, 1); llHTTPResponse((string)id, 200, \"<html>1</html>\"); return; }\n"
+        + "        if (path == \"/binary\") { osSetContentType((string)id, \"image/png\"); llHTTPResponse((string)id, 200, \"AQID\"); return; }\n"
         + "        if (path == \"/moved\") { llHTTPResponse((string)id, 301, \"moved by the script\"); return; }\n"
         + "        if (path == \"/boom\") { llHTTPResponse((string)id, 500, \"the script failed\"); return; }\n"
         + "        llHTTPResponse((string)id, 200, \"hello from the script\");\n"
@@ -264,6 +325,19 @@ internal sealed class Recorder : IDisposable
                 network.Set("https_port", httpsPort.ToString(CultureInfo.InvariantCulture));
                 config.AddConfig("LL-Functions")
                     .Set("max_external_urls_per_simulator", "100");
+
+                // The one OSSL function the script calls. osSetContentType is
+                // TlSevere (LSLSystemAPI.cs 12683) and the gate's default threat
+                // level is VeryLow (OsslGate.cs 96-108), so without a grant of its
+                // own the call is refused and the script stops where the recording
+                // needs it to answer; Allow_<function> = true sets
+                // AllowedControlFlags.ALL and the gate then permits it whatever the
+                // level (OsslGate.cs 138-149 and 214-215). Adding an [OSSL] section
+                // is what this hook is documented for (SchedulerHarness.cs 52), and
+                // on the Phlox path nothing else reads it: OsslGate.cs 93 is the
+                // only reader, and the engine's own section is the fallback it uses
+                // when the section is absent.
+                config.AddConfig("OSSL").Set("Allow_osSetContentType", "true");
             };
 
             // keepMasterThread leaves the region's own scheduler thread running,
@@ -370,8 +444,12 @@ internal sealed class Recorder : IDisposable
     private sealed record Entry(
         string Name, string Port, string Request, string Body, string Answer, string End, string Said);
 
-    /// <summary>The bytes that came back, and how the stream ended.</summary>
-    private sealed record Answer(byte[] Bytes, string End);
+    /// <summary>
+    /// The bytes that came back, how the stream ended, and the ephemeral port this
+    /// recorder's own socket was bound to — the value the pin reports to the script
+    /// as <c>remote_port</c> and that no two runs share.
+    /// </summary>
+    private sealed record Answer(byte[] Bytes, string End, int ClientPort);
 
     /// <summary>
     /// Wait for the three addresses the script asked for, then order them by
@@ -508,6 +586,12 @@ internal sealed class Recorder : IDisposable
         Record("content-type-form", "h", Head("GET", a + "/form"), null, "saw ", Quick);
         Record("content-type-rss", "h", Head("GET", a + "/rss"), null, "saw ", Quick);
         Record("content-type-html", "h", Head("GET", a + "/html"), null, "saw ", Quick);
+
+        // The binary arm, which the integer call cannot reach and the string one
+        // can: the script answers the base64 of three bytes and the wire carries
+        // those three bytes and a length of three (PollServiceHttpRequest.cs
+        // 160-171, UrlModule.cs 381-391).
+        Record("content-type-binary", "h", Head("GET", a + "/binary"), null, "saw ", Quick);
         Record("status-301", "h", Head("GET", a + "/moved"), null, "saw ", Quick);
         Record("status-500", "h", Head("GET", a + "/boom"), null, "saw ", Quick);
 
@@ -551,11 +635,36 @@ internal sealed class Recorder : IDisposable
                 + string.Join(" | ", harness.Said));
 
         Record("released", "h", Head("GET", "/lslhttp/" + released + "/"), null, null, Quick);
+
+        // The two methods the ordinary dispatcher treats differently once the
+        // address is gone. OPTIONS is answered by the listener itself, with 200 and
+        // the three CORS headers and none of the module's (BaseHttpServer.cs
+        // 622-637, which runs before any handler lookup); a POST is not, and falls
+        // to the same 404 the GET above records. Both are here because the release
+        // case above only ever sent a GET, so neither of the two decisions the
+        // dispatcher makes on an unregistered path was witnessed.
+        Record("released-options", "h", Head("OPTIONS", "/lslhttp/" + released + "/"), null, null, Quick);
+        Record("released-post", "h", WithLength(Head("POST", "/lslhttp/" + released + "/"), 6), Ascii("posted"), null, Quick);
+
         Record("unknown-code", "h", Head("GET", "/lslhttp/" + UnknownCode + "/"), null, null, Quick);
 
         Record("tls-hit", "s", Head("GET", s + "/"), null, "saw ", Quick, tls: true);
         Record("plain-on-tls-port", "s", Head("GET", s + "/"), null, null, Quick);
         Record("tls-on-plain-port", "h", ClientHello(), null, null, Quick);
+
+        // The right transport on the wrong address, which is what the three above
+        // are not: they put the wrong bytes on a socket, these put a well-formed
+        // request for the other family's path on the right socket. The two
+        // registrations are separate — the plain listener is handed a
+        // poll-service handler for /lslhttp/ codes only and the TLS listener one
+        // for /lslhttps/ codes only (UrlModule.cs 274 and 341) — so a request for
+        // the other family's path finds no handler on the listener that received
+        // it and goes to the ordinary dispatcher instead of to UrlModule. What is
+        // witnessed is therefore the listener's 404 and a script that said nothing,
+        // and not the module's own 404, which a released code does get, and not an
+        // answer from the script.
+        Record("plain-port-secure-path", "h", Head("GET", "/lslhttps/" + secure + "/"), null, null, Quick);
+        Record("tls-port-plain-path", "s", Head("GET", a + "/"), null, null, Quick, tls: true);
 
         // Last, because it may end the script: a body over the VM's ceiling is
         // accounted into a script that has 131,072 bytes to its name
@@ -567,6 +676,20 @@ internal sealed class Recorder : IDisposable
         byte[] tooBig = new byte[BodyOverScriptMemory];
         Array.Fill(tooBig, (byte)'b');
         Record("body-over-script-memory", "h", WithLength(Head("POST", a + "/"), tooBig.Length), tooBig, null, Long);
+
+        // The at-limit upload, complete, and last of all because it is the largest
+        // thing the run does: 78,905,344 bytes go out on the wire and the pin reads
+        // them whole before the script sees one of them (UrlModule.cs 796-803). The
+        // case above records the same mechanism at the size where the VM's ceiling
+        // bites; this one records the bound the wire actually hits, at the size the
+        // parser allows and not one byte under it. One byte more is refused on the
+        // header alone and the recording carries that 400 (body-one-over-bound), so
+        // what this case has to show is the other side: a complete upload of exactly
+        // the bound is accepted, completed and read, and what comes back is not a
+        // refusal.
+        byte[] atLimit = new byte[BodyBound];
+        Array.Fill(atLimit, (byte)'a');
+        Record("body-at-limit-upload", "h", WithLength(Head("POST", a + "/"), atLimit.Length), atLimit, null, Long);
     }
 
     /// <summary>
@@ -595,6 +718,9 @@ internal sealed class Recorder : IDisposable
                 "case " + name + ": the script never said a line beginning \"" + saidPrefix + "\"; it said "
                 + (harness.Said.Count == 0 ? "nothing" : string.Join(" | ", harness.Said)));
 
+        string said = SaidText();
+        CheckReportedPort(name, said, answer.ClientPort);
+
         entries.Add(new Entry(
             name,
             port,
@@ -602,7 +728,53 @@ internal sealed class Recorder : IDisposable
             body is null ? "-" : Bytes.Escape(body),
             Bytes.Escape(OrderHeaders(answer.Bytes)),
             answer.End,
-            SaidText()));
+            said));
+    }
+
+    /// <summary>
+    /// The label the script writes the pin's reported <c>remote_port</c> under. The
+    /// script is a string constant and cannot name this one, so the two are kept
+    /// together by the check below, which fails the run when the label is there and
+    /// holds no digits: a rename on either side reddens the recording rather than
+    /// leaving a port in it that no rule replaces.
+    /// </summary>
+    private const string ReportedPort = "rport [";
+
+    /// <summary>
+    /// Check the port the pin reported against the port this recorder's own socket
+    /// was bound to, and fail the run when they are not the same.
+    ///
+    /// <para>
+    /// <c>remote_port</c> is the one recorded value that differs on every run: the
+    /// ephemeral port the operating system chose for this connection.
+    /// <see cref="Tokens"/> replaces it, but only after it has been checked, because
+    /// a token standing for "the port the pin read from this connection" is a claim
+    /// and the claim is what makes the witness worth anything — a listener that
+    /// reported the port of its own socket, or of some other connection, would
+    /// otherwise be masked by the very token meant to hide it. The check is the
+    /// report against the socket and not against a second reading of the pin.
+    /// </para>
+    ///
+    /// <para>
+    /// A case the pin refuses before the script sees it says nothing at all and so
+    /// reports no port; those carry no label and pass without one.
+    /// </para>
+    /// </summary>
+    private static void CheckReportedPort(string name, string said, int clientPort)
+    {
+        int at = said.IndexOf(ReportedPort, StringComparison.Ordinal);
+        if (at < 0)
+            return;
+
+        int open = at + ReportedPort.Length;
+        int close = said.IndexOf(']', open);
+        string reported = close < 0 ? string.Empty : said[open..close];
+        string socket = clientPort.ToString(CultureInfo.InvariantCulture);
+        if (reported != socket)
+            throw new InvalidOperationException(
+                "case " + name + ": the pin reported remote_port \"" + reported
+                + "\" and this recorder's own socket was bound to \"" + socket
+                + "\"; the port the fixture would carry is not the one the pin read from this connection");
     }
 
     /// <summary>
@@ -721,6 +893,15 @@ internal sealed class Recorder : IDisposable
         client.ReceiveTimeout = 5000;
         NetworkStream raw = client.GetStream();
 
+        // The endpoint of the peer that connected, and the peer here is this
+        // recorder's own socket. The pin hands that endpoint to the script as
+        // remote_addr and remote_port (HttpClientContext.cs 190-191, from a field
+        // named LocalIPEndPoint that the constructor fills with the parameter its
+        // own documentation calls the client), so remote_port is a number this run
+        // chose and no other run will choose it. Record checks what the pin
+        // reported against it, and Tokens replaces it.
+        int clientPort = (client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+
         if (tls)
         {
             using SslStream secure = new(raw, false, TrustPeer, null);
@@ -730,7 +911,7 @@ internal sealed class Recorder : IDisposable
             }
             catch (Exception error) when (error is AuthenticationException or IOException or SocketException)
             {
-                return new Answer([], EndTls);
+                return new Answer([], EndTls, clientPort);
             }
 
             try
@@ -742,7 +923,7 @@ internal sealed class Recorder : IDisposable
             }
             catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException)
             {
-                return new Answer([], EndReset);
+                return new Answer([], EndReset, clientPort);
             }
 
             if (endRequest)
@@ -760,7 +941,7 @@ internal sealed class Recorder : IDisposable
         }
         catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException)
         {
-            return new Answer([], EndReset);
+            return new Answer([], EndReset, clientPort);
         }
 
         if (endRequest)
@@ -800,6 +981,14 @@ internal sealed class Recorder : IDisposable
     /// out — its time or its bytes. The socket is polled rather than read blind so
     /// that a cap can end a read that would otherwise block, and so that "the peer
     /// closed" and "the recorder gave up" stay two different words in the fixture.
+    ///
+    /// <para>
+    /// The byte cap is honoured exactly and not approximately: each read asks for
+    /// the space the answer has left and no more. Appending a full buffer and
+    /// testing afterwards lets a short earlier read put the recorded answer up to
+    /// 16,383 bytes above the ceiling the constant states, which is the difference
+    /// between a bound that is a bound and a bound that is a hint.
+    /// </para>
     /// </summary>
     private static Answer Read(TcpClient client, Stream wire, TimeSpan cap)
     {
@@ -807,19 +996,24 @@ internal sealed class Recorder : IDisposable
         var buffer = new byte[16384];
         var until = DateTime.UtcNow + cap;
         string end = EndCap;
+        int clientPort = (client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
         while (DateTime.UtcNow < until)
         {
             if (!client.Client.Poll(50000, SelectMode.SelectRead))
                 continue;
 
+            int space = AnswerBound - (int)answer.Length;
+            if (space <= 0)
+                break;
+
             int read;
             try
             {
-                read = wire.Read(buffer, 0, buffer.Length);
+                read = wire.Read(buffer, 0, Math.Min(buffer.Length, space));
             }
             catch (Exception error) when (error is IOException or SocketException or AuthenticationException)
             {
-                return new Answer(answer.ToArray(), EndReset);
+                return new Answer(answer.ToArray(), EndReset, clientPort);
             }
 
             if (read <= 0)
@@ -837,7 +1031,7 @@ internal sealed class Recorder : IDisposable
                 break;
         }
 
-        return new Answer(answer.ToArray(), end);
+        return new Answer(answer.ToArray(), end, clientPort);
     }
 
     /// <summary>
@@ -911,12 +1105,27 @@ internal sealed class Recorder : IDisposable
         return string.Join(" | ", harness.Said.Select(line => Bytes.Escape(Encoding.UTF8.GetBytes(line))));
     }
 
-    /// <summary>A request head, with the headers every case carries.</summary>
+    /// <summary>
+    /// A request head, with the headers every case carries.
+    ///
+    /// <para>
+    /// Four of them are sent with values this recorder chose — <c>Host</c>,
+    /// <c>Accept</c>, <c>User-Agent</c> and <c>X-Ferroan-Case</c>, the last a name
+    /// no part of the pin knows — and all four are read back by the script's second
+    /// line. They are explicit rather than absent because the witness is the
+    /// difference between the three the pin consumes and the four it stores, and an
+    /// absent header answers the same empty string as a consumed one: only a value
+    /// on the wire can tell the two apart. <c>Content-Length</c> is the fifth and
+    /// is added by <see cref="WithLength"/> on the cases that carry a body.
+    /// </para>
+    /// </summary>
     private static byte[] Head(string method, string target, string extra = "")
     {
         string text = method + " " + target + " HTTP/1.1\r\n"
             + "Host: localhost\r\n"
+            + "Accept: application/ferroan\r\n"
             + "User-Agent: " + Agent + "\r\n"
+            + "X-Ferroan-Case: sent-explicitly\r\n"
             + extra
             + "\r\n";
         return Encoding.ASCII.GetBytes(text);
@@ -996,6 +1205,9 @@ internal sealed class Recorder : IDisposable
         + "#   <CODEn>   a UUID the pin made at random, numbered by first appearance in this file\n"
         + "#   <DATE>    the Date header of an answer\n"
         + "#   <PORT-H>  the plain listener's port, <PORT-S> the TLS listener's\n"
+        + "#   <CLIENT-PORT>  the ephemeral port of the recorder's own socket, which the pin\n"
+        + "#             reports to the script as remote_port. Recorder.CheckReportedPort checks\n"
+        + "#             it against that socket before the rule replaces it\n"
         + "#\n"
         + "# One more thing the rule does, in Recorder.OrderHeaders: an answer's X-SecondLife-*\n"
         + "# headers, its User-Agent and its Accept-CH are sorted ordinally among the positions\n"

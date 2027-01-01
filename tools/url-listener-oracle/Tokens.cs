@@ -34,6 +34,15 @@ namespace Ferroan.UrlListenerOracle;
 /// runner allocates both from the host's dynamic range, so neither is the same
 /// on the next run.
 /// </item>
+/// <item>
+/// The port the pin reported to the script as <c>remote_port</c>, written under
+/// the label <c>rport [</c>. That is the ephemeral port of the recorder's own
+/// socket: no two runs share it, and it is neither of the two the recorder bound.
+/// It is the one value of the four checked before it is replaced —
+/// <c>Recorder.CheckReportedPort</c> fails the run when the digits are not the
+/// port of the socket the pin answered on — because a token for it would otherwise
+/// hide a listener that reported the wrong endpoint.
+/// </item>
 /// </list>
 ///
 /// <para>
@@ -60,9 +69,9 @@ namespace Ferroan.UrlListenerOracle;
 /// A code token's number is the order in which its value first appears in the
 /// finished text, so one value keeps one token everywhere and two values never
 /// share one. The rule runs in this order — random UUIDs, then dates, then
-/// ports — and no token a rule writes can match a later rule's pattern: a token
-/// holds no dash, no comma and no second colon, so the three passes cannot
-/// change which token a value gets.
+/// ports, then the client port — and no token a rule writes can match a later
+/// rule's pattern: a token holds no dash, no comma, no second colon and no pair
+/// of square brackets, so the four passes cannot change which token a value gets.
 /// </para>
 ///
 /// <para>
@@ -86,6 +95,16 @@ internal sealed class Tokens
     /// <summary>A port number where the granted URL and the script's own view of it carry one.</summary>
     private static readonly Regex Port = new("localhost:[0-9]+", RegexOptions.CultureInvariant);
 
+    /// <summary>
+    /// The port the pin reported to the script as <c>remote_port</c>, which is the
+    /// ephemeral port of the recorder's own socket and neither of the two it bound.
+    /// The rule is anchored on the label the script writes it under and not on every
+    /// number in the file, because a bare number is too common to replace safely;
+    /// <c>Recorder.CheckReportedPort</c> has already compared the digits it finds
+    /// against the socket by the time this runs.
+    /// </summary>
+    private static readonly Regex ClientPort = new(@"rport \[[0-9]+\]", RegexOptions.CultureInvariant);
+
     private readonly Dictionary<string, string> codes = new(StringComparer.OrdinalIgnoreCase);
     private readonly int httpPort;
     private readonly int httpsPort;
@@ -103,6 +122,7 @@ internal sealed class Tokens
         text = RandomUuid.Replace(text, match => Code(match.Value));
         text = Rfc1123.Replace(text, _ => "<DATE>");
         text = Port.Replace(text, match => "localhost:" + PortToken(match.Value["localhost:".Length..]));
+        text = ClientPort.Replace(text, _ => "rport [<CLIENT-PORT>]");
         return text;
     }
 
