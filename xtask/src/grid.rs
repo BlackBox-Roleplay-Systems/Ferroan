@@ -4720,19 +4720,41 @@ fn start_region_with(
     // `store-handoff` or `prim-load` run then starts a second C# region in the
     // same directory after the first has exited - `RegionStore::Existing` at
     // 4207 skips `prepare_region_cwd` - and there this snapshot does carry the
-    // first start's bytes. A Docker region points `LOGDIR` at `/app/logdata`,
-    // mounted from `docker.rs`'s `host_log_dir` (1265-1272), which is neither
-    // folder the check joins, so there it reads the capture alone.
-    let window = live::snapshot_region_logs(&log, cwd)?;
+    // first start's bytes.
+    //
+    // A Docker region writes its own file somewhere the sweep does not reach, so
+    // the snapshot is told about it (Q954). `docker.rs`'s `launch` sets
+    // `LOGDIR=/app/logdata` on every container (870), `docker_mounts` below
+    // mounts `docker::host_log_dir(name)` (1267-1274) there, and `Program.cs`
+    // 126-128 takes the log directory from `LOGDIR` or `"."`, so the container's
+    // dated file lands in that host folder and in neither of the two folders
+    // `physics_log_dirs` joins. Before this the Docker arm read the process
+    // capture alone, and the capture spells the module's line the console's way
+    // -- `[ubODE]: ode library configuration`, the colon inside the brackets --
+    // while `ODE_MODULE_LINE` asks for the file's way, so a healthy containerized
+    // C# neighbour refused its own start. `name` is computed above the snapshot
+    // because the extra folder is keyed on it.
+    //
+    // The window scopes the extra folder as it scopes `cwd`'s own file, because
+    // `host_log_dir` sits under the live root, `docker_mounts` only creates it
+    // and nothing removes it: it outlives the run across Docker starts exactly as
+    // the region's own Serilog file does, so a second start in the same container
+    // finds the first one's lines in the same dated file.
+    let name = if spec.ferroan {
+        crate::docker::NAME_HOME
+    } else {
+        crate::docker::NAME_NEIGHBOUR
+    };
+    let extra = if docker {
+        vec![crate::docker::host_log_dir(name)]
+    } else {
+        Vec::new()
+    };
+    let window = live::snapshot_region_logs(&log, cwd, &extra)?;
     let mut proc = if docker {
         // region-start.sh cds to /app. The prepared working directory holds
         // the harness ini and the config-include links, so the image process
         // uses that directory and the same arguments as the host region.
-        let name = if spec.ferroan {
-            crate::docker::NAME_HOME
-        } else {
-            crate::docker::NAME_NEIGHBOUR
-        };
         let image = if spec.ferroan {
             crate::docker::REGION_IMAGE
         } else {
@@ -6160,10 +6182,13 @@ mod tests {
     /// call exists once, its condition is the selection and not Ferroan's side,
     /// and it sits between the ready wait's two neighbours - after the Basic arm
     /// that shares its shape and before the `require_listen` call that ends the
-    /// function. A count over the production half proves the source and not that
-    /// anything runs it; the run that does is the C# leg of Q954's two-server
-    /// course, whose `region.log` carries the ubODE library line the predicate
-    /// reads, and `docs/found/Q954.md` names the control that would fail.
+    /// function. The snapshot the same function takes is witnessed with it,
+    /// because the arm reads a window that has to carry the Docker mount's log
+    /// folder or the gate refuses a containerized region that started healthy.
+    /// A count over the production half proves the source and not that anything
+    /// runs it; the run that does is the C# leg of Q954's two-server course,
+    /// whose `region.log` carries the ubODE library line the predicate reads, and
+    /// `docs/found/Q954.md` names the control that would fail.
     ///
     /// The witness is not gated on Linux although the arm it reads is: it is a
     /// count over this file's text, so on the two platforms CI also builds it
@@ -6223,6 +6248,27 @@ mod tests {
             "the shipped witness is no longer inside `start_region_with`, between \
              the Basic arm and the end of the function, so it is not the start's \
              own gate"
+        );
+        // The snapshot the same arm reads its window from carries the Docker
+        // mount's host folder as its extra directory, and that folder is
+        // `docker::host_log_dir(name)` -- the one `docker_mounts` mounts at
+        // `/app/logdata` and `launch` points `LOGDIR` at -- and not an empty
+        // slice. Neither half is reachable by a test: `start_region_with` is
+        // Linux-only, refuses to run before a binary is built and launches a
+        // container. The unit test beside
+        // `the_shipped_selection_is_witnessed_on_the_csharp_side` drives the same
+        // layout over two temporary folders and shows the gate passing with the
+        // extra directory and refusing without it; what that test cannot show is
+        // that the grid's own call passes one, because the call needs a container.
+        let snapshot = "letextra=ifdocker{vec![crate::docker::host_log_dir(name)]}\
+                       else{Vec::new()};\
+                       letwindow=live::snapshot_region_logs(&log,cwd,&extra)?;";
+        assert_eq!(
+            squashed.matches(snapshot).count(),
+            1,
+            "the snapshot no longer walks the Docker region's mounted log folder \
+             beside the two folders `physics_log_dirs` reaches, so a containerized \
+             C# region's own Serilog file is never read and its start is refused"
         );
     }
 

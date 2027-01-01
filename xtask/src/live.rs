@@ -1773,8 +1773,12 @@ fn start_region_with_proxy(
     // Q153a: the published output folder is the region's working directory and
     // outlives the run, so the region's own Serilog file carries the previous
     // runs' lines beside this one's. Measure it before the spawn and let the
-    // evidence check read only what this start appended.
-    let window = snapshot_region_logs(&log, &publish)?;
+    // evidence check read only what this start appended. No extra folder here:
+    // this is the native standalone start, `spawn_region` runs the binary on the
+    // host and sets no `LOGDIR`, so `Program.cs` 126-128 takes `"."` and the
+    // dated file lands in `publish`, which [`physics_log_dirs`] already reaches
+    // as the region's working directory (Q954).
+    let window = snapshot_region_logs(&log, &publish, &[])?;
     let (mut child, tracked) = spawn_region(&binary, &publish, &config, &log, console)?;
     let waited = match wait_region(&mut child, &log, START_TIMEOUT) {
         Ok(waited) => waited,
@@ -2367,9 +2371,23 @@ fn wait_region(
 /// `grid.rs`'s `spawn_proc_with_input`, `live.rs`'s `spawn_region` and
 /// `docker.rs`'s `launch` each `fs::File::create` the file they point the
 /// region's stdout and stderr at, so every byte in it is this start's.
+///
+/// A Docker region adds a third folder and the window carries it too (Q954).
+/// `docker.rs`'s `launch` sets `LOGDIR=/app/logdata` on every container (870)
+/// and `docker_mounts` (`grid.rs` 4897-4916) mounts `docker::host_log_dir(name)`
+/// (1267-1274) there, so `Program.cs` 126-128 -- the log directory from `LOGDIR`
+/// or `"."` -- writes the container's dated file into that host directory and
+/// not into the region's working directory. Nothing removes it between runs,
+/// exactly as the published output folder is never cleared for a standalone one,
+/// so a second start in the same container finds the first one's lines in the
+/// same file, and here again the window is what makes the gate correct rather
+/// than the folder happening to be empty.
 #[derive(Default)]
 pub(crate) struct RegionLogWindow {
     lengths: Vec<(PathBuf, u64)>,
+    /// The directories [`snapshot_region_logs`] walked beside
+    /// [`physics_log_dirs`]'s two, in the order it walked them.
+    extra: Vec<PathBuf>,
 }
 
 impl RegionLogWindow {
@@ -2384,10 +2402,26 @@ impl RegionLogWindow {
                 usize::try_from(*length).unwrap_or(usize::MAX)
             })
     }
+
+    /// The directories the snapshot walked beside [`physics_log_dirs`]'s two.
+    ///
+    /// [`physics_log_text_within`] chains them onto those same two instead of
+    /// calling [`physics_log_dirs`] a second time, because the reader has to walk
+    /// the set the snapshot measured and no other. A directory the snapshot
+    /// walked and the reader did not is one no offset was taken for; a directory
+    /// the reader walked and the snapshot did not measures as zero and so reads
+    /// whole, which is the false green a whole-folder read gets -- arrived at by
+    /// the two lists drifting apart rather than by dropping the window.
+    pub(crate) fn extra(&self) -> &[PathBuf] {
+        &self.extra
+    }
 }
 
 /// The directory names [`physics_log_text`] joins: the capture's own folder and,
-/// when it differs, the region's working directory.
+/// when it differs, the region's working directory. A Docker region's mount is
+/// neither of them, so [`snapshot_region_logs`] chains [`RegionLogWindow::extra`]
+/// onto this list and [`physics_log_text_within`] chains that same list onto it
+/// again: the two walk one set, and not two that happen to agree.
 fn physics_log_dirs(log: &Path, cwd: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(parent) = log.parent() {
@@ -2409,9 +2443,21 @@ fn is_region_server_log(name: &str) -> bool {
 /// Record the length of every region Serilog file before a start. Call it after
 /// the working directory is prepared and before the region is spawned; the
 /// evidence checks read only what is appended from here.
-pub(crate) fn snapshot_region_logs(log: &Path, cwd: &Path) -> Result<RegionLogWindow, String> {
+///
+/// `extra` names the folders to walk beside [`physics_log_dirs`]'s two -- a
+/// Docker region's `host_log_dir`, which neither of those reaches -- and they are
+/// kept on the window so that [`physics_log_text_within`] reads the same set from
+/// the same offsets rather than measuring one list and reading another.
+pub(crate) fn snapshot_region_logs(
+    log: &Path,
+    cwd: &Path,
+    extra: &[PathBuf],
+) -> Result<RegionLogWindow, String> {
     let mut lengths = Vec::new();
-    for dir in physics_log_dirs(log, cwd) {
+    for dir in physics_log_dirs(log, cwd)
+        .into_iter()
+        .chain(extra.iter().cloned())
+    {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -2439,7 +2485,10 @@ pub(crate) fn snapshot_region_logs(log: &Path, cwd: &Path) -> Result<RegionLogWi
             }
         }
     }
-    Ok(RegionLogWindow { lengths })
+    Ok(RegionLogWindow {
+        lengths,
+        extra: extra.to_vec(),
+    })
 }
 
 /// A `--physics basicphysics` region has started that engine. The scene name
@@ -2807,8 +2856,9 @@ pub(crate) fn require_ferroan_jolt_physics(log: &Path, region: &str) -> Result<(
 const PHYSICS_LOG_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The evidence text for one start: the harness's own capture, then the bytes
-/// each region Serilog file in [`physics_log_dirs`] gained since
-/// [`snapshot_region_logs`] measured it.
+/// each region Serilog file in [`physics_log_dirs`] -- and in each of the
+/// [`RegionLogWindow::extra`] folders -- gained since [`snapshot_region_logs`]
+/// measured it.
 ///
 /// The whole text is one bounded read, not one bound per file (Q842c): the
 /// witness concatenates the capture and every matching file, so a per-file cap
@@ -2844,7 +2894,15 @@ fn physics_log_text_within(
     let mut budget = room;
     let capture = read_evidence(log, 0, &mut budget)?;
     let mut text = String::from_utf8_lossy(&capture).into_owned();
-    for dir in physics_log_dirs(log, cwd) {
+    // The capture first, then the two folders [`physics_log_dirs`] implies, then
+    // the caller's extras, in that order: the set [`snapshot_region_logs`]
+    // measured, walked in the order it measured it, so that no folder is read
+    // from an offset its snapshot never took.
+    let extra = window.extra();
+    for dir in physics_log_dirs(log, cwd)
+        .into_iter()
+        .chain(extra.iter().cloned())
+    {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -3799,7 +3857,7 @@ mod tests {
         // snapshot a start takes before it spawns.
         fs::write(&retained, &earlier_default).unwrap();
         fs::write(&log, "").unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
 
         // This start selects Jolt, and both files move after the snapshot.
         fs::write(&log, ready).unwrap();
@@ -3821,7 +3879,7 @@ mod tests {
         // Jolt run's success and nothing else: a start that logged nothing past
         // the ready line must not be satisfied by it.
         fs::write(&retained, &loaded).unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         fs::write(&log, ready).unwrap();
         let text = physics_log_text(&log, cwd, &window).unwrap();
         assert!(
@@ -3843,7 +3901,7 @@ mod tests {
         // one.
         fs::write(&retained, &earlier_default).unwrap();
         fs::write(&log, ready).unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         fs::write(cwd.join("OpenSim.Server.RegionServer20261224.log"), &loaded).unwrap();
         let text = physics_log_text(&log, cwd, &window).unwrap();
         assert!(
@@ -3882,7 +3940,7 @@ mod tests {
         };
         fs::write(&retained, scene("2026-12-23 04:04:12,331")).unwrap();
         fs::write(&log, "").unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         let error = require_basic_physics(&log, cwd, "Ferroan Test", &window).unwrap_err();
         assert!(error.contains("Ferroan Test"), "{error}");
         assert!(
@@ -3919,7 +3977,7 @@ mod tests {
         // that records the length both together reach.
         fs::write(&retained, format!("{earlier_default}{loaded}")).unwrap();
         fs::write(&log, ready).unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         let recorded = window.length_of(&retained);
 
         // Replaced by the two Jolt lines alone: shorter than the recorded length,
@@ -4041,7 +4099,7 @@ mod tests {
         // An earlier shipped run in the same working directory, then the snapshot
         // a start takes before it spawns.
         fs::write(&retained, &ode).unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
 
         // This start selected Jolt. The earlier run's line is behind the snapshot
         // and this start's own line is in front of it.
@@ -4059,7 +4117,7 @@ mod tests {
 
         // A retained Jolt run and a start that logged no module of its own.
         fs::write(&retained, &jolt).unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         fs::write(&log, ready).unwrap();
         let text = physics_log_text(&log, cwd, &window).unwrap();
         assert!(
@@ -4073,7 +4131,7 @@ mod tests {
 
         // The positive: this start's own line, appended after the snapshot.
         fs::write(&retained, "").unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         fs::write(&log, ready).unwrap();
         fs::write(&retained, &ode).unwrap();
         let text = physics_log_text(&log, cwd, &window).unwrap();
@@ -4083,6 +4141,183 @@ mod tests {
         );
         require_shipped_physics(&log, cwd, "home", &window)
             .unwrap_or_else(|error| panic!("the gate refused a start it witnesses: {error}"));
+        dir.assert_removed();
+    }
+
+    /// Q954: a containerized C# region writes its Serilog file under `LOGDIR`, so
+    /// the shipped gate has to read that folder or the process capture alone --
+    /// and the capture's console form of the module's line is not the spelling
+    /// [`ODE_MODULE_LINE`] asks for, so a healthy containerized neighbour refused
+    /// its own start.
+    ///
+    /// The two renderings below are this worktree's own retained rerun and not
+    /// invented ones: `.scratch/logs/rerun/cs-serilog.log` 842 is the region's
+    /// Serilog file and `.scratch/logs/rerun/cs-region.log` 137 is the process
+    /// capture, both at 04:01:32,837, one event written two ways. The file writes
+    /// `[ubODE] <message>` and the capture's console form writes
+    /// `[ubODE]: <message>`, so the module's own prefix -- the part that ties the
+    /// line to `ODEModule.cs` 89 rather than to a bare substring -- is a prefix of
+    /// one rendering and not of the other.
+    ///
+    /// The folder is read and the predicate is left alone, which is why the
+    /// review's second remedy was not taken: teaching the predicate the console
+    /// spelling would leave [`JOLT_ENABLED`] -- `[JOLT SCENE] enabled (physics =
+    /// Jolt).`, the same `[JOLT SCENE] ` prefix -- failing the same way on a
+    /// containerized C# Jolt region, because [`jolt_log_ok`] reads the same
+    /// capture. Reading the mounted file fixes all three gates at once and keeps
+    /// one spelling per gate. [`basic_physics_log_ok`] already survives both, its
+    /// two tests being bracket-free, and it is not changed.
+    ///
+    /// The layout is the container's: a working directory holding the capture, and
+    /// beside it the `docker-log/<container>` folder that is mounted at
+    /// `/app/logdata`. The capture is inside [`physics_log_dirs`]'s reach and the
+    /// mounted folder is not, which is the whole of the defect; the three phases
+    /// below are the pass the folder buys, the window still scoping it, and the
+    /// budget still charging it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_docker_region_s_mounted_log_answers_for_the_start_the_capture_refuses() {
+        /// One entry as `OpenSimLogFileFormatter.cs` 23-28 writes it: the stamp,
+        /// the level right-padded to five, then the message.
+        fn entry(stamp: &str, level: &str, message: &str) -> String {
+            format!("{stamp} {level:<5} {message}\n")
+        }
+        const STAMP: &str = "2027-01-01 04:01:32,837";
+        // The two messages, read out of the two retained files. The file's carries
+        // the configuration in quotes, which Serilog's own rendering of the
+        // `ODEModule.cs` 89 template puts there and the console's does not.
+        const FILE_MESSAGE: &str = "[ubODE] ode library configuration: \"ODE ODE_EXT_no_debug ODE_single_precision ODE_OPENSIM OS0.13.4\"";
+        const CONSOLE_MESSAGE: &str = "[ubODE]: ode library configuration: ODE ODE_EXT_no_debug ODE_single_precision ODE_OPENSIM OS0.13.4";
+        let file_line = entry(STAMP, "INFO", FILE_MESSAGE);
+        let console_line = entry(STAMP, "INFO", CONSOLE_MESSAGE);
+
+        // The defect, stated on the two renderings and not on the gate: the file's
+        // answers the predicate and the capture's does not, so a start whose
+        // evidence is the capture alone has no witness however healthy it was.
+        assert!(
+            shipped_physics_log_ok(&file_line),
+            "the retained file rendering no longer satisfies the predicate: {file_line}"
+        );
+        assert!(
+            !shipped_physics_log_ok(&console_line),
+            "the retained console rendering satisfies the predicate too, so the \
+             mounted folder is not what this test is about: {console_line}"
+        );
+        assert!(
+            file_line.contains(ODE_MODULE_LINE) && !console_line.contains(ODE_MODULE_LINE),
+            "the two renderings no longer differ on the module's own prefix, so \
+             what separates them here is something else: {file_line} / {console_line}"
+        );
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q954-docker-mounted-log");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        // `docker::host_log_dir(name)` is `<root>/docker-log/<name>` (`docker.rs`
+        // 1267-1274), `docker_mounts` (`grid.rs` 4897-4916) mounts that host
+        // folder at `/app/logdata`, and `docker.rs`'s `launch` points `LOGDIR` at
+        // it (870), where `Program.cs` 126-128 takes it. The test stands in for
+        // `<root>` with a second temporary folder and keeps the two levels below
+        // it, so what is on disk is the container's own shape and not a folder the
+        // sweep happens to reach: [`physics_log_dirs`] joins the capture's folder
+        // and the working directory, and neither is `mounted`.
+        let root = dir.path().join("live-root");
+        let mounted = root.join("docker-log").join(crate::docker::NAME_NEIGHBOUR);
+        let dated = mounted.join("OpenSim.Server.RegionServer20270101.log");
+        fs::create_dir_all(&mounted).unwrap();
+        // The capture: this start's own stdout, truncated at the spawn, carrying
+        // the console form and the ready line and nothing else. The ready line is
+        // not a Serilog entry -- `RegionReadyModule.cs` 204 sends it through
+        // `MainConsole.Instance.Output` and `ConsoleBase.cs` 87-110 writes it to
+        // stdout only -- so it is in the capture and not in the file, which is why
+        // the mounted file carries the module's line alone.
+        let capture = format!("{console_line}{READY}\n");
+        fs::write(&log, &capture).unwrap();
+        let extra = vec![mounted.clone()];
+        // Both windows are taken before the container writes anything, the way
+        // `start_region_with` takes its snapshot above the launch that calls
+        // `docker_mounts`: the folder is there and empty, so nothing is recorded
+        // and the file the container writes is read whole from an offset of zero.
+        let bare = snapshot_region_logs(&log, cwd, &[]).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &extra).unwrap();
+
+        // Phase one, the defect. The container writes its dated file after the
+        // snapshot.
+        fs::write(&dated, &file_line).unwrap();
+        let error = require_shipped_physics(&log, cwd, "Ferroan Test", &bare)
+            .expect_err("the capture's console form is not the spelling the gate asks for");
+        assert!(
+            error.contains(ODE_MODULE_LINE),
+            "the refusal does not name the line the mounted folder carries: {error}"
+        );
+        // The sweep that was told about the folder reads it, and the gate passes on
+        // bytes the other sweep never saw.
+        require_shipped_physics(&log, cwd, "Ferroan Test", &window).unwrap_or_else(|error| {
+            panic!("the mounted file's own rendering did not satisfy the gate: {error}")
+        });
+        let text = physics_log_text(&log, cwd, &window).expect("both folders read");
+        assert!(
+            text.contains(FILE_MESSAGE),
+            "the mounted folder's bytes did not reach the evidence: {text}"
+        );
+        // The control, and the reason the pass above is the folder's and not the
+        // fixture's: the same two folders read without the extra one hold the
+        // capture exactly, and no spelling of the module's line in them.
+        let bare_text = physics_log_text(&log, cwd, &bare).expect("the capture reads");
+        assert_eq!(
+            bare_text, capture,
+            "the sweep reached a folder it was not told about"
+        );
+        assert!(
+            !bare_text.contains(ODE_MODULE_LINE),
+            "the capture alone carries `{ODE_MODULE_LINE}`, so the gate would have \
+             passed without the mounted folder: {bare_text}"
+        );
+
+        // Phase two, the window still scopes the folder it was told about.
+        // `host_log_dir` outlives the run -- `docker_mounts` creates it and nothing
+        // removes it -- so a second start in the same container finds the first
+        // one's lines in the same dated file, exactly as the region's own Serilog
+        // file does. A snapshot taken now records the length the line above
+        // reached, the read begins past it, and a file this start never wrote to
+        // contributes nothing: the evidence is the capture alone and the gate
+        // refuses. The control is the window taken before the file existed, over
+        // the same bytes on disk, which passes -- so the offset is what decides and
+        // not the folder.
+        let scoped = snapshot_region_logs(&log, cwd, &extra).unwrap();
+        assert_eq!(
+            scoped.length_of(&dated),
+            file_line.len(),
+            "the snapshot did not record the mounted file's length"
+        );
+        let error = require_shipped_physics(&log, cwd, "Ferroan Test", &scoped)
+            .expect_err("a previous start's line in the mounted folder answered for this one");
+        assert!(
+            error.contains(ODE_MODULE_LINE),
+            "the refusal does not name the line behind the offset: {error}"
+        );
+        require_shipped_physics(&log, cwd, "Ferroan Test", &window).unwrap_or_else(|error| {
+            panic!("the same bytes under the earlier window refused: {error}")
+        });
+
+        // Phase three, the budget still bites. The extra folder's bytes are charged
+        // against the same `live.physics-log-bytes` bound as every other file, so
+        // the capture's own length leaves nothing for them and the mounted file's
+        // first byte refuses through the id; one separator plus the file's own
+        // length fits it exactly, and the text is the two contributions and their
+        // charged separator.
+        let room = capture.len() as u64;
+        let error = physics_log_text_within(&log, cwd, &window, room).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::LIVE_PHYSICS_LOG_BYTES),
+            "the mounted folder's bytes did not refuse through the bound: {error}"
+        );
+        let text = physics_log_text_within(&log, cwd, &window, room + 1 + file_line.len() as u64)
+            .expect("the separator and the file's own bytes fit the budget exactly");
+        assert_eq!(text, format!("{capture}\n{file_line}"), "{text}");
+        // And the folder the bare window walks holds nothing to charge, so the same
+        // capture-only room admits the capture and nothing else.
+        let text = physics_log_text_within(&log, cwd, &bare, room).expect("the capture alone fits");
+        assert_eq!(text, capture, "{text}");
         dir.assert_removed();
     }
 
@@ -4239,7 +4474,7 @@ mod tests {
         // here, before the sibling exists, which is the order a real start runs in
         // and what makes the sibling's whole content count as appended.
         fs::write(&log, "").unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
         let sibling = cwd.join("OpenSim.Server.RegionServer20261226.log");
         fs::write(&sibling, &characters).unwrap();
 
@@ -4493,7 +4728,7 @@ mod tests {
         let second = cwd.join("OpenSim.Server.RegionServer20261226.log");
         fs::write(&first, &old).unwrap();
         fs::write(&second, &old).unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
 
         // Unchanged: nothing appended, nothing charged, nothing refused.
         let text = physics_log_text_within(&log, cwd, &window, 32).unwrap();
@@ -4546,7 +4781,7 @@ mod tests {
             let name = format!("OpenSim.Server.RegionServer2026{:04}.log", index);
             fs::write(cwd.join(name), "").unwrap();
         }
-        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let window = snapshot_region_logs(&log, cwd, &[]).unwrap();
 
         // The evidence is exactly the capture: forty empty files add forty
         // bytes of nothing under the old shape and none under this one.
