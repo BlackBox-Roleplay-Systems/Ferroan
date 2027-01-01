@@ -1294,9 +1294,11 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
-/// How many of one run's presence writes a failed settle's error lists, in the
-/// order the run's proxies saw them (`probe.presence-call-log`, Q974). The rest
-/// are counted and named as a count and never as text, and the drop is reported
+/// How many entries of one run's presence call log a failed settle's error
+/// lists, in the order the run's proxies saw them (`probe.presence-call-log`,
+/// Q974). An entry is one call, or one run of consecutive calls that posted the
+/// same form, and a dropped call never extends the entry listed before it. The
+/// rest are counted and named as a count and never as text, and the drop is reported
 /// through this id because the bound is the one place the line can lose the call
 /// that explains a leftover row. The pin has no matching cap -- it has no
 /// harness, no settle and no failure text -- so the bound is ours, and it is a
