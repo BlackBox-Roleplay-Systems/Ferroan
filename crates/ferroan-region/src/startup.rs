@@ -1,4 +1,47 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Server.RegionServer/OpenSimBase.cs
+//   Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//   Source/OpenSim.Framework/GridInfo.cs
+//   Source/OpenSim.Region.CoreModules/Scripting/LSLHttp/UrlModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//   Source/OpenSim.Region.CoreModules/Scripting/EMailModules/EmailModule.cs
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Framework/RegionInfo.cs
+//   Source/OpenSim.Services.Interfaces/IGridService.cs
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs
+//   plus 28 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The region's startup: `serve` split into one function per stage, in the
@@ -285,6 +328,25 @@ pub(super) async fn serve(
         &mut estate_fanout_jobs,
     )
     .await?;
+    // Q942's first finding needs a delivery handle in two places that start at
+    // different stages: the group subscription `grid_instant_message::attach`
+    // builds for the region's XML-RPC dispatch, and the group chat and notice
+    // create paths `stage_circuits` builds inside the circuit dispatch. Both must
+    // spend from **one** budget, because `FrameDelivery::new` allocates a fresh
+    // `DeliveryBudget` and a clone shares it — Q942's second finding, and
+    // [docs/limits/region.group-chat-deliveries.md](../../../docs/limits/region.group-chat-deliveries.md)
+    // registers one aggregate for the region. So the handle is built here, from
+    // the same `terrain` both consumers read, and split the way `estate_connector`
+    // is split below: a clone to `stage_http`, the original moved to
+    // `stage_circuits`. A region with no frame has nothing to deliver and no
+    // subscriber is built, so the two are `Some` together.
+    let group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>> =
+        terrain.as_ref().map(|frame| {
+            let delivery: Arc<dyn ferroan_region::group_chat::Delivery> = Arc::new(
+                ferroan_region::group_chat::FrameDelivery::new(Arc::clone(frame)),
+            );
+            delivery
+        });
     let (
         mut http,
         stop_http,
@@ -308,6 +370,7 @@ pub(super) async fn serve(
         remote_admin_listener,
         &teleport_hub,
         estate_connector.clone(),
+        group_delivery.clone(),
     )
     .await?;
     // Q675: the region's one map upload worker. It draws the tile from a
@@ -375,6 +438,7 @@ pub(super) async fn serve(
         &mut http,
         estate_handler,
         estate_connector,
+        group_delivery,
         estate_fanout_jobs,
         restart,
         end,
@@ -1626,6 +1690,72 @@ async fn stage_workers(
         experience.bind_metadata_scene(Arc::new(
             ferroan_region::experience_caps::FrameMetadataScene::new(Arc::clone(frame)),
         ));
+        // Q721's three frame seams, bound here for the same reason as the scene
+        // read above and before the first login. The module's own enable setting
+        // goes first (Q721's review FIX 1): `AddRegion` (`ExperienceModule.cs`
+        // 70-71 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) returns
+        // before it subscribes `OnAvatarEnteringNewParcel` at 75 when `m_Enabled`
+        // is false, so the frame is told which of the two states the region is
+        // in and its parcel-entry call site raises nothing when the answer is
+        // `false`. It rides the frame's own request channel and is answered
+        // before the two seams below are posted, so no revocation can be queued
+        // behind an install that had not landed yet.
+        let experience_module = ferroan_region::experience_caps::enabled(&config.server);
+        match frame.set_experience_module(experience_module) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the [Experience] module state was not installed, so the parcel-entry revocation cause runs whatever the config says: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the [Experience] module state was not installed, so the parcel-entry revocation cause runs whatever the config says: {error}"
+                );
+            }
+        }
+        // The block cause's hop carries the `UpdateScriptExperiencePerms` call
+        // `SetExperiencePermissions` makes at 382 when the avatar blocks an
+        // Experience, and the cache is the `m_ExperiencePermissions` counterpart
+        // the revocation walk reads at 664 — the region's dependency runs the
+        // other way from the scene's, so the walk reaches it through
+        // `ferroan_scene::ExperienceAllowed` and not through a copy. Both are
+        // bound only when the module is on, which is the pin's own shape:
+        // `RegionLoaded` 95-96 returns before it registers the caps, resolves
+        // the service or subscribes `OnNewClient`, so a disabled region never
+        // fills the cache and a walk that ran would read 664's false branch and
+        // clear every grant the avatar gave. `simulation.rs` 676 already skips
+        // the login cache fill on the same setting, and the caps are granted only
+        // under it (`experience_caps::grant` 390-392), so the PUT the hop serves
+        // is unreachable either way; the gate keeps the three seams in one state
+        // rather than leaving two of them installed for a module the pin never
+        // loaded. A region without a frame keeps none of them, as the media
+        // capability keeps none. Neither install can fail while the frame is
+        // still serving, and a refused one warns and leaves the region running,
+        // as the estate Experience door's install at `circuit_dispatch.rs`
+        // 278–289 does.
+        if experience_module {
+            experience.bind_revoke_scene(Arc::new(
+                ferroan_region::experience_caps::FrameRevokeScene::new(Arc::clone(frame)),
+            ));
+            let cache: Arc<dyn ferroan_scene::ExperienceAllowed> =
+                Arc::new(experience.permission_cache());
+            match frame.set_experience_allowed(Some(cache)) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the experience permission cache was not installed, so the revocation walk reads no cache and revokes every Experience grant on the next parcel entry: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the experience permission cache was not installed, so the revocation walk reads no cache and revokes every Experience grant on the next parcel entry: {error}"
+                    );
+                }
+            }
+        }
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();
@@ -1755,9 +1885,26 @@ async fn stage_workers(
         // full-queue refusal for a write nothing would perform.
         match frame.appearance_inbox() {
             Some(inbox) if !config.avatar_server_uri.is_empty() => {
+                // Q917: the inventory service resolves the outfit the job
+                // carries to the assets the items name. A region without its
+                // URI passes `None`, and the worker then writes the stored rows
+                // and none of what the viewer listed, which it logs.
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory =
+                    http.and_then(|http| InventoryClient::new(&config.inventory_server_uri, http));
                 appearance_save = Some(ferroan_region::appearance_save::spawn(
                     inbox,
                     config.avatar_server_uri.clone(),
+                    inventory,
+                    // Q917 FIX 4: the frame takes the resolutions the worker's
+                    // inventory lookups named, the way the pin's
+                    // `SetAppearanceAssets` writes them onto the presence it
+                    // resolves (AvatarFactoryModule.cs 921, 970).
+                    Arc::clone(frame),
                 ));
             }
             Some(_inbox) => {
@@ -2593,17 +2740,29 @@ async fn stage_workers(
                 );
             }
         }
-        // All four install before logins are enabled, as the parcel and give
+        // All six install before logins are enabled, as the parcel and give
         // sinks do; the hub itself is built beside the drives above, so
         // the estate handler's attach shares it (Q663). The landmark source
         // joined the same call in Q482e: `ServerTeleport::Landmark` reads the
         // destination region through it before the circuit reduces the
-        // landmark's position (`EntityTransferModule.cs` 1652, 1660).
+        // landmark's position (`EntityTransferModule.cs` 1652, 1660). Q916's
+        // two viewer reads joined it last: a `TeleportLandmarkRequest` (65)
+        // reads its landmark asset through the first and a
+        // `RegionHandleRequest` (309) through the second, and neither reaches
+        // the frame, because the pin runs both from `LLClientView`'s own packet
+        // handler (`LLClientView.cs` 10717 and `ServiceThrottleModule.cs` 125
+        // at Pin10 `7dbaf74dd6`).
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
             Arc::new(ferroan_region::grid::GridNameSource::new(&config)),
             Arc::new(ferroan_region::grid::GridLandmarkSource::new(&config)),
+            Arc::new(ferroan_region::viewer_reads::GridLandmarkAssetSource::new(
+                &config,
+            )),
+            Arc::new(ferroan_region::viewer_reads::GridRegionHandleSource::new(
+                &config,
+            )),
         );
         let sink_hub = teleport_hub.clone();
         let installed = frame
@@ -3116,6 +3275,13 @@ async fn stage_http(
     // `stage_circuits`, so the route and the (260) `estatechangeinfo`
     // completion post through the one connector and the one queue.
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding), a clone of the
+    // one `serve` builds. `attach` spends it on the group subscription it mounts
+    // for the XML-RPC dispatch, and `serve` moves the original to `stage_circuits`
+    // so the circuit's group chat and notice create path spend from the same
+    // `DeliveryBudget`; a second handle would be a second aggregate, which
+    // `docs/limits/region.group-chat-deliveries.md` does not register.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -3283,6 +3449,8 @@ async fn stage_http(
         terrain,
         &config.control_plane,
         remote_admin_shared.as_ref(),
+        &config.groups,
+        group_delivery,
     )
     .await;
     let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
@@ -3741,6 +3909,14 @@ async fn stage_circuits(
     // posts through. `serve` moves it here after cloning it for `stage_http`,
     // so the route and the cap share the one connector and the one queue.
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame and clones it into `stage_http` for the group subscription
+    // `grid_instant_message::attach` mounts, moving the original here; the dispatch
+    // clones it into group chat and into the notice create path. The two stages
+    // must share it, because a construction allocates a fresh `DeliveryBudget` and
+    // a clone shares the `Arc`, and
+    // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
     estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     restart: tokio::sync::watch::Receiver<bool>,
     end: tokio::sync::watch::Receiver<bool>,
@@ -3768,6 +3944,7 @@ async fn stage_circuits(
         caps.clone(),
         estate_handler,
         estate_connector,
+        group_delivery,
         estate_fanout,
         simulation.clone(),
     ));
@@ -4974,6 +5151,153 @@ mod tests {
             below_register[..close + 3].contains("LOGINS ENABLED"),
             "the logins-enabled line left the register stage, so the order \
              above no longer places the install before it"
+        );
+    }
+
+    /// Q721's two frame seams, installed in the stage above and for the same
+    /// reason: before the first login. The block cause's hop needs a
+    /// `RevokeScene` and the revocation walk needs the permission cache, and a
+    /// region that installs neither still answers every PUT and still runs the
+    /// walk — it stores and posts nothing, and revokes **every** Experience
+    /// grant on the next parcel entry, because the walk reads 664's false
+    /// branch for every agent at once. That is a silent difference, so it gets a
+    /// structural witness in the shape of the one above.
+    ///
+    /// Q721's review FIX 1 added a third install in front of them and a gate
+    /// around them: the module's own enable setting, which `AddRegion`
+    /// (`ExperienceModule.cs` 70-71 at Pin10) reads before it subscribes
+    /// `OnAvatarEnteringNewParcel` at 75, and the two seams bound only under it,
+    /// which is the pin's own shape at `RegionLoaded` 95-96. The gate is
+    /// witnessed here for the same reason the seams are: a stage that installed
+    /// both for a module the pin never loaded leaves the walk reading 664's
+    /// false branch for every agent, which is the silent difference above with
+    /// the config switched off.
+    ///
+    /// The mutations this reddens are the installs' own: any of the three
+    /// deleted, any moved out of `stage_workers` into a stage after it, the hop's
+    /// handle coming from somewhere other than the frame the region is starting,
+    /// the cache coming from somewhere other than the caps' own permission cache —
+    /// which would leave the walk reading a second writer of state the cache
+    /// owns — either install's `Result` being unwrapped, which turns a refused
+    /// install into a panic at startup instead of the warning below, the module
+    /// setting's not being read from the config, and either seam moving out from
+    /// under the gate.
+    ///
+    /// No test here drives `stage_workers`, for the reason the witness above
+    /// gives: it needs the region's whole config and spawns the region's
+    /// workers. The behavioural halves are
+    /// `the_block_cause_posts_only_for_a_block_the_service_stored` and
+    /// `an_unbound_revoke_scene_lets_a_stored_block_answer_without_panicking` in
+    /// `experience_caps.rs`, which bind a recording scene and drive the real
+    /// PUT, `a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry`
+    /// in `crates/ferroan-scene`, which drives the walk with the seam absent, and
+    /// the pair `a_disabled_region_revokes_nothing_on_a_parcel_entry` and
+    /// `an_enabled_region_revokes_on_the_same_parcel_entry` in
+    /// `crates/ferroan-scene`'s `frame/tests/experience_revoke.rs`, which drive
+    /// the parcel entry under both settings and read the grant either way.
+    #[test]
+    fn stage_workers_installs_the_two_frame_seams_q721_binds() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close, read the way
+        // the witness above reads it.
+        let (_, below) = source
+            .split_once("async fn stage_workers(")
+            .expect("stage_workers");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        // The module's own state, read from the config's `[Experience]` section
+        // and answered before the two seams are posted, so no revocation is
+        // queued behind an install that had not landed yet.
+        let squashed = squash(stage);
+        assert!(
+            stage.contains("ferroan_region::experience_caps::enabled(&config.server)")
+                && squashed.contains("matchframe.set_experience_module(experience_module)"),
+            "the stage does not install the module's enable setting over the \
+             frame's request channel and answer its `Result`, so the frame raises \
+             the parcel-entry cause whatever the config says — which is the \
+             regression FIX 1 found, a disabled region clearing a persisted grant"
+        );
+
+        // The gate: both seams inside the block the setting opens. The check is
+        // the seam's own indentation and not its position relative to the gate's
+        // opening, because a seam moved past the block's close is still after it
+        // and still contains the string; `cargo fmt` leaves a gated block one
+        // level deeper than its own `if`, so the indent is the reading that says
+        // which of the two a seam is in.
+        let gate = stage
+            .find("if experience_module {")
+            .expect("the gate the module setting opens");
+        // The indent of whatever sits at `at`, read off the line it is on.
+        let indent_of = |at: usize| {
+            let line = stage[..at].rfind('\n').map(|at| at + 1).unwrap_or(0);
+            stage[line..at].chars().take_while(|c| *c == ' ').count()
+        };
+        let gate_indent = indent_of(gate);
+        assert!(
+            stage[..gate].contains("frame.set_experience_module(experience_module)"),
+            "the module's enable setting is installed after the gate, so the gate \
+             reads a value the frame has not been told yet"
+        );
+        for (seam, what) in [
+            (
+                "experience.bind_revoke_scene(Arc::new(",
+                "the block cause's RevokeScene",
+            ),
+            (
+                "frame.set_experience_allowed(Some(cache))",
+                "the walk's permission cache",
+            ),
+        ] {
+            let at = stage
+                .find(seam)
+                .unwrap_or_else(|| panic!("the stage does not bind {what}"));
+            assert!(
+                at > gate,
+                "{what} is bound before the gate, so a region with the module off \
+                 installs a seam the pin never loaded"
+            );
+            assert!(
+                indent_of(at) > gate_indent,
+                "{what} sits at the gate's own indentation rather than one level \
+                 inside it, so it is installed whatever the config says"
+            );
+        }
+
+        // The block cause's hop: over the frame the region is starting, under
+        // the caps chain the PUT handler reads.
+        assert!(
+            stage.contains("experience.bind_revoke_scene(Arc::new(")
+                && squashed.contains(
+                    "ferroan_region::experience_caps::FrameRevokeScene::new(Arc::clone(frame))"
+                ),
+            "the stage does not bind the frame as the block cause's RevokeScene, \
+             so a shipped region stores an avatar's block and posts no walk"
+        );
+
+        // The walk's cache: the caps' own permission cache and not a copy of
+        // it, behind the trait the scene crate can name.
+        assert!(
+            stage.contains("frame.set_experience_allowed(Some(cache))")
+                && squashed.contains("Arc::new(experience.permission_cache())"),
+            "the stage does not install the caps' own permission cache as the \
+             walk's ExperienceAllowed, so the walk reads a second writer of \
+             state the cache owns or reads none at all"
+        );
+
+        // And the install answers the door's `Result`, so a refusal warns and
+        // leaves the region running rather than failing the stage: the pin's own
+        // 380 answers false for an avatar that has gone and the walk then does
+        // nothing, which is the same shape.
+        assert!(
+            squashed.contains("matchframe.set_experience_allowed(Some(cache))"),
+            "the cache install does not answer the door's `Result`, so a refused \
+             install panics at startup instead of warning and leaving the region \
+             running"
         );
     }
 

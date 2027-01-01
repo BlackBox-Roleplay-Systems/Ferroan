@@ -25,9 +25,12 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
 }
 
 /// [`run_into`] with the tool's `--doc <doc>` argument appended to the action.
-/// The experience tool writes two documents from one build — Q643's
-/// `caps.json` and Q644's `preferences.json` — and both take the same fixture
-/// directory and the same revision.
+/// The experience tool writes four documents from one build — Q643's
+/// `caps.json`, Q644's `preferences.json`, Q669's `write.json` and Q721's
+/// `revoke.json` — and all four take the same fixture directory and the same
+/// revision. Each is its own file because each file's case count and byte size
+/// are quoted in documents of its own, and regenerating one would make those
+/// quotes stale.
 pub fn run_into_doc(
     name: &str,
     project: &str,

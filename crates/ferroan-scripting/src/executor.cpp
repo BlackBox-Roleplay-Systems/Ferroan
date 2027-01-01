@@ -3846,6 +3846,17 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     }
 }
 
+// The lane's park, declared here because the binding fragments included below
+// may call it from a trampoline of their own: Q451's three-argument
+// `llTransferOwnership` derives its options argument — the one LSL type the
+// wire's readers refuse — into an integer, then parks the call by name. The
+// definition sits below the inner anonymous namespace's close, beside the
+// session helpers the generated code calls, for the reason that helper's own
+// note records: a definition left in the inner one leaves this declaration
+// undefined at link, the nested unnamed namespace being a namespace of its
+// own.
+static int ferroan_lane_park(lua_State *L, const char *fn, size_t fn_len);
+
 // The generated host bindings of Q432b, Q432c and Q370's lane kind: the
 // function ids, the trampolines from src/bindings/, register_pure and
 // register_scene, and the lane entry list `register_lane_bindings` below
@@ -11152,7 +11163,7 @@ struct StartRecord : HostRecord {
     std::vector<uint8_t> lane_args; // the packed arguments (the wire format below)
     bool lane_error = false;        // the host function refused the call (an argument it cannot read)
     bool lane_answered = false;     // the scheduler stored the answer; the continuation reads it
-    uint8_t lane_value_kind = 0;    // LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY
+    uint8_t lane_value_kind = 0;    // LANE_VALUE_NONE / STRING / KEY / INT
     std::vector<uint8_t> lane_value;
     // The sleep the answer carries is the scheduler's own (the pin's return
     // Delay parks the script on its sleep heap, ProcessSyscallReturns
@@ -11294,6 +11305,12 @@ int ran_code(int event) {
     // `sensor` first because its ran code is the lower of the two.
     case Luau::LSLEvent::Sensor: return FERROAN_RAN_SENSOR;
     case Luau::LSLEvent::NoSensor: return FERROAN_RAN_NO_SENSOR;
+    // Q721: the denial the region posts to the scripts of the one item whose
+    // grant ended once an Experience grant may no longer stand
+    // (ExperienceModule.cs 710-716 at Pin10), through the same posted-event
+    // path as every other kind.
+    case Luau::LSLEvent::ExperiencePermissionsDenied:
+        return FERROAN_RAN_EXPERIENCE_DENIED;
     default: return 0;
     }
 }
@@ -11376,6 +11393,10 @@ enum LaneValueKind : uint8_t {
     LANE_VALUE_NONE = 0,
     LANE_VALUE_STRING = 1,
     LANE_VALUE_KEY = 2,
+    // Q451: the answer of a deferred body whose pin signature returns `int`.
+    // The wire carries the eight little-endian bytes of the i64 (lane.rs
+    // `LaneAnswer::wire`); the answer entry refuses any other width.
+    LANE_VALUE_INT = 3,
 };
 
 // The function name's bound. LSL function names are short identifiers; the
@@ -11456,6 +11477,25 @@ static int ferroan_lane_call_k(lua_State *L, int status) {
         luaSL_pushuuidlstring(L, reinterpret_cast<const char *>(record->lane_value.data()),
                               record->lane_value.size());
         break;
+    case LANE_VALUE_INT: {
+        // The scheduler stored the width `LaneAnswer::Int`'s wire carries —
+        // eight bytes, little endian — and the answer entry refuses any other,
+        // so a record without that width is the wiring's bug: the script stops
+        // with the message rather than answer a number no body produced.
+        if (record->lane_value.size() != sizeof(int64_t)) {
+            luaL_error(L, "lane integer answer has the wrong width");
+        }
+        int64_t value = 0;
+        std::memcpy(&value, record->lane_value.data(), sizeof(value));
+        // The engine's integer push, the one `push_start_change` and the
+        // engine's own LSL code use (llsl.cpp 1374-1386): a bare
+        // `lua_pushinteger` lands under the VM's number tag, which
+        // `luaSL_lsl_type` reads as a float, so `(string)` on the answer would
+        // render "0.000000" where the pin's 32-bit box renders "0". The
+        // narrowing is the engine's own — an LSL integer is 32 bits.
+        luaSL_pushnativeinteger(L, static_cast<int>(value));
+        break;
+    }
     default:
         // A void function answers nothing: the pin pushes nothing for a null
         // result (SyscallShim.cs Defer 1136-1143).
@@ -11466,147 +11506,15 @@ static int ferroan_lane_call_k(lua_State *L, int status) {
     return 1;
 }
 
-// One host function serves every deferred lane call. The closure carries the
-// LSL function name as its upvalue; the call's arguments are read off the
-// stack the declared signature gives them (a host call runs at the call's
-// base, so they sit at 1 and beyond). On the first entry the request is
-// recorded in the session record and the script is suspended with
-// `lua_break`: the frame stays on the stack with this closure's continuation
-// (`ferroan_lane_call_k`) registered, so the resume re-enters the continuation
-// with the answer the scheduler stored. The lane's queues, workers, deadline,
-// failure value, cap, mode and sequence guard are the Rust scheduler's; this
-// function only carries the call across the C boundary.
-//
-// SAFETY: the record is the session's own, declared before the script that
-// points at it, and lives as long as the session; the host function and its
-// continuation read it on the script thread, the only thread that drives the
-// session. The argument bytes are the script's own strings and keys, bounded
-// by the engine's memory account before the wire copies them; the wire
-// carries each length exactly as stored and the scheduler parses every length
-// before it copies. `lua_break` is allowed here because a host call runs at
-// the call's base (LOP_CALL does not raise nCcalls for a C function), the same
-// basis the engine's own `lsl_change_state` yields on.
+// One host function serves every deferred lane call the generated
+// registrations install. The closure carries the LSL function name as its
+// upvalue; the call's arguments are read off the stack the declared signature
+// gives them (a host call runs at the call's base, so they sit at 1 and
+// beyond).
 static int ferroan_lane_call(lua_State *L) {
-    Script *script = Script::fromLuaState(L);
-    if (script == nullptr) {
-        return 0;
-    }
-    auto *record = static_cast<StartRecord *>(script->getHostContext());
-    if (record == nullptr || record->bad) {
-        return 0;
-    }
-    // The host function runs on the script thread, inside the drive, like
-    // every other binding; a call from another thread is the wiring's bug.
-    if (std::this_thread::get_id() != record->owner) {
-        record->off_thread = true;
-        record->bad = true;
-        return 0;
-    }
-    if (record->lane_parked) {
-        // A script parks in one call at a time, as the pin's single SyscallSeq
-        // does; a second defer before the first is answered is the wiring's
-        // bug, not something the script can reach.
-        record->lane_error = true;
-        return 0;
-    }
     size_t fn_len = 0;
     const char *fn = lua_tolstring(L, lua_upvalueindex(1), &fn_len);
-    if (fn == nullptr || fn_len == 0 || fn_len > kLaneFunctionBytes) {
-        record->lane_error = true;
-        return 0;
-    }
-    // Read the arguments. A host call runs at the call's base, so the call's
-    // arguments sit at 1 and beyond.
-    //
-    // The loop takes whatever arity the stack carries and bounds nothing but
-    // each argument's own bytes. That holds because the arity is fixed by the
-    // signature the compiler declared: region sessions compile LSL only
-    // (`luau_lsl_compile_asset`, :1271), and a declared LSL function's argument
-    // count is part of its source, which the engine's memory account charges.
-    // A later path that reaches this closure from Luau source would not have
-    // that, and repeated references to one string are not charged to the
-    // account, so this loop needs a bound on `top` before any such path exists.
-    int top = lua_gettop(L);
-    std::vector<uint8_t> wire;
-    wire.resize(4);
-    uint32_t count = 0;
-    bool bad = false;
-    for (int i = 1; i <= top; i += 1) {
-        const uint8_t type = luaSL_lsl_type(L, i);
-        if (type == static_cast<uint8_t>(LSLIType::LST_STRING) ||
-            type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
-            const bool is_key = type == static_cast<uint8_t>(LSLIType::LST_KEY);
-            size_t len = 0;
-            const char *text = nullptr;
-            // The engine's UUID_STR_LENGTH: 36 text characters plus the NUL.
-            char key_text[37];
-            if (is_key) {
-                bool compressed = false;
-                text = luaSL_checkuuid(L, i, &compressed);
-                if (text != nullptr && compressed) {
-                    // A compressed key is stored as 16 raw bytes, big endian,
-                    // with 0x00 bytes in it, so strlen cannot bound it. Render
-                    // the same 36-character lowercase text the engine's
-                    // uuid_bytes_to_str produces, so the wire carries the
-                    // representation the script sees (llsl.cpp's format).
-                    std::snprintf(key_text, sizeof(key_text),
-                        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                        (uint8_t)text[0], (uint8_t)text[1], (uint8_t)text[2],
-                        (uint8_t)text[3], (uint8_t)text[4], (uint8_t)text[5],
-                        (uint8_t)text[6], (uint8_t)text[7], (uint8_t)text[8],
-                        (uint8_t)text[9], (uint8_t)text[10], (uint8_t)text[11],
-                        (uint8_t)text[12], (uint8_t)text[13], (uint8_t)text[14],
-                        (uint8_t)text[15]);
-                    text = key_text;
-                    len = 36;
-                } else if (text != nullptr) {
-                    len = std::strlen(text);
-                }
-            } else {
-                text = lua_tolstring(L, i, &len);
-            }
-            if (text == nullptr) {
-                bad = true;
-                break;
-            }
-            lane_wire_arg(&wire, is_key ? LANE_ARG_KEY : LANE_ARG_STRING, text, len);
-        } else if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
-            lane_wire_arg_int(&wire, LANE_ARG_INT, lua_tointegerx(L, i, nullptr));
-        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
-            // The VM stores an LSL float as one f32 widened to a lua_Number, so
-            // narrowing back is exact for every value the VM itself produces and
-            // the wire carries those four bits (Q474). The cast is still taken
-            // through `narrow_to_float`, the same helper `ll_adjust_damage`'s
-            // float arm and the bridge's two number readers take: a plain
-            // `static_cast<float>` of a double outside f32 range is undefined,
-            // and a script's number is outside input whatever put it there. For
-            // an in-range value the helper is the cast unchanged, so the bits a
-            // recording carries do not move.
-            double value = lua_tonumberx(L, i, nullptr);
-            lane_wire_arg_float(&wire, LANE_ARG_FLOAT, narrow_to_float(value));
-        } else {
-            // The declared signature types the argument; a kind the wire does
-            // not carry is the wiring's bug, not the script's.
-            bad = true;
-            break;
-        }
-        count += 1;
-    }
-    if (bad) {
-        record->lane_error = true;
-        return 0;
-    }
-    put_u32(wire.data(), count);
-    record->lane_function.assign(fn, fn_len);
-    record->lane_args = std::move(wire);
-    record->lane_request = true;
-    record->lane_parked = true;
-    // Park: suspend the script. `lua_break` sets the break status and returns
-    // -1, so this call hands the VM a negative result and LOP_CALL leaves the
-    // frame in place with the continuation registered (lvmexecute.cpp). The
-    // drive sees `lane_parked` and stops; the lane owns the session until the
-    // answer resumes the continuation.
-    return lua_break(L);
+    return ferroan_lane_park(L, fn, fn_len);
 }
 
 // The pin's `llAdjustDamage` refusal text: `ShoutError` says "Script error: "
@@ -11727,6 +11635,34 @@ void register_lane(lua_State *L, const char *table, const char *lsl_name, const 
         lua_pushlstring(L, lsl_name, std::strlen(lsl_name));
         lua_pushcclosurek(L, ferroan_lane_call, short_name, 1, ferroan_lane_call_k);
         lua_rawsetfield(L, -2, short_name);
+    }
+    lua_pop(L, 1);
+}
+
+// Q451's `llTransferOwnership` entry: the one registration the binding
+// file's trampoline serves both arities under. The three-argument form parks
+// on the service lane — the pin's shim wraps its body in `Defer(self,
+// "llTransferOwnership", args, body, -6, false)` (SyscallShim.cs
+// 7547-7552) and the deferral advisor's default arm defers the name
+// (LSLSystemAPI.cs 91-177) — so the closure carries the lane's continuation,
+// and the trampoline derives the options argument the wire's readers refuse
+// into an integer before parking. The one-argument form rides the same
+// closure and stays synchronous: the pin's shim runs it inline (SyscallShim.cs
+// 7156-7160) and `scene_invoke` answers it inside the call, so the
+// continuation never runs for a call that does not break.
+//
+// This registration runs after populate_start's generated
+// `register_scene(L, "ll")`, which wrote the same field from marker 45103,
+// and replaces it — the ordering `register_start_reconciled_controls`'s call
+// site records (D-Q475). The table is `ll` alone, as the marker names: the
+// engine builds `llcompat` out of `lll.cpp` and the compat-eligible
+// accessors, and this name is in neither.
+void register_transfer_ownership(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        // No upvalue: the trampoline parks under the name it carries itself.
+        lua_pushcclosurek(L, ll_transfer_ownership, "TransferOwnership", 0, ferroan_lane_call_k);
+        lua_rawsetfield(L, -2, "TransferOwnership");
     }
     lua_pop(L, 1);
 }
@@ -12476,6 +12412,14 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llDamage", "Damage");
     register_lane(L, "ll", "llSetHealth", "SetHealth");
     register_lane(L, "llcompat", "llSetHealth", "SetHealth");
+    // Q451's `llTransferOwnership`: the three-argument form parks on the
+    // service lane as the pin's `Defer` shim routes it (SyscallShim.cs
+    // 7547-7552), and the region frame seats its body per session over the
+    // frame's own request channel the way `llDamage`'s sits. The
+    // registration replaces the generated scene entry for the same field —
+    // marker 45103's one-argument form rides the same closure and stays
+    // synchronous — so it runs after `register_scene(L, "ll")` above.
+    register_transfer_ownership(L, "ll");
     // `llAdjustDamage` is the one damage call that is not a lane call: the
     // engine declares it (`builtins.txt` 6,
     // `void llAdjustDamage( integer number, float new_damage )`) and the pin's
@@ -12834,6 +12778,26 @@ struct HeadEvent {
     // carries no array. A scalar, so unlike the four pointer kinds it needs
     // no length and no presence test at the boundary.
     int32_t rtp_mask = 0;
+    // The `experience_permissions_denied` event's two arguments (Q721): the
+    // granter's key and the denial reason. The pin's `EndExperienceGrant`
+    // posts them as `new Object[] { agent.ToString(), reason }`
+    // (`ExperienceModule.cs` 712-715 at Pin10 `7dbaf74dd6`), the agent being
+    // the avatar whose grant ended and the reason 4 where it blocked the
+    // Experience or 17 where it entered a parcel that does not allow it (704),
+    // and the handler's own declaration is
+    // `experience_permissions_denied( key agent_id, integer reason )`
+    // (builtins.txt 1650 at SLua a02d459a, the pin's signature table the same
+    // two in the same order, SupportedEventList.cs 342-347's
+    // `{VarType.Key, VarType.Integer}`). The key crosses as the same 16 bytes
+    // the attach and object_rez heads ride — `Uuid::as_bytes()`, the order
+    // `parse_uuid_str` assembles, which is what the pin's `agent.ToString()`
+    // text parses back to — and the pusher pushes it the way the control
+    // head's agent rides. The event's detect array is the one the pin's
+    // three-argument `PostScriptEvent` overload builds with none, so the head
+    // carries no array. The entry refuses a head without the full 16 bytes, so
+    // the pusher reads them whole.
+    const uint8_t *xpd_agent = nullptr; // 16 bytes
+    int32_t xpd_reason = 0;
     // The target events' values (Q466): the boundary's FerroanTargetHead,
     // copied in when the kind is FERROAN_HEAD_TARGET_EVENT, which the entry
     // refuses without one. `has_target` says the copy is valid; the four
@@ -12954,6 +12918,26 @@ void push_control_args(lua_State *handler, void *ctx) {
     luaSL_pushuuidbytes(handler, head->ctrl_agent);
     luaSL_pushnativeinteger(handler, head->ctrl_held);
     luaSL_pushnativeinteger(handler, head->ctrl_change);
+}
+
+// The `experience_permissions_denied()` handler's two arguments (key granter,
+// integer reason — LSLBuiltins.h 94 and builtins.txt 1650 at the pinned slua:
+// `event experience_permissions_denied( key agent_id, integer reason )`),
+// pushed from the head the drive was handed (Q721). The pin's post builds the
+// same two (`ExperienceModule.cs` 712-715 at Pin10 `7dbaf74dd6`:
+// `new Object[] { agent.ToString(), reason }`), and the pin's own signature
+// table declares the handler in this order (SupportedEventList.cs 342-347's
+// `{VarType.Key, VarType.Integer}`). The granter crosses as the pin passes it,
+// the key's text, and the engine's string-to-key cast interns it — the
+// interned 16-byte push the control head's agent rides
+// (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247), the entry refusing a head whose
+// agent is not the full 16, so the push reads them whole — and the reason is
+// the engine's integer push. The event's detect array is the empty one the
+// pin's call builds, so nothing else crosses.
+void push_experience_denied_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->xpd_agent);
+    luaSL_pushnativeinteger(handler, head->xpd_reason);
 }
 
 // The `http_response()` handler's four arguments (key request id, integer
@@ -13864,6 +13848,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::lslEventBit(head.event);
                     kind_event = head.event;
                     break;
+                case FERROAN_HEAD_EXPERIENCE_DENIED:
+                    // The denial the frame posted to the scripts of the one
+                    // item whose grant ended once an Experience grant may no
+                    // longer stand (Q721): the mask bit is the engine's own
+                    // — `LSLEventBit::ExperiencePermissionsDenied`, the bit of
+                    // `LSLEvent::ExperiencePermissionsDenied` 38 in
+                    // `LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, which `lslEventBit`
+                    // holds for any index 1 to 64 — and the kind rides
+                    // `kind_event` for the reason the link message's case above
+                    // records. A state with no
+                    // `experience_permissions_denied` handler takes the drop
+                    // below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813); the pin posts
+                    // the event whatever the script declares, so a script that
+                    // never asked for an Experience is posted and drops it.
+                    bit = Luau::LSLEventBit::ExperiencePermissionsDenied;
+                    kind_event = Luau::LSLEvent::ExperiencePermissionsDenied;
+                    break;
                 default:
                     break;
                 }
@@ -14094,6 +14096,14 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // `TriggerOnAttach` (`AttachmentsModule.cs` 743 into
             // `PhloxEngine.cs` 1315-1323 at Pin10).
             result = script->callEventHandler(event, push_attach_args, &head);
+        } else if (event == Luau::LSLEvent::ExperiencePermissionsDenied) {
+            // The granter's key and the reason (Q721): the two arguments the
+            // head carries, posted by the frame to the scripts of the one item
+            // whose grant ended once an Experience grant may no longer stand,
+            // the pin's `EndExperienceGrant` reaching that item through every
+            // script module it holds (`ExperienceModule.cs` 710-716 at Pin10
+            // `7dbaf74dd6`).
+            result = script->callEventHandler(event, push_experience_denied_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -14466,6 +14476,160 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 }
 
 } // namespace
+
+// Parks one lane call under the name the caller carries: on entry the request
+// is recorded in the session record and the script is suspended with
+// `lua_break`: the frame stays on the stack with the calling closure's
+// continuation (`ferroan_lane_call_k`) registered, so the resume re-enters the
+// continuation with the answer the scheduler stored. The lane's queues,
+// workers, deadline, failure value, cap, mode and sequence guard are the Rust
+// scheduler's; this function only carries the call across the C boundary.
+//
+// The generated lane registrations reach it through `ferroan_lane_call`
+// above, which reads the name off the closure's upvalue; a binding's own
+// trampoline calls it with the name it carries directly — Q451's
+// three-argument `llTransferOwnership` derives its options argument, the one
+// LSL type the wire's readers refuse, into an integer before parking
+// (src/bindings/transfer_ownership.cpp).
+//
+// Placed below the inner anonymous namespace's close and not beside the lane
+// machinery it belongs to, for the reason the session helper below records:
+// the binding fragments' include site sits in the outer one, and an unnamed
+// namespace nested in an unnamed namespace introduces a namespace of its own
+// — a definition in the inner one leaves the outer one's declaration, above
+// the include, undefined at link. The session record and the lane wire's
+// readers are visible here through that namespace's implicit using-directive,
+// as they are there.
+//
+// SAFETY: the record is the session's own, declared before the script that
+// points at it, and lives as long as the session; the host function and its
+// continuation read it on the script thread, the only thread that drives the
+// session. The argument bytes are the script's own strings and keys, bounded
+// by the engine's memory account before the wire copies them; the wire
+// carries each length exactly as stored and the scheduler parses every length
+// before it copies. `lua_break` is allowed here because a host call runs at
+// the call's base (LOP_CALL does not raise nCcalls for a C function), the same
+// basis the engine's own `lsl_change_state` yields on.
+static int ferroan_lane_park(lua_State *L, const char *fn, size_t fn_len) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return 0;
+    }
+    // The host function runs on the script thread, inside the drive, like
+    // every other binding; a call from another thread is the wiring's bug.
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return 0;
+    }
+    if (record->lane_parked) {
+        // A script parks in one call at a time, as the pin's single SyscallSeq
+        // does; a second defer before the first is answered is the wiring's
+        // bug, not something the script can reach.
+        record->lane_error = true;
+        return 0;
+    }
+    if (fn == nullptr || fn_len == 0 || fn_len > kLaneFunctionBytes) {
+        record->lane_error = true;
+        return 0;
+    }
+    // Read the arguments. A host call runs at the call's base, so the call's
+    // arguments sit at 1 and beyond.
+    //
+    // The loop takes whatever arity the stack carries and bounds nothing but
+    // each argument's own bytes. That holds because the arity is fixed by the
+    // signature the compiler declared: region sessions compile LSL only
+    // (`luau_lsl_compile_asset`, :1271), and a declared LSL function's argument
+    // count is part of its source, which the engine's memory account charges.
+    // A later path that reaches this closure from Luau source would not have
+    // that, and repeated references to one string are not charged to the
+    // account, so this loop needs a bound on `top` before any such path exists.
+    int top = lua_gettop(L);
+    std::vector<uint8_t> wire;
+    wire.resize(4);
+    uint32_t count = 0;
+    bool bad = false;
+    for (int i = 1; i <= top; i += 1) {
+        const uint8_t type = luaSL_lsl_type(L, i);
+        if (type == static_cast<uint8_t>(LSLIType::LST_STRING) ||
+            type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
+            const bool is_key = type == static_cast<uint8_t>(LSLIType::LST_KEY);
+            size_t len = 0;
+            const char *text = nullptr;
+            // The engine's UUID_STR_LENGTH: 36 text characters plus the NUL.
+            char key_text[37];
+            if (is_key) {
+                bool compressed = false;
+                text = luaSL_checkuuid(L, i, &compressed);
+                if (text != nullptr && compressed) {
+                    // A compressed key is stored as 16 raw bytes, big endian,
+                    // with 0x00 bytes in it, so strlen cannot bound it. Render
+                    // the same 36-character lowercase text the engine's
+                    // uuid_bytes_to_str produces, so the wire carries the
+                    // representation the script sees (llsl.cpp's format).
+                    std::snprintf(key_text, sizeof(key_text),
+                        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                        (uint8_t)text[0], (uint8_t)text[1], (uint8_t)text[2],
+                        (uint8_t)text[3], (uint8_t)text[4], (uint8_t)text[5],
+                        (uint8_t)text[6], (uint8_t)text[7], (uint8_t)text[8],
+                        (uint8_t)text[9], (uint8_t)text[10], (uint8_t)text[11],
+                        (uint8_t)text[12], (uint8_t)text[13], (uint8_t)text[14],
+                        (uint8_t)text[15]);
+                    text = key_text;
+                    len = 36;
+                } else if (text != nullptr) {
+                    len = std::strlen(text);
+                }
+            } else {
+                text = lua_tolstring(L, i, &len);
+            }
+            if (text == nullptr) {
+                bad = true;
+                break;
+            }
+            lane_wire_arg(&wire, is_key ? LANE_ARG_KEY : LANE_ARG_STRING, text, len);
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
+            lane_wire_arg_int(&wire, LANE_ARG_INT, lua_tointegerx(L, i, nullptr));
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+            // The VM stores an LSL float as one f32 widened to a lua_Number, so
+            // narrowing back is exact for every value the VM itself produces and
+            // the wire carries those four bits (Q474). The cast is still taken
+            // through `narrow_to_float`, the same helper `ll_adjust_damage`'s
+            // float arm and the bridge's two number readers take: a plain
+            // `static_cast<float>` of a double outside f32 range is undefined,
+            // and a script's number is outside input whatever put it there. For
+            // an in-range value the helper is the cast unchanged, so the bits a
+            // recording carries do not move.
+            double value = lua_tonumberx(L, i, nullptr);
+            lane_wire_arg_float(&wire, LANE_ARG_FLOAT, narrow_to_float(value));
+        } else {
+            // The declared signature types the argument; a kind the wire does
+            // not carry is the wiring's bug, not the script's.
+            bad = true;
+            break;
+        }
+        count += 1;
+    }
+    if (bad) {
+        record->lane_error = true;
+        return 0;
+    }
+    put_u32(wire.data(), count);
+    record->lane_function.assign(fn, fn_len);
+    record->lane_args = std::move(wire);
+    record->lane_request = true;
+    record->lane_parked = true;
+    // Park: suspend the script. `lua_break` sets the break status and returns
+    // -1, so this call hands the VM a negative result and LOP_CALL leaves the
+    // frame in place with the continuation registered (lvmexecute.cpp). The
+    // drive sees `lane_parked` and stops; the lane owns the session until the
+    // answer resumes the continuation.
+    return lua_break(L);
+}
 
 // The session's live listen count, fed by the answer (Q366).
 //
@@ -16690,6 +16854,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_oz_key,
                                                 const uint8_t *head_attach_key,
                                                 int32_t head_rtp_mask,
+                                                const uint8_t *head_xpd_agent,
+                                                int32_t head_xpd_reason,
                                                 const FerroanTargetHead *head_target,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
@@ -16807,6 +16973,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.oz_key = head_oz_key;
     head.attach_key = head_attach_key;
     head.rtp_mask = head_rtp_mask;
+    head.xpd_agent = head_xpd_agent;
+    head.xpd_reason = head_xpd_reason;
     // The target head's values (Q466) are copied in whole, the struct being
     // the boundary's own fixed size with no length and no pointer inside it:
     // the caller owns the struct it pointed at for the duration of this call
@@ -16826,7 +16994,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_HTTP_REQUEST && head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
-        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR) {
+        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR &&
+        head_kind != FERROAN_HEAD_EXPERIENCE_DENIED) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -16973,6 +17142,19 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // here before anything runs.
     if (head_kind == FERROAN_HEAD_ATTACH && head_attach_key == nullptr) {
         write_cstr(err, err_cap, "posted attach event is not valid");
+        return 1;
+    }
+    // An experience-permissions-denied head's granter is the fixed 16 bytes the
+    // pusher reads whole (Q721), as an attach head's key is: a null pointer is
+    // the only invalid shape, the length being the type and not a parameter.
+    // The reason needs no check — it is one of the pin's own two integers
+    // (ExperienceModule.cs 704 at Pin10) and the frame writes one of them, so
+    // there is no length and no range for a caller fault to hide in. The Rust
+    // side borrows the bytes out of the session's posted queue
+    // (`SessionPost::ExperiencePermissionsDenied`), so the null is a caller
+    // fault and is refused here before anything runs.
+    if (head_kind == FERROAN_HEAD_EXPERIENCE_DENIED && head_xpd_agent == nullptr) {
+        write_cstr(err, err_cap, "posted experience_permissions_denied event is not valid");
         return 1;
     }
     *lane_parked = 0;
@@ -17826,7 +18008,9 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 // and `event_bytes_seen` carrying the total that event would have made, for the
 // scheduler's report.
 //
-// `value_kind` is LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY;
+// `value_kind` is LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY /
+// LANE_VALUE_INT; an integer answer's `value` is the eight little-endian bytes
+// of the i64 and nothing else passes, so the continuation decodes one width.
 // `has_event` with `event_key`/`event_data` is the dataserver event the
 // call's body posted (the pin's PostDataserverEvent): it joins the session's
 // event queue in answer order and dispatches when the handler goes inactive,
@@ -17870,8 +18054,16 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
         write_cstr(err, err_cap, "the session is not parked in a lane call");
         return 1;
     }
-    if (value_kind > LANE_VALUE_KEY) {
+    if (value_kind > LANE_VALUE_INT) {
         write_cstr(err, err_cap, "unknown lane value kind");
+        return 1;
+    }
+    if (value_kind == LANE_VALUE_INT && value_len != sizeof(int64_t)) {
+        // The integer answer's wire is eight little-endian bytes (lane.rs
+        // `LaneAnswer::wire`); a record of another width would have the
+        // continuation stop the script, so the entry refuses it here, before
+        // anything is stored and while the session is still parked.
+        write_cstr(err, err_cap, "the lane integer answer is not eight bytes");
         return 1;
     }
     if (has_event != 0 && has_event != 1) {

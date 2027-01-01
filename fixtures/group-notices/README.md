@@ -91,7 +91,7 @@ with the rig's own struct would still not have agreed with the wire.
 ## The twenty-six cases
 
 Group notices live in `OnInstantMessage`'s `GroupNotice` arm (GroupsModule.cs
-427-532), so the cases follow that arm's order and then the three paths that read
+427-533), so the cases follow that arm's order and then the three paths that read
 a notice back.
 
 | case | what it decides | the pin line |
@@ -150,7 +150,7 @@ Stated so that nothing looks covered that is not.
   to `m_noticeSender.Send`, which is Q768 (P5.28b) and depends on P4.30. Case 5's
   `transfer_module_calls=-` witnesses that its queue was empty, not what the
   sender would have done with one.
-- **A bucket that fails to decode.** 472-475 catches the decode failure, logs and
+- **A bucket that fails to decode.** 471-475 catches the decode failure, logs and
   `return`s — silently, with no alert and nothing stored. Real behaviour, not
   recorded: the brief's twelve groups did not name it and every bucket here
   decodes.

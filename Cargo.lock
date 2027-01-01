@@ -551,6 +551,7 @@ dependencies = [
  "ferroan-protocol",
  "ferroan-scene",
  "ferroan-scripting",
+ "ferroan-services",
  "ferroan-testkit",
  "ferroan-types",
  "glam",
@@ -730,6 +731,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "chrono",
  "ferroan-capture",
  "ferroan-client",
  "ferroan-config",

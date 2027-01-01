@@ -1,4 +1,55 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs,
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs,
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs, and 1 more.
+// Also cited, under its own notice (MPL-2.0):
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs,
+//   Source/Phlox.ScriptEngine/WallclockZone.cs,
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs.
+// Also cited, under its own notice (Apache-2.0):
+//   Source/InWorldz.Phlox/Glue/SyscallShim.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
+//   Source/OpenSim.Framework/GridInstantMessage.cs
+//   Source/OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
+//   Source/OpenSim.Region.Framework/Scenes/EventManager.cs
+//   Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
+//   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
+//   plus 38 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The scene's own state: `Scene` and its fields, the queue slots
@@ -106,6 +157,31 @@ pub(super) struct Scene {
     /// over the resident's stored rows.
     pub(super) pending_attachments:
         HashMap<Uuid, Option<Vec<crate::attachments::StoredAttachment>>>,
+    /// The outfit each attached viewer is wearing, as
+    /// `ScenePresence.Appearance.Wearables` holds it (Q917): the stored rows
+    /// the region posts between its attach and its arrival, folded with every
+    /// later `AgentIsNowWearing` the viewer sends. The pin keeps it on the
+    /// presence's appearance beside the look; Ferroan's look is a shared
+    /// `Arc<AvatarLook>` that `set_appearance` replaces whole and that carries
+    /// no wearable rows, so the outfit has its own entry per agent, taken with
+    /// the viewer and the presence on a departure exactly as
+    /// [`Self::pending_attachments`] is — with one exception, Q917 finding 6: a
+    /// departure that left a row write queued or in flight holds its entry until
+    /// the save worker settles that job, because the pin stores the row inside
+    /// its own close and this frame thread acknowledges the removal at once (D6).
+    /// Those are the jobs `region.appearance-saves` bounds at 64.
+    ///
+    /// It is an [`OutfitWindow`](crate::outfit_window::OutfitWindow) rather than
+    /// a `HashMap` of its own because the wearables reply is sent by the
+    /// circuit's serve task and that task never sees this `Scene`
+    /// (Q917 FIX 1): the window is the one map both threads reach, so the
+    /// circuit's reply and this thread's save queue read the same rows. One
+    /// entry per attached agent, and each entry the stored rows `avatar.rows`
+    /// bounds at 4,096 slots folded with the viewer's own lists, so no bound of
+    /// its own — a slot is a `u8` and a layer holds five items, but the stored
+    /// width the fold copies through is wider than the packet's reach
+    /// (`now_wearing::merge_now_wearing`, Q917 FIX 5).
+    pub(super) now_wearing: crate::outfit_window::OutfitWindow,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,
@@ -863,6 +939,86 @@ pub(super) struct Scene {
     /// timeout. A batch with no deadline is the idle worker and a flush does
     /// nothing.
     pub(super) experience_batch: super::scene_estate_experiences::ExperienceBatch,
+    /// The region's experience permission cache, as the revocation walk reads it
+    /// (Q721). The pin's `ExperienceModule` owns
+    /// `m_ExperiencePermissions` (25 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and reads the agent's `true`
+    /// rows inside every `UpdateScriptExperiencePerms` call (664); Ferroan's
+    /// counterpart lives one crate up, so the walk reaches it through
+    /// [`ExperienceAllowed`](crate::ExperienceAllowed) and not through a copy —
+    /// [`crate::experience_revoke`]'s doc records why a mirror would drift.
+    ///
+    /// `None` is the pre-Q721 shape and the pin's own
+    /// `m_ExperiencePermissions.ContainsKey(avatar.UUID) == false` branch at
+    /// 664: an empty allowed set, so 666's intersection fails for every id and
+    /// the next parcel entry revokes every grant the avatar gave. A frame with no
+    /// region installed runs that way, and the region installs the cache through
+    /// [`TerrainFrame::set_experience_allowed`].
+    pub(super) experience_allowed: Option<Arc<dyn crate::ExperienceAllowed>>,
+    /// Whether the region's `[Experience]` module is on (Q721's review FIX 1), the
+    /// pin's `m_Enabled` (`ExperienceModule.cs` 35 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, read at 51-57 and tested at
+    /// 70, 85 and 95). `AddRegion` returns at 71 when it is off, so the
+    /// `OnAvatarEnteringNewParcel` subscription at 75 is never made and no parcel
+    /// entry raises the walk; `RegionLoaded` returns at 96 before it registers the
+    /// caps, resolves the service or subscribes `OnNewClient`, so the permission
+    /// cache is never filled either.
+    ///
+    /// `false` is the pin's own initial value and the state a region with no
+    /// `[Experience]` section reaches, so the frame starts unsubscribed and
+    /// [`TerrainFrame::set_experience_module`] installs the subscription the way
+    /// the region installs the cache. Without it a disabled region would still run
+    /// the walk on every parcel entry, read the pin's 664 false branch because no
+    /// cache was ever installed, and clear every persisted grant the avatar gave
+    /// with the module switched off.
+    pub(super) experience_module: bool,
+    /// Denials the script thread's command queue refused temporarily (Q721's
+    /// review FIX 5), oldest first, each one the three arguments 712-715's post
+    /// carries. **Nothing is refused off it** (Q721's review FIX on the denial
+    /// bound): it grows past
+    /// [`EXPERIENCE_DENIED_PENDING`](super::scene_experience_revoke::EXPERIENCE_DENIED_PENDING),
+    /// which is the figure a walk reports when the frame is holding more denials
+    /// than one full command queue can take, and its own bound is the one denial
+    /// per item [`Self::experience_denial_items`] keeps. It is re-offered on the
+    /// frame's tick by
+    /// [`Scene::experience_denials_due`](super::scene_experience_revoke::Scene::experience_denials_due).
+    ///
+    /// The pin cannot meet this state and so has no counterpart list: its
+    /// `PostEvent` (`PhloxExecutionScheduler.cs` 754-759 at the same revision)
+    /// enqueues on an unbounded `Queue<PendingEvent>` and never fails, and the
+    /// only depth it tests is the *recipient script's own* runtime queue at
+    /// dequeue -- the count read at 1819 and the test at 1828, against
+    /// `MAX_EVENT_QUEUE_DEPTH` 64 at 75, and again at 1792 on the crossing-wait
+    /// hold -- which drops the event and counts the drop (1830-1832) into the run
+    /// `LogQueueFullRuns` 1938 writes a line for, and never retries. Ferroan's
+    /// frame-to-thread channel is bounded at `COMMAND_QUEUE` 64
+    /// (`ferroan-scripting`), so a post can be refused there for a reason the
+    /// pin's queue never has — and the item was already zeroed at 707-708, so
+    /// nothing would re-qualify it on a later walk. The list is Ferroan's own
+    /// bound and holds the event the pin would have accepted.
+    pub(super) experience_denials:
+        std::collections::VecDeque<super::scene_experience_revoke::DeniedPost>,
+    /// The item ids [`Self::experience_denials`] holds, so the list carries **at
+    /// most one denial per item** (Q721's review FIX on the denial bound).
+    ///
+    /// This is the owed mark the review names, and it is what bounds the list. The
+    /// walk cannot reach a cleared item twice — 707-708 zero the two words 675's
+    /// mask equality and 682's `PermsMask != 0` both read — so a second hold for
+    /// one id can only come from a grant re-established while the script thread's
+    /// queue was still full. Without the mark the list would be as long as the
+    /// number of times that happened; with it the list is as long as the number of
+    /// task-inventory rows the region holds, which `region.objects` (100,000 prims)
+    /// and `object.task-items` (10,000 rows in one part) bound and which report
+    /// under their own ids. The two collections are written in exactly two places,
+    /// [`Scene::hold_experience_denial`] and
+    /// [`Scene::experience_denials_due`](super::scene_experience_revoke::Scene::experience_denials_due),
+    /// and never anywhere else.
+    ///
+    /// The pin has no counterpart: its `PostEvent`
+    /// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded
+    /// `Queue<PendingEvent>`, so it holds two denials for one item when it holds
+    /// any, and the mark is a Ferroan bound on Ferroan's own state.
+    pub(super) experience_denial_items: std::collections::HashSet<Uuid>,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,
@@ -1383,6 +1539,45 @@ pub(super) struct Scene {
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _landmark_hold:
         Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
+    /// Q451: the parked three-argument transfers whose copy leg is on the
+    /// region's copy worker, keyed by the frame's identifier of the **call**
+    /// and not of its root — the key the worker's verdict carries. Two calls
+    /// on one root are two entries, each answered by its own verdict, as the
+    /// pin answers each call's own returned items (10642-10649). An entry
+    /// holds the lane's reply from the call until [`Scene::take_verdict`]
+    /// answers it, and stays past the verdict when the answer's own post met a
+    /// command queue that refused it.
+    ///
+    /// No limit id of its own is owed, and the argument stands here because the
+    /// field's shape does not show it. An entry is inserted only where the copy
+    /// job is **in** the worker's channel: [`Scene::ll_transfer_ownership`]
+    /// answers `TransferVerdict::Pending` on `enqueue_derez_copies`'s `Ok(())`
+    /// alone (642-657) and every refusal answers the call inside the call, so a
+    /// refused enqueue parks nothing. The worker then posts a verdict for every
+    /// job carrying an identifier **whether its copy ran or not** —
+    /// `ferroan-region`'s `take_drive.rs` 123-131 posts on both arms of
+    /// `copied` — and `take_verdict` removes the entry before it reads it, so an
+    /// entry leaves when its verdict arrives however late the call was answered:
+    /// a lane deadline that freed the script leaves its entry only until that
+    /// verdict is late, and not for the scene's life. The post fails where the
+    /// frame is stopped or its channel is gone, which is a region stop and the
+    /// scene goes with it. What is left is bounded twice over by ids that
+    /// already report: the calls whose verdict is outstanding are jobs the queue
+    /// admits
+    /// ([`region.take-jobs`](../../../../docs/limits/region.take-jobs.md)), and
+    /// a parked call is one per held session, a script parking in one lane call
+    /// at a time
+    /// ([`script.region-held`](../../../../docs/limits/script.region-held.md));
+    /// and the entries a refused answer post leaves are retried on the frame
+    /// loop every iteration by [`Scene::publish_deferred_transfers`].
+    pub(super) pending_transfers: HashMap<u64, PendingTransfer>,
+    /// The next identifier [`Scene::ll_transfer_ownership`] gives a parked
+    /// three-argument call (Q451). The frame thread is the only writer, and the
+    /// counter advances once per parked call: an identifier is a key between
+    /// two posts on one channel, never leaves the frame, and `u64` is past any
+    /// number of calls a region makes, so the arithmetic is unchecked and no
+    /// bound of its own is needed.
+    pub(super) next_transfer_call: u64,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -1390,6 +1585,12 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// How many of each agent's row writes are queued or in flight (Q917 FIX 6),
+    /// raised by [`Self::queue_save`] and lowered by the region's save worker.
+    /// The region's login reads wait on it through
+    /// [`TerrainFrame::pending_writes`](crate::TerrainFrame::pending_writes),
+    /// which hands out the same count the frame thread raises.
+    pub(super) pending_writes: crate::pending_writes::PendingWrites,
     /// Inventory item deletes bound for the region's delete worker (Q571d):
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
     /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`
@@ -1640,6 +1841,36 @@ impl Drop for RezTicket {
     }
 }
 
+/// Q451: a parked `llTransferOwnership` whose TAKE or COPY leg is on the
+/// region's copy worker. The pin's `CopyToInventory` (10642) is synchronous,
+/// so its body holds the items' answer before it decides anything; Ferroan's
+/// copy runs on another thread, and the frame holds the lane's reply until the
+/// worker reports the verdict. A TAKE then deletes the group and ends the
+/// caller's scripts (10650) before the reply goes out, so the session that
+/// made the call cannot run the statement after it.
+pub(super) struct PendingTransfer {
+    /// The group the call parked on, which a successful TAKE deletes when the
+    /// verdict lands. The map's key is the call's own identifier and not this,
+    /// so two calls on one root each carry their own.
+    pub(super) root: u32,
+    /// The script's own inventory item: the session the pin's two failure
+    /// shouts (10638, 10647) post to.
+    pub(super) item: Uuid,
+    /// Whether the leg is the TAKE, which deletes the group once the copy ran
+    /// and ends the caller's scripts with it. A COPY leaves the group in the
+    /// region under its own owner either way.
+    pub(super) take: bool,
+    /// Whether the verdict has already run the delete, so that what is left
+    /// holding the answer is the script thread's command queue and nothing
+    /// else. False while the copy worker's verdict is still out: the frame
+    /// loop's retry ([`Scene::publish_deferred_transfers`]) reads this to tell
+    /// a teardown it can finish from a call still parked on the region, and
+    /// publishing the second would answer the call before its copy ran.
+    pub(super) deleted: bool,
+    /// The lane's reply: the pin's answer code.
+    pub(super) reply: Sender<i32>,
+}
+
 /// One `region.take-jobs` slot. The frame reserves it before it snapshots any
 /// admitted group, so a call the queue refuses allocates nothing. Dropping it
 /// — the call sent nothing, or the queue dropped the job — frees the slot;
@@ -1698,15 +1929,42 @@ pub(super) struct AttachCopyWait {
     pub(super) drop_asked: bool,
 }
 
+/// One deferred task-inventory operation of a seated circuit's queue (Q938).
+/// The pin's per-circuit `JobEngine` is one engine per view (`LLClientView.cs`
+/// 555) and every one of the four task-inventory handlers is registered on it
+/// (8610-8613), so a drag out (288), a delete (287), a request (289) and an
+/// update (286) of the same viewer share one serialized queue and one buffer.
+/// Ferroan gives the frame thread that serialization for every packet and gives
+/// the queue below to the two handlers whose work leaves the frame for the
+/// region's inventory worker, and the two of them share it: a delete deferred
+/// behind a drag re-runs against the row as the drag's completion left it, and a
+/// drag deferred behind a delete likewise. `Remove` therefore carries no folder —
+/// the pin reads the destination at `Scene.Inventory.cs` 1916 and not off the
+/// packet, which carries only `LocalID` and `ItemID`.
+pub(super) enum TaskWait {
+    /// A `MoveTaskInventory` (288, Q915): the part's local id, the row's item id
+    /// and the folder `AgentData.FolderID` named. Re-runs
+    /// [`Scene::apply_move_task_inventory`].
+    Move {
+        local_id: u32,
+        item_id: Uuid,
+        folder: Uuid,
+    },
+    /// A `RemoveTaskInventory` (287, Q938): the part's local id and the row's
+    /// item id. Re-runs [`Scene::apply_remove_task_inventory`].
+    Remove { local_id: u32, item_id: Uuid },
+}
+
 /// One seated circuit's deferred task moves while an earlier move of theirs is
-/// still out (Q915). The pin's per-circuit `JobEngine` (`JobEngine.cs` 75,
-/// concurrency one) runs one `MoveTaskInventory` handler to 2069's removal before
-/// the next queued packet's handler looks the row up at 2098, so a second drag out
-/// of the same prim cannot build a second item from a row the first has not yet
-/// taken. Ferroan posts the job to the region's worker and the removal lands on a
-/// later frame turn, so the second drag is held in `pending` and re-run, in arrival
-/// order, when the first's completion drains it — the re-run finding the row gone
-/// and answering 2098-2106's silence, as the pin's serialized handler would.
+/// still out (Q915, and Q938's deletes beside them). The pin's per-circuit
+/// `JobEngine` (`JobEngine.cs` 75, concurrency one) runs one `MoveTaskInventory`
+/// handler to 2069's removal before the next queued packet's handler looks the row
+/// up at 2098, so a second drag out of the same prim cannot build a second item
+/// from a row the first has not yet taken. Ferroan posts the job to the region's
+/// worker and the removal lands on a later frame turn, so the second drag is held
+/// in `pending` and re-run, in arrival order, when the first's completion drains
+/// it — the re-run finding the row gone and answering 2098-2106's silence, as the
+/// pin's serialized handler would.
 ///
 /// The entry is the queue of **one** circuit generation, and not of the agent
 /// across its circuits (Q915's design, points 2 and 3): one agent holds at most one
@@ -1734,16 +1992,20 @@ pub(super) struct TaskMoveWait {
     /// it. Set only when the job's post actually landed: a post the channel refuses
     /// leaves no move out, so the next drag admits.
     pub(super) in_flight: bool,
-    /// The drags this circuit deferred while `in_flight`, in arrival order, each the
-    /// part's local id, the row's item id and the folder the packet named. They
-    /// re-run `apply_move_task_inventory` — under this entry's own generation, which
-    /// the drain passes back — when the completion drains. No drag carries a
-    /// circuit of its own: the whole queue belongs to one, so a seat change drops
-    /// them all at once and a re-run cannot be attributed to a circuit other than
-    /// the one that asked for it. Bounded by `TASK_MOVE_QUEUED`; a drag past the
-    /// bound is refused and reported (`region.task-move-queued`), as the pin's queue
-    /// is the circuit's own packet buffer and not a Ferroan one.
-    pub(super) pending: VecDeque<(u32, Uuid, Uuid)>,
+    /// The operations this circuit deferred while `in_flight`, in arrival order,
+    /// each a [`TaskWait`] naming the part's local id, the row's item id and — for
+    /// a drag — the folder the packet named. They re-run their own handler, under
+    /// this entry's own generation which the drain passes back, when the completion
+    /// drains. No operation carries a circuit of its own: the whole queue belongs
+    /// to one, so a seat change drops them all at once and a re-run cannot be
+    /// attributed to a circuit other than the one that asked for it. Bounded by
+    /// `TASK_MOVE_QUEUED`; an operation past the bound is refused and reported
+    /// (`region.task-move-queued`), as the pin's queue is the circuit's own packet
+    /// buffer and not a Ferroan one. The bound counts the queue and not the two
+    /// handlers' worth of it: the pin's buffer holds packets of every kind and
+    /// Ferroan's holds only the two that leave the frame, which is the narrower of
+    /// the two and the one a viewer can reach.
+    pub(super) pending: VecDeque<TaskWait>,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.
@@ -2199,5 +2461,41 @@ impl FrameBridge {
             return;
         }
         let _ = reply_rx.recv();
+    }
+}
+
+impl Scene {
+    /// The frame thread's half of the departure retention (Q917 finding 6): mark
+    /// the entry with the count the hand-over raised, or take it with the viewer,
+    /// and take it again if the worker's tail settled in the gap.
+    ///
+    /// `in_flight` is the count read *before* the mark, because the read and the
+    /// mark are two locks and the worker's tail is the mirror image of this — it
+    /// lowers the count, reads it back, and only then calls `settled`. A last
+    /// settle landing between the two therefore finds no mark to take, and the
+    /// mark lands on an entry whose count has already reached zero: nothing will
+    /// ever call `settled` for that agent again, so the entry stands retained with
+    /// no write in flight until that agent logs in again and `seed` replaces it.
+    /// That is an entry the retention's own bound does not cover —
+    /// `region.appearance-saves` holds 64 jobs and the invariant is one retained
+    /// entry per queued job — so the count is read a second time once the mark is
+    /// on, and an entry whose write has already settled goes here. One whose
+    /// settle is still to come is left for `settled` to take.
+    ///
+    /// The count is a parameter and not read here because the two locks are never
+    /// apart from outside `answer`, and the interleaving this closes has to be
+    /// driven.
+    ///
+    /// The method is defined here and not beside `answer`, its only caller, for
+    /// the two reasons this file's own header gives for the split: both fields it
+    /// reads are `Scene`'s and declared here, and `frame.rs` is cited by line from
+    /// entries and guides across the tree, where an item inserted above those
+    /// lines moves every one of them. Appending to the end of this file moves
+    /// none.
+    pub(super) fn take_or_hold_departed_outfit(&self, agent: Uuid, in_flight: bool) {
+        self.now_wearing.depart(agent, in_flight);
+        if in_flight && self.pending_writes.queued(agent) == 0 {
+            self.now_wearing.depart(agent, false);
+        }
     }
 }

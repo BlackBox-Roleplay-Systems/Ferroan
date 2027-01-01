@@ -56,7 +56,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use ferroan_protocol::msgs::{TeleportFailed, TeleportLocal, TeleportStart, teleport_local};
+use ferroan_protocol::msgs::{
+    RegionIDAndHandleReply, TeleportFailed, TeleportLocal, TeleportStart,
+    region_id_and_handle_reply, teleport_local,
+};
 use ferroan_protocol::str_field;
 use glam::Vec3;
 use uuid::Uuid;
@@ -116,6 +119,24 @@ pub const HOME_NO_REGION: &str = "Home region not found";
 /// The sentence is the pin's own and carries no interpolation — unlike
 /// [`fail_region_not_found`], which the name leg's `Scene.cs` 5414 does.
 pub const LANDMARK_NO_REGION: &str = "Landmark region not found";
+
+/// `HandleTeleportLandmarkRequest`'s missing-asset refusal (Q916):
+/// `c.SendTeleportFailed("Could not find the landmark asset data")`
+/// (`LLClientView.cs` 10730 at Pin10 `7dbaf74dd6`), sent when the grid's asset
+/// service and the viewer's own asset server both answer null for the
+/// `LandmarkID`. The sentence is the pin's own and carries no interpolation —
+/// the log line beside it (10729) names the identifier and the packet does not.
+pub const LANDMARK_NO_ASSET: &str = "Could not find the landmark asset data";
+
+/// `HandleTeleportLandmarkRequest`'s unreadable-asset refusal (Q916):
+/// `c.SendTeleportFailed("Could not read the landmark asset data")`
+/// (`LLClientView.cs` 10743 at Pin10 `7dbaf74dd6`), sent from the `catch`
+/// around `new AssetLandmark(lma)` (10739-10745). The pin's comment on that
+/// catch names the three bodies it covers — "empty, cut short or of another
+/// format" — and Ferroan's decode covers the same three: an empty body has no
+/// `region_id`, a cut-short body has no `local_pos`, and another format's text
+/// fails both legs. The identifier is logged and not sent, as at 10742.
+pub const LANDMARK_UNREADABLE: &str = "Could not read the landmark asset data";
 
 /// `Scene.RequestTeleportLocation`'s unresolvable-name refusal (Q511):
 /// `$"The region '{regionName}' could not be found."` (`Scene.cs` 5414 at
@@ -330,6 +351,22 @@ pub(crate) fn failed_packet(agent: Uuid, reason: &str) -> TeleportFailed {
     message.info.agent_id = agent;
     message.info.reason = str_field(reason);
     message
+}
+
+/// `LLClientView.SendRegionHandle` (3828-3834 at Pin10
+/// `7dbaf74dd6`), the reply to a `RegionHandleRequest` (Q916): the two fields
+/// the packet carries and nothing else. The identifier is the one the *request*
+/// named, passed straight through from `ServiceThrottleModule.OnRegionHandleRequest`
+/// (132) rather than read back off the grid row, because the row may answer null
+/// and the pin still echoes what was asked. There is no agent field: the packet
+/// carries one block, and the reply goes on the circuit that asked.
+pub(crate) fn region_handle_reply(region_id: Uuid, region_handle: u64) -> RegionIDAndHandleReply {
+    RegionIDAndHandleReply {
+        reply_block: region_id_and_handle_reply::ReplyBlock {
+            region_id,
+            region_handle,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -754,12 +791,33 @@ mod tests {
             measured("SetLastToTarget"),
             "the landmark leg's SetLastToTarget is not the pin's measured member"
         );
+        // Q916's home leg ORs this one with `SetLastToTarget` at
+        // `EntityTransferModule.cs` 1753-1754, and `circuit_tests.rs`'s two
+        // same-grid hop tests read it back out of the same recording through
+        // `scene_call.rs`'s `pin_flag`. It joins the two above because the home
+        // door now sends it and nothing else in the tree compared its value.
+        assert_eq!(
+            u64::from(VIA_HOME),
+            measured("ViaHome"),
+            "the home leg's ViaHome is not the pin's measured member"
+        );
         // The two members are distinct bits, so the pair the leg ORs is neither
         // one alone and a constant that shadowed the other's bit fails above.
         assert_ne!(
             measured("ViaLandmark"),
             measured("SetLastToTarget"),
             "the pin's two members are no longer distinct bits"
+        );
+        assert_ne!(
+            measured("ViaHome"),
+            measured("SetLastToTarget"),
+            "the pin's home bit is no longer distinct from the pair's other half"
+        );
+        assert_ne!(
+            measured("ViaHome"),
+            measured("ViaLandmark"),
+            "the two legs' Via bits are no longer distinct, so one leg's flag \
+             word could pass for the other's"
         );
     }
 }

@@ -1,4 +1,45 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (OpenSimulator)):
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs,
+//   Source/OpenSim.Framework/Util.cs.
+// Also cited, under its own notice (MPL-2.0):
+//   Source/Phlox.ScriptEngine/SlConst.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/Phlox.ScriptEngine/SlConst.cs
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//   Source/OpenSim.Framework/Util.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q809's (P4.12a) region half of script permissions: the grant an
@@ -92,7 +133,11 @@ const PERM_CONTROL_CAMERA: i32 = 2048;
 /// `ALL_PERMISSIONS` (`LSLSystemAPI.cs` 3454 at Pin10): the sentinel
 /// `EndPermissions` reads as every bit, and the one value of `revoke`
 /// [`Scene::end_permissions`] takes besides [`PERM_TAKE_CONTROLS`].
-const ALL_PERMISSIONS: i32 = -1;
+/// `pub(super)` for Q721's revocation walk, which ends a grant the way the
+/// pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs` 1224-1229) and
+/// so names the same sentinel from the sibling module
+/// `scene_experience_revoke`.
+pub(super) const ALL_PERMISSIONS: i32 = -1;
 /// `GetImplicitPermissions`' attachment-wearer mask (3244-3247 at Pin10):
 /// `TAKE_CONTROLS | TRIGGER_ANIMATION | ATTACH | TRACK_CAMERA |
 /// CONTROL_CAMERA | OVERRIDE_ANIMATIONS`.
@@ -484,9 +529,12 @@ impl Scene {
     }
 
     /// `EndPermissions` (3472-3502 at Pin10) with `releaseControls` and
-    /// `forgetControls` both true, which is the only shape every caller in
-    /// `llRequestPermissions` and `handleScriptAnswer` uses. The grant end is
-    /// the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
+    /// `forgetControls` both true, which is the shape every caller in
+    /// `llRequestPermissions` and `handleScriptAnswer` uses and the shape
+    /// `ExperienceGrantEndedByCore` uses too (`LSLSystemAPI.cs` 1224-1229), so
+    /// Q721's revocation walk reaches it from the sibling module
+    /// `scene_experience_revoke` and it is `pub(super)` for that. The grant end
+    /// is the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
     /// with it, and any other revoke clears those bits and keeps the granter
     /// while the mask is non-zero (3498-3502).
     ///
@@ -517,10 +565,15 @@ impl Scene {
     /// [`Scene::scene_script_end`] walks every root presence with a registration
     /// for the item, as `ReleaseCoreHoldsOnRemove` does.
     ///
-    /// `pub(super)` because the viewer's Release Keys reaches it from the sibling
-    /// module `scene_force_release`: `LSLSystemAPI.ControlsReleasedByCore`
-    /// (3530-3541 at Pin10) ends the grant of a script the core let go of, and
-    /// Q930's FIX 1 runs that leg over the ids 6569-6570 released. (Q930)
+    /// `pub(super)` for two callers in sibling modules. Q721's revocation walk
+    /// ends a grant through this method from `scene_experience_revoke` the way
+    /// the pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs`
+    /// 1224-1229); Q841's split left the grant leg in [`Scene::end_item_grant`]
+    /// and did not change who may call this one. The viewer's Release Keys
+    /// reaches it from `scene_force_release` too:
+    /// `LSLSystemAPI.ControlsReleasedByCore` (3530-3541 at Pin10) ends the
+    /// grant of a script the core let go of, and Q930's FIX 1 runs that leg
+    /// over the ids 6569-6570 released. (Q930)
     pub(super) fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and

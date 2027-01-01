@@ -1419,6 +1419,18 @@ fn ran_name(event: RanEvent) -> &'static str {
         // attach arm's did.
         RanEvent::Sensor => "SENSOR",
         RanEvent::NoSensor => "NO_SENSOR",
+        // Q721's revocation post, which left this match non-exhaustive: the walk
+        // clears a grant and posts `experience_permissions_denied` to the item's
+        // script (`ExperienceModule.cs` 710–716 at Pin10
+        // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and no script of this file
+        // is one the walk reaches — the grant it would clear is an Experience
+        // grant, which nothing on main writes — so this arm carries no section and
+        // no verdict, for the reason the two above it do. The word is the pin's
+        // own — `SupportedEventList.cs` 62 at Pin10 spells the event
+        // `EXPERIENCE_PERMISSIONS_DENIED`, which is also what `events.rs`'s
+        // post-payload name and `executor.rs`'s `RanEvent` `Display` carry for
+        // it, so the three vocabularies agree, as the attach and sensor arms' did.
+        RanEvent::ExperiencePermissionsDenied => "EXPERIENCE_PERMISSIONS_DENIED",
     }
 }
 
