@@ -3060,6 +3060,7 @@ fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
     use base64::Engine;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn a_logout_log_line_counts_only_that_avatar() {
@@ -3786,6 +3787,174 @@ mod tests {
             failure.partial, None,
             "two distinct prims are no single id, even when the second was queued \
              on the circuit that failed"
+        );
+    }
+
+    /// The bytes the bounded-body tests below write, and the piece they write them
+    /// in.
+    ///
+    /// Eight times the limit and not a little over it: the finding is that a reply
+    /// past the limit is buffered **whole** before its length is compared with it,
+    /// so a body one chunk over the limit is refused at the same point either way
+    /// and witnesses nothing.
+    const BODY_TOTAL: usize = 64 * 1024 * 1024;
+    const BODY_CHUNK: usize = 64 * 1024;
+
+    /// A reply of [`BODY_TOTAL`] bytes with **no declared length**, written in
+    /// [`BODY_CHUNK`] pieces and closed, and a counter of the bytes that reached
+    /// the socket.
+    ///
+    /// Chunked framing and no `Content-Length`, which is the shape the finding is
+    /// about. A reply that declares its length is refused by
+    /// [`crate::body::read_limited`]'s first check without a byte being read, and
+    /// what `Response::bytes()` buffers whole is the body whose length is unknown
+    /// until its last chunk arrives -- which is also what a region behind a proxy
+    /// sends, and the case `read_limited`'s chunk loop exists for.
+    ///
+    /// The counter is what the test reads. The refusal's own words say which limit
+    /// was crossed; the count says **when** -- a client that stopped reading at the
+    /// limit leaves the server writing into a socket nobody drains, and a client
+    /// that read the whole body lets the server finish it. It also says which of
+    /// the two bounds fired: a refusal at the declared-length check writes no body
+    /// at all, and a test that could not tell the two apart would pass on the
+    /// easier of them.
+    async fn undeclared_body() -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port is free");
+        let url = format!(
+            "http://{}/CAPS/00000000000040008000000000000006/FetchInventoryDescendents2/",
+            listener.local_addr().unwrap()
+        );
+        let written = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&written);
+        let task = tokio::spawn(async move {
+            let head: &[u8] = b"HTTP/1.1 200 OK\r\n\
+                              Content-Type: application/llsd+xml\r\n\
+                              Transfer-Encoding: chunked\r\n\
+                              Connection: close\r\n\r\n";
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let _ = crate::body::read_http_request(&mut sock).await;
+                let chunk = vec![b'x'; BODY_CHUNK];
+                let frame = format!("{BODY_CHUNK:x}\r\n").into_bytes();
+                let mut total = 0usize;
+                if sock.write_all(head).await.is_ok() {
+                    while total < BODY_TOTAL {
+                        let mut piece = frame.clone();
+                        piece.extend_from_slice(&chunk);
+                        piece.extend_from_slice(b"\r\n");
+                        if sock.write_all(&piece).await.is_err() {
+                            // The client stopped reading at the limit and dropped the
+                            // response, which is the fact this counter exists to
+                            // record.
+                            break;
+                        }
+                        total += BODY_CHUNK;
+                        counted.fetch_add(BODY_CHUNK, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let _ = sock.write_all(b"0\r\n\r\n").await;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+        (url, written, task)
+    }
+
+    /// The three claims a bounded read has to carry, and the only three a refusal
+    /// and a byte count can settle.
+    ///
+    /// The first is that the limit is the one named: a reply refused for being
+    /// `BODY_TOTAL` bytes names the length of the body it had already buffered and
+    /// not the bound, which is the same defect in a different dress. The second is
+    /// that a body was read at all, so that the two bounds are told apart and the
+    /// easier one cannot stand in for the streaming one. The third is the memory
+    /// claim, and it is the count and not the message that proves it.
+    fn assert_read_against_the_limit(what: &str, error: &str, written: usize) {
+        assert!(
+            error.contains(&BODY_LIMIT.to_string()),
+            "{what} refused with {error:?} after {written} bytes were written, and the bytes it names are not the limit it read against"
+        );
+        assert!(
+            written >= BODY_CHUNK,
+            "{what} was refused before a single body byte was written ({written}), so the bound that fired was the declared-length check and not the one under test: the stub declares no length"
+        );
+        assert!(
+            written <= BODY_LIMIT * 2,
+            "{what} read the whole {} byte body before refusing it, so the bound was applied after the read and not while it: {} bytes reached the socket",
+            BODY_TOTAL,
+            written
+        );
+    }
+
+    /// A capability post whose reply declares no length is bounded while it is
+    /// read, not after.
+    ///
+    /// The review's sixth finding: `post_llsd` collected the entire response and
+    /// then compared its length with [`BODY_LIMIT`], so a large folder listing --
+    /// the four fetch steps' own witness, posted to a URL a region named -- could
+    /// exhaust memory before the check ran. The bounded reader at
+    /// [`crate::body::read_limited`] already handles both the declared and the
+    /// undeclared case, and this is the undeclared one.
+    #[tokio::test]
+    async fn a_capability_post_is_bounded_while_its_reply_is_read() {
+        let (url, written, server) = undeclared_body().await;
+        let http = crate::login::http_client().expect("a client builds");
+        let reply = post_llsd(&http, &url, &Llsd::new_map()).await;
+        let wrote = written.load(std::sync::atomic::Ordering::Relaxed);
+        server.abort();
+        assert_read_against_the_limit(
+            "a capability post",
+            &reply.expect_err("a 64 MiB reply past an 8 MiB limit is refused"),
+            wrote,
+        );
+    }
+
+    /// The same bound on the upload post, which shares the shape and not the
+    /// caller.
+    ///
+    /// `post_bytes_llsd` is the texture upload's completion poll, and it collected
+    /// its reply with the same `bytes()` call and the same check after it. Three
+    /// call sites, one defect, and a fix applied to the one the review names would
+    /// leave the other two buffering a region's reply whole.
+    #[tokio::test]
+    async fn an_upload_post_is_bounded_while_its_reply_is_read() {
+        let (url, written, server) = undeclared_body().await;
+        let http = crate::login::http_client().expect("a client builds");
+        let reply = post_bytes_llsd(&http, &url, b"<request/>").await;
+        let wrote = written.load(std::sync::atomic::Ordering::Relaxed);
+        server.abort();
+        assert_read_against_the_limit(
+            "an upload post",
+            &reply.expect_err("a 64 MiB reply past an 8 MiB limit is refused"),
+            wrote,
+        );
+    }
+
+    /// The same bound on the capability get, which is the one the texture walk
+    /// posts five times in a row.
+    ///
+    /// `get_bytes` is `fetch_texture`'s read and it retries five times on every
+    /// failure (`scenario.rs` 2841-2849), so an unbounded reply here is not one
+    /// buffer but five -- and the loop's own bound is a count of attempts and not a
+    /// count of bytes.
+    #[tokio::test]
+    async fn a_capability_get_is_bounded_while_its_reply_is_read() {
+        let (url, written, server) = undeclared_body().await;
+        let http = crate::login::http_client().expect("a client builds");
+        let reply = get_bytes(&http, &url).await;
+        let wrote = written.load(std::sync::atomic::Ordering::Relaxed);
+        server.abort();
+        assert_read_against_the_limit(
+            "a capability get",
+            &reply.expect_err("a 64 MiB reply past an 8 MiB limit is refused"),
+            wrote,
         );
     }
 }

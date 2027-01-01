@@ -892,6 +892,9 @@ mod tests {
     const TASK: Uuid = Uuid::from_u128(7);
     const CALLBACK: u32 = 901;
     const NAME: &str = "Q967 notecard";
+    /// The name `rename-item` asks for, as `the_four_witnesses_read_the_folder`
+    /// already spells it.
+    const RENAMED: &str = "Q967 renamed";
 
     /// One packet, encoded the way the region encodes one.
     fn packet_of<M: Msg>(id: MsgId, message: &M) -> IncomingPacket {
@@ -931,6 +934,37 @@ mod tests {
             .push(update_create_inventory_item::InventoryData {
                 item_id: item,
                 callback_id: callback,
+                ..Default::default()
+            });
+        packet_of(UpdateCreateInventoryItem::ID, &message)
+    }
+
+    /// The same 267 with the two fields [`create`] leaves at their defaults and the
+    /// pin writes on **every** create: `AgentData.SimApproved` at
+    /// `LLClientView.cs` 2877 at Pin10 `7dbaf74dd6`, and the block's
+    /// `FolderID = Item.Folder` at 2889.
+    ///
+    /// Both are the item's own facts rather than the request's, which is why a
+    /// create step has to read them: 2889 carries the folder the item **ended in**,
+    /// because `AddInventoryItem` may have moved it before the packet was built
+    /// (`Scene.Inventory.cs` 616-664), and 2877 is the one byte that says the store
+    /// took the item at all.
+    fn create_full(
+        who: Uuid,
+        item: Uuid,
+        callback: u32,
+        folder: Uuid,
+        approved: bool,
+    ) -> IncomingPacket {
+        let mut message = UpdateCreateInventoryItem::default();
+        message.agent_data.agent_id = who;
+        message.agent_data.sim_approved = approved;
+        message
+            .inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                item_id: item,
+                callback_id: callback,
+                folder_id: folder,
                 ..Default::default()
             });
         packet_of(UpdateCreateInventoryItem::ID, &message)
@@ -1021,6 +1055,41 @@ mod tests {
             one.insert("categories", child_list);
             folders.push(one);
         }
+        let mut reply = Llsd::new_map();
+        reply.insert("folders", folders);
+        reply
+    }
+
+    /// One collection of a fetch reply, as [`fetch`] writes it, with the `items` key
+    /// left out when `items` is `None` and written as whatever it is given when it is
+    /// `Some`.
+    ///
+    /// [`fetch`] cannot build these three, because it writes the key from a list of
+    /// rows and every row it writes carries an `item_id`: a missing key, a key that
+    /// holds something else and a row with no readable id are all replies no pin
+    /// wrote, and each is a way for a listing to carry **no evidence** while looking
+    /// like a listing of an empty folder. The pin always writes the key -- an empty
+    /// array for a folder with nothing in it (`FetchInvDescHandler.cs` 216-217 at
+    /// Pin10 `7dbaf74dd6`) -- and writes every row through
+    /// `InventoryItemBase.ToLLSDxml`, whose first line is `AddElem_item_id` (436).
+    fn collection(folder: Uuid, items: Option<Llsd>) -> Llsd {
+        let mut one = Llsd::new_map();
+        one.insert("folder_id", folder);
+        one.insert("agent_id", AGENT.agent_id);
+        one.insert("owner_id", AGENT.agent_id);
+        one.insert("descendents", Llsd::Integer(0));
+        one.insert("version", Llsd::Integer(0));
+        one.insert("categories", Llsd::new_array());
+        if let Some(items) = items {
+            one.insert("items", items);
+        }
+        one
+    }
+
+    /// A fetch reply holding [`collection`] and nothing else.
+    fn reply_with(collection: Llsd) -> Llsd {
+        let mut folders = Llsd::new_array();
+        folders.push(collection);
         let mut reply = Llsd::new_map();
         reply.insert("folders", folders);
         reply
@@ -1270,6 +1339,44 @@ mod tests {
                 CALLBACK
             ),
             CreateRead::Other
+        );
+    }
+
+    /// A create the region did not **approve** is not an item the store holds.
+    ///
+    /// `SendInventoryItemCreateUpdate` writes `AgentData.SimApproved = true` on
+    /// every create it sends, whatever road reached it -- `LLClientView.cs` 2877 at
+    /// Pin10 `7dbaf74dd6`, which is the one sender all four of them go through
+    /// (`Scene.Inventory.cs` 1777 for a create and a copy, `InventoryAccessModule.cs`
+    /// 635 and 640 for a take). So the flag is not a fact about the request but
+    /// about the store: a 267 with it false was written by something that is not the
+    /// pin's sender, and the three steps of this family run a whole chain on the id
+    /// it carries -- the notecard is renamed, the script is copied, the copy is
+    /// moved and deleted.
+    ///
+    /// The reproduction of the review's second finding, run against the code before
+    /// the flag went in: this packet answered `Answer(Created { item: ITEM })`
+    /// because the predicate read the message number, the agent id, the callback
+    /// and the item id and nothing else.
+    #[test]
+    fn a_create_the_region_did_not_approve_is_wrong() {
+        assert!(matches!(
+            create_read(
+                &create_full(AGENT.agent_id, ITEM, CALLBACK, FOLDER, false),
+                AGENT.agent_id,
+                CALLBACK
+            ),
+            CreateRead::Wrong(_)
+        ));
+        // And the same packet approved is the answer, so the refusal above is the
+        // flag and not the folder or the extra field.
+        assert_eq!(
+            create_read(
+                &create_full(AGENT.agent_id, ITEM, CALLBACK, FOLDER, true),
+                AGENT.agent_id,
+                CALLBACK
+            ),
+            CreateRead::Answer(Created { item: ITEM })
         );
     }
 
@@ -1540,6 +1647,88 @@ mod tests {
         assert!(!shows(&folder, &Shown::Present(OTHER)));
         assert!(shows(&folder, &Shown::Absent(OTHER)));
         assert!(!shows(&folder, &Shown::Absent(ITEM)));
+    }
+
+    /// A sibling carrying the requested name is not the notecard renamed.
+    ///
+    /// The reply holds the notecard under its **original** name and the script -- the
+    /// item the walk did not rename -- under the name it asked for. `rename-item`
+    /// names the notecard in `UpdateInventoryItem` (`first_hour.rs`, the arm's own
+    /// request) but its witness looked only for a name, so a listing with the
+    /// notecard still called `Q967 notecard` and the sibling called `Q967 renamed`
+    /// satisfied it and the row PASSed on a region that had renamed the wrong item,
+    /// or none.
+    ///
+    /// The reproduction of the review's third finding, run against the code before
+    /// the id went into [`Shown::Named`]: the first assertion below read `true`.
+    #[test]
+    fn a_sibling_under_the_renamed_name_is_not_the_notecard_renamed() {
+        let reply = fetch(&[(FOLDER, &[(ITEM, NAME), (OTHER, RENAMED)], &[])]);
+        let Fetch::Got(folder) = read_fetch(&reply, FOLDER) else {
+            panic!("the folder was asked for and returned");
+        };
+        assert!(
+            !shows(&folder, &Shown::Named { name: RENAMED }),
+            "a listing with the notecard under its original name and the sibling \
+             under the requested one passed as the notecard renamed"
+        );
+        // The row that does carry it is the sibling's, which is what makes the
+        // refusal above about the pairing and not about the name.
+        assert!(shows(&folder, &Shown::Named { name: NAME }));
+    }
+
+    /// A collection with no readable `items` array shows nothing, and in particular
+    /// proves no deletion.
+    ///
+    /// [`read_fetch`] read the key through `as_array`, which returns an empty slice
+    /// for a key that is missing **or** of another type, so all three replies below
+    /// -- no key at all, an integer where an array belongs, and an array of one row
+    /// with no `item_id` -- read as a folder holding nothing. [`Shown::Absent`] is a
+    /// negative, so a folder that reads as empty satisfies it: `delete-item`
+    /// recorded a PASS on a listing that said nothing about the item.
+    ///
+    /// The pin never writes any of the three. It writes `items` unconditionally, an
+    /// empty array for an empty folder (`FetchInvDescHandler.cs` 216-217 at Pin10
+    /// `7dbaf74dd6`), and every row through `InventoryItemBase.ToLLSDxml`, whose
+    /// first line is `AddElem_item_id` (436). An empty array is therefore evidence
+    /// and stays readable; what is refused is the absence of the array itself.
+    ///
+    /// The reproduction of the review's fourth finding, run against the code before
+    /// the readability went in: all three assertions below read `true`.
+    #[test]
+    fn an_unreadable_items_array_proves_no_deletion() {
+        let mut row = Llsd::new_map();
+        row.insert("name", Llsd::String(RENAMED.to_string()));
+        let mut blind = Llsd::new_array();
+        blind.push(row);
+        for (what, items) in [
+            ("no items key", None),
+            ("an integer where the array belongs", Some(Llsd::Integer(0))),
+            ("one row with no item id", Some(blind)),
+        ] {
+            let reply = reply_with(collection(ROOT, items));
+            let Fetch::Got(folder) = read_fetch(&reply, ROOT) else {
+                panic!("the root was asked for and returned for {what}");
+            };
+            assert!(
+                !shows(&folder, &Shown::Absent(ITEM)),
+                "a collection with {what} read as a folder holding nothing, and the \
+                 delete's absence witness was satisfied by it"
+            );
+            // The same three, asked the other way: an item is not shown by a listing
+            // that cannot be read either, which is the `move-item` step's witness.
+            assert!(
+                !shows(&folder, &Shown::Present(ITEM)),
+                "a collection with {what} showed the item it cannot name"
+            );
+        }
+        // And the pin's own shape -- the key present and empty -- is still evidence
+        // of an empty folder, which is what a region that deleted the item leaves.
+        let empty = reply_with(collection(ROOT, Some(Llsd::new_array())));
+        let Fetch::Got(folder) = read_fetch(&empty, ROOT) else {
+            panic!("the root was asked for and returned");
+        };
+        assert!(shows(&folder, &Shown::Absent(ITEM)));
     }
 
     /// Each of the four names itself differently, so a recording note says which

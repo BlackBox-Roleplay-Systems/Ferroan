@@ -272,6 +272,10 @@ mod tests {
     const ITEM: Uuid = Uuid::from_u128(4);
     const LOCAL: u32 = 439519862;
     const AT: Vec3 = Vec3::new(131.25, 122.5, 24.0);
+    /// `CopyInventoryItem`'s callback: the first-hour walk's copy step, named 903
+    /// at `super::first_hour::COPY_CALLBACK`, and one of the three numbers the
+    /// walk's creates carry beside the zero a take is answered with.
+    const LATE_CALLBACK: u32 = 903;
 
     /// One packet, encoded the way the region encodes one.
     fn packet_of<M: Msg>(id: MsgId, message: &M) -> IncomingPacket {
@@ -309,12 +313,20 @@ mod tests {
     /// The 267 the pin builds for a take, with only the three fields the predicate
     /// reads filled in.
     fn create(who: Uuid, item: Uuid) -> IncomingPacket {
+        // The zero `CopyBundleToInventory` passes at `InventoryAccessModule.cs` 635.
+        create_with(who, item, 0)
+    }
+
+    /// The same 267 with the block carrying `callback` rather than the zero a take
+    /// is answered with.
+    fn create_with(who: Uuid, item: Uuid, callback: u32) -> IncomingPacket {
         let mut message = UpdateCreateInventoryItem::default();
         message.agent_data.agent_id = who;
         message
             .inventory_data
             .push(update_create_inventory_item::InventoryData {
                 item_id: item,
+                callback_id: callback,
                 ..Default::default()
             });
         packet_of(UpdateCreateInventoryItem::ID, &message)
@@ -375,6 +387,32 @@ mod tests {
         assert_eq!(
             take_read(&create(AGENT.agent_id, ITEM), AGENT.agent_id),
             TakeRead::Answer(Taken { item: ITEM })
+        );
+    }
+
+    /// A create carrying **another step's** callback is not the take's answer,
+    /// however exactly it is addressed to the walker.
+    ///
+    /// The take's own call passes zero: `CopyBundleToInventory` ends with
+    /// `remoteClient.SendInventoryItemCreateUpdate(item, 0)` at
+    /// `InventoryAccessModule.cs` 635 at Pin10 `7dbaf74dd6`, while the three
+    /// creates of the first-hour walk each name their own number -- 901, 902 and
+    /// 903, `super::first_hour::NOTE_CALLBACK` and its siblings. A predicate that
+    /// matched on the message number and the agent id alone reads a copy step's
+    /// late answer as this take's and hands the copy's id to the rez.
+    ///
+    /// The reproduction of the review's first finding, run against the code before
+    /// the callback went in: the block below carries 903 and the predicate answered
+    /// `Answer(Taken { item: ITEM })`, which is how a loopback run recorded a take
+    /// that had answered with a copy.
+    #[test]
+    fn a_late_create_reply_is_not_the_take() {
+        assert_eq!(
+            take_read(
+                &create_with(AGENT.agent_id, ITEM, LATE_CALLBACK),
+                AGENT.agent_id
+            ),
+            TakeRead::Other
         );
     }
 

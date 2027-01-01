@@ -2982,7 +2982,7 @@ mod tests {
         Rezzed, SCRIPT_CALLBACK, SCRIPT_NAME, SEED_OPTION, SELECT_ANSWERS, SLICE, Seek, Session,
         Verdict, Where, advanced, answers, built_in, circuit_of, drive_both, duplicate_of,
         first_hour_inventory, knock, link_of, no_builder, note_known, read_gaps, read_of, read_on,
-        read_untried, resolve, resolve_fetch, row_of, selected_read, slice,
+        read_untried, resolve, resolve_fetch, row_of, selected_read, slice, step_once,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -6881,12 +6881,9 @@ mod tests {
 
     /// The region's answer to one of the three create steps: a
     /// `SendInventoryItemCreateUpdate` (267) addressed to the walker, numbering
-    /// `item` under `callback`.
+    /// `item` under `callback` and saying it went into `folder`.
     ///
-    /// That is the whole of what [`first_hour_inventory::create_read`] reads -- the
-    /// message number, `AgentData.AgentID`, the block whose `CallbackID` is this
-    /// step's own number and that block's `ItemID` -- and it is planted on the
-    /// region socket **before** [`knock`] runs, for the reason
+    /// Planted on the region socket **before** [`knock`] runs, for the reason
     /// [`the_take_step_answers_with_an_item_and_leaves_it_for_the_rez`] gives: a
     /// create's wait is inside its arm and runs for
     /// [`crate::first_hour::STEP_WAIT`] of fifteen seconds when nothing answers.
@@ -6895,20 +6892,50 @@ mod tests {
         peer: std::net::SocketAddr,
         who: Uuid,
         callback: u32,
-        item: Uuid,
+        reply: CreateReply,
     ) {
         let mut create = UpdateCreateInventoryItem::default();
         create.agent_data.agent_id = who;
+        create.agent_data.sim_approved = reply.approved;
         create
             .inventory_data
             .push(update_create_inventory_item::InventoryData {
                 callback_id: callback,
-                item_id: item,
+                item_id: reply.item,
+                folder_id: reply.folder,
                 ..Default::default()
             });
         let mut bytes = Vec::new();
         ferroan_protocol::build_packet(&create, 1, true, false, &[], &mut bytes).unwrap();
         region.send_to(&bytes, peer).await.unwrap();
+    }
+
+    /// The 267 a create step is answered with: the item it numbers, the folder it
+    /// says the item went into, and the approval the pin writes on every create.
+    ///
+    /// Three fields and not one, because those three are what
+    /// [`first_hour_inventory::create_read`] reads beside the message number and
+    /// the callback -- `LLClientView.cs` 2877, 2883, 2889 and 2896 at Pin10
+    /// `7dbaf74dd6` -- and a helper that planted only the first could not tell an
+    /// arm that checked the others from one that checked none. Every create test in
+    /// this module planted a reply with `SimApproved` false and a nil folder before
+    /// they went in, which is not a reply the pin's sender can write on any road.
+    struct CreateReply {
+        item: Uuid,
+        folder: Uuid,
+        approved: bool,
+    }
+
+    impl CreateReply {
+        /// The answer the pin writes for a create that stored `item` in the folder
+        /// the step asked for -- [`THE_FOLDER`] for all three of them.
+        fn stored(item: Uuid) -> CreateReply {
+            CreateReply {
+                item,
+                folder: THE_FOLDER,
+                approved: true,
+            }
+        }
     }
 
     /// Run one of the three create steps over a loopback whose region answers it,
@@ -6927,7 +6954,7 @@ mod tests {
     async fn create_step_answered(
         id: &'static str,
         callback: u32,
-        item: Uuid,
+        reply: CreateReply,
         request: MsgId,
         seed: Built,
     ) -> (Uuid, Heard, Built, IncomingPacket) {
@@ -6935,7 +6962,7 @@ mod tests {
         let (mut chat, _observer) = loopback().await;
         let peer = owner.local_addr().unwrap();
         let who = owner.agent().agent_id;
-        plant_create(&region, peer, who, callback, item).await;
+        plant_create(&region, peer, who, callback, reply).await;
         let mut built = seed;
         let mut draws = Draws::new(0x967);
         let context = knock_context();
@@ -6978,7 +7005,7 @@ mod tests {
         let (who, heard, built, request) = create_step_answered(
             "create-notecard",
             NOTE_CALLBACK,
-            THE_NOTECARD,
+            CreateReply::stored(THE_NOTECARD),
             CreateInventoryItem::ID,
             Built {
                 folder: Some(THE_FOLDER),
@@ -7048,7 +7075,7 @@ mod tests {
         let (who, heard, built, request) = create_step_answered(
             "create-script",
             SCRIPT_CALLBACK,
-            THE_SCRIPT,
+            CreateReply::stored(THE_SCRIPT),
             CreateInventoryItem::ID,
             Built {
                 folder: Some(THE_FOLDER),
@@ -7121,7 +7148,7 @@ mod tests {
         let (who, heard, built, request) = create_step_answered(
             "copy-item",
             COPY_CALLBACK,
-            THE_COPIED,
+            CreateReply::stored(THE_COPIED),
             CopyInventoryItem::ID,
             Built {
                 script: Some(THE_SCRIPT),
@@ -7299,6 +7326,21 @@ mod tests {
     /// `JoinHandle` leaves a server running against a port the next test does not
     /// own.
     async fn serve_llsd(reply: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        serve_llsd_after(Duration::ZERO, reply).await
+    }
+
+    /// [`serve_llsd`] with every reply held `delay` after the request that asked for
+    /// it.
+    ///
+    /// The sleep sits between the request being read and the reply being written, so
+    /// the delay is measured from the moment the walk asked and not from the moment
+    /// the server was spawned. A server that answers late is a region whose
+    /// inventory service is slow, and the question it asks of a step is whether the
+    /// step's own deadline is the only deadline there is.
+    async fn serve_llsd_after(
+        delay: Duration,
+        reply: Vec<u8>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback port is free");
@@ -7324,6 +7366,9 @@ mod tests {
                 // fetch request, which is `fetch_folder`'s business and is measured
                 // where that is measured.
                 let _ = crate::body::read_http_request(&mut sock).await;
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
                 if sock.write_all(&head).await.is_err() || sock.write_all(&reply).await.is_err() {
                     return;
                 }
@@ -7470,5 +7515,341 @@ mod tests {
         }
         holds_server.abort();
         gone_server.abort();
+    }
+
+    /// A create carrying **another step's** callback on the take's own circuit is
+    /// not the take's answer, and the walk and not only its predicate says so.
+    ///
+    /// The review's first finding, driven through the arm: in a loopback run the
+    /// only reply the take saw was a copy carrying callback 903, so because the
+    /// predicate matched on the message number alone the take recorded a PASS and
+    /// handed the copy's id to the rez step behind it. The pin passes zero on a
+    /// take (`InventoryAccessModule.cs` 635 at Pin10 `7dbaf74dd6`) and 903 on a
+    /// copy (`first_hour::COPY_CALLBACK`), so the two are distinguishable on the
+    /// wire and the take reads only one of them.
+    ///
+    /// [`first_hour_objects::tests::a_late_create_reply_is_not_the_take`] holds the
+    /// same fact against the predicate alone. This is the one that reads the row and
+    /// [`Built::taken`], which is where the copy's id would have gone to the rez.
+    ///
+    /// The take is knocked with `harness.owner.principal_id` and not with the
+    /// session's own agent id, which is the id the three create steps answer with;
+    /// [`knock`] passes the former to [`taken_item`] and the arms pass the latter.
+    #[tokio::test]
+    async fn a_late_copy_reply_is_not_the_takes() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let harness = harness();
+        plant_create(
+            &region,
+            peer,
+            harness.owner.principal_id,
+            COPY_CALLBACK,
+            CreateReply::stored(THE_COPIED),
+        )
+        .await;
+        let mut built = Built {
+            first: Some(Rezzed {
+                full: Uuid::nil(),
+                local: 4,
+                at: HERE + Vec3::Y * 2.0,
+            }),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
+        let observed =
+            step_once(&harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws)
+                .await;
+        assert!(
+            built.taken.is_none(),
+            "a create carrying the copy's callback answered the take and the copy's id went to the rez step: {} / {}",
+            observed.verdict,
+            observed.note
+        );
+        assert_ne!(
+            observed.verdict,
+            Verdict::Pass,
+            "the only reply on the circuit was a copy's and the take passed on it: {}",
+            observed.note
+        );
+    }
+
+    /// A copy the region answered with **the item it copied** numbers no copy.
+    ///
+    /// The review's second finding, first half: the walk accepted the returned id
+    /// without comparing it to the source, so a reply that echoed the script the
+    /// copy step asked about passed the step and stored that script as the copy --
+    /// and the move and the delete then operated on the original, at `:1769` and
+    /// `:1805`. The pin draws a fresh id for every new item
+    /// (`Scene.Inventory.cs` 1756, `UUID.Random()`) before it builds the block the
+    /// reply carries at 1775-1777, so a copy naming its own source back did not
+    /// happen on a correct region and one that did it was answering something else.
+    #[tokio::test]
+    async fn a_copy_answered_by_its_own_source_numbers_no_copy() {
+        let (_who, heard, built, _request) = create_step_answered(
+            "copy-item",
+            COPY_CALLBACK,
+            CreateReply {
+                item: THE_SCRIPT,
+                folder: THE_FOLDER,
+                approved: true,
+            },
+            CopyInventoryItem::ID,
+            Built {
+                script: Some(THE_SCRIPT),
+                folder: Some(THE_FOLDER),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert_eq!(
+            verdict,
+            Verdict::Fail,
+            "the region handed the script back as its own copy and the row was not a FAIL: {note}"
+        );
+        assert!(
+            built.copy.is_none(),
+            "the copy step stored the item it copied as the copy, and the move and delete steps then operate on the original: {:?}",
+            built.copy
+        );
+    }
+
+    /// A copy the region stored **in the root** is not a copy of the folder, and
+    /// the folder the reply names is read rather than discarded.
+    ///
+    /// The review's second finding, second half. The reply carries the folder the
+    /// item actually went into (`LLClientView.cs` 2889 at Pin10 `7dbaf74dd6`,
+    /// `FolderID = Item.Folder`) and the reader dropped it, so a region whose
+    /// inventory service did not hold the folder the request named placed the item
+    /// in the root instead (`Scene.Inventory.cs` 639, `GetRootFolder`) and the walk
+    /// stored it as a copy made in [`THE_FOLDER`]. The move step's witness is the
+    /// copy **in the root**, which a copy that started there satisfies before the
+    /// move went out -- so the folder is a fact the chain runs on and not a detail
+    /// of the reply.
+    ///
+    /// The root is the nil id here because that is what [`knock_context`] holds,
+    /// and [`create_step_answered`] builds its own context.
+    #[tokio::test]
+    async fn a_copy_answered_in_the_root_is_not_a_copy_of_the_folder() {
+        let (_who, heard, built, _request) = create_step_answered(
+            "copy-item",
+            COPY_CALLBACK,
+            CreateReply {
+                item: THE_COPIED,
+                folder: Uuid::nil(),
+                approved: true,
+            },
+            CopyInventoryItem::ID,
+            Built {
+                script: Some(THE_SCRIPT),
+                folder: Some(THE_FOLDER),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert_eq!(
+            verdict,
+            Verdict::Fail,
+            "the region stored the copy in the root rather than in the folder it was asked for and the row was not a FAIL: {note}"
+        );
+        assert!(
+            built.copy.is_none(),
+            "the copy step stored an item the reply said lives in the root: {:?}",
+            built.copy
+        );
+    }
+
+    /// A copy that started **in the root** is not moved, and the move step says so
+    /// rather than fetching a witness the copy already satisfies.
+    ///
+    /// The same fact as the test above read one step later, and the guard the
+    /// review asks for in its own words: "establish that the copy started outside
+    /// the root before its presence there can prove a move". [`Built::folder`] is
+    /// where the walk keeps it, and the root is the one folder a copy starting
+    /// there makes the move's witness vacuous -- the item is in the root before
+    /// `MoveInventoryItem` went out, so [`Built::moved`] would be raised by a
+    /// region that moved nothing and the delete behind it would prove nothing
+    /// either.
+    ///
+    /// This is the pair to [`a_delete_with_no_proved_move_is_not_knocked`], which
+    /// holds the same shape down at the next step: that one refuses a delete whose
+    /// move proved nothing, and this one refuses the move whose copy proved
+    /// nothing.
+    #[tokio::test]
+    async fn a_copy_that_started_in_the_root_proves_no_move() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let context = knock_context();
+        let mut built = Built {
+            copy: Some(THE_COPIED),
+            folder: Some(context.root),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let step = crate::first_hour::Step::find("move-item").expect("the walk knocks on it");
+        match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Unready(how) => assert!(
+                how.contains("root"),
+                "the move step refused for a reason that does not name the root: {how}"
+            ),
+            Knock::Fetched(heard) => panic!(
+                "a copy the region stored in the root was moved anyway and a witness was fetched for it: {:?}",
+                heard.answer
+            ),
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the move step did not reach its own guard")
+            }
+        }
+    }
+
+    /// A fetch that answers **after** the step's own deadline is not the witness.
+    ///
+    /// The review's fifth finding: the HTTP request ran to completion after the
+    /// deadline check, so a valid reply held for 16 seconds was accepted at
+    /// `first_hour.rs` 2540 by a step that allows 15 (`crate::first_hour::STEP_WAIT`
+    /// at `tools/bot/src/first_hour.rs` 46). The reviewer delayed a response by 16
+    /// seconds and the walk took it.
+    ///
+    /// The wait's deadline is the only deadline there is: the shared client allows
+    /// 90 seconds at `tools/bot/src/login.rs` 121, and the request runs on that one.
+    /// A reply that arrives past the wait's own budget is a region that answered
+    /// late, which is the silence the deadline already reads and the
+    /// [`Verdict::Missing`] a gaps line can excuse -- and the witness below is a
+    /// negative, so a late answer to it is the one shape where accepting a late
+    /// reply costs a PASS rather than a FAIL.
+    ///
+    /// The body is the pin's own empty folder: `items` present and empty
+    /// (`FetchInvDescHandler.cs` 216 at Pin10), which [`root_reply`] builds and
+    /// which [`first_hour_inventory::read_fetch`] reads. So the only thing between
+    /// this row and a PASS is the clock.
+    #[tokio::test]
+    async fn a_fetch_that_answers_after_the_deadline_is_not_the_witness() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let context = knock_context();
+        let root = context.root;
+        let (url, server) =
+            serve_llsd_after(Duration::from_secs(16), root_reply(root, &[])).await;
+        owner.plant_caps(fetch_caps(url));
+        let mut built = Built {
+            copy: Some(THE_COPY),
+            folder: Some(THE_FOLDER),
+            moved: true,
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let step = crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
+        let observed =
+            step_once(&harness(), &mut owner, &mut chat, step, &context, &mut built, &mut draws)
+                .await;
+        server.abort();
+        assert_eq!(
+            observed.verdict,
+            Verdict::Missing,
+            "the stub answered a root with no items after the step's own 15 s had gone and the row read: {} / {}",
+            observed.verdict,
+            observed.note
+        );
+    }
+
+    /// A door reached with **no standing box** blames the walk and not an unsent
+    /// prim request.
+    ///
+    /// The review's seventh finding. With no reply to the setup rez, the contents
+    /// step recorded MISSING although it never sent `RequestTaskInventory`: the
+    /// early returns at `first_hour.rs` 1824 and 1846 handed
+    /// [`Built::standing`] `None`'s heard straight to [`Knock::Heard`], and
+    /// [`resolve`] reads an empty heard as silence from a region -- the one verdict
+    /// that means a request actually went out and came back nothing
+    /// (`crate::first_hour` at `tools/bot/src/first_hour.rs` 342).
+    ///
+    /// Nothing went out here either. The box is the step's own setup: [`standing_box`]
+    /// rezzes one, waits for the update that names it, and only then does the door
+    /// send. A silent region reported no box, so the door had no prim to ask about
+    /// and the honest row is a FAIL that says the box was missing and not a MISSING
+    /// that blames a door for a request it never received.
+    ///
+    /// The heard is kept when it carries an error, because then [`resolve`] already
+    /// reads it as a circuit failure and the two rows would say the same thing.
+    #[tokio::test]
+    async fn a_contents_step_with_no_standing_box_blames_no_unsent_request() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built::default();
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step =
+            crate::first_hour::Step::find("open-object-contents").expect("the walk knocks on it");
+        let observed =
+            step_once(&harness(), &mut owner, &mut chat, step, &context, &mut built, &mut draws)
+                .await;
+        assert_eq!(
+            observed.verdict,
+            Verdict::Fail,
+            "no box rezzed, so no `RequestTaskInventory` went out, and the row read: {} / {}",
+            observed.verdict,
+            observed.note
+        );
+        assert!(
+            observed.note.contains("box"),
+            "the row does not say the box was missing: {}",
+            observed.note
+        );
+        assert!(
+            built.standing.is_none(),
+            "the door recorded a box the region never reported: {:?}",
+            built.standing.map(|standing| standing.local)
+        );
+    }
+
+    /// The same door on the land side: a parcel selection with no standing box is
+    /// not an unanswered parcel request.
+    ///
+    /// [`a_contents_step_with_no_standing_box_blames_no_unsent_request`] for the
+    /// second of the two, and for a reason of its own beyond symmetry. `select-land`
+    /// sends **two** requests before the one it is judged on -- the recount first,
+    /// because `primsOverMe` is refilled only by a prim count update and an empty
+    /// selection sends nothing at all -- and its arm is a separate early return at
+    /// `first_hour.rs` 1846 rather than a shared one. A fix at the contents door
+    /// alone left this one recording MISSING for a `ForceObjectSelect` the box's
+    /// absence had already made unsent.
+    #[tokio::test]
+    async fn a_land_step_with_no_standing_box_blames_no_unsent_request() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built::default();
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step = crate::first_hour::Step::find("select-land").expect("the walk knocks on it");
+        let observed =
+            step_once(&harness(), &mut owner, &mut chat, step, &context, &mut built, &mut draws)
+                .await;
+        assert_eq!(
+            observed.verdict,
+            Verdict::Fail,
+            "no box rezzed, so no parcel selection went out, and the row read: {} / {}",
+            observed.verdict,
+            observed.note
+        );
+        assert!(
+            observed.note.contains("box"),
+            "the row does not say the box was missing: {}",
+            observed.note
+        );
     }
 }
