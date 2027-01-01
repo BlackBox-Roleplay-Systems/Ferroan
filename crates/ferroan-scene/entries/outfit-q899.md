@@ -41,6 +41,12 @@ presence's model plus the copy the look was built with, so a wear or a take-off
 after the arrival moves the model and not the snapshot. What the snapshot is for
 is the door that reads a look rather than a presence — the outfit save and the two
 bot doors — and for those the pin's own source is the appearance the look was
-copied from. Q899b is the row that rezzes an NPC's records and keeps the two
+copied from. `TerrainFrame::presence_look` is the region's door onto that
+snapshot, added in Q899's first-pass review so the arrival's own read has a
+witness: it answers the look a presence carries — an NPC's seat, else its
+viewer's link, in `Scene::presence_look`'s order and without `Scene::root_look`'s
+`!IsChildAgent` test — and `TerrainFrame::stored_attachment_rows` answers the
+presence's live model beside it, the two being one read's halves and not kept in
+step. Q899b is the row that rezzes an NPC's records and keeps the two
 together; [docs/found/Q899.md](../../../docs/found/Q899.md) records why the
 overlay was rejected.
