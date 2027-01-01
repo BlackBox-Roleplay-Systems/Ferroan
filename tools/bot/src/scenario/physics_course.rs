@@ -150,8 +150,10 @@
 //! a number from the other server. [`judge_control`] reads how far down the walk
 //! line the watcher saw the wall-less control and reports both of its faces, the
 //! wall's at 10.35 m and the landing's near face at 11.5 m, past or short.
-//! [`judge_stood`] reads the **rise** over the platform's top and not a height, so
-//! the settling cancels and the 0.30 m box and the 0.40 m step are one judgment.
+//! [`judge_stood`] reads the **rise** over the platform's top and not a height - the
+//! highest sample less the one the walker walked in on, and not the highest sample
+//! short of the piece's own face, whose lean the capsule is already carrying by then -
+//! so the settling cancels and the 0.30 m box and the 0.40 m step are one judgment.
 //! [`judge_ground`] reads a minimum against [`Z_TOL`] *and* a drop against the
 //! landing's own 1.4 m, because a bound on a minimum is satisfied by a leg that
 //! never fell. [`settle_verdict`] ends every leg's sentence, and the six sentences
@@ -1963,8 +1965,8 @@ async fn place_and_walk(
 /// Whether the watcher saw the walker stand on a piece's top, and come off it again.
 ///
 /// Two judgments over one band and no absolute height. The first is the **rise**: the
-/// highest the watcher saw the walker above [`PLATFORM`]'s top, less the highest it saw
-/// it above that top short of the piece's near face, has to be the piece's own top
+/// highest the watcher saw the walker above [`PLATFORM`]'s top, less the height it saw
+/// it at the farthest point back down the walk line, has to be the piece's own top
 /// within [`STOOD_RISE_TOL`]. The second is the **way off**: a sample after the highest
 /// one and past the piece's far face has to be back within the same tolerance of the
 /// height the walker walked in on.
@@ -1975,6 +1977,23 @@ async fn place_and_walk(
 /// sample is reported and not judged: the rise is the claim, the `down` it was measured
 /// at is the evidence a reader checks it against, and a filter on the position would
 /// only decide where to look for a number the sentence carries anyway.
+///
+/// The baseline is the farthest back and not the highest sample short of the piece's
+/// near face, which is the reading this function shipped with on the first live pair
+/// and the one both servers falsified. An avatar's capsule meets the face before its
+/// centre does, so the samples just short of it are already carrying the climb: the C#
+/// leg's box band opened at 1.4077 m above the platform's top and rose to 1.4274 m, and
+/// the Ferroan leg's opened at 1.3006 m and rose to 1.3530 m. The highest of the samples
+/// short of the face in each was therefore a baseline the rise was then measured out of,
+/// and the two legs reported a rise of 0.0197 m and 0.0524 m against a 0.30 m box and
+/// called the stand a sight of it - while the highest sample in each, 1.3530 m over a
+/// platform the same walker stands 1.0500 m above, is the box's own top to within a
+/// third of a centimetre. The farthest back is the sample the walker walked in on: the
+/// target's own, half a metre short of the face as
+/// `every_leg_starts_short_of_its_piece_and_ends_past_it` holds, and on the platform in
+/// every leg of the six. The second judgment is repaired by the same line, because it
+/// reads its tolerance against the same number and the box leg's walk off the far face
+/// comes back down to the platform and not to the lean.
 ///
 /// A control leg whose piece was deleted reaches the same function with the same target
 /// and the same steps and reports a rise of nothing, and that is the control: a
@@ -1989,18 +2008,25 @@ fn judge_stood(
     piece: &Piece,
     settle: &Settle,
 ) -> String {
-    let near = piece.along - piece.size.x * 0.5;
     let far = piece.along + piece.size.x * 0.5;
     let top = piece.above + piece.size.z * 0.5;
-    let mut walked_in = f32::NEG_INFINITY;
+    let mut walked_in: Option<(f32, f32)> = None;
     let mut peak: Option<(u64, f32, f32)> = None;
     for (stamp, position, height) in band {
         let here = down_of(*position, origin, forward);
         if !here.is_finite() || !height.is_finite() {
             continue;
         }
-        if here < near && *height > walked_in {
-            walked_in = *height;
+        // The farthest back down the walk line and not the highest sample short of the
+        // piece's near face: the capsule meets the face before the centre does, so the
+        // samples just short of it are already carrying the climb and the highest of
+        // them is a baseline the rise is then measured out of.
+        let back = match walked_in {
+            Some((_, best)) => here < best,
+            None => true,
+        };
+        if back {
+            walked_in = Some((*height, here));
         }
         let better = match peak {
             Some((_, best, _)) => *height > best,
@@ -2010,7 +2036,9 @@ fn judge_stood(
             peak = Some((*stamp, *height, here));
         }
     }
-    let Some((at, high, where_at)) = peak else {
+    // Both halves come out of one loop and one guard, and neither is `None` without the
+    // other: a sample that carries a finite `down` and a finite height fills both.
+    let (Some((at, high, where_at)), Some((walked_in, _))) = (peak, walked_in) else {
         return format!(
             "the band carried {} sample{} and none of them a finite height or a finite \
              distance down the walk line, so the leg reports nothing",
@@ -4315,8 +4343,9 @@ mod tests {
     const BAND_ORIGIN: Vec3 = Vec3::ZERO;
     const BAND_FORWARD: Vec3 = Vec3::new(1.0, 0.0, 0.0);
 
-    /// A piece's near and far face down the walk line: the pair [`judge_stood`]
-    /// reads off the piece it is handed and [`wall_face`] reads off `COURSE[3]`.
+    /// A piece's near and far face down the walk line: the pair [`judge_stood`] reads
+    /// its far face off the piece it is handed, `every_leg_starts_short_of_its_piece_and_ends_past_it`
+    /// reads the near one off the targets it holds, and [`wall_face`] reads `COURSE[3]`'s.
     fn faces(piece: &Piece) -> (f32, f32) {
         (
             piece.along - piece.size.x * 0.5,
@@ -4498,6 +4527,15 @@ mod tests {
     /// judge that compared either number with the box's own top would call the flat
     /// ground a stand and the box a fall.
     ///
+    /// The leg's band carries **two** samples short of the near face and not one, and
+    /// the second is 0.24 m above the first, because that is the shape a
+    /// live band has: the capsule meets the box's face before the centre does, so the
+    /// samples just short of it are already carrying the climb. One sample short of the
+    /// face cannot tell the two baselines apart, and the band below is the reason the
+    /// judge reads its baseline off the farthest back sample and not off the highest
+    /// short of the face - which is what it did on the first live pair, and what turned
+    /// a 0.30 m stand into a rise of 0.0524 m on Ferroan and 0.0197 m on the C# server.
+    ///
     /// The control band is the same walk with the box deleted, and it is the case
     /// that makes the predicate above a predicate: a judge that answered "stood" for
     /// any walk would answer it here too. The last band is one the watcher decoded
@@ -4515,26 +4553,39 @@ mod tests {
         );
         let settle = settled();
 
-        // The leg: 1.06 m in on the flat, 1.36 m at the top of the box, and back
-        // down past its far face.
-        let stood = judge_stood(
-            &band(&[(0, 16.0, 1.06), (1, 17.5, 1.36), (2, 19.5, 1.00)]),
-            BAND_ORIGIN,
-            BAND_FORWARD,
-            &piece,
-            &settle,
+        // The leg: 1.06 m in on the flat, the capsule's own 0.24 m of the climb while
+        // it meets the face at 16.8 m, 1.36 m at the top of the box, and back down past
+        // its far face. Two of the four samples are short of the near face and the
+        // second of them is not the baseline.
+        let leg = band(&[
+            (0, 16.0, 1.06),
+            (1, 16.8, 1.30),
+            (2, 17.5, 1.36),
+            (3, 19.5, 1.00),
+        ]);
+        let lean = leg[1].2 - leg[0].2;
+        assert!(
+            leg[0].1.x < near && leg[1].1.x < near && leg[1].1.x > leg[0].1.x && lean > 0.2,
+            "the band's two samples short of the near face at {near:.2} m have to be the \
+             flat ground and the capsule's lean onto the box, the second further back down \
+             the line and higher by {:.4} m",
+            lean
         );
+        let stood = judge_stood(&leg, BAND_ORIGIN, BAND_FORWARD, &piece, &settle);
         assert!(
             stood.contains("the watcher walked in on 1.0600 m above the platform's top"),
-            "{stood}"
+            "the baseline is the farthest back sample and not the highest one short of \
+             the face, which 1.3000 m would be: {stood}"
         );
         assert!(
-            stood.contains("saw the highest at 1.3600 m (1 ms, 17.5000 m down the walk line)"),
+            stood.contains("saw the highest at 1.3600 m (2 ms, 17.5000 m down the walk line)"),
             "the height of the highest sample is reported with the place it was at: {stood}"
         );
         assert!(
             stood.contains("a rise of 0.3000 m against the box own 0.30 m"),
-            "the rise is the difference of the two heights and not either of them: {stood}"
+            "the rise is the difference of the two heights and not either of them, and a \
+             band that measured it from the lean would report 0.0600 m and call the stand \
+             a sight of it: {stood}"
         );
         assert!(stood.contains("so it stood on the box's top"), "{stood}");
         assert!(
