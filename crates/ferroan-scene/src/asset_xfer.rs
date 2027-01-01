@@ -268,8 +268,8 @@ pub enum PacketReply {
         confirm: ferroan_protocol::msgs::ConfirmXferPacket,
         /// `SendCompleteMessage`'s payload, when the transfer is over. Taking
         /// it has already moved the uploader to [`UploadState::Complete`], as
-        /// 254 does before the choice at 260-273; the caller owes the choice
-        /// itself, the `Store` at 271 and the send at 276-287.
+        /// 254 does before the choice at 256-272; the caller owes the choice
+        /// itself, the `Store` at 271 and the send at 273.
         taken: Option<UploadedAsset>,
     },
     /// 169 with the ceiling reached: the confirm still goes out, because the
@@ -284,31 +284,55 @@ pub enum PacketReply {
     },
 }
 
+/// `GetAssetPermissions`'s failure face: the call threw instead of answering.
+///
+/// The pin's `int GetAssetPermissions` throws rather than answering when the
+/// connector's post fails, and `ValidateAssets`' per-line `catch` at 630-633
+/// swallows the throw, skips the `textures--` at 627 and carries on with the
+/// count where it was — so a wearable whose lookup **fails** is accepted. What
+/// the connector answers without throwing is always an `int`, 0 included: 675-676
+/// a null reply, 680 a result that is not a string and 682 a refused
+/// `int.TryParse` all answer 0, and `IInventoryService.cs` 212-214 promises
+/// "the permissions or 0 if no such asset is found".
+///
+/// This type used to be an `Option<u32>` whose `None` became 0 at 397, which
+/// collapsed the two faces and refused a wearable the pin accepts.
+/// [Q931](../../../docs/found/Q931.md) records both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionsUnavailable;
+
 /// `IsLibraryTexture`'s injected rule (537-544), with the two lookups of the
 /// private sibling (525-530) supplied by the caller. `permissions_of` answers
-/// the pin's `int` from `GetAssetPermissions`; `None` is what the inventory
-/// service answers for a texture the principal does not hold, which the pin's
-/// cast turns into 0 and so into a refusal.
-pub type PermissionsOf<'a> = &'a dyn Fn(Uuid, Uuid) -> Option<u32>;
+/// the pin's `int` from `GetAssetPermissions` as an `Ok`, and reports a throw as
+/// an `Err`; a texture the principal simply does not hold is `Ok(0)`, which the
+/// pin's cast turns into 0 and so into a refusal.
+pub type PermissionsOf<'a> = &'a dyn Fn(Uuid, Uuid) -> Result<u32, PermissionsUnavailable>;
 
 /// `IsLibraryTexture` (537-544): whether a texture is one the grid's library
 /// holds with the full rights the resident would have needed.
 ///
-/// The rule is the pin's, byte for byte: a zero library owner or no lookup at
-/// all answers false, and otherwise the library owner's own permissions for the
+/// The rule is the pin's, byte for byte: a zero library owner answers false
+/// without asking, and otherwise the library owner's own permissions for the
 /// texture must carry every bit `required`. Anything else — another resident's
 /// texture, a texture nobody holds — is unchanged and stays a refusal.
+///
+/// `None` is the third face the pin's own rule cannot return and its caller can
+/// see: 542's lookup threw, and the throw leaves `IsLibraryTexture` for the
+/// per-line `catch` at 630-633 to swallow, so the line is skipped whole rather
+/// than refused.
 pub fn is_library_texture(
     texture: Uuid,
     library_owner: Uuid,
     required: u32,
     permissions_of: PermissionsOf<'_>,
-) -> bool {
+) -> Option<bool> {
     if library_owner.is_nil() {
-        return false;
+        return Some(false);
     }
-    let perms = permissions_of(library_owner, texture).unwrap_or(0);
-    (perms & required) == required
+    let Ok(perms) = permissions_of(library_owner, texture) else {
+        return None;
+    };
+    Some((perms & required) == required)
 }
 
 /// `ValidateAssets` (546-637), the wearable branch only.
@@ -337,7 +361,10 @@ pub fn is_library_texture(
 ///
 /// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
 /// asset's textures come from [`extract_textures_from_old_data`] and are allowed
-/// only at the index they were already at (596).
+/// only at the index they were already at (596). A lookup that **throws** is
+/// the pin's `catch` at 630-633 and skips its line without decrementing, which
+/// leaves the count above the textures left to read; that looseness is the
+/// pin's and is kept, and [`PermissionsUnavailable`] is its face here.
 pub fn validate_assets(
     asset_type: i8,
     data: &[u8],
@@ -394,14 +421,26 @@ pub fn validate_assets(
         }
 
         // 602-625: the agent's own permissions for the texture.
-        let perms = permissions_of(agent, texture).unwrap_or(0);
+        let Ok(perms) = permissions_of(agent, texture) else {
+            // 630-633: the lookup threw, the per-line catch swallows it, the
+            // `textures--` at 627 is skipped and the count stays where it was,
+            // so the lines after this one are read against a count that is now
+            // too large. The pin behaves the same way and so does this.
+            continue;
+        };
         if (perms & required) != required {
             // 606-617: a library texture is not the resident's and never will
             // be, so asking under the resident's id returns nothing and rejects
             // every wearable built on one. Ask again as the library's owner.
-            if is_library_texture(texture, library_owner, required, permissions_of) {
-                textures -= 1;
-                continue;
+            match is_library_texture(texture, library_owner, required, permissions_of) {
+                Some(true) => {
+                    textures -= 1;
+                    continue;
+                }
+                // 630-633 again: the library lookup threw as well, and the
+                // throw leaves the whole line to the catch.
+                None => continue,
+                Some(false) => {}
             }
             // 619-620: rejected, and the whole validation returns 0.
             return 0;
@@ -586,7 +625,12 @@ impl AssetXferUploader {
         if self.data.len() > 1 {
             let want = self.data.len().saturating_add(data.len());
             if want > MAX_UPLOAD_BYTES {
-                refused = Some((Refusal::TooLarge { max: MAX_UPLOAD_BYTES }, want));
+                refused = Some((
+                    Refusal::TooLarge {
+                        max: MAX_UPLOAD_BYTES,
+                    },
+                    want,
+                ));
             } else {
                 self.data.extend_from_slice(data);
             }
@@ -594,7 +638,12 @@ impl AssetXferUploader {
             let rest = &data[4..];
             let want = self.data.len().saturating_add(rest.len());
             if want > MAX_UPLOAD_BYTES {
-                refused = Some((Refusal::TooLarge { max: MAX_UPLOAD_BYTES }, want));
+                refused = Some((
+                    Refusal::TooLarge {
+                        max: MAX_UPLOAD_BYTES,
+                    },
+                    want,
+                ));
             } else {
                 self.data.clear();
                 self.data.extend_from_slice(rest);
@@ -619,11 +668,11 @@ impl AssetXferUploader {
         }
         // 171-175: the last-packet bit is the viewer's, high bit and all, and
         // what it calls is `SendCompleteMessage` — which at 254 moves the state
-        // to `Complete` *before* the four-way choice at 260-273 and the send at
-        // 276-287. The state therefore moves here and not in the caller: a
+        // to `Complete` *before* the four-way choice at 256-272 and the send at
+        // 273. The state therefore moves here and not in the caller: a
         // caller that only took the payload would leave `m_uploadState` at
         // `Uploading`, and a `RequestUpdateInventoryItem` arriving after the
-        // transfer ended would then read 361's test as false and run 367-375's
+        // transfer ended would then read 361's test as false and run 368-375's
         // store-now branch instead of 361-364's completion.
         // [Q931](../../../docs/found/Q931.md) records the recording that says
         // so: `fixtures/xfer-upload/asset-upload.json` reads `Complete` in
@@ -657,7 +706,7 @@ impl AssetXferUploader {
             return Held::Complete;
         }
 
-        // 367-375: store the item now even though the asset has not arrived, so
+        // 368-375: store the item now even though the asset has not arrived, so
         // the appearance module cannot read the item and miss the new asset id.
         let store_now = !self.full_id.is_nil();
         self.held = Some(item);
@@ -734,6 +783,22 @@ impl AssetXferUploader {
     }
     pub fn full_id(&self) -> Uuid {
         self.full_id
+    }
+    /// `m_asset.Type` (219), set by `StartUpload` 216 and replaced by the held
+    /// item's at 348.
+    ///
+    /// [`UploadedAsset`] carries the same figure, but only once an upload has
+    /// completed. The recording reads it from the uploader at every step —
+    /// `fixtures/xfer-upload/asset-upload.json`'s `state.uploader.asset_type` —
+    /// and so does the region's drive, which stores the asset under the type it
+    /// holds whether or not the transfer is over.
+    pub fn type_(&self) -> i8 {
+        self.type_
+    }
+    /// `m_asset.Local` (222), the request's `StoreLocal`, which 269-272 and
+    /// 433 both branch on.
+    pub fn local(&self) -> bool {
+        self.local
     }
     pub fn xfer_id(&self) -> u64 {
         self.xfer_id
@@ -907,7 +972,7 @@ impl Uploaders {
     /// `keep` is the transaction the caller is asking for, and it is never
     /// retired whatever its age: `RequestXferUploader` (68-90) hands back the
     /// uploader that is already there and leaves `StartUpload`'s own state check
-    /// (196-203) to refuse it, so retiring the asked-for one here would let a
+    /// (204-211) to refuse it, so retiring the asked-for one here would let a
     /// viewer begin again on a transaction the pin refuses as `AlreadyStarted`.
     pub fn retire_stale(&mut self, now_ms: i64, keep: Option<Uuid>) -> Vec<Uuid> {
         let mut dropped = Vec::new();
@@ -1140,9 +1205,9 @@ mod tests {
     }
 
     /// 254 runs inside `SendCompleteMessage` and **before** the four-way choice
-    /// at 260-273, so taking the asset hands the uploader over as `Complete` and
+    /// at 256-272, so taking the asset hands the uploader over as `Complete` and
     /// a `RequestUpdateInventoryItem` that arrives afterwards reads 361's test as
-    /// true and returns `CompleteItemUpdate` at 363 instead of running 367-375's
+    /// true and returns `CompleteItemUpdate` at 363 instead of running 368-375's
     /// store-now branch. Both halves matter: the state is the pin's, and the
     /// branch it decides is the difference between a wearable repointed when the
     /// transfer ended and one repointed before a byte of it arrived.
@@ -1156,10 +1221,7 @@ mod tests {
         assert!(
             matches!(
                 feed(&mut uploads, xfer_id, 1 | LAST_PACKET, &[2]),
-                PacketReply::Confirm {
-                    taken: Some(_),
-                    ..
-                }
+                PacketReply::Confirm { taken: Some(_), .. }
             ),
             "171-175"
         );
@@ -1398,7 +1460,7 @@ mod tests {
     /// place when the *next* upload asks rather than on a timer, so an abandoned
     /// upload frees its room before [`MAX_OPEN_UPLOADS`] counts and not after it
     /// refuses. The exemption is the second half — `RequestXferUploader` 68-90
-    /// hands back the uploader that is already there and `StartUpload` 196-203
+    /// hands back the uploader that is already there and `StartUpload` 204-211
     /// refuses it, so retiring the asked-for one would let a viewer begin again
     /// on a transaction the pin refuses as `AlreadyStarted`.
     #[test]
@@ -1481,21 +1543,31 @@ mod tests {
     /// `ValidateAssets` 569-635, the wearable branch. `required` stands in for
     /// the pin's `PermissionMask.Modify | Transfer | Copy` (572); what these
     /// cases witness is the rule and not the mask's figures, and the closure
-    /// answers `Some(required)` exactly when the agent holds the texture.
+    /// answers `Ok(required)` exactly when the agent holds the texture.
     #[test]
     fn a_wearable_whose_texture_the_agent_does_not_hold_is_refused() {
         const REQUIRED: u32 = 0x0000_0017;
         const LIBRARY: Uuid = uuid::uuid!("dedede00-0000-0000-0000-000000000000");
-        // The closures answer the pin's `GetAssetPermissions`: `Some` of the mask
-        // when the principal named holds the texture, `None` when nothing is
-        // held, which 542 and 602 turn into 0 and so into a refusal.
-        let holds = |agent: Uuid, texture: Uuid| -> Option<u32> {
-            (agent == AGENT && texture == TEXTURE).then_some(REQUIRED)
+        // The closures answer the pin's `GetAssetPermissions`: the mask when the
+        // principal named holds the texture and `Ok(0)` when nothing is held,
+        // which 542 and 602 turn into a refusal. None of them throws — the
+        // throw face is its own case below.
+        let holds = |agent: Uuid, texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Ok(if agent == AGENT && texture == TEXTURE {
+                REQUIRED
+            } else {
+                0
+            })
         };
-        let library_only = |agent: Uuid, texture: Uuid| -> Option<u32> {
-            (agent == LIBRARY && texture == TEXTURE).then_some(0x7fff_ffff)
+        let library_only = |agent: Uuid, texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Ok(if agent == LIBRARY && texture == TEXTURE {
+                0x7fff_ffff
+            } else {
+                0
+            })
         };
-        let nothing = |_agent: Uuid, _texture: Uuid| -> Option<u32> { None };
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
         let unheld = format!("textures 1\n0 {OTHER}\n");
         let held = format!("textures 1\n0 {TEXTURE}\n");
 
@@ -1637,6 +1709,111 @@ mod tests {
         );
     }
 
+    /// 630-633 on the lookup itself rather than on a malformed line: a
+    /// `GetAssetPermissions` that **throws** is swallowed per line, so the
+    /// wearable is accepted and the running total keeps 548's figure.
+    ///
+    /// This is the face the recording witnesses. The asset-upload oracle's scene
+    /// reaches `TestXInventoryDataPlugin.GetAssetPermissions`
+    /// (`Tests/OpenSim.Tests.Common/Mock/TestXInventoryDataPlugin.cs` 190), which
+    /// throws `NotImplementedException`, so
+    /// [`fixtures/xfer-upload/asset-upload.json`](../../../fixtures/xfer-upload/asset-upload.json)'s
+    /// `wearable_texture_the_agent_does_not_hold` records a reply the viewer got
+    /// and a `validate_assets_returned` of 2147483647 for a texture the agent
+    /// does not hold. [`PermissionsUnavailable`] is the face it arrives as; the
+    /// `Option<u32>` this type used to have turned it into 0 and refused the
+    /// wearable, which is the divergence [Q931](../../../docs/found/Q931.md)
+    /// records and this case closes.
+    #[test]
+    fn a_wearable_whose_lookup_throws_is_accepted_as_the_pins_catch_leaves_it() {
+        const REQUIRED: u32 = 0x0000_0017;
+        const LIBRARY: Uuid = uuid::uuid!("dedede00-0000-0000-0000-000000000000");
+        let threw = |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Err(PermissionsUnavailable)
+        };
+
+        // 602 asks, because the texture is neither a default nor the old asset's,
+        // and the ask throws: `return 0` at 620 is unreachable.
+        let unheld = format!("textures 1\n0 {OTHER}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                unheld.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &threw
+            ),
+            0x7fff_ffff
+        );
+
+        // 627 skipped: the count stays at 1, so the second texture line is read
+        // against a count that is now too large and its throw is swallowed the
+        // same way. The pin leaves the count above the lines left and so does
+        // this; what the extra read costs is one more swallowed line, and a
+        // wearable that names two textures neither throw refuses.
+        let two = format!("textures 1\n0 {OTHER}\n1 {TEXTURE}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                two.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &threw
+            ),
+            0x7fff_ffff
+        );
+
+        // 606-617 with the retry throwing instead of the first lookup: the agent
+        // answers 0, so the mask test fails and the library is asked, and that
+        // ask throws. 630-633 skips the line, so 619-620 is not reached and the
+        // wearable is not refused.
+        let retry_threw = |agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            if agent == AGENT {
+                Ok(0)
+            } else {
+                Err(PermissionsUnavailable)
+            }
+        };
+        let held = format!("textures 1\n0 {TEXTURE}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[],
+                LIBRARY,
+                AGENT,
+                REQUIRED,
+                &retry_threw
+            ),
+            0x7fff_ffff
+        );
+
+        // And the contrast that makes the case worth having: the same text with a
+        // lookup that answers 0 instead of throwing is refused at 619-620. The
+        // two faces are told apart only by what the lookup does, which is the
+        // whole point of the type.
+        let answered_zero = |agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            let _ = agent;
+            Ok(0)
+        };
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &answered_zero
+            ),
+            0
+        );
+    }
+
     /// `ExtractTexturesFromOldData` 660-696 and `SetOldData` 655-658.
     #[test]
     fn the_old_assets_textures_are_read_at_the_index_they_were_at() {
@@ -1722,28 +1899,53 @@ mod tests {
     #[test]
     fn a_library_texture_needs_the_owners_own_full_rights() {
         const LIBRARY: Uuid = uuid::uuid!("dedede00-0000-0000-0000-000000000000");
-        let full = |agent: Uuid, texture: Uuid| -> Option<u32> {
-            (agent == LIBRARY && texture == TEXTURE).then_some(0x7fff_ffff)
+        let full = |agent: Uuid, texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Ok(if agent == LIBRARY && texture == TEXTURE {
+                0x7fff_ffff
+            } else {
+                0
+            })
         };
         // The library owner holds it with the mask but not with every bit a
         // caller might require.
-        let partial = |agent: Uuid, texture: Uuid| -> Option<u32> {
-            (agent == LIBRARY && texture == TEXTURE).then_some(0x0000_0017)
+        let partial = |agent: Uuid, texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Ok(if agent == LIBRARY && texture == TEXTURE {
+                0x0000_0017
+            } else {
+                0
+            })
         };
-        assert!(is_library_texture(TEXTURE, LIBRARY, 0x17, &full));
-        assert!(
-            !is_library_texture(TEXTURE, LIBRARY, 0x18, &partial),
+        assert_eq!(
+            is_library_texture(TEXTURE, LIBRARY, 0x17, &full),
+            Some(true)
+        );
+        assert_eq!(
+            is_library_texture(TEXTURE, LIBRARY, 0x18, &partial),
+            Some(false),
             "543: every bit of the mask must be there"
         );
-        assert!(is_library_texture(TEXTURE, LIBRARY, 0x17, &partial));
-        assert!(!is_library_texture(OTHER, LIBRARY, 0x17, &full));
-        assert!(
-            !is_library_texture(TEXTURE, Uuid::nil(), 0x17, &full),
-            "539"
+        assert_eq!(
+            is_library_texture(TEXTURE, LIBRARY, 0x17, &partial),
+            Some(true)
         );
-        assert!(
-            !is_library_texture(TEXTURE, LIBRARY, 0x17, &|_, _| None),
+        assert_eq!(is_library_texture(OTHER, LIBRARY, 0x17, &full), Some(false));
+        assert_eq!(
+            is_library_texture(TEXTURE, Uuid::nil(), 0x17, &full),
+            Some(false),
+            "539: a zero library owner is no library at all"
+        );
+        assert_eq!(
+            is_library_texture(TEXTURE, LIBRARY, 0x17, &|_, _| Ok(0)),
+            Some(false),
             "542: nothing held answers 0"
+        );
+        // 542 throws instead, and the rule cannot answer: the throw leaves
+        // `IsLibraryTexture` for 630-633 to swallow, so the line is skipped and
+        // not refused.
+        assert_eq!(
+            is_library_texture(TEXTURE, LIBRARY, 0x17, &|_, _| Err(PermissionsUnavailable)),
+            None,
+            "630-633"
         );
     }
 }
