@@ -228,13 +228,23 @@ pub(super) fn group_notice_request(
 ///
 /// `recipient` is the pin's `agentID`, which the method uses as the message's
 /// destination *and* as the agent its `GetGroupNotice` read names (1161, 1169).
-/// A (60)'s requester is both, so one read serves one message here; the fan-out
-/// the create path owes would read per member, as 517 does.
+/// A (60)'s requester is both, so one read serves one message there.
+///
+/// The create path's fan-out is not that shape, and Q942's replay of case 6 is the
+/// witness: 522 calls `CreateGroupNoticeIM` with `UUID.Zero` as the requesting
+/// agent, so the read 1169 makes names the zero agent and not the member
+/// (`get_group_notice_requests=requesting_agent=00000000-0000-0000-0000-000000000000`),
+/// and 523 then overwrites the message's destination with the member's. The two
+/// therefore part company on that path: the read is per delivered member — case 5
+/// records three `GetGroupNotice` for its three — and none of them names anyone.
+/// The read has no permission test (`GroupsService.cs` 897-905), so a zero
+/// requester costs nothing and is what the pin pays.
 ///
 /// `dialog` is the caller's: the (60) passes
-/// [`DIALOG_GROUP_NOTICE_REQUESTED`] (1148) and the create path's fan-out passes
+/// [`DIALOG_GROUP_NOTICE_REQUESTED`] (1148) and the create path's fan-out
+/// (`crates/ferroan-region/src/group_notice_send.rs`, Q942) passes
 /// `InstantMessageDialog.GroupNotice`, 32 (522).
-fn notice_im(
+pub(super) fn notice_im(
     recipient: Uuid,
     notice: Uuid,
     dialog: u8,

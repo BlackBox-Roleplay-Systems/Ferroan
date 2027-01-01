@@ -229,6 +229,7 @@ fn st_arrive(scene: &mut Scene, agent: Uuid, at: [f32; 3]) {
                 agent,
                 pose: pose_at(at),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             scene,
