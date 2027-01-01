@@ -15866,9 +15866,12 @@ mod tests {
     /// holds is the service's effect, and a row read back through the connector is
     /// that connector's opinion of it.
     ///
-    /// Recording the same five exchanges from a clean Pin10 is Q950, which
-    /// starts when this branch merges; `docs/found/Q914.md` says the row stays
-    /// open until it closes.
+    /// Two of the five exchanges are recorded from a clean Pin10 already:
+    /// `fixtures/friends-rights/observations.json` carries the (300) and the
+    /// (320), and the two `*_matches_the_recording_case_for_case` tests in
+    /// `tests/friendships.rs` compare this dispatch against them. Q950 records
+    /// the other three; `docs/found/Q914.md` says the row stays open until
+    /// Q950's replay closes it.
     #[tokio::test]
     async fn a_friendship_packet_walks_the_dispatch_to_both_viewers_and_the_service() {
         use ferroan_client::friends::{
