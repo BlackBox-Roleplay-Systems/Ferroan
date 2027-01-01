@@ -37,27 +37,63 @@
 //! before the object is built, and the body bound answers 413 on both mounts,
 //! the shared one being handed a body the admin's wider cap already admitted.
 //!
+//! The two subscriptions Q907 added are witnessed over the same socket and the
+//! same seated viewer. `InventoryTransferModule.cs` 507-512 posts the four
+//! inventory answers and `LureModule.cs` 203-213 forwards the three teleport
+//! invitations, and neither runs the two edits `InstantMessageModule` makes at
+//! 158-163, so a body carrying a zero timestamp reaches the viewer as a zero and
+//! an invitation's `im_session_id` reaches it as the fake parcel id the
+//! accepting side parses back. The two inventory *offers*, 4 and 9, are here as
+//! well (Q907), over the same socket and the same seated viewer, with the
+//! inventory service `InventoryTransferModule.cs` 445, 457, 483 and 491 read
+//! through unreachable for most of them, so the two missing-copy paths are the
+//! ones witnessed — 447-448's and 459-460's drop for `InventoryOffered`,
+//! 499-502's one-byte bucket for `TaskInventoryOffered`. What an unreachable
+//! service cannot show is the bulk update a reachable one answers with, and
+//! [`OfferStub`] is that reachable one: it answers a folder read whose contents
+//! read then fails, and an item read that answers a row. The order a reachable
+//! service's *folder* answer writes goes out as a packet a feed carries, so
+//! `the_bulk_update_precedes_the_offer_that_announces_it` reads it there, because
+//! `Scene::deliver_offer` is where the order is written and a viewer feed is the
+//! only place it can be read back in sequence. An item's update is not such a
+//! packet — 451 and 461 hand the row to `SendBulkUpdateInventory`, which queues
+//! an element on the recipient's event queue — so
+//! `an_item_offer_sends_the_row_the_service_answered` reads that order off the
+//! give sink the frame queues it through.
+//!
 //! The pin is `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (REFERENCES.md). The
-//! two files this ports are `MessageTransferModule.cs` and
+//! four files behind what these tests drive are `MessageTransferModule.cs` and
 //! `InstantMessageModule.cs` under
-//! `Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/`.
+//! `Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/`, and
+//! `InventoryTransferModule.cs` and `LureModule.cs` under the avatar folders
+//! beside them.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::extract::State;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
 use ferroan_http::control_plane::ControlPlaneAccess;
+use ferroan_http::{Field, FieldMap, build_xml_response};
 use ferroan_region::config::{Messaging, RemoteAdminSettings};
 use ferroan_region::grid_instant_message::{self, Handler};
+use ferroan_region::grid_send::{GridSendRoute, GridSendSettings};
 use ferroan_region::groups::GroupsClient;
+use ferroan_region::inventory::InventoryClient;
+use ferroan_region::offer_drive::{OFFER_JOBS, OfferJob};
 use ferroan_region::remote_admin::{RemoteAdmin, Reply};
+use ferroan_scene::land_id;
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, TerrainFrame,
-    ViewerLink,
+    ViewerLink, instant_message::OutboundMessage,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// The recipient who is here.
@@ -160,18 +196,125 @@ fn keyed(body: &str, key: &str) -> String {
     )
 }
 
+/// The same call with the session id the body carries replaced, for the
+/// invitations whose `im_session_id` is not a session. `LureModule.cs` 158-162
+/// fills that field with the fake parcel id of the lure target and 203-213
+/// forwards it unchanged, so the value the viewer must read back is the one the
+/// body arrived with.
+fn lured(body: &str, id: Uuid) -> String {
+    body.replace(&SESSION.to_string(), &id.to_string())
+}
+
+/// The node an offer names. It is the id 443, 455 and 457 read out of the bucket
+/// for `InventoryOffered` and the id 482 and 490 read out of `im_session_id` for
+/// `TaskInventoryOffered`, so one uuid serves both dialogs, both reads, and a
+/// service that cannot answer names it either way.
+const OFFERED: Uuid = Uuid::from_u128(0x907_0006);
+/// `AssetType.Texture`, which is what `fixtures/instant-message/cases.json`'s
+/// `off-item` case puts at `binaryBucket[0]` (`AP////////////////////8=`) and
+/// what `fixtures/give/cases.json`'s `enums.assetType` block — read from the
+/// OpenMetaverse build Tranquillity ships — names `0`. 435-437's switch names
+/// only `Folder` 8, `Link` 24 and `LinkFolder` 25, so every other byte reaches
+/// 453's `else` and the read at 457 is a `GetItem` and not a `GetFolder`.
+const ITEM_ASSET_TYPE: i8 = 0;
+/// The asset and the creator of the row [`OfferStub`] answers a `GETITEM` with,
+/// neither of which is any other case's uuid, so an element that carried one of
+/// them in another slot reads wrong.
+const ITEM_ASSET: Uuid = Uuid::from_u128(0x907_0007);
+const ITEM_CREATOR: Uuid = Uuid::from_u128(0x907_0008);
+/// The row [`OfferStub`] answers a `GETITEM` with, and deliberately not
+/// [`OFFERED`], which is the id the bucket names and 443 and 455 read out of it.
+/// 461 hands this row to `SendBulkUpdateInventory` and 467 writes its own `ID` —
+/// 761's `BuildItem`, parsed out of the reply — into the rewritten bucket, so
+/// which of the two a port writes is the whole of what distinguishes it from one
+/// that copies the request's bytes. [`rewritten_item_bucket`] is what 465-467
+/// leaves behind.
+const ITEM_NODE: Uuid = Uuid::from_u128(0x907_0009);
+/// The `binary_bucket` member as [`call`] writes it: one byte, `[7]`, which 431
+/// refuses for `InventoryOffered` and 474 admits for `TaskInventoryOffered`.
+const ONE_BYTE_MEMBER: &str =
+    "<member><name>binary_bucket</name><value><string>Bw==</string></value></member>";
+
+/// The seventeen-byte bucket 431 admits: an asset type byte and a node's sixteen
+/// bytes at offset 1, the shape 443 and 455 read. The type is a folder's, so 441's
+/// branch is the one taken and the read is a `GetFolder` of [`OFFERED`].
+fn offer_bucket() -> Vec<u8> {
+    let mut bucket = vec![ferroan_scene::inventory_transfer::ASSET_TYPE_FOLDER as u8];
+    bucket.extend_from_slice(OFFERED.as_bytes());
+    bucket
+}
+
+/// The same seventeen bytes with [`ITEM_ASSET_TYPE`] in the type slot, which is
+/// the byte `off-item` carries and the one 441's `else` at 453 takes, so 457's
+/// read is the item's and not the folder's. These are the bytes the wire carried
+/// and not what 469 posts: [`rewritten_item_bucket`] is what the rewrite leaves.
+fn item_offer_bucket() -> Vec<u8> {
+    let mut bucket = vec![ITEM_ASSET_TYPE as u8];
+    bucket.extend_from_slice(OFFERED.as_bytes());
+    bucket
+}
+
+/// What 465-467 leaves `im.binaryBucket` holding for [`item_offer_bucket`]: 466's
+/// type byte and 467's `copyID`, which is the row [`OfferStub`] answered and not
+/// the id the bucket named. The two differ in the sixteen bytes 467 writes and
+/// agree in length, so a port that copies the request's chunk instead of the row's
+/// passes a recorded line that carries only the length, which is why the stub
+/// answers a row of another id.
+fn rewritten_item_bucket() -> Vec<u8> {
+    let mut bucket = vec![ITEM_ASSET_TYPE as u8];
+    bucket.extend_from_slice(ITEM_NODE.as_bytes());
+    bucket
+}
+
+/// The same call carrying another `binary_bucket`, base64 as the wire carries it.
+/// The two offer cases need a bucket [`call`] does not write, and a body built
+/// here rather than a shared constant keeps every other case posting the same
+/// bytes it posted before.
+fn bucketed(body: &str, bucket: &[u8]) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let member = format!(
+        "<member><name>binary_bucket</name><value><string>{}</string></value></member>",
+        STANDARD.encode(bucket)
+    );
+    assert!(
+        body.contains(ONE_BYTE_MEMBER),
+        "the body carries no `binary_bucket` member to replace"
+    );
+    body.replace(ONE_BYTE_MEMBER, &member)
+}
+
+/// Post one body to `base` and read the acknowledgement. Every case that uses it
+/// expects `"TRUE"`, which is what `MessageTransferModule.cs` 409 answers: the
+/// reply is the presence search's and not the subscriptions' doing, so a dialog
+/// that reaches a recipient here and is taken by nobody still answers `"TRUE"`.
+async fn acknowledged(client: &reqwest::Client, base: &str, body: &str) {
+    let posted = client
+        .post(base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.to_owned())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+}
+
 /// A running region with no stored objects: the presences are all the pin's
 /// loop at 402-411 searches for.
 async fn region() -> Arc<TerrainFrame> {
     Arc::new(TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None).unwrap())
 }
 
-/// A handler for a region whose `[Messaging] MessageTransferModule` gate left the
-/// module on and whose `[Messaging] InstantMessageModule` subscription is built:
-/// the name is in the dictionary `PostInitialise` 103-109 fills and the text
-/// subscriber is on the dispatch point. A test that needs either of them off
-/// reaches the gate through [`grid_instant_message::attach`] or through
-/// [`Handler::new`] itself, which is where the two config readers are separate.
+/// A handler for a region whose `[Messaging]` gates all left their module on: the
+/// name is in the dictionary `PostInitialise` 103-109 fills and all three
+/// subscriptions are on the dispatch point — `InstantMessageModule`'s text one,
+/// `InventoryTransferModule`'s answers and `LureModule`'s invitations. A test that
+/// needs one of them off reaches the gate through [`grid_instant_message::attach`]
+/// or through [`Handler::new`] itself, which is where the config readers are
+/// separate.
 ///
 /// The group subscription is `None` here, which is `GroupsModule.RegionLoaded`
 /// 130-131 returning on `!m_groupsEnabled` and not a gap in this harness: Q942's
@@ -179,14 +322,318 @@ async fn region() -> Arc<TerrainFrame> {
 /// `src/grid_instant_message.rs`, over a handler built with it on, and the five
 /// fixture cases behind it are `src/group_notice_delivery/tests.rs`.
 fn handler(frame: &Arc<TerrainFrame>) -> Handler {
+    handler_with(frame, None)
+}
+
+/// [`handler`] with an offer worker's queue behind the inventory arm (Q907).
+/// `None` is the arm with nowhere to hand an offer, which is what a region whose
+/// frame never started the worker looks like from here; the tests that need the
+/// hand-over pass a sender from [`offer_worker`].
+fn handler_with(frame: &Arc<TerrainFrame>, offers: Option<mpsc::Sender<OfferJob>>) -> Handler {
     Handler::new(
         Some(Arc::clone(frame)),
         ControlPlaneAccess::default(),
-        String::new(),
-        true,
-        true,
+        &Messaging {
+            enabled: true,
+            message_key: String::new(),
+            text_subscriber: true,
+            inventory_subscriber: true,
+            lure_subscriber: true,
+        },
+        offers,
         None,
     )
+}
+
+/// An offer worker whose inventory service cannot be reached, and the sender the
+/// arm holds (Q907).
+///
+/// `http://127.0.0.1:1` is a port nothing listens on, so every read the worker
+/// makes fails at once and `InventoryClient` answers the transport error, which
+/// `offer_drive` reads the way the pin's connector reads a caught exception: as a
+/// missing copy. What that witnesses is 447-448's and 459-460's drop for
+/// `InventoryOffered`, and 485-486's and 493-495's post without an update for
+/// `TaskInventoryOffered`. What it cannot witness is the bulk update a reachable
+/// service answers with, and `the_bulk_update_precedes_the_offer_that_announces_it`
+/// below is where that order is read back.
+///
+/// The handle comes back beside the sender so a test holds the worker for as long
+/// as it holds the frame. Dropping the handle does not stop the task, and a task
+/// that outlived its test would post into a feed nothing reads.
+async fn offer_worker(
+    frame: &Arc<TerrainFrame>,
+) -> (mpsc::Sender<OfferJob>, tokio::task::JoinHandle<()>) {
+    let inventory = InventoryClient::new("http://127.0.0.1:1", reqwest::Client::new())
+        .expect("a URI is a URI whether anything listens behind it or not");
+    let (sender, inbox) = mpsc::channel(OFFER_JOBS);
+    let worker = ferroan_region::offer_drive::spawn(Arc::clone(frame), inbox, inventory);
+    (sender, worker)
+}
+
+/// A stub inventory service that answers the two reads an offer makes and nothing
+/// else (Q907's review FIX).
+///
+/// [`offer_worker`]'s service is unreachable, so every read fails and the walk is
+/// never reached: what those cases witness is 447-448's and 459-460's drop and
+/// 485-486's and 493-495's post without an update. An offer whose *folder* read
+/// answers and whose *contents* read then fails is a different failure with a
+/// different answer at the pin, and no unreachable service can show it.
+///
+/// `GETFOLDER` (`XInventoryServicesConnector.cs` 630-648) answers the folder the
+/// body's `ID` names, which is 443's and 455's id for dialog 4 and 482's and 490's
+/// session id for dialog 9. Every other method answers an HTTP 500 with no body,
+/// which [`InventoryClient`]'s post turns into `InventoryError::Transport` before
+/// it reads anything, because the status is not a success. At the pin that status
+/// is an exception `GetFolderContent`'s `catch` at 231-234 takes, and 236 then
+/// returns the collection 203-208 built — the empty one, for a read that never
+/// parsed. Only 215-216's `CheckReturn` false answers null, and only that null
+/// makes `LLClientView.cs` 2738's read and 2739's `contents.Items` throw.
+///
+/// `GETITEM` (`XInventoryServicesConnector.cs` 536-561) answers one row, and the
+/// row's own `ID` cell — 761's `BuildItem` — is what 467 writes into the rewritten
+/// bucket and what 461 hands to `SendBulkUpdateInventory`. This stub answers a
+/// row whose `ID` is [`ITEM_NODE`] and not the id the body named. A conforming
+/// service cannot: 544 asks for one row by the id it is given. It does it anyway
+/// for the reason `fixtures/instant-message/cases.json`'s `off-item` case gives
+/// its node an id the bucket does not name — a recorded line carries only the
+/// bucket's length, so a differing id is the only way the two can be told apart,
+/// and a port that writes the id it read rather than the id the row answered
+/// passes every recorded case either way.
+///
+/// The row's shape is `EncodeItem` (`XInventoryInConnector.cs` 736-770) as
+/// `ServerUtils.BuildXmlResponse` serialises it, the transcription `give_drive`'s
+/// and `iar_drive`'s own mocks write, and every field is one `build_item` reads.
+///
+/// `GETFOLDER` still echoes the id it was asked for, because the two folder cases
+/// are about the walk and the block its first packet carries names the folder the
+/// read answered; 467's rewrite is witnessed on the item arm alone.
+///
+/// The methods are recorded, because a stub that was never reached answers nothing
+/// and every assertion in the cases below would then pass on an offer that
+/// never asked for anything.
+struct OfferStub {
+    methods: std::sync::Mutex<Vec<String>>,
+    contents: ContentsAnswer,
+}
+
+/// What the stub answers the walk's *contents* read with. The two answers are
+/// the two faces the pin's `catch` takes, and they are not one answer: an HTTP
+/// error never reaches a reader, while a 200 whose body the reader refuses does,
+/// and only the second one tells a decode that swallows a failure apart from one
+/// that keeps it.
+#[derive(Clone, Copy)]
+enum ContentsAnswer {
+    /// An HTTP 500 with no body, which [`InventoryClient::post`] turns into
+    /// `InventoryError::Transport` before it reads anything.
+    HttpError,
+    /// An HTTP 200 carrying [`UNPARSEABLE_CONTENTS`], which the pin's
+    /// `ParseXmlResponse(Stream)` raises `XmlException` on and Ferroan's
+    /// `parse_xml_response_stream` answers `InventoryError::Reply` for.
+    Unparseable,
+}
+
+/// A 200 reply the pin's stream reader throws on, copied byte for byte from
+/// `fixtures/http/xml-stream-uppercase-hex-ref-before-root.json`'s `input`,
+/// which records that body's pin answer as `"stream_error": "XmlException"` and
+/// whose `"string_parsed"` is `{}`. `crates/ferroan-http/tests/oracle_fixtures.rs`
+/// replays it and asserts `parse_xml_response_stream` fails on it, so the refusal
+/// is witnessed on both sides of the port and not argued here.
+///
+/// It is an inventory-shaped reply and not a random one: two item rows behind a
+/// paragraph of text, which is what a service answers when it has a message and
+/// rows to send. The upper-case `&#X` is what the reader stops at — it takes the
+/// `&#`, looks for a decimal digit and finds the `X` — so the rows behind it are
+/// never reached, which is the whole of the loss this round's FIX is about.
+const UNPARSEABLE_CONTENTS: &str = concat!(
+    "<p>Inventory unavailable &#X2014; retry later</p>",
+    "<ServerResponse>",
+    "<item><ID>00000000-0000-0000-0000-0000000000d1</ID><Name>one</Name></item>",
+    "<item><ID>00000000-0000-0000-0000-0000000000d2</ID><Name>two</Name></item>",
+    "</ServerResponse>",
+);
+
+impl OfferStub {
+    fn new() -> Arc<Self> {
+        Self::answering(ContentsAnswer::HttpError)
+    }
+
+    /// [`OfferStub::new`] with another answer for the contents read.
+    fn answering(contents: ContentsAnswer) -> Arc<Self> {
+        Arc::new(Self {
+            methods: std::sync::Mutex::new(Vec::new()),
+            contents,
+        })
+    }
+
+    /// The `METHOD` values the stub was asked for, in order.
+    fn methods(&self) -> Vec<String> {
+        self.methods
+            .lock()
+            .expect("the stub's own mutex, held across no await")
+            .clone()
+    }
+
+    fn router(self: &Arc<Self>) -> axum::Router {
+        let stub = Arc::clone(self);
+        axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post(move |request: axum::extract::Request| {
+                let stub = Arc::clone(&stub);
+                async move {
+                    let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                        .await
+                        .unwrap_or_default();
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
+                    let method = form_field(&body, "METHOD");
+                    stub.methods
+                        .lock()
+                        .expect("the stub's own mutex, held across no await")
+                        .push(method.clone());
+                    match method.as_str() {
+                        "GETFOLDER" => {
+                            // The folder the body names, echoed back with its own
+                            // id: the walk reads the collection of the folder 445
+                            // or 483 answered, and a stub that answered a fixed id
+                            // would name a folder the read never asked for.
+                            let id = Uuid::parse_str(&form_field(&body, "ID"))
+                                .unwrap_or(Uuid::nil())
+                                .to_string();
+                            (
+                                axum::http::StatusCode::OK,
+                                format!(
+                                    r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>{parent}</ParentID><Type>2</Type><Version>1</Version><Name>Offered</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"#,
+                                    parent = Uuid::nil(),
+                                    owner = RECIPIENT,
+                                ),
+                            )
+                        }
+                        "GETITEM" => (axum::http::StatusCode::OK, item_reply()),
+                        // Every other method is the contents read the walk makes,
+                        // which is the failure the folder cases are about.
+                        _ => match stub.contents {
+                            ContentsAnswer::HttpError => (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                String::new(),
+                            ),
+                            ContentsAnswer::Unparseable => (
+                                axum::http::StatusCode::OK,
+                                UNPARSEABLE_CONTENTS.to_owned(),
+                            ),
+                        },
+                    }
+                }
+            }),
+        )
+    }
+}
+
+/// `GETITEM`'s answer: one row of the item, `EncodeItem`
+/// (`XInventoryInConnector.cs` 736-770) as `ServerUtils.BuildXmlResponse`
+/// serialises it, with every field `build_item` reads. The type and inventory
+/// type are [`ITEM_ASSET_TYPE`]'s, so the row agrees with the bucket byte that
+/// sent it, and its `ID` is [`ITEM_NODE`] and not the one the body named.
+fn item_reply() -> String {
+    format!(
+        r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{ty}</AssetType><BasePermissions>0</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{creator}</CreatorId><CreatorData></CreatorData><CurrentPermissions>0</CurrentPermissions><Description>Offered Item</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{folder}</Folder><GroupID>{group}</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{id}</ID><InvType>{ty}</InvType><Name>Offered Item</Name><NextPermissions>0</NextPermissions><Owner>{owner}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType></item></ServerResponse>"#,
+        asset = ITEM_ASSET,
+        ty = ITEM_ASSET_TYPE,
+        creator = ITEM_CREATOR,
+        folder = Uuid::nil(),
+        group = Uuid::nil(),
+        id = ITEM_NODE,
+        owner = RECIPIENT,
+    )
+}
+
+/// One `application/x-www-form-urlencoded` field's value, or the empty text when
+/// the body carried no such field. The bodies [`InventoryClient`] posts carry a
+/// method name and uuids and need no escape, so a decoder that decoded nothing
+/// would read them; it decodes anyway because the field it reads is the one that
+/// decides the stub's answer.
+fn form_field(body: &str, name: &str) -> String {
+    body.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_owned())
+        .unwrap_or_default()
+}
+
+/// One offer driven over a socket against [`OfferStub`]: the kinds of packet the
+/// seated viewer heard in order, the bulk update the frame sent, the message that
+/// ended the wait, and the methods the stub was asked for.
+///
+/// The drain keeps the bulk update and not only its kind, because the difference
+/// between "a packet arrived" and "the pin's folder block arrived" is the whole of
+/// what a failed contents read costs: 2730 adds the folder's block before the read
+/// at 2738, so an empty collection still sends that block, and a block naming
+/// another folder would mean the walk ran over something the service never
+/// answered.
+async fn offered_over_a_stub(
+    dialog: &str,
+) -> (
+    Vec<&'static str>,
+    Option<ferroan_protocol::msgs::BulkUpdateInventory>,
+    Option<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    Vec<String>,
+) {
+    offered_over_a_stub_with(dialog, ContentsAnswer::HttpError).await
+}
+
+/// [`offered_over_a_stub`] with the contents read answered another way.
+async fn offered_over_a_stub_with(
+    dialog: &str,
+    contents: ContentsAnswer,
+) -> (
+    Vec<&'static str>,
+    Option<ferroan_protocol::msgs::BulkUpdateInventory>,
+    Option<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    Vec<String>,
+) {
+    let frame = region().await;
+    let stub = OfferStub::answering(contents);
+    let service = serve(stub.router()).await;
+    let inventory =
+        InventoryClient::new(&service, reqwest::Client::new()).expect("the stub names an endpoint");
+    let (sender, inbox) = mpsc::channel(OFFER_JOBS);
+    let worker = ferroan_region::offer_drive::spawn(Arc::clone(&frame), inbox, inventory);
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    settle(&feed).await;
+    let base = layer_listener(handler_with(&frame, Some(sender))).await;
+
+    acknowledged(
+        &reqwest::Client::new(),
+        &base,
+        &bucketed(
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+            &offer_bucket(),
+        ),
+    )
+    .await;
+
+    let mut kinds = Vec::new();
+    let mut bulk = None;
+    let mut message = None;
+    let deadline = Instant::now() + ARRIVAL;
+    while Instant::now() < deadline && message.is_none() {
+        for packet in feed.take_avatar_packets(64) {
+            match packet {
+                AvatarPacket::BulkUpdate(update) => {
+                    kinds.push("bulk_update");
+                    bulk.get_or_insert(*update);
+                }
+                AvatarPacket::InstantMessage(incoming) => {
+                    kinds.push("instant_message");
+                    message = Some(*incoming);
+                }
+                _ => kinds.push("other"),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let methods = stub.methods();
+    drop(worker);
+    (kinds, bulk, message, methods)
 }
 
 /// Attach `agent` to `feed`, seat the login pose and then complete the arrival,
@@ -264,6 +711,64 @@ async fn wait_for_message(
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     None
+}
+
+/// Take and discard everything `feed` holds, so the packets a test's own action
+/// produces are the only ones it reads back.
+///
+/// `seat` completes a login and the frame posts what a login posts, so those
+/// packets are on the feed before any offer is sent and are not the offer's. The
+/// wait is three consecutive empty drains and not one, because the frame posts on
+/// its own thread and a single empty read can land between two of them.
+async fn settle(feed: &ViewerFeed) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut quiet = 0;
+    while Instant::now() < deadline && quiet < 3 {
+        if feed.take_avatar_packets(256).is_empty() {
+            quiet += 1;
+        } else {
+            quiet = 0;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The kinds of packet `feed` sent, in the order the frame sent them, waiting up
+/// to `deadline` for an `InstantMessage` to end the wait.
+///
+/// [`wait_for_message`] answers one question and drops everything it read on the
+/// way to it. Q907's bulk update is exactly such a packet: it arrives *before* the
+/// offer that announces it, and the order between the two is the whole of what
+/// `InventoryTransferModule.cs` 451 and 461 fix against 469 and 504. So this keeps
+/// every packet it reads and names the kind, and a reversed order reads back as
+/// `["instant_message", "bulk_update"]` rather than passing as two arrivals. The
+/// packet that ended the wait comes back beside the kinds, so a test that asserts
+/// the order and asserts the packet's contents reads the feed once.
+async fn drain_until_message(
+    feed: &ViewerFeed,
+    deadline: Instant,
+) -> (
+    Vec<&'static str>,
+    Option<ferroan_protocol::msgs::ImprovedInstantMessage>,
+) {
+    let mut kinds = Vec::new();
+    while Instant::now() < deadline {
+        for packet in feed.take_avatar_packets(64) {
+            match packet {
+                AvatarPacket::BulkUpdate(_) => kinds.push("bulk_update"),
+                AvatarPacket::InstantMessage(message) => {
+                    kinds.push("instant_message");
+                    return (kinds, Some(*message));
+                }
+                // Anything else on the feed is the arrival's own seeding and not
+                // an offer; naming it keeps a stray packet from reading as an
+                // absence of one.
+                _ => kinds.push("other"),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    (kinds, None)
 }
 
 /// A listener on an ephemeral loopback port, served the way `main.rs` serves
@@ -1516,14 +2021,21 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         enabled: true,
         message_key: String::new(),
         text_subscriber: true,
+        inventory_subscriber: true,
+        lure_subscriber: true,
     };
     let off = Messaging {
         enabled: false,
         message_key: String::new(),
         // `InstantMessageModule.RegionLoaded` 81-96 folds the subscription off
         // when the scene holds no transfer module, so the config hands it over
-        // already off rather than leaving `attach` to decide.
+        // already off rather than leaving `attach` to decide. The two Q907 arms
+        // fold the same way — `InventoryTransferModule.RegionLoaded` 81-96 and
+        // `LureModule.RegionLoaded` 74-95 — so they are off through the same
+        // fold and not through keys of their own.
         text_subscriber: false,
+        inventory_subscriber: false,
+        lure_subscriber: false,
     };
 
     // The module off, on a port whose own root dispatch has no XML-RPC
@@ -1541,11 +2053,14 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         &ControlPlaneAccess::default(),
         None,
         // No connector, so `group_subscriber` answers `None` and the handler's
-        // dispatch point carries the text subscription alone. These four are the
-        // `[Messaging]` gate's tests and not the groups module's: Q942's first
+        // dispatch point carries only what `[Messaging]` turns on. These four are
+        // the `[Messaging]` gate's tests and not the groups module's: Q942's first
         // finding is witnessed over a handler built with the subscription on, in
         // `src/grid_instant_message.rs`.
         &GroupsClient::default(),
+        None,
+        // No offer worker behind the arm (Q907): these tests drive the raise and
+        // the mount, not the service read the worker owes.
         None,
     )
     .await;
@@ -1589,11 +2104,14 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         &ControlPlaneAccess::default(),
         None,
         // No connector, so `group_subscriber` answers `None` and the handler's
-        // dispatch point carries the text subscription alone. These four are the
-        // `[Messaging]` gate's tests and not the groups module's: Q942's first
+        // dispatch point carries only what `[Messaging]` turns on. These four are
+        // the `[Messaging]` gate's tests and not the groups module's: Q942's first
         // finding is witnessed over a handler built with the subscription on, in
         // `src/grid_instant_message.rs`.
         &GroupsClient::default(),
+        None,
+        // No offer worker behind the arm (Q907): these tests drive the raise and
+        // the mount, not the service read the worker owes.
         None,
     )
     .await;
@@ -1649,6 +2167,8 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         &ControlPlaneAccess::default(),
         Some(&admin),
         &GroupsClient::default(),
+        None,
+        // No offer worker behind the arm (Q907).
         None,
     )
     .await;
@@ -1721,16 +2241,21 @@ async fn attaching_the_module_leaves_the_regions_root_answers_alone() {
             enabled: true,
             message_key: String::new(),
             text_subscriber: true,
+            inventory_subscriber: true,
+            lure_subscriber: true,
         },
         &Some(Arc::clone(&frame)),
         &ControlPlaneAccess::default(),
         None,
         // No connector, so `group_subscriber` answers `None` and the handler's
-        // dispatch point carries the text subscription alone. These four are the
-        // `[Messaging]` gate's tests and not the groups module's: Q942's first
+        // dispatch point carries only what `[Messaging]` turns on. These four are
+        // the `[Messaging]` gate's tests and not the groups module's: Q942's first
         // finding is witnessed over a handler built with the subscription on, in
         // `src/grid_instant_message.rs`.
         &GroupsClient::default(),
+        None,
+        // No offer worker behind the arm (Q907): these tests drive the raise and
+        // the mount, not the service read the worker owes.
         None,
     )
     .await;
@@ -1820,11 +2345,15 @@ async fn the_text_module_gate_turns_the_subscriber_off_and_leaves_the_name_answe
                         enabled: true,
                         message_key: String::new(),
                         text_subscriber,
+                        inventory_subscriber: true,
+                        lure_subscriber: true,
                     },
                     &Some(frame),
                     &ControlPlaneAccess::default(),
                     None,
                     &GroupsClient::default(),
+                    None,
+                    // No offer worker behind the arm (Q907).
                     None,
                 )
                 .await,
@@ -1877,6 +2406,246 @@ async fn the_text_module_gate_turns_the_subscriber_off_and_leaves_the_name_answe
     );
 }
 
+/// `InventoryTransferModule.cs` 507-512, the switch's last four cases: an answer
+/// to an offer this region sent out reaches the viewer who offered it, and the
+/// module edits nothing on the way. `FindClientAndScene` at 416-421 is the same
+/// presence question the handler answered before it raised, and the four cases
+/// are one `SendInstantMessage` between them, so the packet carries the dialog
+/// the body named and the viewer can tell an accept from a decline.
+///
+/// The fifth body is the one that tells the two subscriptions apart. The text
+/// subscription runs `InstantMessageModule.OnInstantMessage` 141-190, and
+/// 162-163 fills a zero timestamp with the clock; these four never reach it, so a
+/// zero arrives at the viewer as a zero. `offline` is asserted for the same
+/// reason on both paths even though 158-159 needs a client neither has: an arm
+/// that posted through `deliver` rather than `deliver_untouched` would answer 0
+/// for the two bodies whose byte is 1.
+#[tokio::test]
+async fn an_inventory_answer_from_another_region_reaches_the_viewer_as_it_arrived() {
+    let frame = region().await;
+    let base = layer_listener(handler(&frame)).await;
+    let client = reqwest::Client::new();
+
+    // (the dialog byte and the offline byte the body carries, the two the packet
+    // must carry, the timestamp the body names): InventoryAccepted 5,
+    // InventoryDeclined 6, TaskInventoryAccepted 10, TaskInventoryDeclined 11,
+    // and then an accepted answer carrying nothing but a zero timestamp.
+    let answers = [
+        ("BQ==", "AQ==", 5u8, 1u8, STAMP),
+        ("Bg==", "AQ==", 6u8, 1u8, STAMP + 1),
+        ("Cg==", "AA==", 10u8, 0u8, STAMP + 2),
+        ("Cw==", "AA==", 11u8, 0u8, STAMP + 3),
+        ("BQ==", "AA==", 5u8, 0u8, 0),
+    ];
+    // One viewer each: the feed is read per body, and a packet still in flight
+    // from the body before would answer the one after it.
+    let viewers = [
+        Uuid::from_u128(0x907_0001),
+        Uuid::from_u128(0x907_0002),
+        Uuid::from_u128(0x907_0003),
+        Uuid::from_u128(0x907_0004),
+        Uuid::from_u128(0x907_0005),
+    ];
+
+    for (to, (dialog, offline, dialog_out, offline_out, timestamp)) in viewers.iter().zip(answers) {
+        let feed = frame.new_feed();
+        seat(&frame, *to, &feed).await;
+        acknowledged(
+            &client,
+            &base,
+            &call(dialog, offline, &timestamp.to_string(), *to),
+        )
+        .await;
+
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the viewer who offered heard the answer");
+        let block = &message.message_block;
+        assert_eq!(block.dialog, dialog_out, "the dialog the body named");
+        assert_eq!(block.to_agent_id, *to, "416-421's recipient");
+        assert_eq!(block.offline, offline_out, "the byte the wire carried");
+        assert_eq!(
+            block.timestamp, timestamp,
+            "162-163 belongs to the text subscription and did not run"
+        );
+        assert_eq!(
+            block.id, SESSION,
+            "507-512 edited nothing, so 1197-1200's XOR did not run"
+        );
+        assert_eq!(
+            block.binary_bucket, BUCKET,
+            "only the two offers rewrite it"
+        );
+        assert_eq!(block.region_id, REMOTE_REGION);
+        assert_eq!(block.parent_estate_id, ESTATE);
+    }
+}
+
+/// `LureModule.cs` 203-213 forwards the three teleport invitations and edits
+/// nothing, and the field an invitation exists for is the one 158-162 fills: a
+/// RequestTeleport or a GodLikeRequestTeleport carries the lure target's fake
+/// parcel id in `imSessionID`, built from the sending presence's position with Z
+/// rounded up by two for the reason the comment at 152-157 gives. 192-201's
+/// `OnTeleportLureRequest` parses that same id back into a handle and a position
+/// when the viewer accepts, so the packet's `id` has to survive the wire as a
+/// uuid `land_id` can read or the accept has nothing to teleport to.
+///
+/// The accept itself is already on main, reached from `scene_call.rs` through
+/// `frame.teleport_lure_request`. What is witnessed here is the inbound half and
+/// the value it hands over, which is the whole of what the pin's forward does.
+#[tokio::test]
+async fn a_teleport_invitation_from_another_region_reaches_the_viewer_carrying_its_lure_id() {
+    let frame = region().await;
+    let base = layer_listener(handler(&frame)).await;
+    let client = reqwest::Client::new();
+
+    // The handle and the cell 158-162 would have built from: the sending region's
+    // handle and the sender's own position, Z two metres up.
+    let handle = 0x0100_0000_0001_0001u64;
+    let (x, y, z) = (96u32, 96u32, 22u32);
+    let lure = land_id::build_fake_parcel_id_z(handle, x, y, z);
+
+    // (the dialog byte and the dialog the packet must carry): RequestTeleport 22,
+    // GodLikeRequestTeleport 25 and RequestLure 26, the three 207-209 names.
+    let invites = [("Fg==", 22u8), ("GQ==", 25u8), ("Gg==", 26u8)];
+    let viewers = [
+        Uuid::from_u128(0x907_0011),
+        Uuid::from_u128(0x907_0012),
+        Uuid::from_u128(0x907_0013),
+    ];
+
+    for (to, (dialog, dialog_out)) in viewers.iter().zip(invites) {
+        let feed = frame.new_feed();
+        seat(&frame, *to, &feed).await;
+        let body = lured(&call(dialog, "AA==", &STAMP.to_string(), *to), lure);
+        acknowledged(&client, &base, &body).await;
+
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the invited viewer heard the invitation");
+        let block = &message.message_block;
+        assert_eq!(block.dialog, dialog_out, "203-213 forwarded it unchanged");
+        assert_eq!(block.to_agent_id, *to);
+        assert_eq!(
+            block.id, lure,
+            "the invitation's destination, not a session"
+        );
+        assert_eq!(
+            land_id::parse_fake_parcel_id_with_z(block.id),
+            (handle, x, y, z),
+            "192-201's five-argument ParseFakeParcelID reads what the wire carried"
+        );
+        assert_eq!(block.timestamp, STAMP, "203-213 filled nothing");
+    }
+}
+
+/// The two gates `InventoryTransferModule.RegionLoaded` 81-96 and
+/// `LureModule.RegionLoaded` 74-95 fold off: a `[Messaging]` section naming
+/// another handler leaves that module's own subscription off while the transfer
+/// module stays registered, so the name is still answered and the dialogs that
+/// arm would have taken reach nobody.
+///
+/// Each half keeps the text subscription on and keeps the *other* arm on, which
+/// is what makes each silence the one gate's and not the frame's: dialog 0
+/// delivers on both listeners, and every invitation or answer whose gate is open
+/// delivers on that listener too.
+#[tokio::test]
+async fn the_inventory_and_lure_gates_turn_their_arms_off_and_leave_the_name_answered() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let client = reqwest::Client::new();
+
+    let served = |inventory_subscriber: bool, lure_subscriber: bool| {
+        let frame = Arc::clone(&frame);
+        async move {
+            serve(
+                grid_instant_message::attach(
+                    axum::Router::new().fallback(not_found),
+                    &Messaging {
+                        enabled: true,
+                        message_key: String::new(),
+                        text_subscriber: true,
+                        inventory_subscriber,
+                        lure_subscriber,
+                    },
+                    &Some(frame),
+                    &ControlPlaneAccess::default(),
+                    None,
+                    &GroupsClient::default(),
+                    None,
+                    // No offer worker behind the arm (Q907).
+                    None,
+                )
+                .await,
+            )
+            .await
+        }
+    };
+
+    // The inventory gate closed and the lure gate open: the two answers go
+    // nowhere and the text message and the two invitations still arrive.
+    let inventory_off = served(false, true).await;
+    for (dialog, number) in [("BQ==", 5u8), ("Cg==", 10u8)] {
+        acknowledged(
+            &client,
+            &inventory_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        assert!(
+            wait_for_message(&feed, Instant::now() + QUIET)
+                .await
+                .is_none(),
+            "an inventory answer was posted with its gate closed: dialog {number}"
+        );
+    }
+    for (dialog, number) in [("AA==", 0u8), ("Fg==", 22u8), ("Gg==", 26u8)] {
+        acknowledged(
+            &client,
+            &inventory_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the arm whose gate is open delivered");
+        assert_eq!(message.message_block.dialog, number);
+        assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+    }
+
+    // The lure gate closed and the inventory gate open: the three invitations go
+    // nowhere and the text message and the two answers still arrive.
+    let lure_off = served(true, false).await;
+    for (dialog, number) in [("Fg==", 22u8), ("GQ==", 25u8), ("Gg==", 26u8)] {
+        acknowledged(
+            &client,
+            &lure_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        assert!(
+            wait_for_message(&feed, Instant::now() + QUIET)
+                .await
+                .is_none(),
+            "a teleport invitation was posted with its gate closed: dialog {number}"
+        );
+    }
+    for (dialog, number) in [("AA==", 0u8), ("BQ==", 5u8), ("Cw==", 11u8)] {
+        acknowledged(
+            &client,
+            &lure_off,
+            &call(dialog, "AA==", &STAMP.to_string(), RECIPIENT),
+        )
+        .await;
+        let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the arm whose gate is open delivered");
+        assert_eq!(message.message_block.dialog, number);
+        assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+    }
+}
+
 /// The fmt lines a captured run writes, under a lock, as `remote_admin.rs`'s
 /// own tests and `tests/reset_land.rs` carry them: the registering thread's
 /// default decides what the shared callsites register, so the subscriber must be
@@ -1909,11 +2678,21 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
 /// Q868's finding 3 and the manager's ruling on it: the pin raises
 /// `OnIncomingInstantMessage` at `MessageTransferModule.cs` 408 and the reply is
 /// the presence search's at 409, so a dialog only an unbuilt subscription takes
-/// is still acknowledged. `InventoryTransferModule.cs` 78 takes
-/// `InventoryOffered` 33 (413-513) and `LureModule.cs` 203 the teleport
-/// invitations, both Q907, and no dialog the text subscription passes is one
-/// either of them takes — so this one arrives, is raised on, is taken by nobody
-/// and leaves one warning line carrying its dialog number.
+/// is still acknowledged. `LureModule.cs` 203 takes the teleport invitations and
+/// `InventoryTransferModule.cs` 507-512 the four answers, and no dialog the text
+/// subscription passes is one either of them takes — so `GroupInvitation` 3
+/// arrives, is raised on, is taken by nobody and leaves one warning line carrying
+/// its dialog number.
+///
+/// Q907 moved two dialogs off this test. `InventoryTransferModule.cs` 78 takes
+/// `InventoryOffered` 4 and `TaskInventoryOffered` 9 (429-506), and until that
+/// row landed they were the only dialogs no arm claimed, so this test drove them
+/// and asserted their silence. They are claimed now — by the inventory arm's
+/// offer branch and by `ferroan_region::offer_drive`'s worker — and the five
+/// tests below are what they assert instead. Dialog 3 keeps this test's subject
+/// exactly: no arm claims it, and `fixtures/instant-message/cases.json`'s
+/// `del-invitation` case is the pin raising on it and 515's `default: break;`
+/// refusing it.
 ///
 /// The handler is called rather than served here, and the file's header says
 /// why for the one other case that does it: the capture is a thread-local
@@ -1935,8 +2714,8 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
             .finish(),
     );
 
-    // `InstantMessageDialog.InventoryOffered` 33, base64 as the wire carries it.
-    let body = call("IQ==", "AA==", &STAMP.to_string(), RECIPIENT);
+    // `InstantMessageDialog.GroupInvitation` 3, base64 as the wire carries it.
+    let body = call("Aw==", "AA==", &STAMP.to_string(), RECIPIENT);
     let reply = handler
         .reply(
             body.as_bytes(),
@@ -1951,7 +2730,7 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
         wait_for_message(&feed, Instant::now() + QUIET)
             .await
             .is_none(),
-        "an inventory offer reached a viewer as a text packet"
+        "an invitation nobody claims reached a viewer as a text packet"
     );
 
     let captured =
@@ -1967,14 +2746,741 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
         "one warning line and no more, from {captured:?}"
     );
     assert!(
-        reported[0].contains("dialog=33"),
+        reported[0].contains("dialog=3"),
         "the line carries the dialog number: {}",
         reported[0]
     );
+}
+
+/// The inversion Q907 makes of that record, for the dialog it moved.
+///
+/// `InventoryOffered` carrying [`call`]'s one-byte bucket is 431's silent return:
+/// 424's switch took the message, the bucket is shorter than the seventeen bytes
+/// 443 needs an id from, and the pin returned before it read the service at 445
+/// or 457 and before 469 posted anything. The arm answers that where the message
+/// arrives and not by queueing it, because there is no work to owe, and what the
+/// handler reads is `Outcome::Owed` — the raise is over, the reply is the presence
+/// search's `TRUE` at 409, and no line says a subscription took nothing, because
+/// one did.
+///
+/// No worker is needed to say any of this, which is the point of answering it in
+/// the arm: a region that started no offer worker answers the same body the same
+/// way. The handler is called rather than served for the reason the test above
+/// gives.
+#[tokio::test]
+async fn an_offer_the_pin_returns_is_taken_by_the_arm_and_reports_nothing_unclaimed() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let lines = CapturedLines(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let sink = lines.clone();
+    let _guard = ferroan_testkit::log_capture::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish(),
+    );
+
+    // `InstantMessageDialog.InventoryOffered` 4, base64 as the wire carries it,
+    // with the one-byte bucket 431 refuses.
+    let body = call("BA==", "AA==", &STAMP.to_string(), RECIPIENT);
+    let reply = handler
+        .reply(
+            body.as_bytes(),
+            std::net::IpAddr::from([127, 0, 0, 1]).into(),
+        )
+        .await;
+    let Reply::Xml { body, .. } = reply else {
+        panic!("409 answers a reply and not a fault");
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        reply_word(true),
+        "the reply is the presence search's and 431's return does not reach it"
+    );
     assert!(
-        reported[0].contains("Q907"),
-        "the line names the item that owns the two subscriptions: {}",
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "431 returned before 469, so the viewer hears no offer"
+    );
+
+    let captured =
+        String::from_utf8_lossy(&lines.0.lock().unwrap_or_else(|poison| poison.into_inner()))
+            .to_string();
+    assert!(
+        !captured.contains("no subscription took it"),
+        "424's switch took the message, so nothing is unclaimed: {captured:?}"
+    );
+}
+
+/// The same arm with a body it has to hand over and no worker to hand it to.
+///
+/// `TaskInventoryOffered` has one guard and it is 474's empty bucket, so
+/// [`call`]'s one byte is read: 478 takes the asset type, 482 or 490 reads the
+/// session for the node, and the read is I/O the frame thread does none of. With
+/// no queue behind the arm there is nowhere to put it, and the message is this
+/// arm's and not the subscription behind it's — 424 claimed the dialog — so a
+/// refusal would leave the slot for a subscriber that cannot take it. The answer
+/// is Q868's finding 6 and not the pin's: the region took the message and did not
+/// post it, the handler says so on the wire as `FALSE`, and both lines name the
+/// dialog. The pin's own `TRUE` at 409 belongs to a region that has the worker
+/// `startup.rs` starts, and the test below is that region.
+#[tokio::test]
+async fn an_offer_with_no_worker_to_read_it_answers_false_and_says_why() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let lines = CapturedLines(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let sink = lines.clone();
+    let _guard = ferroan_testkit::log_capture::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish(),
+    );
+
+    // `InstantMessageDialog.TaskInventoryOffered` 9, base64 as the wire carries it.
+    let body = call("CQ==", "AA==", &STAMP.to_string(), RECIPIENT);
+    let reply = handler
+        .reply(
+            body.as_bytes(),
+            std::net::IpAddr::from([127, 0, 0, 1]).into(),
+        )
+        .await;
+    let Reply::Xml { body, .. } = reply else {
+        panic!("the handler answers a reply and not a fault");
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        reply_word(false),
+        "the message was taken and not posted, which is the pair 480 turns into FALSE"
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "504 never ran, so the viewer hears no offer"
+    );
+
+    let captured =
+        String::from_utf8_lossy(&lines.0.lock().unwrap_or_else(|poison| poison.into_inner()))
+            .to_string();
+    let reported: Vec<&str> = captured
+        .lines()
+        .filter(|line| line.contains("was not posted"))
+        .collect();
+    assert_eq!(
+        reported.len(),
+        1,
+        "one line from the handler and one from the arm, from {captured:?}"
+    );
+    assert!(
+        reported[0].contains("dialog=9"),
+        "the handler's line carries the dialog number: {}",
         reported[0]
+    );
+    assert!(
+        captured.contains("holds no offer worker"),
+        "and the arm says which of the two is missing: {captured:?}"
+    );
+}
+
+/// 499-502's rewrite, over a socket, with the read the pin would make.
+///
+/// `TaskInventoryOffered` always delivers: 485-486 and 493-495 skip the bulk
+/// update when the recipient has no copy of the node and 504 posts regardless,
+/// which is the difference from `InventoryOffered`'s 447-448 and 459-460 and the
+/// reason the two dialogs are not one case. The bucket the viewer hears is the
+/// pin's own one byte — 499-502 allocates `new Byte[1]` and copies
+/// `im.binaryBucket[0]` into it, and the comment above it says why, "this may be
+/// 17 chars long here" — so the seventeen bytes [`offer_bucket`] built are cut to
+/// the asset type 478 read and the id 482 read out of the session goes with them.
+///
+/// The service is [`offer_worker`]'s unreachable one, so the read answers nothing
+/// and this is the missing-copy path. The bulk update a reachable service answers
+/// with is `the_bulk_update_precedes_the_offer_that_announces_it`'s.
+#[tokio::test]
+async fn a_task_offer_reaches_the_viewer_with_the_one_byte_bucket_the_pin_rewrites() {
+    let frame = region().await;
+    let (offers, _worker) = offer_worker(&frame).await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    settle(&feed).await;
+    let base = layer_listener(handler_with(&frame, Some(offers))).await;
+
+    acknowledged(
+        &reqwest::Client::new(),
+        &base,
+        &bucketed(
+            &call("CQ==", "AQ==", &STAMP.to_string(), RECIPIENT),
+            &offer_bucket(),
+        ),
+    )
+    .await;
+
+    let (kinds, message) = drain_until_message(&feed, Instant::now() + ARRIVAL).await;
+    assert_eq!(
+        kinds,
+        vec!["instant_message"],
+        "483's read answered nothing, so 485-486 skipped the update and 504 posted"
+    );
+    let message = message.expect("504 posted and the drain read it");
+    let block = &message.message_block;
+    assert_eq!(block.dialog, 9, "the dialog the body named");
+    assert_eq!(block.to_agent_id, RECIPIENT, "416-421's recipient");
+    assert_eq!(
+        block.binary_bucket,
+        vec![ferroan_scene::inventory_transfer::ASSET_TYPE_FOLDER as u8],
+        "499-502 cut the bucket to the one byte 478 read the type from"
+    );
+    assert_eq!(
+        block.timestamp, STAMP,
+        "162-163 belongs to the text subscription and did not run"
+    );
+    assert_eq!(
+        block.offline, 1,
+        "158-159 needs a client the inbound call does not pass"
+    );
+}
+
+/// 447-448's and 459-460's drop, over a socket.
+///
+/// `InventoryOffered` does not always deliver. 441 splits on the asset type the
+/// bucket's first byte names, 445 or 457 reads the recipient's own folder or item
+/// through the service, and both branches return without posting when the read
+/// answers nothing: there is no copy to offer, so 451's and 461's bulk update has
+/// nothing to carry and 469's message would announce an offer the recipient cannot
+/// accept. The reply is still `TRUE`, because 409's `successful` is the presence
+/// search's and was written before the raise.
+#[tokio::test]
+async fn an_offer_whose_copy_the_service_cannot_answer_is_posted_to_nobody() {
+    let frame = region().await;
+    let (offers, _worker) = offer_worker(&frame).await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    settle(&feed).await;
+    let base = layer_listener(handler_with(&frame, Some(offers))).await;
+
+    acknowledged(
+        &reqwest::Client::new(),
+        &base,
+        &bucketed(
+            &call("BA==", "AA==", &STAMP.to_string(), RECIPIENT),
+            &offer_bucket(),
+        ),
+    )
+    .await;
+
+    let (kinds, message) = drain_until_message(&feed, Instant::now() + QUIET).await;
+    assert!(
+        kinds.is_empty() && message.is_none(),
+        "447-448 returned before 469, so the viewer hears neither the update nor \
+         the offer: {kinds:?}"
+    );
+}
+
+/// Q907's review FIX, `InventoryOffered`: a folder whose contents read fails is
+/// still delivered.
+///
+/// `XInventoryServicesConnector.GetFolderContent` 201-237 answers null at 215-216
+/// and at 215-216 only — when `CheckReturn` is false. A timeout, a connection
+/// failure, an HTTP error status or an unparseable reply is caught at 231-234, and
+/// 236 returns the collection 203-208 built, which for a read that never parsed is
+/// the empty one. `LLClientView.SendBulkUpdateInventoryFolderRecursive` 2730 adds
+/// the folder's block *before* the read at 2738, so an empty collection sends that
+/// block with no contents and no subfolders, and `InventoryTransferModule.cs` 469
+/// then posts the offer. The sending region was answered `TRUE` at 402-411 and 409
+/// before the raise, so nobody learns of the loss.
+///
+/// [`OfferStub`] answers 445's `GetFolder` and gives the walk's contents read an
+/// HTTP 500, which is that caught exception. Before the fix the walk turned it into
+/// no delivery and the viewer heard neither packet; the pin delivers both.
+#[tokio::test]
+async fn a_folder_offer_survives_a_contents_read_that_fails() {
+    let (kinds, bulk, message, methods) = offered_over_a_stub("BA==").await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "445 read the folder and the walk then read its contents, which is the read \
+         that failed: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "2730's folder block went out over the empty collection and 469 posted the \
+         offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    assert_eq!(
+        bulk.agent_data.agent_id, RECIPIENT,
+        "the recipient's own client"
+    );
+    assert!(
+        bulk.item_data.is_empty(),
+        "the contents read answered no items, so 2740's loop never ran"
+    );
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, OFFERED,
+        "the block names the folder 443 read out of the bucket and 445 asked for"
+    );
+    assert_eq!(
+        block.name,
+        b"Offered\0".to_vec(),
+        "the row the stub answered, through `bulk_text`'s NUL-terminated byte field"
+    );
+
+    let message = message.expect("469 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 4, "the dialog the body named");
+    assert_eq!(
+        message.message_block.to_agent_id, RECIPIENT,
+        "416-421's recipient"
+    );
+    assert_eq!(
+        message.message_block.binary_bucket,
+        offer_bucket(),
+        "465-467 rewrote the bucket to the asset type and the copy's own id, and \
+         the id the service answered is the id the bucket named"
+    );
+    assert_eq!(
+        message.message_block.timestamp, STAMP,
+        "162-163 belongs to the text subscription and did not run"
+    );
+}
+
+/// Q907's review FIX, `TaskInventoryOffered`: the same failed contents read, and
+/// the same delivery — but here the pin posts even when the read answers nothing
+/// at all, so this dialog loses a message the pin delivers after a worse failure.
+///
+/// 483's folder is the session id 490 reads and not the bucket's, so the block the
+/// walk sends names [`SESSION`]; 499-502 still cuts the bucket to its one byte, and
+/// 504 posts behind the update exactly as 469 does.
+#[tokio::test]
+async fn a_task_offer_survives_a_contents_read_that_fails() {
+    let (kinds, bulk, message, methods) = offered_over_a_stub("CQ==").await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "483 read the session's folder and the walk then read its contents: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "2730's folder block went out over the empty collection and 504 posted the \
+         offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, SESSION,
+        "490 reads the folder out of `im.imSessionID` and not out of the bucket, so \
+         the block names the session"
+    );
+
+    let message = message.expect("504 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 9, "the dialog the body named");
+    assert_eq!(
+        message.message_block.binary_bucket,
+        vec![ferroan_scene::inventory_transfer::ASSET_TYPE_FOLDER as u8],
+        "499-502 cut the bucket to the one byte 478 read the type from"
+    );
+}
+
+/// Q907's review FIX, the second half: a contents reply the reader **refuses** is
+/// a failure and not a refusal, and the folder offer still goes out.
+///
+/// The two cases above answer an HTTP 500, which never reaches a reader. This one
+/// answers a 200 whose body [`UNPARSEABLE_CONTENTS`] is, and the two answers part
+/// at the decode. `MakePostDicRequest` reads a reply that names a nonzero length
+/// through `ServerUtils.ParseXmlResponse(Stream)` (838-841), the overload with no
+/// `catch`, and rethrows what it raises (847). `GetMultipleFoldersContent` — the
+/// plural read the walk goes through — catches that at 320-323 and 325 returns the
+/// array 241 built, which for a request that never parsed is all nulls, so 2730's
+/// folder block still goes out and 469 still posts.
+///
+/// A decode that swallowed the failure read the same body as `{}`, which
+/// [`check_return`] answers as `CheckReturn`'s false — the one null 215-216 gives,
+/// the one the pin's walk dereferences at `LLClientView.cs` 2739 and throws on —
+/// and the offer was lost while the sending region had already been answered
+/// `TRUE` at 409. `folders_content` reads through `post_raw_stream` now, so the
+/// refusal arrives as `InventoryError::Reply` and [`iar_drive::fetch_tree`]'s
+/// failure arm walks the folder empty.
+#[tokio::test]
+async fn a_folder_offer_survives_a_contents_reply_the_reader_refuses() {
+    let (kinds, bulk, message, methods) =
+        offered_over_a_stub_with("BA==", ContentsAnswer::Unparseable).await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "445 read the folder and the walk then read its contents, which is the reply \
+         the reader refused: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "the refused body is a failure and not a refusal, so 2730's folder block went \
+         out over the empty collection and 469 posted the offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    assert_eq!(
+        bulk.agent_data.agent_id, RECIPIENT,
+        "the recipient's own client"
+    );
+    assert!(
+        bulk.item_data.is_empty(),
+        "the reply named no row the walk could read, so 2740's loop never ran: {:?}",
+        bulk.item_data
+    );
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, OFFERED,
+        "the block names the folder 443 read out of the bucket and 445 asked for"
+    );
+
+    let message = message.expect("469 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 4, "the dialog the body named");
+    assert_eq!(
+        message.message_block.to_agent_id, RECIPIENT,
+        "416-421's recipient"
+    );
+    assert_eq!(
+        message.message_block.binary_bucket,
+        offer_bucket(),
+        "465-467 rewrote the bucket, and the folder the stub echoed back carries the \
+         id the bucket named"
+    );
+    assert_eq!(
+        message.message_block.timestamp, STAMP,
+        "162-163 belongs to the text subscription and did not run"
+    );
+}
+
+/// The same refused contents reply on the `TaskInventoryOffered` arm.
+///
+/// 483's folder is the session id 490 reads and not the bucket's, so the block the
+/// walk sends names [`SESSION`]; 499-502 still cuts the bucket to its one byte, and
+/// 504 posts behind the update exactly as 469 does. This dialog is the one that
+/// loses a message the pin delivers after a worse failure, because 485-486 and
+/// 493-495 skip the bulk update and 504 posts whatever the read answered — but a
+/// *refusal* is not one of those answers: the pin's walk throws on the null at
+/// 2739 and `EventManager.cs` 2136-2140 catches it, so nothing is posted for
+/// either dialog, which is what this case keeps from happening.
+#[tokio::test]
+async fn a_task_offer_survives_a_contents_reply_the_reader_refuses() {
+    let (kinds, bulk, message, methods) =
+        offered_over_a_stub_with("CQ==", ContentsAnswer::Unparseable).await;
+
+    assert_eq!(
+        methods,
+        vec![
+            "GETFOLDER".to_owned(),
+            "GETMULTIPLEFOLDERSCONTENT".to_owned()
+        ],
+        "483 read the session's folder and the walk then read its contents: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "2730's folder block went out over the empty collection and 504 posted the \
+         offer behind it: {kinds:?}"
+    );
+
+    let bulk = bulk.expect("the walk sent the folder's block");
+    let block = bulk
+        .folder_data
+        .first()
+        .expect("2730 added the folder's block before the read");
+    assert_eq!(
+        block.folder_id, SESSION,
+        "490 reads the folder out of `im.imSessionID` and not out of the bucket, so \
+         the block names the session"
+    );
+
+    let message = message.expect("504 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 9, "the dialog the body named");
+    assert_eq!(
+        message.message_block.binary_bucket,
+        vec![ferroan_scene::inventory_transfer::ASSET_TYPE_FOLDER as u8],
+        "499-502 cut the bucket to the one byte 478 read the type from"
+    );
+}
+
+/// Q907's order, read at the frame where it is written.
+///
+/// `InventoryTransferModule.cs` 451 and 461 send the bulk update and only then
+/// 469 and 504 send the message, and a viewer that heard the offer first would be
+/// told of a folder or an item it had not been told exists. `Scene::deliver_offer`
+/// is the one place that order is written and a viewer feed is the one place it
+/// can be read back in sequence, so this drives the frame's own door instead of
+/// the socket: the socket tests above cannot reach it, because the service they
+/// read is unreachable and so no update is ever built.
+///
+/// The packet is a default `BulkUpdateInventory` and not one a folder walk
+/// produced. What is asserted here is *which* packet arrived first and not what is
+/// in it; what a walk puts in one is `crates/ferroan-scene`'s own IAR tests'
+/// subject, and the walk this row reuses is bounded by `iar_drive`'s two ceilings
+/// under its own route.
+#[tokio::test]
+async fn the_bulk_update_precedes_the_offer_that_announces_it() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    settle(&feed).await;
+
+    frame
+        .offer_delivered(
+            RECIPIENT,
+            Some(ferroan_scene::inventory_transfer::OfferUpdate::Packets(
+                vec![ferroan_protocol::msgs::BulkUpdateInventory::default()],
+            )),
+            Box::new(ferroan_protocol::msgs::ImprovedInstantMessage::default()),
+            None,
+        )
+        .expect("the frame takes an offer whose recipient is seated");
+
+    let (kinds, _message) = drain_until_message(&feed, Instant::now() + ARRIVAL).await;
+    assert_eq!(
+        kinds,
+        vec!["bulk_update", "instant_message"],
+        "451's or 461's update and then 469's or 504's message, in that order"
+    );
+
+    // 485-486 and 493-495 post the message with no update ahead of it, and 447-448
+    // and 459-460 post nothing at all. The same door handed no update owes the
+    // viewer the message and nothing before it, which is the other half of what
+    // `deliver_offer`'s `Option<OfferUpdate>` means.
+    frame
+        .offer_delivered(
+            RECIPIENT,
+            None,
+            Box::new(ferroan_protocol::msgs::ImprovedInstantMessage::default()),
+            None,
+        )
+        .expect("the frame takes the second offer");
+    let (kinds, _message) = drain_until_message(&feed, Instant::now() + ARRIVAL).await;
+    assert_eq!(
+        kinds,
+        vec!["instant_message"],
+        "a post with no bulk update sends the message and nothing ahead of it"
+    );
+}
+
+/// Q907's review FIX: the item arm of an offer, over a socket, to the row the
+/// service answered.
+///
+/// 441's switch reads the bucket's first byte as an `AssetType` and splits at
+/// 441: `AssetType.Folder` takes the `GetFolder` at 445 and every other type
+/// takes the `GetItem` at 457. Nothing above drove that second read — every
+/// socket case here posted a folder-type bucket and
+/// `the_bulk_update_precedes_the_offer_that_announces_it` hands the frame a
+/// `Packets` update — so 457's row, `push_item`'s mapping of it, `item_event`'s
+/// element and `Scene::deliver_offer`'s `Element` arm were all unexercised, and a
+/// defect in any of them would have passed every test.
+///
+/// What the pin answers is recorded and not decoded. `off-item` in
+/// `fixtures/instant-message/cases.json` carries a seventeen-byte bucket whose
+/// first byte is [`ITEM_ASSET_TYPE`] and an `inventory` node, and its canonical
+/// line in `fixtures/instant-message/literals.json` reads
+/// `read=item copy=yes updates=1 order=update,message bucket=17`: the read the
+/// pin made at 457, the row that read answered, one bulk update and the message
+/// behind it. Those four are the assertions below. Its sibling `off-item-missing`
+/// is the same read answering nothing, and that one is
+/// `an_offer_whose_copy_the_service_cannot_answer_is_posted_to_nobody`'s.
+///
+/// The row the read answers is not the row the bucket named, and that is the
+/// point. [`OfferStub`] gives [`ITEM_NODE`] as the row's `ID` while the bucket
+/// names [`OFFERED`], which is what `off-item`'s `inventory` node does to its
+/// bucket's own bytes. 467 writes `copyID` — 461's row's `ID`, parsed out of the
+/// reply at `BuildItem` 761 and not the id 455 read out of the bucket — so the
+/// element's `ItemID` and the posted bucket are both [`ITEM_NODE`]. A port that
+/// copies the id it read rather than the id the row answered fails here and
+/// passes every recorded case, because a line carries only the bucket's length.
+///
+/// The order is read off the give sink and not off the viewer feed, and the two
+/// are drained in one pass with the sink's kind pushed first for a reason worth
+/// stating. 461's update and 469's message are both posted from the frame's own
+/// thread, one after the other, at `frame.rs` 23584-23588 and 23596, so a pass
+/// that has seen the message has necessarily seen the element first — which is
+/// also why the pass takes the feed before it drains the sink. A reversed pair is
+/// therefore a defect and not the test's schedule.
+#[tokio::test]
+async fn an_item_offer_sends_the_row_the_service_answered() {
+    let frame = region().await;
+    let stub = OfferStub::new();
+    let service = serve(stub.router()).await;
+    let inventory =
+        InventoryClient::new(&service, reqwest::Client::new()).expect("the stub names an endpoint");
+    let (sender, inbox) = mpsc::channel(OFFER_JOBS);
+    let worker = ferroan_region::offer_drive::spawn(Arc::clone(&frame), inbox, inventory);
+    let feed = frame.new_feed();
+
+    // The sink a give's bulk-update element is queued through, which
+    // `deliver_offer`'s `Element` arm reaches and the viewer feed does not:
+    // `Scene::emit_event` 23418-23434 calls it and logs and drops when no region
+    // installed one. `startup.rs` 2408 points the region's own at one agent's
+    // event queue; this points it at the test.
+    let queued: Arc<std::sync::Mutex<Vec<(Uuid, String)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&queued);
+    frame
+        .set_give_sender(Arc::new(move |agent, bytes| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, String::from_utf8_lossy(bytes).into_owned()));
+        }))
+        .expect("the sink is installed")
+        .wait()
+        .await
+        .expect("the frame installed the sink");
+
+    seat(&frame, RECIPIENT, &feed).await;
+    settle(&feed).await;
+    // A login posts no give, and the sink outlives this test's action, so what it
+    // holds before the post is not the offer's.
+    queued
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clear();
+    let base = layer_listener(handler_with(&frame, Some(sender))).await;
+
+    acknowledged(
+        &reqwest::Client::new(),
+        &base,
+        &bucketed(
+            &call("BA==", "AA==", &STAMP.to_string(), RECIPIENT),
+            &item_offer_bucket(),
+        ),
+    )
+    .await;
+
+    let mut kinds: Vec<&'static str> = Vec::new();
+    let mut element: Option<(Uuid, String)> = None;
+    let mut message = None;
+    let deadline = Instant::now() + ARRIVAL;
+    while Instant::now() < deadline && message.is_none() {
+        // The feed is taken before the sink is drained, and the sink's kind is
+        // pushed before the feed's, because the two channels carry the two halves
+        // of one post and no ordering between them is published. `deliver_offer`
+        // raises the element at `frame.rs` 23584-23588 and the message at 23596,
+        // both on the frame's own thread, so the element is queued before the
+        // message exists: a pass that has taken the message has necessarily had
+        // the element too, and taking the feed first is what lets the test see
+        // that. Draining the sink first left a window the other way — the frame
+        // could post both between the two reads, and the pass would then hold the
+        // message and no element, which is the failure this order cannot produce.
+        let packets = feed.take_avatar_packets(64);
+        let held: Vec<(Uuid, String)> = {
+            let mut guard = queued.lock().unwrap_or_else(|poison| poison.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for (agent, text) in held {
+            kinds.push("bulk_update_element");
+            element.get_or_insert((agent, text));
+        }
+        for packet in packets {
+            match packet {
+                AvatarPacket::BulkUpdate(_) => kinds.push("bulk_update"),
+                AvatarPacket::InstantMessage(incoming) => {
+                    kinds.push("instant_message");
+                    message = Some(*incoming);
+                }
+                _ => kinds.push("other"),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let methods = stub.methods();
+    drop(worker);
+
+    assert_eq!(
+        methods,
+        vec!["GETITEM".to_owned()],
+        "441's `else` at 453 read the recipient's own item at 457 and asked for no \
+         folder, which is the read `off-item`'s line names `read=item`: {methods:?}"
+    );
+    assert_eq!(
+        kinds,
+        vec!["bulk_update_element", "instant_message"],
+        "461's update went to the recipient's event queue and 469 posted the offer \
+         behind it, the two calls `off-item`'s line records as `updates=1 \
+         order=update,message`: {kinds:?}"
+    );
+
+    let (agent, element) = element.expect("461's update reached the give sink");
+    assert_eq!(agent, RECIPIENT, "461 is the recipient's own client");
+    assert!(
+        element.contains("<string>BulkUpdateInventory</string>"),
+        "the element is the message `LLClientView.cs` 2845-2846 names and \
+         `EventQueueGetHandlers.cs` 466-516 queues: {element}"
+    );
+    assert_eq!(
+        element.matches("<key>ItemID</key>").count(),
+        1,
+        "one row, because 461 hands the one item the read answered to \
+         `SendBulkUpdateInventory` and not a collection: {element}"
+    );
+    assert!(
+        element.contains(&format!("<key>ItemID</key><uuid>{ITEM_NODE}</uuid>")),
+        "461 hands the row 457 answered to `SendBulkUpdateInventory`, so the element \
+         carries that row's own id and not the id 455 read out of the bucket: \
+         {element}"
+    );
+    assert!(
+        !element.contains(&format!("<key>ItemID</key><uuid>{OFFERED}</uuid>")),
+        "and the bucket's id is nowhere in it: {element}"
+    );
+
+    let message = message.expect("469 posted and the drain read it");
+    assert_eq!(message.message_block.dialog, 4, "the dialog the body named");
+    assert_eq!(
+        message.message_block.to_agent_id, RECIPIENT,
+        "416-421's recipient"
+    );
+    assert_eq!(
+        message.message_block.binary_bucket,
+        rewritten_item_bucket(),
+        "465-467 rewrote the bucket to the asset type 441 read and 467's `copyID`, \
+         which is the row 457 answered and not the id 455 read out of the bucket: \
+         the posted bytes are {:?} and the request's were {:?}",
+        message.message_block.binary_bucket,
+        item_offer_bucket()
+    );
+    assert_eq!(
+        message.message_block.binary_bucket.len(),
+        item_offer_bucket().len(),
+        "the rewrite is seventeen bytes either way, which is the only part of it a \
+         recorded line carries and why `off-item` cannot tell the two ids apart"
+    );
+    assert_eq!(
+        message.message_block.timestamp, STAMP,
+        "162-163 belongs to the text subscription and did not run"
     );
 }
 
@@ -1996,11 +3502,15 @@ async fn a_body_that_does_not_carry_the_module_key_is_refused() {
                 enabled: true,
                 message_key: "secret".to_owned(),
                 text_subscriber: true,
+                inventory_subscriber: true,
+                lure_subscriber: true,
             },
             &Some(Arc::clone(&frame)),
             &ControlPlaneAccess::default(),
             None,
             &GroupsClient::default(),
+            None,
+            // No offer worker behind the arm (Q907).
             None,
         )
         .await,
@@ -2065,4 +3575,214 @@ async fn a_body_that_does_not_carry_the_module_key_is_refused() {
             .to_agent_id,
         RECIPIENT
     );
+}
+
+// ---------------------------------------------------------------------------
+// Q944: the sending half, in the same run as the receiving half. Every case
+// above posts a body a test wrote; the case below has the body written by a
+// second region's own outbound route and read by this one's handler over the
+// same socket, which is the only way to show the two halves agree.
+// ---------------------------------------------------------------------------
+
+/// The region the sending region's services say the recipient lives in, which
+/// is the region this file serves. The frame's own id is not read by the route:
+/// what makes the two ends one region is the server URI the grid service
+/// answers with, and it names this listener.
+const NEIGHBOUR: Uuid = Uuid::from_u128(0x868_0010);
+
+/// The two Robust services a sending region reads, on one loopback port: where
+/// the recipient is, and where the region they are in lives.
+///
+/// Both answers are fixed, because this run is one message along one path and a
+/// service that changed its answer would be a different run. `tests/grid_send.rs`
+/// is where the answers vary; what it cannot do is seat a viewer, and this is.
+struct Services {
+    /// Region B's listener, with no trailing slash: the pin's setter adds it.
+    receive: String,
+    /// The region the recipient is in, which both documents name — one constant
+    /// read twice rather than two literals that could drift apart.
+    region: Uuid,
+}
+
+/// `PresenceServerPostHandler.cs` 197's shape as
+/// `fixtures/http-status/presence-getagents-200.json` recorded it: one row, the
+/// recipient and the region.
+fn presence_document(services: &Services) -> Response {
+    let mut row = FieldMap::new();
+    row.insert("UserID".to_owned(), Field::Str(RECIPIENT.to_string()));
+    row.insert(
+        "RegionID".to_owned(),
+        Field::Str(services.region.to_string()),
+    );
+    let mut reply = FieldMap::new();
+    reply.insert("presence0".to_owned(), Field::Map(row));
+    document(&reply)
+}
+
+/// The `/grid` step of `fixtures/grid/service.json`, narrowed to the cells
+/// `parse_region_server` reads. `serverURI` names this file's listener, so the
+/// route's post lands on region B's root; the cell carries no trailing slash and
+/// the setter's rule adds one.
+fn grid_document(services: &Services) -> Response {
+    let mut row = FieldMap::new();
+    row.insert("uuid".to_owned(), Field::Str(services.region.to_string()));
+    row.insert("locX".to_owned(), Field::Str("8192".to_owned()));
+    row.insert("locY".to_owned(), Field::Str("8192".to_owned()));
+    row.insert("sizeX".to_owned(), Field::Str("256".to_owned()));
+    row.insert("sizeY".to_owned(), Field::Str("256".to_owned()));
+    row.insert("regionName".to_owned(), Field::Str("Ferroan".to_owned()));
+    row.insert("access".to_owned(), Field::Str("13".to_owned()));
+    row.insert("owner_uuid".to_owned(), Field::Str(SENDER.to_string()));
+    row.insert("serverIP".to_owned(), Field::Str("127.0.0.1".to_owned()));
+    row.insert("serverHttpPort".to_owned(), Field::Str("0".to_owned()));
+    row.insert("serverURI".to_owned(), Field::Str(services.receive.clone()));
+    let mut reply = FieldMap::new();
+    reply.insert("result".to_owned(), Field::Map(row));
+    document(&reply)
+}
+
+async fn neighbour_presence(State(services): State<Arc<Services>>) -> Response {
+    presence_document(&services)
+}
+
+async fn neighbour_grid(State(services): State<Arc<Services>>) -> Response {
+    grid_document(&services)
+}
+
+/// A reply document, written by the pin's own encoder and served as the Robust
+/// services serve one.
+fn document(fields: &FieldMap) -> Response {
+    let xml = build_xml_response(fields).expect("the reply builds");
+    (
+        StatusCode::OK,
+        [(
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/xml"),
+        )],
+        xml,
+    )
+        .into_response()
+}
+
+/// The run the item asks for: two Ferroan regions, and the second viewer hears
+/// what the first region's script sent.
+///
+/// Region A is the outbound route and the two services. Region B is everything
+/// above — a real `TerrainFrame`, a seated viewer, and the layer mount
+/// `startup.rs` serves when `[RemoteAdmin]` is off — so the packet the viewer
+/// reads was built by this repository's own code at both ends. Nothing between
+/// them is a fake but the two Robust services, and they are fakes only because
+/// a real presence and grid service would be a third region's worth of setup for
+/// two cells of answer.
+///
+/// The message is dialog 19, `InstantMessageDialog.MessageFromObject`: what
+/// `llInstantMessage` sends, and one of the five `ferroan_region::
+/// instant_message::PASSED_DIALOGS` names. A script message the receiving region
+/// refused at `InstantMessageModule.OnInstantMessage` 146-156 would prove
+/// nothing about the run.
+#[tokio::test]
+async fn a_message_from_one_region_reaches_the_viewer_of_the_next() {
+    // Region B, the half this file owns.
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let base = layer_listener(handler(&frame)).await;
+
+    // Region A's two services, on a port of their own, answering that the
+    // recipient is in NEIGHBOUR and that NEIGHBOUR is reached at region B.
+    let services = Arc::new(Services {
+        receive: base.trim_end_matches('/').to_owned(),
+        region: NEIGHBOUR,
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("an ephemeral loopback port");
+    let address: SocketAddr = socket.local_addr().expect("the bound address");
+    let served = axum::Router::new()
+        .route("/presence", post(neighbour_presence))
+        .route("/grid", post(neighbour_grid))
+        .with_state(Arc::clone(&services));
+    tokio::spawn(async move {
+        axum::serve(socket, served)
+            .await
+            .expect("the listener serves");
+    });
+
+    // Region A's outbound route, built the way `startup.rs` builds it from
+    // `[Messaging]` and the service URIs. `user_account_server_uri` is empty,
+    // which is no account service at all, so the locality read the hypergrid
+    // selection makes never runs and every recipient is local. The message key
+    // is empty and region B's handler was built with an empty key too, so the
+    // guard at 253-264 does not run on either side.
+    let route = GridSendRoute::build(GridSendSettings {
+        grid_server_uri: format!("http://{address}"),
+        presence_server_uri: format!("http://{address}"),
+        user_account_server_uri: String::new(),
+        scope_id: Uuid::nil(),
+        message_key: String::new(),
+        hypergrid: false,
+    });
+
+    route
+        .send(&OutboundMessage {
+            from_agent_id: SENDER,
+            from_agent_name: NAME.to_owned(),
+            to_agent_id: RECIPIENT,
+            dialog: 19,
+            from_group: false,
+            message: TEXT.to_owned(),
+            im_session_id: SESSION,
+            offline: 0,
+            position: [96.0, 96.0, 20.0],
+            binary_bucket: Vec::new(),
+            parent_estate_id: ESTATE,
+            // The region the message starts in, which the packet carries and not
+            // this one's.
+            region_id: REMOTE_REGION,
+            timestamp: STAMP,
+        })
+        .expect("the route took it");
+
+    let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the second viewer heard what the first region sent");
+    let (agent, block) = (&message.agent_data, &message.message_block);
+    assert_eq!(
+        agent.agent_id, SENDER,
+        "fromAgentID, the script's owner and not either recipient"
+    );
+    assert_eq!(agent.session_id, Uuid::nil(), "LLClientView.cs 1183");
+    assert_eq!(block.to_agent_id, RECIPIENT);
+    assert_eq!(block.id, SESSION, "the session id, which is not nil");
+    assert_eq!(block.dialog, 19, "the dialog the route carried, unedited");
+    assert!(!block.from_group, "the route's from_group false");
+    assert_eq!(block.offline, 0, "158-159 ran on a null client");
+    assert_eq!(block.parent_estate_id, ESTATE);
+    assert_eq!(
+        block.region_id, REMOTE_REGION,
+        "the sending region's id, not this one's"
+    );
+    assert_eq!(block.position.to_array(), [96.0, 96.0, 20.0]);
+    assert_eq!(
+        block.from_agent_name,
+        format!("{NAME}\0").into_bytes(),
+        "the name and the NUL LLClientView.cs 1206 writes"
+    );
+    assert_eq!(
+        block.message,
+        format!("{TEXT}\0").into_bytes(),
+        "the text and the NUL 1211 writes"
+    );
+    assert_eq!(block.timestamp, STAMP, "162-163 left a carried stamp alone");
+
+    // The send succeeded, so the route remembered the region it succeeded in and
+    // raised nothing: the undeliverable event is Q869's store, and a delivered
+    // message must not reach it.
+    assert_eq!(route.undelivered(), 0, "the message was delivered");
+    assert_eq!(
+        route.remembered(RECIPIENT),
+        Some(NEIGHBOUR),
+        "the region the success was for"
+    );
+    route.close();
 }

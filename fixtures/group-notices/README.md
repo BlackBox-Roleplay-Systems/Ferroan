@@ -1,11 +1,13 @@
 # Group notices fixture
 
 The notice rows' evidence: what the pinned `GroupsModule` does with a group notice,
-recorded at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Twenty-six cases, and
-three rows own them: Q767 (P5.28), the reading half, reads 7a, 7b, 8, 9 and 10;
+recorded at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Thirty-six cases, and
+four rows own them: Q767 (P5.28), the reading half, reads 7a, 7b, 8, 9 and 10;
 Q942 (P5.28a) owns the create path, its fan-out and the `OnGridInstantMessage`
 delivery — 0a-0c, 1a-1d, 2, 3, 4, 5, 6 and 11a-11e — by the manager's ruling of
-30 December 2026; and Q759 (P5.24c) owns the (370) write, 12a-12d.
+30 December 2026; Q759 (P5.24c) owns the (370) write, 12a-12d; and Q760 (P5.26,
+with the invitation message of P5.26b) owns the invite and the two answers that
+follow it, 13a-13d and 14a-14f.
 [tools/group-notices-oracle](../../tools/group-notices-oracle/README.md) writes
 `group-notices.txt` and `cargo xtask group-notices verify` holds it against the
 pin, so a pin move fails until someone re-runs `generate` and confirms the
@@ -34,9 +36,9 @@ no separator and `-` is an empty or null array. `1` and `0` are true and false.
 `(empty)` is an empty or null string. `env` lines are measurements taken once
 from the assembly and the pin, `rig` lines the inputs the oracle chose.
 
-## The two values that cannot be pinned
+## The three values that cannot be pinned
 
-Both are recorded as relations rather than numbers, the way
+All three are recorded as relations rather than numbers, the way
 [fixtures/physics-sit/responses.txt](../physics-sit/responses.txt) records a
 randomly allocated LocalId, because `Scene` takes it from a random start
 (`Scene.cs` 870) and a fixture that could never match would fail `verify` on
@@ -52,11 +54,26 @@ every run.
   decoded packet's session id would have carried it. Cases 7a, 7b and 10 call
   `CreateGroupNoticeIM` or the connector with a rig-chosen id, so their ids are
   literal and nothing is masked.
+- **The invite id.** `UUID.Random()` at GroupsModule.cs:1423 mints it, under the
+  pin's own `// Todo: Security check` comment, and it has the same shape as the
+  notice id: masked out of every `wire_N_datagram` as sixteen `3F` bytes,
+  locatable through `datagram_masked_at` / `datagram_masked_length` /
+  `datagram_masked_what`, and replaced by a `…_is_the_minted_invite_id=1` relation
+  wherever the decoded packet's session id would have carried it. Cases 14a-14f
+  store their row under a `rig` id, so theirs are literal and nothing is masked.
+  Cases 13a and 13d call `InviteGroup`, which mints its own, and both record
+  relations instead of the number: the stored row, the message's session field and
+  the datagram all carry the *same* id, and that id is none of the group's, the
+  inviter's or the invitee's.
 - **The empty branch's timestamp.** `(uint)Util.UnixTimeSinceEpoch()` at
-  GroupsModule.cs:1200. The oracle proves it against the wall-clock window
+  GroupsModule.cs:1200, and the same call at 392 for the added-member message the
+  accept builds. The oracle proves it against the wall-clock window
   around its own call with a `Require` and records nothing but
   `empty_timestamp=(not recorded)`, `timestamp_source`,
-  `timestamp_is_not_the_stored_one` and `timestamp_is_not_zero`.
+  `timestamp_is_not_the_stored_one` and `timestamp_is_not_zero` — and, for 392,
+  `accept_timestamp=(not recorded)`. Case 13a's invitation carries the opposite
+  shape: 1440 sets `timestamp = 0` under a commented-out wall clock at 1439, so
+  that one is a literal and the two messages are told apart by it.
 
 One more part of a datagram is not a property of the notice:
 `LLUDPServer.SendPacketFinal` assigns each client's sequence number at
@@ -72,13 +89,16 @@ states its layout in two places: `LLClientView.cs` 1258-1263's
 `GenericMessageHeader` writes a flags byte, a four-byte sequence, one extra byte
 and then `0xff 0xff` followed by the two-byte big-endian id, and `LLUDPServer.cs`
 1190-1200 sizes the header from `Data[5]` plus that `FF FF` test — base 7, or 8,
-or 10 when both marker bytes are there, which is the form all twelve datagrams in
-this file carry. `packet_id_at_8` is those two bytes: `0087` for the four alert
-datagrams, `00FE` for the eight improved instant messages, `003B` for case 10's
-`GroupNoticesListReply`. Cases 2, 3 and 9 put nothing on the wire and carry no
-datagram, which is the record; case 10's reply is a serialised packet rather than
-a hand-written one, so its datagram is `wire_datagram` and its fields are read
-back without the header breakout.
+or 10 when both marker bytes are there, which is the form all seventeen datagrams
+with a breakout in this file carry. `packet_id_at_8` is those two bytes: `0087`
+for the five alert datagrams, `00FE` for the ten improved instant messages,
+`010B` for the two create-updates Q771's accept and decline record, and `003B`
+for case 10's `GroupNoticesListReply`. Twelve cases put nothing on the wire
+and record `wire_datagrams=0`, which is the record — 2, 3, 11c, 11d, 11e, 13b,
+13c, 14a, 14c, 14d, 14e and 14f — and eleven more record no wire line at all
+because they call the module with no client view to write to. Case 10's reply is a
+serialised packet rather than a hand-written one, so its datagram is
+`wire_datagram` and its fields are read back without the header breakout.
 
 Nothing here is a restating of what the rig wrote. Each `wire_N_*` field is the
 datagram as it arrived on the loopback socket, decoded again by the pin's own
@@ -88,11 +108,14 @@ the improved instant message at 1167-1256 rather than serialising a packet, whic
 is exactly why a second reading is worth having: a Ferroan encoder that agreed
 with the rig's own struct would still not have agreed with the wire.
 
-## The twenty-nine cases
+## The thirty-nine cases
 
 Group notices live in `OnInstantMessage`'s `GroupNotice` arm (GroupsModule.cs
 427-533), so the cases follow that arm's order and then the three paths that read
-a notice back.
+a notice back. The invitations live in the same method's first arm (358-424), and
+the notices arm is an `else if` at 427 rather than a second test, so a dialog that
+is neither an answer nor a notice reaches nothing and 14f records that as
+`connector_calls=-` rather than as a refusal.
 
 | case | what it decides | the pin line |
 | --- | --- | --- |
@@ -122,9 +145,19 @@ a notice back.
 | 12b | the ordinary write: read, set both keys, store | GroupsService.cs 865-882: 874's `RetrieveMember`, 878-879's two assignments, 881's `StoreMember` |
 | 12c | a same-agent mismatch writes nothing, and no power check runs anywhere | 868-872's `SameAgent` guard and its early return |
 | 12d | an absent membership writes nothing after the read | 874-876's `if (membership == null) return;` |
-| 13a | the hold **takes** the copy, so the notice carries the group's own and not the sender's item — case 6's other branch | 685-719 with `AddItem` answering true: 688's `GetFolder(groupID, groupID)`, 689's `AddFolder` under 677's constant, 694-708's copy with the group as owner and folder, 709's `AddItem`, then 503-508 storing `attached` and 508's `Owner.ToString()` being the group's |
-| 13b | the accept gives the copy to the recipient in the folder the bucket names | 535-587: 549-556's `new UUID(im.binaryBucket, 0)`, 559's `GetGroupNotice`, 568-570's `ParseUniversalUserIdentifier` overwriting `im.toAgentID`, 575's `GiveInventoryItem`, 586's `SendInventoryItemCreateUpdate(itemCopy, 0)` |
-| 13c | the decline moves the attachment into the recipient's trash | 589-648: 611-615's three-way refusal, 621's `GetItem(remoteAgentID, …)`, 624's `GetFolderForType(…, Trash)`, 632-633's two silent returns, 635-636's `MoveItems(itemCopy.Owner, …)`, 643's create-update |
+| 13a | the invite's message, field for field, to an invitee who is an active root | 1408-1456: 1412's `GetUserName`, 1415's `GetGroupRecord`, 1423's minted id, 1425's store, 1430-1449's message with 1436 and 1439 commented out, 1451 into 1660-1664's local branch |
+| 13b | no such group answers false and writes nothing | 1416-1420's `if (group == null) return false;`, witnessed by `connector_calls=GetGroupRecord` alone and `invite_store_calls=0` |
+| 13c | the store refusing answers false and sends no message | 1425's `AddAgentToGroupInvite` returning false, so 1426's `if (invited)` skips 1428-1452 whole |
+| 13d | the (349) handler is void, invites every block, and answers the inviter nothing | 12247-12260's loop into 1403-1406's `InviteGroupRequest`, which puts the requesting client's own id where the agent argument goes; `reply_datagrams_to_the_inviter=0` and `alerts_to_the_inviter=0` are the record |
+| 14a | the accept: the member add, the added-member message, and the invite withdrawn | 384's `AddAgentToGroup`, 388-401's message, 403's `OutgoingInstantMessage`, 411's withdrawal |
+| 14b | a refused accept raises the alert and sends no message | 385's `"Unable to add you to the group: " + reason` with `false`, beside 386's `else` |
+| 14c | the decline: the invite withdrawn and the member removed, in silence | 420-421, under 415's test beside 378's |
+| 14d | an invite id no row carries does nothing past the read | 361's `GetAgentToGroupInvite`, then 363-367's `return` |
+| 14e | a row whose agent is not the sender does nothing | 371-374's parse and 375's `fromAgentID == invitee` test |
+| 14f | a dialog that is neither answer reaches no group call at all | 358's test, and 427's `else if` so the notices arm is not reached either |
+| 15a | the hold **takes** the copy, so the notice carries the group's own and not the sender's item — case 6's other branch | 685-719 with `AddItem` answering true: 688's `GetFolder(groupID, groupID)`, 689's `AddFolder` under 677's constant, 694-708's copy with the group as owner and folder, 709's `AddItem`, then 503-508 storing `attached` and 508's `Owner.ToString()` being the group's |
+| 15b | the accept gives the copy to the recipient in the folder the bucket names | 535-587: 549-556's `new UUID(im.binaryBucket, 0)`, 559's `GetGroupNotice`, 568-570's `ParseUniversalUserIdentifier` overwriting `im.toAgentID`, 575's `GiveInventoryItem`, 586's `SendInventoryItemCreateUpdate(itemCopy, 0)` |
+| 15c | the decline moves the attachment into the recipient's trash | 589-648: 611-615's three-way refusal, 621's `GetItem(remoteAgentID, …)`, 624's `GetFolderForType(…, Trash)`, 632-633's two silent returns, 635-636's `MoveItems(itemCopy.Owner, …)`, 643's create-update |
 
 Three of the case groups carry a comparison rather than a value, because the
 value alone would not decide the question:
@@ -138,12 +171,15 @@ value alone would not decide the question:
   port that sorted them — by id, by timestamp, by name — moves the row order
   instead of passing quietly. `order_is_the_connector_order` and
   `reply_rows_in_the_connector_order` are the pin's answer.
-- **Case 1's four alerts** are recorded twice: `alert_literal` is the text the
-  module handed `SendAgentAlertMessage`, and `wire_N_alert_message_text` is what
-  the viewer received, which `LLClientView.cs` 3237-3238 prefixes with `/` for a
-  non-modal alert that is not already prefixed and not one of the four special
-  forms. `alert_message_is_a_recorded_literal_slash_prefixed` states the rule, so
-  the difference between the two columns is witnessed rather than assumed.
+- **Case 1's four alerts, and case 14b's fifth** are recorded twice:
+  `alert_literal` is the text the module handed `SendAgentAlertMessage`, and
+  `wire_N_alert_message_text` is what the viewer received, which
+  `LLClientView.cs` 3237-3238 prefixes with `/` for a non-modal alert that is not
+  already prefixed and not one of the four special forms.
+  `alert_message_is_a_recorded_literal_slash_prefixed` states the rule, so the
+  difference between the two columns is witnessed rather than assumed. 14b's is
+  the one that matters most here, because the text is a concatenation and only the
+  fixed half is a literal.
 
 ## What this fixture does not carry
 
@@ -161,7 +197,27 @@ Stated so that nothing looks covered that is not.
   and returns before the switch at 740, so no case here reaches it. The literal
   210 is recorded as `env eject_notice_dialog_literal` because 728 compares
   against the number and not against an enum member.
-- **Q771's three, and what they still leave out.** 13a, 13b and 13c are this row's
+- **The notice inventory's accept and decline, and the folder copy.** 535 and 589
+  and 677/685-711 are Q771 (P5.29). `GroupNoticeInventoryAccepted` and
+  `GroupNoticeInventoryDeclined` are measured into the `env` block because case
+  11c needs a dialog that is one of them and is *not* forwarded. Those are the two
+  dialogs a *notice* answers with; the two an *invitation* answers with are 35 and
+  36, and 14a and 14c record them.
+- **The accept's group data update.** 404-408 asks `GetActiveRootClient` for the
+  invitee and calls `SendAgentGroupDataUpdate(inviteeClient, true)` when it answers
+  one. Case 14a's invitee is a child agent, so 1471 rejects it, 404 answers null
+  and 407 never runs: the case records `group_data_update_calls=0` beside
+  `transfer_module_calls=SendInstantMessage` and `local_messages=0`, which
+  witnesses the transfer branch at 1666-1673 rather than the update. Rigging the
+  update would mean standing in for `SceneAgent.PresenceType`,
+  `GetAgentActiveMembership`, `UserAccountService.GetUserAccount` and
+  `GetProfileListedGroupMemberships` — four reads on bodies the oracle builds with
+  `RuntimeHelpers.GetUninitializedObject` — for a packet the create path already
+  records. What 14a decides is 384's add, 388-401's message and 411's withdrawal,
+  and 14b the refusal beside them; the invitee's own client is not where the row
+  lands, it is where the message lands, and 14a's child agent puts it on the
+  transfer module's side of 1666 instead.
+- **Q771's three, and what they still leave out.** 15a, 15b and 15c are this row's
   and they carry the hold's success road, the accept and the decline. Four things
   beside them are not recorded and are stated so nothing looks covered that is not.
   (1) The hold's **other** failure roads: 688 answering a folder the group already
@@ -174,18 +230,23 @@ Stated so that nothing looks covered that is not.
   are recorded as the relations `item_folder_is_not_trash=1` and
   `requester_is_not_the_attachment_owner=1` and neither branch is driven. (4) The
   two ids the pin mints inside these three cases — 694's held copy and 1252's give
-  copy — are `UUID.Random()` and are recorded as relations, with 13b's datagram hex
+  copy — are `UUID.Random()` and are recorded as relations, with 15b's datagram hex
   and length not recorded at all because the packet is zero-coded
   (`LLClientView.cs` 2917) and its size follows the bytes inside it.
 - **Members outside this process.** 527-531 is the same away queue.
 
 The consuming tests are in
 `crates/ferroan-region/src/group_notices.rs` (cases 7a, 7b and 8),
-`crates/ferroan-region/src/main.rs` (cases 4, 7a and 9, over the region's own circuit
-into a seeded groups store),
-`crates/ferroan-region/src/group_notice_send/tests.rs` (cases 1-6, 13a, 13b and 13c,
-over a seeded store, a real frame and an inventory listener that records every
-`METHOD` and body), and `crates/ferroan-client/src/circuit.rs` (cases 10, 32, 33 and
-34), each of which reads this file with `include_str!` and holds Ferroan's own answer
-against the pin's. The compare is Rust against C# (D150); no Ferroan round trip is
-a fixture here.
+`crates/ferroan-region/src/group_invites.rs` (Q760's ten, 13a-13d and 14a-14f),
+`crates/ferroan-region/src/group_notice_send/tests.rs` (cases 1-6, 15a, 15b and
+15c, over a seeded store, a real frame and an inventory listener that records
+every `METHOD` and body),
+`crates/ferroan-region/src/main.rs` (cases 4, 7a and 9, and Q760's ten over the
+region's own circuit into a seeded groups store — the invite from one seated
+viewer's packet, the stored row read back over a second connection, and the
+invitation and the accept's answer out on the invitee's circuit) and
+`crates/ferroan-client/src/circuit.rs` (cases 9, 10 and Q771's 15b and 15c over
+dialogs 33 and 34). The four region files read this one with `include_str!` and
+hold Ferroan's own answer against the pin's; the client's carries the same values
+as literals beside the case they came from. The compare is Rust against C# (D150);
+no Ferroan round trip is a fixture here.

@@ -43,11 +43,11 @@
 # FF FF test -- base 7, or 8, or 10 when both marker bytes are there, which is
 # the form every datagram here carries. packet_id_at_8 is those two bytes.
 #
-# 29 cases.
+# 39 cases.
 env openmetaverse=1.2.0.0
 env module_name=Groups Module V2
 env group_notices_enabled_default=1
-env count_cases=29
+env count_cases=39
 env power_send_notices=4398046511104
 env power_receive_notices=8796093022208
 env power_member_visible=140737488355328
@@ -58,6 +58,9 @@ env dialog_group_notice=32
 env dialog_group_notice_inventory_accepted=33
 env dialog_group_notice_inventory_declined=34
 env dialog_group_notice_requested=37
+env dialog_group_invitation_accept=35
+env dialog_group_invitation_decline=36
+env dialog_message_box=1
 env eject_notice_dialog_literal=210
 env folder_type_none=-1
 env folder_type_trash=14
@@ -89,6 +92,11 @@ rig item_name=Notice Attachment One
 rig body=Subject One|Message
 rig asset_type_name=Notecard
 rig asset_type_value=7
+rig role=76000001-0000-4000-8000-000000000001
+rig group_name=Fixture Group One
+rig inviter_name=Ann Inviter
+rig chosen_invite=76000002-0000-4000-8000-000000000001
+rig other_invite=76000002-0000-4000-8000-000000000002
 case 0a gate-notices-enabled-unset
 in  enabled=true module=Groups Module V2 notices_enabled_key=unset
 out m_group_notices_enabled=1
@@ -779,7 +787,230 @@ out database_reads=group=76700002-0000-4000-8000-000000000001 principal=76700001
 out same_agent=1
 out wrote=0
 out power_read_called=0
-case 13a notice-carries-the-groups-copy
+case 13a invite-message
+in  inviter=76700001-0000-4000-8000-000000000001 inviter_presence=root group=76700002-0000-4000-8000-000000000001 invitee=76700007-0000-4000-8000-000000000001 invitee_presence=root role=76000001-0000-4000-8000-000000000001
+in  group_record_name=Fixture Group One inviter_name=Ann Inviter transfer_module_present=1
+out invited=1
+out connector_calls=GetGroupRecord,AddAgentToGroupInvite
+out user_management_calls=agent=76700001-0000-4000-8000-000000000001
+out group_record_reads=requesting_agent=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 name=(null)
+out invite_store_calls=1
+out invite_row_stored=1
+out minted_invite_id_is_not_the_group=1
+out minted_invite_id_is_not_the_inviter=1
+out minted_invite_id_is_not_the_invitee=1
+out invite_im_session_id_is_the_minted_invite_id=1
+out invite_to_agent_id=76700007-0000-4000-8000-000000000001
+out invite_dialog=3
+out invite_from_group=1
+out invite_offline=0
+out invite_parent_estate_id=0
+out invite_position=0,0,0
+out invite_region_id=76700003-0000-4000-8000-000000000001
+out invite_from_agent_id=76700002-0000-4000-8000-000000000001
+out invite_timestamp=0
+out invite_from_agent_name=Ann Inviter
+out invite_message=Ann Inviter has invited you to join a group called Fixture Group One. There is no cost to join this group.
+out invite_binary_bucket=0000000000000000000000000000000000000000
+out invite_binary_bucket_length=20
+out invite_from_agent_id_is_the_group=1
+out invite_to_agent_id_is_the_invitee=1
+out invite_session_id_is_the_stored_invite_id=1
+out invite_message_carries_the_group_name=1
+out invite_message_carries_the_inviter_name=1
+out transfer_module_calls=-
+out wire_0_to_agent=76700007-0000-4000-8000-000000000001
+out wire_0_datagram=400000000500FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000007670000300004000800000000000000100000000000000000000000000033F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F000000000C416E6E20496E7669746572006B00416E6E20496E76697465722068617320696E766974656420796F7520746F206A6F696E20612067726F75702063616C6C656420466978747572652047726F7570204F6E652E205468657265206973206E6F20636F737420746F206A6F696E20746869732067726F75702E001400000000000000000000000000000000000000000000000000
+out wire_0_datagram_masked_at=93
+out wire_0_datagram_masked_length=16
+out wire_0_datagram_masked_what=the invite id UUID.Random() minted at GroupsModule.cs 1423
+out wire_0_length=261
+out wire_0_header_at_0=400000000500FFFF00FE
+out wire_0_header_sequence_at_1=5
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700007-0000-4000-8000-000000000001
+out wire_0_im_from_group=1
+out wire_0_im_dialog=3
+out wire_0_im_offline=0
+out wire_0_im_session_id_is_the_minted_invite_id=1
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=76700003-0000-4000-8000-000000000001
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=0
+out wire_0_im_from_agent_name=416E6E20496E766974657200
+out wire_0_im_from_agent_name_text=Ann Inviter
+out wire_0_im_message=416E6E20496E76697465722068617320696E766974656420796F7520746F206A6F696E20612067726F75702063616C6C656420466978747572652047726F7570204F6E652E205468657265206973206E6F20636F737420746F206A6F696E20746869732067726F75702E00
+out wire_0_im_message_text=Ann Inviter has invited you to join a group called Fixture Group One. There is no cost to join this group.
+out wire_0_im_binary_bucket=0000000000000000000000000000000000000000
+case 13b no-such-group
+in  inviter=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 invitee=76700007-0000-4000-8000-000000000001 role=76000001-0000-4000-8000-000000000001 group_record=none inviter_name=Ann Inviter
+out invited=0
+out connector_calls=GetGroupRecord
+out group_record_reads=requesting_agent=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 name=(null)
+out user_management_calls=agent=76700001-0000-4000-8000-000000000001
+out invite_store_calls=0
+out local_messages=0
+out transfer_module_calls=-
+out wire_datagrams=0
+case 13c store-refuses
+in  inviter=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 invitee=76700007-0000-4000-8000-000000000001 role=76000001-0000-4000-8000-000000000001 add_agent_to_group_invite=false
+out invited=0
+out connector_calls=GetGroupRecord,AddAgentToGroupInvite
+out invite_store_calls=1
+out invite_row_stored=0
+out minted_invite_id=0
+out local_messages=0
+out transfer_module_calls=-
+out wire_datagrams=0
+case 13d request-two-blocks
+in  blocks=2 first_invitee=76700007-0000-4000-8000-000000000001 second_invitee=76700007-0000-4000-8000-000000000002 role=76000001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 requesting_agent=76700001-0000-4000-8000-000000000001 refuse_the_second_store=1
+out handler_returns_void=1
+out connector_calls=GetGroupRecord,AddAgentToGroupInvite,GetGroupRecord,AddAgentToGroupInvite
+out invite_store_calls=2
+out invite_row_stored=1
+out stored_row_is_for_the_first_invitee=1
+out messages_to_first=1
+out messages_to_second=0
+out reply_datagrams_to_the_inviter=0
+out alerts_to_the_inviter=0
+out transfer_module_calls=-
+out wire_0_to_agent=76700007-0000-4000-8000-000000000001
+out wire_0_datagram=400000000600FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000007670000300004000800000000000000100000000000000000000000000033F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F000000000C416E6E20496E7669746572006B00416E6E20496E76697465722068617320696E766974656420796F7520746F206A6F696E20612067726F75702063616C6C656420466978747572652047726F7570204F6E652E205468657265206973206E6F20636F737420746F206A6F696E20746869732067726F75702E001400000000000000000000000000000000000000000000000000
+out wire_0_datagram_masked_at=93
+out wire_0_datagram_masked_length=16
+out wire_0_datagram_masked_what=the invite id UUID.Random() minted at GroupsModule.cs 1423
+out wire_0_length=261
+out wire_0_header_at_0=400000000600FFFF00FE
+out wire_0_header_sequence_at_1=6
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700007-0000-4000-8000-000000000001
+out wire_0_im_from_group=1
+out wire_0_im_dialog=3
+out wire_0_im_offline=0
+out wire_0_im_session_id_is_the_minted_invite_id=1
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=76700003-0000-4000-8000-000000000001
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=0
+out wire_0_im_from_agent_name=416E6E20496E766974657200
+out wire_0_im_from_agent_name_text=Ann Inviter
+out wire_0_im_message=416E6E20496E76697465722068617320696E766974656420796F7520746F206A6F696E20612067726F75702063616C6C656420466978747572652047726F7570204F6E652E205468657265206973206E6F20636F737420746F206A6F696E20746869732067726F75702E00
+out wire_0_im_message_text=Ann Inviter has invited you to join a group called Fixture Group One. There is no cost to join this group.
+out wire_0_im_binary_bucket=0000000000000000000000000000000000000000
+case 14a accept
+in  invitee=76700008-0000-4000-8000-000000000001 invitee_presence=child_agent dialog=35 invite_id=76000002-0000-4000-8000-000000000001 from_agent=76700008-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 role=76000001-0000-4000-8000-000000000001 add_agent_to_group=true stored_row=yes
+out connector_calls=GetAgentToGroupInvite,AddAgentToGroup,RemoveAgentToGroupInvite
+out invite_reads=requesting_agent=76700008-0000-4000-8000-000000000001 invite_id=76000002-0000-4000-8000-000000000001
+out member_adds=requesting_agent=76700008-0000-4000-8000-000000000001 agent=76700008-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 role=76000001-0000-4000-8000-000000000001 token=(empty)
+out invite_withdrawals=requesting_agent=76700008-0000-4000-8000-000000000001 invite_id=76000002-0000-4000-8000-000000000001
+out member_removals=-
+out local_messages=0
+out transfer_module_calls=SendInstantMessage
+out transfer_module_to_root_only=0
+out transfer_module_result_notification_passed=1
+out accept_im_session_id=00000000-0000-0000-0000-000000000000
+out accept_to_agent_id=76700008-0000-4000-8000-000000000001
+out accept_dialog=1
+out accept_from_group=0
+out accept_offline=0
+out accept_parent_estate_id=0
+out accept_position=0,0,0
+out accept_region_id=00000000-0000-0000-0000-000000000000
+out accept_from_agent_id=00000000-0000-0000-0000-000000000000
+out accept_timestamp=(not recorded)
+out accept_from_agent_name=Groups
+out accept_message=You have been added to the group.
+out accept_binary_bucket=-
+out accept_binary_bucket_length=0
+out timestamp_source=Util.UnixTimeSinceEpoch()
+out timestamp_is_not_recorded=wall clock, checked against the run window by this oracle
+out timestamp_is_not_zero=1
+out accept_from_agent_id_is_zero=1
+out accept_to_agent_id_is_the_invitee=1
+out accept_session_id_is_zero=1
+out accept_from_agent_name_is_groups=1
+out accept_message_is_the_literal=1
+out accept_binary_bucket_is_empty=1
+out accept_region_id_is_zero=1
+out accept_dialog_is_message_box=1
+out accept_from_group=0
+out group_data_update_calls=0 (the rig's IClientAPI proxies answer five members and throw on the rest, so 1554, 1555 and 1640 would have failed the run)
+out wire_datagrams=0
+case 14b accept-refused
+in  invitee=76700008-0000-4000-8000-000000000001 invitee_presence=child_agent dialog=35 invite_id=76000002-0000-4000-8000-000000000001 add_agent_to_group=false add_agent_to_group_reason=You are banned from this group
+out connector_calls=GetAgentToGroupInvite,AddAgentToGroup,RemoveAgentToGroupInvite
+out member_adds=requesting_agent=76700008-0000-4000-8000-000000000001 agent=76700008-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 role=76000001-0000-4000-8000-000000000001 token=(empty)
+out invite_withdrawals=requesting_agent=76700008-0000-4000-8000-000000000001 invite_id=76000002-0000-4000-8000-000000000001
+out alerts=1
+out local_messages=0
+out transfer_module_calls=-
+out alert_to_agent=76700008-0000-4000-8000-000000000001
+out alert_literal=Unable to add you to the group: You are banned from this group
+out alert_modal=0
+out wire_0_to_agent=76700008-0000-4000-8000-000000000001
+out wire_0_datagram=400000000100FFFF00877670000800004000800000000000000100402F556E61626C6520746F2061646420796F7520746F207468652067726F75703A20596F75206172652062616E6E65642066726F6D20746869732067726F757000
+out wire_0_length=92
+out wire_0_header_at_0=400000000100FFFF0087
+out wire_0_header_sequence_at_1=1
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=0087
+out wire_0_decoded=1
+out wire_0_packet=AgentAlertMessagePacket
+out wire_0_alert_agent_id=76700008-0000-4000-8000-000000000001
+out wire_0_alert_message=2F556E61626C6520746F2061646420796F7520746F207468652067726F75703A20596F75206172652062616E6E65642066726F6D20746869732067726F757000
+out wire_0_alert_message_text=/Unable to add you to the group: You are banned from this group
+out wire_0_alert_modal=0
+out wire_0_alert_message_is_a_recorded_literal_slash_prefixed=1
+case 14c decline
+in  invitee=76700008-0000-4000-8000-000000000001 invitee_presence=child_agent dialog=36 invite_id=76000002-0000-4000-8000-000000000001 from_agent=76700008-0000-4000-8000-000000000001
+out connector_calls=GetAgentToGroupInvite,RemoveAgentToGroupInvite,RemoveAgentFromGroup
+out invite_reads=requesting_agent=76700008-0000-4000-8000-000000000001 invite_id=76000002-0000-4000-8000-000000000001
+out member_adds=-
+out invite_withdrawals=requesting_agent=76700008-0000-4000-8000-000000000001 invite_id=76000002-0000-4000-8000-000000000001
+out member_removals=requesting_agent=76700008-0000-4000-8000-000000000001 agent=76700008-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001
+out alerts=0
+out local_messages=0
+out transfer_module_calls=-
+out wire_datagrams=0
+case 14d unknown-invite-id
+in  invitee=76700008-0000-4000-8000-000000000001 dialog=35 invite_id=76000002-0000-4000-8000-000000000002 stored_invite_id=76000002-0000-4000-8000-000000000001
+out connector_calls=GetAgentToGroupInvite
+out invite_reads=requesting_agent=76700008-0000-4000-8000-000000000001 invite_id=76000002-0000-4000-8000-000000000002
+out member_adds=-
+out invite_withdrawals=-
+out alerts=0
+out local_messages=0
+out transfer_module_calls=-
+out wire_datagrams=0
+case 14e row-belongs-to-another-agent
+in  sender=76700007-0000-4000-8000-000000000002 row_invitee=76700008-0000-4000-8000-000000000001 dialog=35 invite_id=76000002-0000-4000-8000-000000000001 stored_row_agent_id=76700008-0000-4000-8000-000000000001
+out connector_calls=GetAgentToGroupInvite
+out invite_reads=requesting_agent=76700007-0000-4000-8000-000000000002 invite_id=76000002-0000-4000-8000-000000000001
+out member_adds=-
+out invite_withdrawals=-
+out alerts=0
+out local_messages=0
+out transfer_module_calls=-
+out wire_datagrams=0
+case 14f dialog-not-an-answer
+in  invitee=76700008-0000-4000-8000-000000000001 dialog=3 invite_id=76000002-0000-4000-8000-000000000001 stored_row_agent_id=76700008-0000-4000-8000-000000000001
+out connector_calls=-
+out invite_reads=-
+out member_adds=-
+out invite_withdrawals=-
+out alerts=0
+out local_messages=0
+out transfer_module_calls=-
+out wire_datagrams=0
+case 15a notice-carries-the-groups-copy
 in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 from_agent_name=Ann Noticegiver
 in  body=Subject One|Message bucket=4141414141414141414141414141413C6C6C73643E3C6D61703E3C6B65793E6974656D5F69643C2F6B65793E3C757569643E37363730303030352D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C6B65793E6F776E65725F69643C2F6B65793E3C757569643E37363730303030312D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C2F6D61703E3C2F6C6C73643E
 in  attachment_owner_id=76700001-0000-4000-8000-000000000001 item_current_permissions=40960 members=1 add_item_answers=1
@@ -849,13 +1080,13 @@ out transfer_module_calls=-
 out notice_stored=1
 out delivered=1
 out wire_0_to_agent=76700007-0000-4000-8000-000000000001
-out wire_0_datagram=400000000500FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D6573736167650028000107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E650000000000
+out wire_0_datagram=400000000700FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D6573736167650028000107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E650000000000
 out wire_0_datagram_masked_at=93
 out wire_0_datagram_masked_length=16
 out wire_0_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453
 out wire_0_length=198
-out wire_0_header_at_0=400000000500FFFF00FE
-out wire_0_header_sequence_at_1=5
+out wire_0_header_at_0=400000000700FFFF00FE
+out wire_0_header_sequence_at_1=7
 out wire_0_header_extra_length_at_5=0
 out wire_0_packet_id_at_8=00FE
 out wire_0_decoded=1
@@ -875,7 +1106,7 @@ out wire_0_im_from_agent_name_text=Ann Noticegiver
 out wire_0_im_message=5375626A656374204F6E657C4D65737361676500
 out wire_0_im_message_text=Subject One|Message
 out wire_0_im_binary_bucket=0107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E6500
-case 13b accept-copies-the-attachment
+case 15b accept-copies-the-attachment
 in  dialog=33 agent=76700007-0000-4000-8000-000000000001 to_group=76700002-0000-4000-8000-000000000001 notice_id=7670000c-0000-4000-8000-000000000001
 in  bucket=7670000E000040008000000000000001 bucket_length=16 named_folder=7670000e-0000-4000-8000-000000000001
 in  attachment_owner_id=76700001-0000-4000-8000-000000000001 attachment_item_id=76700005-0000-4000-8000-000000000001 attachment_type=7 attachment_name=Notice Attachment One add_item_answers=1
@@ -927,8 +1158,8 @@ out wire_0_to_agent=76700007-0000-4000-8000-000000000001
 out wire_0_datagram=-
 out wire_0_datagram_not_recorded=the copy's id UUID.Random() minted at Scene.Inventory.cs 1252, the CRC at 2913-2917 that covers it, and the CreationDate InventoryItemBase's constructor stamped
 out wire_0_length_is_not_pinnable=zerocoded
-out wire_0_header_at_0=C00000000600FFFF010B
-out wire_0_header_sequence_at_1=6
+out wire_0_header_at_0=C00000000800FFFF010B
+out wire_0_header_sequence_at_1=8
 out wire_0_header_extra_length_at_5=0
 out wire_0_packet_id_at_8=010B
 out wire_0_decoded=1
@@ -961,7 +1192,7 @@ out wire_0_cu_row0_flags=0
 out wire_0_cu_row0_sale_price=0
 out wire_0_cu_row0_sale_type=0
 out wire_0_cu_row0_creation_date_is_unix_seconds_now=1
-case 13c decline-trashes-the-attachment
+case 15c decline-trashes-the-attachment
 in  dialog=34 agent=76700007-0000-4000-8000-000000000001 to_group=76700002-0000-4000-8000-000000000001 notice_id=7670000c-0000-4000-8000-000000000001
 in  attachment_owner_id=76700001-0000-4000-8000-000000000001 attachment_item_id=76700005-0000-4000-8000-000000000001 item_folder=00000000-0000-0000-0000-000000000000 trash_folder=7670000f-0000-4000-8000-000000000001
 out notice_found=1
@@ -1001,8 +1232,8 @@ out wire_0_to_agent=76700007-0000-4000-8000-000000000001
 out wire_0_datagram=-
 out wire_0_datagram_not_recorded=the item's CreationDate, which InventoryItemBase's constructor stamped off the clock
 out wire_0_length_is_not_pinnable=zerocoded
-out wire_0_header_at_0=C00000000700FFFF010B
-out wire_0_header_sequence_at_1=7
+out wire_0_header_at_0=C00000000900FFFF010B
+out wire_0_header_sequence_at_1=9
 out wire_0_header_extra_length_at_5=0
 out wire_0_packet_id_at_8=010B
 out wire_0_decoded=1

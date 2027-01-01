@@ -415,6 +415,12 @@ static partial class RecordOracle
         manifest.Append("avatar-stand-60").Append('\n');
         manifest.Append("avatar-stairs").Append('\n');
         manifest.Append("avatar-loose-gate").Append('\n');
+        // Q946: the live physics course's own low step, at its own size.
+        manifest.Append("avatar-low-step").Append('\n');
+        // Q946's review FIX 1: the same box with a second avatar on the walker's
+        // head, asked for the same walk request. The rider stays on it and the
+        // walker holds 0.2449 m short of the rise `avatar-low-step` climbs.
+        manifest.Append("avatar-low-step-rider").Append('\n');
         // Q174 (P3.26): the attachment force across and against the wearer's
         // weight, and the hover flat and on the 15 degree slope, in the order
         // Generate writes them.
@@ -717,6 +723,15 @@ static partial class RecordOracle
         string avatarLooseGate = AvatarLooseGateText();
         RejectMachinePaths(avatarLooseGate, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-loose-gate.txt"), avatarLooseGate);
+        // Q946: the live course's low step, in the manifest's order.
+        string avatarLowStep = AvatarLowStepText();
+        RejectMachinePaths(avatarLowStep, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-low-step.txt"), avatarLowStep);
+        // Q946's review FIX 1: the same box with the second avatar on the
+        // walker's head, in the manifest's order.
+        string avatarLowStepRider = AvatarLowStepRiderText();
+        RejectMachinePaths(avatarLowStepRider, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-low-step-rider.txt"), avatarLowStepRider);
         // Q174 (P3.26): the attachment force across and against the wearer's
         // weight, and the hover flat and on the slope, in the manifest's order.
         string avatarForceAcross = AvatarForceAcrossText();

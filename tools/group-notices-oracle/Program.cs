@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The Q767 group notice oracle. `generate` writes
-// `fixtures/group-notices/group-notices.txt`; `verify` rebuilds the same text
-// and compares it byte for byte, so a pin move moves the fixture instead of
-// passing quietly. The closing evidence for the row compares against this
-// compiled pinned C#, never a Ferroan round trip.
+// The Q767 group notice oracle, extended by Q760 for group invitations.
+// `generate` writes `fixtures/group-notices/group-notices.txt`; `verify`
+// rebuilds the same text and compares it byte for byte, so a pin move moves the
+// fixture instead of passing quietly. The closing evidence for the row compares
+// against this compiled pinned C#, never a Ferroan round trip.
 //
 // What is recorded, and why each half is the pin's:
 //
@@ -74,22 +74,47 @@
 //           including the SameAgent guard at 868 and the absent membership at
 //           875. The module runs no permission test and the service runs none;
 //           each half's call list is the witness.
+//   invite  Cases 13a-13d drive GroupsModule.InviteGroup (1408-1456) and the
+//           real private static LLClientView.HandleInviteGroupRequest
+//           (12247-12260) over it: the invite stored at 1425, the message
+//           1428-1451 builds, and the datagram its real
+//           LLClientView.SendInstantMessage (1167-1256) put on the wire for an
+//           invitee who is an active root, so OutgoingInstantMessage's local
+//           branch (1660-1664) runs. The two refusals that store nothing are
+//           recorded beside it: no group record at 1416-1420, and a service
+//           that answers false at 1425.
+//   dialogs Cases 14a-14f drive the real private OnInstantMessage (342) for the
+//           two dialogs its invitation arm at 358-421 takes and for the three
+//           it does not: an accept whose add took, an accept whose add was
+//           refused and the alert 385 raises, a decline, an invite id no row
+//           names, a row belonging to another agent, and dialog 3 itself. The
+//           accept's invitee is a child agent, so GetActiveRootClient
+//           (1466-1477) answers null at 404 and at 1660 alike and the
+//           added-member message takes the transfer branch at 1666-1673; the
+//           fixture README names what that leaves unrecorded.
 //
 // The rig runs the pin's real Initialise, AddRegion and RegionLoaded over a
 // bare FixtureScene, so the pin itself sets m_groupData from the scene; no
 // private field of the module is written by the rig. The reflection into the
 // pin is over members it declares private (OnInstantMessage,
-// OnGridInstantMessage, HandleGroupNoticesListRequest), over the private field
-// the gate cases read back, and over SceneGraph's presence map, which the rig
-// writes the way SceneGraph.cs 743 writes it.
+// OnGridInstantMessage, HandleGroupNoticesListRequest,
+// HandleInviteGroupRequest), over the private field the gate cases read back
+// and over LLClientView.m_GroupsModule, which case 13d writes because the
+// handler is static and takes the module from the view, and over SceneGraph's
+// presence map, which the rig writes the way SceneGraph.cs 743 writes it.
 //
-// Three values the rig chooses and the pin therefore cannot decide, recorded
+// Four values the rig chooses and the pin therefore cannot decide, recorded
 // as rig_* so a reader can tell them from the pin's:
 //
 //   the notice id. UUID.Random() at 453 has no seed, so cases 4, 5 and 6 record
 //   whether the id the pin stored, the id it fanned out and the id the delivered
 //   message carries are the SAME id, and never the id itself. Cases 7 and 8 call
 //   CreateGroupNoticeIM with an id the rig chose, so their records are literal.
+//   the invite id. UUID.Random() at 1423 has no seed either, so case 13a
+//   records whether the id the pin stored, the id the stored message names and
+//   the id on the wire are the SAME id, and never the id itself. Cases
+//   14a-14f store their row under an id the rig chose, so their records are
+//   literal.
 //   the held attachment copy. HoldNoticeAttachment mints its own id (694), so
 //   the rig's inventory answers AddItem false and the pin's own `?? item`
 //   fallback at 500 keeps the rig's item. Case 6 records that AddItem was asked
@@ -169,6 +194,31 @@ public static class Program
     static readonly UUID RecipientFolder = UUID.Parse("7670000E-0000-4000-8000-000000000001");
     static readonly UUID TrashFolder = UUID.Parse("7670000F-0000-4000-8000-000000000001");
 
+    static readonly UUID Role = UUID.Parse("76000001-0000-4000-8000-000000000001");
+    static readonly UUID ChosenInvite = UUID.Parse("76000002-0000-4000-8000-000000000001");
+    static readonly UUID OtherInvite = UUID.Parse("76000002-0000-4000-8000-000000000002");
+
+    // The Q760 rows (P5.26) take their three agents from the ones the rig
+    // already registers, because which presence shape an invitee has is the
+    // whole of what distinguishes the cases. Sender invites: it is a root, and
+    // GroupsModule.cs 1412 reads its name. MemberA is invited and is a root,
+    // so OutgoingInstantMessage (1656-1674) takes the first branch at 1660-1664
+    // and the invite message reaches MemberA's socket. ChildOnly is the
+    // invitee of the accept cases: 1471 rejects a child agent, so
+    // GetActiveRootClient answers null both at 403 and at 404, the message
+    // takes the second branch at 1666-1673 and the group data update at 407 is
+    // never reached. That is the pin's own shape for a message whose recipient
+    // is not on this region as a root, and the comment at 1668-1669 says so.
+    static readonly UUID Inviter = Sender;
+    static readonly UUID InviteeRoot = MemberA;
+    static readonly UUID InviteeChild = ChildOnly;
+
+    // The group's stored name, which 1442 puts in the invite text, and the name
+    // IUserManagement answers for the inviter at 1412, which is the {0} of the
+    // same format string. Both are rig inputs: the real service mints neither.
+    const string GroupName = "Fixture Group One";
+    const string InviterName = "Ann Inviter";
+
     // The sender's display name, the group's stored notice timestamp, the
     // attachment's name, the rig's fifteen-byte bucket prefix, and the
     // attachment's asset type. The timestamp is a fixed Unix second because the
@@ -212,6 +262,13 @@ public static class Program
     static readonly MethodInfo HandleGroupNoticesListRequest =
         typeof(LLClientView).GetMethod("HandleGroupNoticesListRequest", BindingFlags.Static | BindingFlags.NonPublic)
         ?? throw new InvalidOperationException("LLClientView has no private static HandleGroupNoticesListRequest");
+
+    // The (349) handler, LLClientView.cs 12247-12260, registered at 8700 beside
+    // the two notice handlers. It is private static over an LLClientView and a
+    // Packet, like the one case 10 drives.
+    static readonly MethodInfo HandleInviteGroupRequest =
+        typeof(LLClientView).GetMethod("HandleInviteGroupRequest", BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("LLClientView has no private static HandleInviteGroupRequest");
 
     // ------------------------------------------------------------------ main
 
@@ -383,6 +440,9 @@ public static class Program
         AddListCases(body, rig);
         AddGridCases(body, rig);
         AddAcceptNoticesCases(body, rig);
+        AddInviteCases(body, rig);
+        AddDialogCases(body, rig);
+
         // Q771 (P5.29) last, and in the order its row gives the three packets:
         // the send whose hold takes, the accept, the decline.
         AddAttachmentCases(body, rig);
@@ -465,6 +525,13 @@ public static class Program
         lines.Add($"env dialog_group_notice_inventory_accepted={(int)InstantMessageDialog.GroupNoticeInventoryAccepted}");
         lines.Add($"env dialog_group_notice_inventory_declined={(int)InstantMessageDialog.GroupNoticeInventoryDeclined}");
         lines.Add($"env dialog_group_notice_requested={(int)InstantMessageDialog.GroupNoticeRequested}");
+        // The two dialogs the invite arm at GroupsModule.cs 358 tests for, and
+        // the one the added-member message carries at 395. 358 compares against
+        // the numbers and against nothing else, so a Ferroan decode that took a
+        // third dialog as an answer would diverge here rather than pass.
+        lines.Add($"env dialog_group_invitation_accept={(int)InstantMessageDialog.GroupInvitationAccept}");
+        lines.Add($"env dialog_group_invitation_decline={(int)InstantMessageDialog.GroupInvitationDecline}");
+        lines.Add($"env dialog_message_box={(int)InstantMessageDialog.MessageBox}");
         // GroupsModule.cs 722 compares against the literal 210, not against an
         // enum member, so the recording names it as the pin's own literal. That
         // dialog takes HandleEjectNotice (658-674) and returns before the switch
@@ -516,6 +583,17 @@ public static class Program
         lines.Add($"rig body={Body}");
         lines.Add($"rig asset_type_name={AttachmentAssetTypeName}");
         lines.Add($"rig asset_type_value={AttachmentAssetType}");
+        // The Q760 rows' inputs: the role the invite names, the group's stored
+        // name, the name IUserManagement answers for the inviter at 1412, and
+        // the invite id the rig stores for the accept and decline cases. The
+        // pin mints its own id at 1423 for the invite cases, and that one is
+        // masked in the datagram rather than chosen. The presence shape of each
+        // invitee is a per-case input and is recorded on that case's `in` line.
+        lines.Add($"rig role={Role}");
+        lines.Add($"rig group_name={GroupName}");
+        lines.Add($"rig inviter_name={InviterName}");
+        lines.Add($"rig chosen_invite={ChosenInvite}");
+        lines.Add($"rig other_invite={OtherInvite}");
     }
 
     static bool NoticesEnabledDefault()
@@ -628,9 +706,21 @@ public static class Program
         WriteWire(lines, rig);
     }
 
-    static void WriteWire(List<string> lines, Rig rig)
+    /// <summary>
+    /// Every client's recorded datagrams, in agent-id order, each read back
+    /// through the pin's own decoder. <paramref name="mintedInvite"/> is the id
+    /// GroupsModule.cs 1423 minted with UUID.Random() in this case, which -- like
+    /// the notice id at 453 -- has no seed and so is masked rather than pinned;
+    /// passing it masks it instead of the notice id, and the case records which
+    /// of the two was masked.
+    /// </summary>
+    static void WriteWire(List<string> lines, Rig rig, UUID? mintedInvite = null)
     {
-        UUID? minted = MintedNoticeId(rig);
+        UUID? minted = mintedInvite ?? MintedNoticeId(rig);
+        string maskedWhat = mintedInvite is UUID
+            ? "the invite id UUID.Random() minted at GroupsModule.cs 1423"
+            : "the notice id UUID.Random() minted at GroupsModule.cs 453";
+        string mintedLabel = mintedInvite is UUID ? "invite" : "notice";
         int index = 0;
         foreach (ClientRig client in rig.OrderedClients)
         {
@@ -654,7 +744,7 @@ public static class Program
                     lines.Add($"out wire_{index}_datagram={masked}");
                     lines.Add($"out wire_{index}_datagram_masked_at={Join(at.Select(offset => offset.ToString(CultureInfo.InvariantCulture)))}");
                     lines.Add($"out wire_{index}_datagram_masked_length=16");
-                    lines.Add($"out wire_{index}_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453");
+                    lines.Add($"out wire_{index}_datagram_masked_what={maskedWhat}");
                 }
                 else if (rig.WireHexUnpinnable is string why)
                 {
@@ -713,7 +803,7 @@ public static class Program
                         WriteListReply(lines, index, reply);
                         break;
                     case ImprovedInstantMessagePacket instant:
-                        WriteInstantMessage(lines, index, instant, minted);
+                        WriteInstantMessage(lines, index, instant, minted, mintedLabel);
                         break;
                     case UpdateCreateInventoryItemPacket create:
                         WriteCreateUpdate(lines, rig, index, create);
@@ -755,8 +845,11 @@ public static class Program
     /// own decoder. SendInstantMessage hand-writes this packet at
     /// LLClientView.cs 1167-1256 rather than serialising one, so the datagram
     /// here is a second, independent reading of the same message.
+    /// <paramref name="minted"/> is the id the module minted itself and
+    /// <paramref name="mintedLabel"/> names which one that is, so the relation
+    /// line says whether it was the notice id (453) or the invite id (1423).
     /// </summary>
-    static void WriteInstantMessage(List<string> lines, int index, ImprovedInstantMessagePacket im, UUID? minted)
+    static void WriteInstantMessage(List<string> lines, int index, ImprovedInstantMessagePacket im, UUID? minted, string mintedLabel = "notice")
     {
         lines.Add($"out wire_{index}_im_agent_id={im.AgentData.AgentID}");
         lines.Add($"out wire_{index}_im_to_agent_id={im.MessageBlock.ToAgentID}");
@@ -765,10 +858,10 @@ public static class Program
         lines.Add($"out wire_{index}_im_offline={im.MessageBlock.Offline}");
         if (minted is UUID id && im.MessageBlock.ID.Equals(id))
         {
-            // The id the fan-out minted, which the datagram masks. Recorded as
-            // the relation, as fixtures/physics-sit/responses.txt records a
-            // randomly allocated LocalId.
-            lines.Add($"out wire_{index}_im_session_id_is_the_minted_notice_id=1");
+            // The id the fan-out or the invite minted, which the datagram masks.
+            // Recorded as the relation, as fixtures/physics-sit/responses.txt
+            // records a randomly allocated LocalId.
+            lines.Add($"out wire_{index}_im_session_id_is_the_minted_{mintedLabel}_id=1");
         }
         else
         {
@@ -1146,6 +1239,27 @@ public static class Program
     static void WriteMessage(List<string> lines, string prefix, GridInstantMessage im, bool pinTimestamp = true)
     {
         lines.Add($"out {prefix}_im_session_id={im.imSessionID}");
+        WriteMessageFields(lines, prefix, im, pinTimestamp);
+    }
+
+    /// <summary>
+    /// WriteMessage with the one field the pin minted itself masked.
+    /// GroupsModule.cs 1434 puts the UUID.Random() invite id of 1423 in
+    /// imSessionID, and that id has no seed -- the same reason the notice id at
+    /// 453 is masked out of every datagram -- so the line records the relation
+    /// instead and the datagram carries the mask. Every other field of the
+    /// invite message is literal.
+    /// </summary>
+    static void WriteInviteMessage(List<string> lines, string prefix, GridInstantMessage im, UUID? minted)
+    {
+        lines.Add(minted is UUID id && im.imSessionID == id.Guid
+            ? $"out {prefix}_im_session_id_is_the_minted_invite_id=1"
+            : $"out {prefix}_im_session_id={im.imSessionID}");
+        WriteMessageFields(lines, prefix, im, pinTimestamp: true);
+    }
+
+    static void WriteMessageFields(List<string> lines, string prefix, GridInstantMessage im, bool pinTimestamp)
+    {
         lines.Add($"out {prefix}_to_agent_id={im.toAgentID}");
         lines.Add($"out {prefix}_dialog={im.dialog}");
         lines.Add($"out {prefix}_from_group={B(im.fromGroup)}");
@@ -1420,33 +1534,365 @@ public static class Program
         }
     }
 
-    // ------------------------------------------------------------------- rig
+    // --------------------------------------------- cases 13a-13d, the invite
 
     /// <summary>
-    /// One module, one scene, one connector, one inventory and one client per
-    /// agent the cases name. Initialise, AddRegion and RegionLoaded run for
-    /// real, so the pin itself sets m_groupData from the scene; the only rig
-    /// writes into the pin are the presence map entries (SceneGraph.cs 743's
-    /// own write) and the list view's m_GroupsModule, which the handler at
-    /// 12137 reads.
+    /// GroupsModule.InviteGroup (1408-1456) and the (349) handler that reaches
+    /// it: the ordinary invite and the message it puts on the wire, the group the
+    /// service does not know (1415-1420), the store's refusal (1425-1426), and
+    /// the handler's own loop over two blocks with the second refused
+    /// (LLClientView.cs 12247-12260).
+    ///
+    /// The invite id is UUID.Random() at 1423 and has no seed, so it is masked
+    /// out of the datagram and recorded as a relation, the convention this
+    /// fixture already sets for the notice id at 453. Everything else in the
+    /// invite message is literal.
     /// </summary>
-    // ------------------------- cases 13a-13c, Q771's copy and its two dialogs
+    static void AddInviteCases(List<string> lines, Rig rig)
+    {
+        // 13a: the ordinary invite. The invitee is a root, so
+        // OutgoingInstantMessage (1656-1674) takes the first branch at
+        // 1660-1664 and the message reaches the invitee's own socket through
+        // LLClientView.SendInstantMessage (1167-1256), which hand-writes the
+        // datagram rather than serialising a packet.
+        rig.Reset();
+        rig.Connector.GroupRecord = GroupRecord(GroupName);
+        bool invited = rig.RunInvite(Inviter, InviteeRoot);
+        GridInstantMessage[] local = rig.Client(InviteeRoot).InstantMessages.ToArray();
+
+        lines.Add("case 13a invite-message");
+        lines.Add($"in  inviter={Inviter} inviter_presence={rig.Describe(Inviter)} group={Group} invitee={InviteeRoot} invitee_presence={rig.Describe(InviteeRoot)} role={Role}");
+        lines.Add($"in  group_record_name={GroupName} inviter_name={InviterName} transfer_module_present=1");
+        lines.Add($"out invited={B(invited)}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out user_management_calls={Join(rig.User.Reads)}");
+        lines.Add($"out group_record_reads={Join(rig.Connector.GroupRecordReads)}");
+        lines.Add($"out invite_store_calls={rig.Connector.InviteStores.Count}");
+        lines.Add($"out invite_row_stored={B(rig.Connector.Invite is not null)}");
+        lines.Add($"out minted_invite_id_is_not_the_group={B(rig.Connector.MintedInvite != Group)}");
+        lines.Add($"out minted_invite_id_is_not_the_inviter={B(rig.Connector.MintedInvite != Inviter)}");
+        lines.Add($"out minted_invite_id_is_not_the_invitee={B(rig.Connector.MintedInvite != InviteeRoot)}");
+        Require(local.Length == 1, $"case 13a: the invite delivered {local.Length} messages locally");
+        Require(rig.Transfer.Messages.Count == 0,
+            "case 13a: the invite went to the transfer module, so the invitee was not an active root client");
+        WriteInviteMessage(lines, "invite", local[0], rig.Connector.MintedInvite);
+        lines.Add($"out invite_from_agent_id_is_the_group={B(local[0].fromAgentID == Group.Guid)}");
+        lines.Add($"out invite_to_agent_id_is_the_invitee={B(local[0].toAgentID == InviteeRoot.Guid)}");
+        lines.Add($"out invite_session_id_is_the_stored_invite_id={B(rig.Connector.MintedInvite is UUID id && local[0].imSessionID == id.Guid)}");
+        lines.Add($"out invite_message_carries_the_group_name={B(local[0].message.Contains(GroupName, StringComparison.Ordinal))}");
+        lines.Add($"out invite_message_carries_the_inviter_name={B(local[0].message.StartsWith(InviterName, StringComparison.Ordinal))}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        WriteWire(lines, rig, rig.Connector.MintedInvite);
+
+        // 13b: the group the service does not know. 1415 reads the record and
+        // 1416-1420 returns false before the id is minted, so nothing is stored
+        // and the message block at 1428-1451 is not entered even though the rig's
+        // transfer module is present.
+        rig.Reset();
+        rig.Connector.GroupRecord = null;
+        invited = rig.RunInvite(Inviter, InviteeRoot);
+
+        lines.Add("case 13b no-such-group");
+        lines.Add($"in  inviter={Inviter} group={Group} invitee={InviteeRoot} role={Role} group_record=none inviter_name={InviterName}");
+        lines.Add($"out invited={B(invited)}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out group_record_reads={Join(rig.Connector.GroupRecordReads)}");
+        lines.Add($"out user_management_calls={Join(rig.User.Reads)}");
+        lines.Add($"out invite_store_calls={rig.Connector.InviteStores.Count}");
+        lines.Add($"out local_messages={rig.Client(InviteeRoot).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(!invited, "case 13b: InviteGroup answered true with no group record");
+        Require(rig.Connector.InviteStores.Count == 0, "case 13b: the pin stored an invite with no group record");
+        Require(rig.Client(InviteeRoot).InstantMessages.Count == 0, "case 13b: a refused invite still delivered a message");
+        WriteWire(lines, rig);
+
+        // 13c: the store refuses. 1425 asks and 1426's `if (invited)` fails, so
+        // the message block is not entered and 1455 answers false. Which of the
+        // service's three refusals meant is the service's own (GroupsService.cs
+        // 557-562 banned, 564-567 already a member, 569-574 no permission to
+        // invite or assign the role); the rig answers one false, and what this
+        // row decides is the module's half.
+        rig.Reset();
+        rig.Connector.GroupRecord = GroupRecord(GroupName);
+        rig.Connector.AddAgentToGroupResult = false;
+        invited = rig.RunInvite(Inviter, InviteeRoot);
+
+        lines.Add("case 13c store-refuses");
+        lines.Add($"in  inviter={Inviter} group={Group} invitee={InviteeRoot} role={Role} add_agent_to_group_invite=false");
+        lines.Add($"out invited={B(invited)}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_store_calls={rig.Connector.InviteStores.Count}");
+        lines.Add($"out invite_row_stored={B(rig.Connector.Invite is not null)}");
+        lines.Add($"out minted_invite_id={B(rig.Connector.MintedInvite is not null)}");
+        lines.Add($"out local_messages={rig.Client(InviteeRoot).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(!invited, "case 13c: InviteGroup answered true after a refusal");
+        Require(rig.Connector.Invite is null, "case 13c: the pin held a row the service refused");
+        Require(rig.Connector.MintedInvite is null, "case 13c: the refused invite was recorded as stored");
+        Require(rig.Client(InviteeRoot).InstantMessages.Count == 0, "case 13c: a refused invite still delivered a message");
+        WriteWire(lines, rig);
+
+        // 13d: the (349) itself, through LLClientView.HandleInviteGroupRequest
+        // (12247-12260) over a two-block request whose second invitee the store
+        // refuses. The handler tests m_GroupsModule for null at 12249, casts at
+        // 12251, and runs InviteGroupRequest once per InviteData block at
+        // 12253-12258; InviteGroupRequest (1403-1406) is InviteGroup with the
+        // requesting client's own id, which GetRequestingAgentID (1702-1705)
+        // reads off client.AgentId. Nothing is answered back: the handler returns
+        // void, and the table at 8700 dispatches it like the other group
+        // requests, so the inviter's socket carries no packet and no alert.
+        rig.Reset();
+        rig.Connector.GroupRecord = GroupRecord(GroupName);
+        rig.Connector.RefuseInviteFromCall = 2;
+        LLClientView view = rig.Client(Inviter).Harness.View;
+        SetMember(view, "m_GroupsModule", rig.Module);
+        var request = new InviteGroupRequestPacket();
+        request.AgentData.AgentID = Inviter;
+        request.AgentData.SessionID = Session;
+        request.GroupData.GroupID = Group;
+        request.InviteData = new[]
+        {
+            new InviteGroupRequestPacket.InviteDataBlock { InviteeID = InviteeRoot, RoleID = Role },
+            new InviteGroupRequestPacket.InviteDataBlock { InviteeID = MemberB, RoleID = Role },
+        };
+        HandleInviteGroupRequest.Invoke(null, new object[] { view, request });
+        rig.DrainAll();
+
+        lines.Add("case 13d request-two-blocks");
+        lines.Add($"in  blocks=2 first_invitee={InviteeRoot} second_invitee={MemberB} role={Role} group={Group} requesting_agent={Inviter} refuse_the_second_store=1");
+        lines.Add($"out handler_returns_void=1");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_store_calls={rig.Connector.InviteStores.Count}");
+        lines.Add($"out invite_row_stored={B(rig.Connector.Invite is not null)}");
+        lines.Add($"out stored_row_is_for_the_first_invitee={B(rig.Connector.Invite?.AgentID == InviteeRoot.ToString())}");
+        lines.Add($"out messages_to_first={rig.Client(InviteeRoot).InstantMessages.Count}");
+        lines.Add($"out messages_to_second={rig.Client(MemberB).InstantMessages.Count}");
+        lines.Add($"out reply_datagrams_to_the_inviter={rig.Client(Inviter).Wire.Count}");
+        lines.Add($"out alerts_to_the_inviter={rig.Client(Inviter).Alerts.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(rig.Connector.InviteStores.Count == 2, $"case 13d: the handler asked for {rig.Connector.InviteStores.Count} stores, not two");
+        Require(rig.Client(InviteeRoot).InstantMessages.Count == 1, "case 13d: the first block delivered no message");
+        Require(rig.Client(MemberB).InstantMessages.Count == 0, "case 13d: the refused second block delivered a message");
+        Require(rig.Client(Inviter).Wire.Count == 0, "case 13d: the handler answered the inviter with a packet");
+        Require(rig.Client(Inviter).Alerts.Count == 0, "case 13d: the handler alerted the inviter");
+        WriteWire(lines, rig, rig.Connector.MintedInvite);
+    }
+
+    // ------------------------------------------- cases 14a-14f, the two dialogs
+
+    /// <summary>
+    /// GroupsModule.OnInstantMessage's group invitation arm (358-421), driven
+    /// through the real private method over the rig's own client, the way
+    /// LLClientView.HandlerImprovedInstantMessage (9126-9149) hands one to the
+    /// module: AgentData.AgentID as the sending agent (9136), MessageBlock.Dialog
+    /// as the dialog (9139) and MessageBlock.ID as the session id (9142). Six
+    /// rows -- the accept whose invitee is a child agent, the accept the store
+    /// refuses, the decline, an invite id no row names, a row whose invitee is not
+    /// the sending agent, and a dialog the arm does not take.
+    ///
+    /// The accept's invitee is ChildOnly on purpose. 1471 rejects a child agent,
+    /// so GetActiveRootClient answers null at both 403 and 404: the message takes
+    /// OutgoingInstantMessage's second branch (1666-1673) and is recorded on the
+    /// rig's transfer module with every field, and the group data update at
+    /// 404-407 is never reached. That is the pin's own shape for a message whose
+    /// recipient is not an active root on this region, and the comment at
+    /// 1668-1669 says so. The local branch's update needs a Scene rig this oracle
+    /// does not have, and the fixture's README names that as not carried.
+    ///
+    /// The arm's `else if` at 427 matters to two of these rows: a dialog of 35 or
+    /// 36 that is refused at 366 or 375 does not fall through into the group
+    /// notices arm, so a refusal is silence and not a notice.
+    /// </summary>
+    static void AddDialogCases(List<string> lines, Rig rig)
+    {
+        byte accept = (byte)InstantMessageDialog.GroupInvitationAccept;
+        byte decline = (byte)InstantMessageDialog.GroupInvitationDecline;
+        byte invitation = (byte)InstantMessageDialog.GroupInvitation;
+        // GroupsService.cs 505's banned literal, which the module's 385 alert
+        // concatenates. The rig stands in for the service, so the reason is a rig
+        // input and the `in` line says which; what the row decides is 385's text.
+        const string banned = "You are banned from this group";
+
+        // 14a: the accept, and the store takes it.
+        rig.Reset();
+        rig.Connector.Invite = Invite(InviteeChild, ChosenInvite);
+        long before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        GridInstantMessage[] local = rig.RunDialog(InviteeChild, accept, ChosenInvite);
+        long after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Require(local.Length == 0, "case 14a: the accept was delivered locally, so the invitee was an active root client");
+        Require(rig.Transfer.Messages.Count == 1, $"case 14a: the transfer module took {rig.Transfer.Messages.Count} messages");
+        Require(rig.Connector.MemberAdds.Count == 1, $"case 14a: 384 was asked {rig.Connector.MemberAdds.Count} times");
+        Require(rig.Connector.InviteWithdrawals.Count == 1, "case 14a: 411 did not withdraw the invite");
+        GridInstantMessage added = rig.Transfer.Messages[0].Message;
+        Require(added.timestamp >= (uint)before && added.timestamp <= (uint)after,
+            "case 14a: the timestamp falls outside the run window");
+
+        lines.Add("case 14a accept");
+        lines.Add($"in  invitee={InviteeChild} invitee_presence={rig.Describe(InviteeChild)} dialog={accept} invite_id={ChosenInvite} from_agent={InviteeChild} group={Group} role={Role} add_agent_to_group=true stored_row=yes");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_reads={Join(rig.Connector.InviteReads)}");
+        lines.Add($"out member_adds={Join(rig.Connector.MemberAdds)}");
+        lines.Add($"out invite_withdrawals={Join(rig.Connector.InviteWithdrawals)}");
+        lines.Add($"out member_removals={Join(rig.Connector.MemberRemovals)}");
+        lines.Add($"out local_messages={local.Length}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        lines.Add($"out transfer_module_to_root_only={B(rig.Transfer.Messages[0].ToRootOnly)}");
+        lines.Add($"out transfer_module_result_notification_passed={B(rig.Transfer.Messages[0].ResultPassed)}");
+        WriteMessage(lines, "accept", added, pinTimestamp: false);
+        lines.Add("out timestamp_source=Util.UnixTimeSinceEpoch()");
+        lines.Add("out timestamp_is_not_recorded=wall clock, checked against the run window by this oracle");
+        lines.Add($"out timestamp_is_not_zero={B(added.timestamp != 0)}");
+        lines.Add($"out accept_from_agent_id_is_zero={B(added.fromAgentID.Equals(UUID.Zero.Guid))}");
+        lines.Add($"out accept_to_agent_id_is_the_invitee={B(added.toAgentID == InviteeChild.Guid)}");
+        lines.Add($"out accept_session_id_is_zero={B(added.imSessionID.Equals(Guid.Empty))}");
+        lines.Add($"out accept_from_agent_name_is_groups={B(added.fromAgentName == "Groups")}");
+        lines.Add($"out accept_message_is_the_literal={B(added.message == "You have been added to the group.")}");
+        lines.Add($"out accept_binary_bucket_is_empty={B(added.binaryBucket != null && added.binaryBucket.Length == 0)}");
+        lines.Add($"out accept_region_id_is_zero={B(added.RegionID.Equals(UUID.Zero.Guid))}");
+        lines.Add($"out accept_dialog_is_message_box={B(added.dialog == (byte)InstantMessageDialog.MessageBox)}");
+        lines.Add($"out accept_from_group={B(added.fromGroup)}");
+        // Not an assertion but a consequence of the rig's shape: its IClientAPI
+        // proxies answer five members and throw on the rest, so had 404-407 run,
+        // 1640's SendAgentDataUpdate or 1554's UpdateGroupMembership or 1555's
+        // SendAgentGroupDataUpdate would have failed the run instead of passing.
+        lines.Add("out group_data_update_calls=0 (the rig's IClientAPI proxies answer five members and throw on the rest, so 1554, 1555 and 1640 would have failed the run)");
+        WriteWire(lines, rig);
+
+        // 14b: the accept, and the store refuses. 384 answers false, so 385's
+        // alert goes to the sending client and the message block at 386-403 is
+        // not entered. 411 is outside both branches, so the invite is withdrawn
+        // either way.
+        rig.Reset();
+        rig.Connector.Invite = Invite(InviteeChild, ChosenInvite);
+        rig.Connector.AddAgentToGroupResult = false;
+        rig.Connector.AddAgentToGroupReason = banned;
+        rig.RunDialog(InviteeChild, accept, ChosenInvite);
+
+        lines.Add("case 14b accept-refused");
+        lines.Add($"in  invitee={InviteeChild} invitee_presence={rig.Describe(InviteeChild)} dialog={accept} invite_id={ChosenInvite} add_agent_to_group=false add_agent_to_group_reason={banned}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out member_adds={Join(rig.Connector.MemberAdds)}");
+        lines.Add($"out invite_withdrawals={Join(rig.Connector.InviteWithdrawals)}");
+        lines.Add($"out alerts={rig.Client(InviteeChild).Alerts.Count}");
+        lines.Add($"out local_messages={rig.Client(InviteeChild).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(rig.Client(InviteeChild).Alerts.Count == 1, "case 14b: the refusal raised no alert");
+        Require(rig.Client(InviteeChild).Alerts[0].Text == "Unable to add you to the group: " + banned,
+            "case 14b: the alert is not 385's concatenation");
+        Require(!rig.Client(InviteeChild).Alerts[0].Modal, "case 14b: 385's second argument is not false");
+        Require(rig.Connector.InviteWithdrawals.Count == 1, "case 14b: 411 did not withdraw the invite after a refusal");
+        Require(rig.Transfer.Messages.Count == 0, "case 14b: a refused accept still sent the added-member message");
+        WriteWire(lines, rig);
+
+        // 14c: the decline. 415-421 withdraws the invite and removes the agent,
+        // and makes no client call at all, so the row is silence on the wire.
+        rig.Reset();
+        rig.Connector.Invite = Invite(InviteeChild, ChosenInvite);
+        rig.RunDialog(InviteeChild, decline, ChosenInvite);
+
+        lines.Add("case 14c decline");
+        lines.Add($"in  invitee={InviteeChild} invitee_presence={rig.Describe(InviteeChild)} dialog={decline} invite_id={ChosenInvite} from_agent={InviteeChild}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_reads={Join(rig.Connector.InviteReads)}");
+        lines.Add($"out member_adds={Join(rig.Connector.MemberAdds)}");
+        lines.Add($"out invite_withdrawals={Join(rig.Connector.InviteWithdrawals)}");
+        lines.Add($"out member_removals={Join(rig.Connector.MemberRemovals)}");
+        lines.Add($"out alerts={rig.Client(InviteeChild).Alerts.Count}");
+        lines.Add($"out local_messages={rig.Client(InviteeChild).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(rig.Connector.MemberAdds.Count == 0, "case 14c: the decline added the member");
+        Require(rig.Connector.InviteWithdrawals.Count == 1, "case 14c: 420 did not withdraw the invite");
+        Require(rig.Connector.MemberRemovals.Count == 1, "case 14c: 421 did not remove the agent");
+        Require(rig.Connector.MemberRemovals[0] == $"requesting_agent={InviteeChild} agent={InviteeChild} group={Group}",
+            "case 14c: 421's arguments are not the row's own");
+        WriteWire(lines, rig);
+
+        // 14d: an invite id no row names. 361 asks and 363-367 returns, so the
+        // arm is silent and, being an `if` whose `else if` follows at 427, the
+        // notices arm does not run either.
+        rig.Reset();
+        rig.Connector.Invite = Invite(InviteeChild, ChosenInvite);
+        rig.RunDialog(InviteeChild, accept, OtherInvite);
+
+        lines.Add("case 14d unknown-invite-id");
+        lines.Add($"in  invitee={InviteeChild} dialog={accept} invite_id={OtherInvite} stored_invite_id={ChosenInvite}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_reads={Join(rig.Connector.InviteReads)}");
+        lines.Add($"out member_adds={Join(rig.Connector.MemberAdds)}");
+        lines.Add($"out invite_withdrawals={Join(rig.Connector.InviteWithdrawals)}");
+        lines.Add($"out alerts={rig.Client(InviteeChild).Alerts.Count}");
+        lines.Add($"out local_messages={rig.Client(InviteeChild).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(rig.Connector.InviteReads.Count == 1, "case 14d: 361 was not asked once");
+        Require(rig.Connector.MemberAdds.Count == 0 && rig.Connector.InviteWithdrawals.Count == 0,
+            "case 14d: an unknown invite id still wrote");
+        Require(rig.Client(InviteeChild).Alerts.Count == 0, "case 14d: an unknown invite id raised an alert");
+        WriteWire(lines, rig);
+
+        // 14e: the row belongs to another agent. GroupsService.cs 591-605
+        // retrieves an invitation by its id alone and does not filter on the
+        // requesting agent, so 361 finds the row; 374 parses the row's agent
+        // string back into a UUID and 375 compares it against the message's
+        // fromAgentID, which 9136 took from the packet's own AgentData.AgentID.
+        // The comparison fails, so nothing is written and nothing is said.
+        rig.Reset();
+        rig.Connector.Invite = Invite(InviteeChild, ChosenInvite);
+        rig.RunDialog(MemberB, accept, ChosenInvite);
+
+        lines.Add("case 14e row-belongs-to-another-agent");
+        lines.Add($"in  sender={MemberB} row_invitee={InviteeChild} dialog={accept} invite_id={ChosenInvite} stored_row_agent_id={Invite(InviteeChild, ChosenInvite).AgentID}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_reads={Join(rig.Connector.InviteReads)}");
+        lines.Add($"out member_adds={Join(rig.Connector.MemberAdds)}");
+        lines.Add($"out invite_withdrawals={Join(rig.Connector.InviteWithdrawals)}");
+        lines.Add($"out alerts={rig.Client(MemberB).Alerts.Count}");
+        lines.Add($"out local_messages={rig.Client(MemberB).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(rig.Connector.InviteReads.Count == 1, "case 14e: 361 was not asked once");
+        Require(rig.Connector.MemberAdds.Count == 0, "case 14e: another agent's invite was accepted");
+        Require(rig.Connector.InviteWithdrawals.Count == 0, "case 14e: another agent's invite was withdrawn");
+        Require(rig.Client(MemberB).Alerts.Count == 0, "case 14e: another agent's invite raised an alert");
+        WriteWire(lines, rig);
+
+        // 14f: a dialog the arm does not take. 358 tests the two numbers and
+        // nothing else, so a GroupInvitation (3) -- the dialog the invite itself
+        // carries at 1443 -- does not enter the arm, 361 is never asked, and the
+        // `else if` at 427 does not take it either because 3 is not 32.
+        rig.Reset();
+        rig.Connector.Invite = Invite(InviteeChild, ChosenInvite);
+        rig.RunDialog(InviteeChild, invitation, ChosenInvite);
+
+        lines.Add("case 14f dialog-not-an-answer");
+        lines.Add($"in  invitee={InviteeChild} dialog={invitation} invite_id={ChosenInvite} stored_row_agent_id={InviteeChild}");
+        lines.Add($"out connector_calls={Join(rig.Connector.Calls)}");
+        lines.Add($"out invite_reads={Join(rig.Connector.InviteReads)}");
+        lines.Add($"out member_adds={Join(rig.Connector.MemberAdds)}");
+        lines.Add($"out invite_withdrawals={Join(rig.Connector.InviteWithdrawals)}");
+        lines.Add($"out alerts={rig.Client(InviteeChild).Alerts.Count}");
+        lines.Add($"out local_messages={rig.Client(InviteeChild).InstantMessages.Count}");
+        lines.Add($"out transfer_module_calls={Join(rig.Transfer.Calls)}");
+        Require(rig.Connector.Calls.Count == 0, $"case 14f: the arm asked the service {rig.Connector.Calls.Count} times for a dialog it does not take");
+        Require(rig.Client(InviteeChild).Alerts.Count == 0, "case 14f: a dialog the arm does not take raised an alert");
+        WriteWire(lines, rig);
+    }
+
+    // ------------------------- cases 15a-15c, Q771's copy and its two dialogs
 
     /// <summary>
     /// Q771 (P5.29): the three packets the row closes on, in the order the row
     /// gives them.
     ///
     /// <para>
-    /// 13a is the send with an item whose hold **takes**, which is case 6's other
+    /// 15a is the send with an item whose hold **takes**, which is case 6's other
     /// branch: the same four inventory calls with <c>AddItem</c> answering true
     /// instead of false, and the notice carrying the group's own copy rather than
-    /// the sender's item. 13b is the accept, dialog 33, which gives that copy to
-    /// the recipient in the folder the bucket names. 13c is the decline, dialog 34,
+    /// the sender's item. 15b is the accept, dialog 33, which gives that copy to
+    /// the recipient in the folder the bucket names. 15c is the decline, dialog 34,
     /// which moves the attachment into the recipient's trash.
     /// </para>
     ///
     /// <para>
-    /// 13b and 13c read a notice the rig seeds and not one the pin minted, for the
+    /// 15b and 15c read a notice the rig seeds and not one the pin minted, for the
     /// reason the header already gives for masking 453's <c>UUID.Random()</c>: an
     /// id with no seed can only be recorded as a relation, and 559's and 603's
     /// reads could not be named. Case 7a seeds <c>ChosenNotice</c> for the same
@@ -1461,7 +1907,7 @@ public static class Program
     }
 
     /// <summary>
-    /// The notice 13b and 13c read, seeded into <c>Notices</c> and not into
+    /// The notice 15b and 15c read, seeded into <c>Notices</c> and not into
     /// <c>Records</c>. <c>MintedNoticeId</c> reads <c>Records</c>, so a case that
     /// stored nothing has no id to mask -- and here there is nothing to mask, the
     /// id being the rig's <c>ChosenNotice</c>, which is the whole reason both
@@ -1509,28 +1955,28 @@ public static class Program
         byte[] bucket = AttachmentBucket(Item, Sender);
         long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        lines.Add("case 13a notice-carries-the-groups-copy");
+        lines.Add("case 15a notice-carries-the-groups-copy");
         lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNotice} to_group={Group} from_agent={Sender} from_agent_name={FromName}");
         lines.Add($"in  body={Body} bucket={Hex(bucket)}");
         lines.Add($"in  attachment_owner_id={Sender} item_current_permissions={U64((ulong)(PermissionMask.Transfer | PermissionMask.Copy))} members=1 add_item_answers=1");
         GridInstantMessage[] delivered = rig.RunNotice(Body, bucket);
         long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        Require(delivered.Length == 1, "case 13a: the pin did not deliver exactly one notice");
-        Require(rig.Connector.Records.Count == 1, "case 13a: the pin did not store exactly one notice");
-        Require(rig.Inventory.FolderReads.Count == 1, "case 13a: 688 was not asked exactly once");
-        Require(rig.Inventory.AddedFolders.Count == 1, "case 13a: the hold did not ask AddFolder exactly once");
-        Require(rig.Inventory.Added.Count == 1, "case 13a: the hold did not ask AddItem exactly once");
+        Require(delivered.Length == 1, "case 15a: the pin did not deliver exactly one notice");
+        Require(rig.Connector.Records.Count == 1, "case 15a: the pin did not store exactly one notice");
+        Require(rig.Inventory.FolderReads.Count == 1, "case 15a: 688 was not asked exactly once");
+        Require(rig.Inventory.AddedFolders.Count == 1, "case 15a: the hold did not ask AddFolder exactly once");
+        Require(rig.Inventory.Added.Count == 1, "case 15a: the hold did not ask AddItem exactly once");
         NoticeRig.Notice stored = rig.Connector.Records[0];
         InventoryFolderBase folder = rig.Inventory.AddedFolders[0];
         InventoryItemBase held = rig.Inventory.Added[0];
         InventoryItemBase senderItem = rig.Inventory.Item;
-        Require(folder.ID.Equals(Group), "case 13a: the folder the hold built is not the group's");
-        Require(held.Owner.Equals(Group), "case 13a: the held copy is not owned by the group");
-        Require(held.Folder.Equals(Group), "case 13a: the held copy is not in the group's folder");
-        Require(!held.ID.Equals(Item), "case 13a: the held copy carries the sender's id");
+        Require(folder.ID.Equals(Group), "case 15a: the folder the hold built is not the group's");
+        Require(held.Owner.Equals(Group), "case 15a: the held copy is not owned by the group");
+        Require(held.Folder.Equals(Group), "case 15a: the held copy is not in the group's folder");
+        Require(!held.ID.Equals(Item), "case 15a: the held copy carries the sender's id");
         Require((long)held.CreationDate >= started && (long)held.CreationDate <= ended,
-            "case 13a: 707's CreationDate is outside the run window");
+            "case 15a: 707's CreationDate is outside the run window");
 
         // 688's read, which is why 689 is reached at all: the group has no folder
         // of its own yet, and the rig answers null.
@@ -1615,26 +2061,26 @@ public static class Program
         rig.Inventory.AddItemAnswer = true;
         byte[] bucket = TextualBytes(RecipientFolder);
 
-        lines.Add("case 13b accept-copies-the-attachment");
+        lines.Add("case 15b accept-copies-the-attachment");
         lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNoticeInventoryAccepted} agent={MemberA} to_group={Group} notice_id={ChosenNotice}");
         lines.Add($"in  bucket={Hex(bucket)} bucket_length={bucket.Length} named_folder={RecipientFolder}");
         lines.Add($"in  attachment_owner_id={Sender} attachment_item_id={Item} attachment_type={AttachmentAssetType} attachment_name={AttachmentName} add_item_answers=1");
         long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        GridInstantMessage[] delivered = rig.RunDialog(
+        GridInstantMessage[] delivered = rig.RunAttachmentDialog(
             (byte)InstantMessageDialog.GroupNoticeInventoryAccepted, MemberA, ChosenNotice, bucket);
         long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        Require(delivered.Length == 0, "case 13b: the accept delivered an instant message");
-        Require(rig.Connector.Noticed.Count == 1, "case 13b: 559 did not read exactly one notice");
-        Require(rig.Inventory.ItemReads.Count == 1, "case 13b: 575's give did not read exactly one item");
-        Require(rig.Inventory.Added.Count == 1, "case 13b: the give did not add exactly one item");
-        Require(rig.Client(MemberA).CreateUpdates.Count == 1, "case 13b: 586 did not send exactly one create-update");
+        Require(delivered.Length == 0, "case 15b: the accept delivered an instant message");
+        Require(rig.Connector.Noticed.Count == 1, "case 15b: 559 did not read exactly one notice");
+        Require(rig.Inventory.ItemReads.Count == 1, "case 15b: 575's give did not read exactly one item");
+        Require(rig.Inventory.Added.Count == 1, "case 15b: the give did not add exactly one item");
+        Require(rig.Client(MemberA).CreateUpdates.Count == 1, "case 15b: 586 did not send exactly one create-update");
         InventoryItemBase copy = rig.Inventory.Added[0];
         InventoryItemBase senderItem = rig.Inventory.Item;
-        Require(copy.Folder.Equals(RecipientFolder), "case 13b: the copy did not land in the named folder");
-        Require(copy.Owner.Equals(MemberA), "case 13b: the copy is not owned by the recipient");
+        Require(copy.Folder.Equals(RecipientFolder), "case 15b: the copy did not land in the named folder");
+        Require(copy.Owner.Equals(MemberA), "case 15b: the copy is not owned by the recipient");
         Require(copy.ID.Equals(rig.Client(MemberA).CreateUpdates[0].Item.ID),
-            "case 13b: the create-update is not of the copy the give made");
+            "case 15b: the create-update is not of the copy the give made");
         // Two values in this case's create-update differ on every run: the copy's
         // id, which 575's give mints at Scene.Inventory.cs 1252 and the CRC at
         // 2913-2917 that covers it, and the CreationDate InventoryItemBase's own
@@ -1642,7 +2088,7 @@ public static class Program
         // recorded as relations and the hex is not recorded at all, for the reason
         // the header gives for 453's notice id.
         Require((long)copy.CreationDate >= started && (long)copy.CreationDate <= ended,
-            "case 13b: the copy's CreationDate is outside the run window");
+            "case 15b: the copy's CreationDate is outside the run window");
         rig.WireHexUnpinnable = "the copy's id UUID.Random() minted at Scene.Inventory.cs 1252, the CRC at 2913-2917 that covers it, and the CreationDate InventoryItemBase's constructor stamped";
         rig.MintedItemId = true;
         rig.WallClockCreationDate = true;
@@ -1656,11 +2102,11 @@ public static class Program
         lines.Add($"out give_read_id={rig.Inventory.ItemReads[0].Id}");
         lines.Add($"out giver_is_the_attachment_owner={B(rig.Inventory.ItemReads[0].Principal.Equals(Sender))}");
         lines.Add($"out giver_is_not_to_agent_id={B(!rig.Inventory.ItemReads[0].Principal.Equals(Group))}");
-        lines.Add($"out add_creator_user_calls={rig.UserManagement.Count}");
-        if (rig.UserManagement.Count == 1)
+        lines.Add($"out add_creator_user_calls={rig.User.Creators.Count}");
+        if (rig.User.Creators.Count == 1)
         {
-            lines.Add($"out add_creator_user_creator_id={rig.UserManagement[0].CreatorId}");
-            lines.Add($"out add_creator_user_creator_data={Empty(rig.UserManagement[0].CreatorData)}");
+            lines.Add($"out add_creator_user_creator_id={rig.User.Creators[0].CreatorId}");
+            lines.Add($"out add_creator_user_creator_data={Empty(rig.User.Creators[0].CreatorData)}");
         }
         lines.Add($"out copy_id_is_not_the_sender_item={B(!copy.ID.Equals(Item))}");
         lines.Add($"out copy_owner={copy.Owner}");
@@ -1701,7 +2147,7 @@ public static class Program
         // the same object back, so the date 643's create-update carries was minted
         // when the item was built and not when the dialog ran. A window taken after
         // the build passes only while both land in the same wall-clock second, which
-        // is an intermittent `verify` failure and not a proof. 13a and 13b take theirs
+        // is an intermittent `verify` failure and not a proof. 15a and 15b take theirs
         // beside the run and are right to: their copies are minted inside it.
         long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         rig.Reset();
@@ -1715,28 +2161,28 @@ public static class Program
             TrashFolder, TrashFolderName, MemberA, (short)FolderType.Trash, UUID.Zero, 1);
         UUID itemFolderBefore = rig.Inventory.Item.Folder;
 
-        lines.Add("case 13c decline-trashes-the-attachment");
+        lines.Add("case 15c decline-trashes-the-attachment");
         lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNoticeInventoryDeclined} agent={MemberA} to_group={Group} notice_id={ChosenNotice}");
         lines.Add($"in  attachment_owner_id={owner} attachment_item_id={Item} item_folder={itemFolderBefore} trash_folder={TrashFolder}");
-        GridInstantMessage[] delivered = rig.RunDialog(
+        GridInstantMessage[] delivered = rig.RunAttachmentDialog(
             (byte)InstantMessageDialog.GroupNoticeInventoryDeclined, MemberA, ChosenNotice, null);
         long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        Require(delivered.Length == 0, "case 13c: the decline delivered an instant message");
-        Require(rig.Connector.Noticed.Count == 1, "case 13c: 603 did not read exactly one notice");
-        Require(rig.Inventory.ItemReads.Count == 1, "case 13c: 621 did not read exactly one item");
-        Require(rig.Inventory.TypeReads.Count == 1, "case 13c: 624 did not ask exactly once");
-        Require(rig.Inventory.Moves.Count == 1, "case 13c: 636 did not move exactly one item");
-        Require(rig.Client(MemberA).CreateUpdates.Count == 1, "case 13c: 643 did not send exactly one create-update");
+        Require(delivered.Length == 0, "case 15c: the decline delivered an instant message");
+        Require(rig.Connector.Noticed.Count == 1, "case 15c: 603 did not read exactly one notice");
+        Require(rig.Inventory.ItemReads.Count == 1, "case 15c: 621 did not read exactly one item");
+        Require(rig.Inventory.TypeReads.Count == 1, "case 15c: 624 did not ask exactly once");
+        Require(rig.Inventory.Moves.Count == 1, "case 15c: 636 did not move exactly one item");
+        Require(rig.Client(MemberA).CreateUpdates.Count == 1, "case 15c: 643 did not send exactly one create-update");
         InventoryItemBase moved = rig.Inventory.Moves[0].Items[0];
-        Require(moved.ID.Equals(Item), "case 13c: the decline did not move the attachment");
-        Require(moved.Folder.Equals(TrashFolder), "case 13c: 635 did not set the item's folder to the trash");
+        Require(moved.ID.Equals(Item), "case 15c: the decline did not move the attachment");
+        Require(moved.Folder.Equals(TrashFolder), "case 15c: 635 did not set the item's folder to the trash");
         // The moved item is the rig's own, so its id pins and so does the CRC over
         // it; its CreationDate does not. InventoryItemBase's constructor stamped
         // that off the clock and nothing on the decline road assigns it, so the
         // hex is not recorded and the date is a relation.
         Require((long)moved.CreationDate >= started && (long)moved.CreationDate <= ended,
-            "case 13c: the moved item's CreationDate is outside the run window");
+            "case 15c: the moved item's CreationDate is outside the run window");
         rig.WireHexUnpinnable = "the item's CreationDate, which InventoryItemBase's constructor stamped off the clock";
         rig.WallClockCreationDate = true;
 
@@ -1779,6 +2225,17 @@ public static class Program
         RecordNotice(lines, rig, delivered);
     }
 
+    // ------------------------------------------------------------------- rig
+
+    /// <summary>
+    /// One module, one scene, one connector, one inventory, one user management
+    /// and one client per agent the cases name. Initialise, AddRegion and
+    /// RegionLoaded run for real, so the pin itself sets m_groupData from the
+    /// scene; the only rig writes into the pin are the presence map entries
+    /// (SceneGraph.cs 743's own write), the list view's m_GroupsModule, which
+    /// the handler at 12137 reads, and case 13d's write of the same field on the
+    /// inviter's LLClientView, which the static handler at 12251 casts.
+    /// </summary>
     sealed class Rig : IDisposable
     {
         public FixtureScene Scene { get; }
@@ -1786,15 +2243,8 @@ public static class Program
         public NoticeRig Connector { get; } = new();
         public InventoryRig Inventory { get; } = new();
         public TransferRig Transfer { get; } = new();
+        public UserRig User { get; } = new();
         public readonly Dictionary<UUID, ClientRig> Clients = new();
-
-        /// <summary>
-        /// 1240's <c>uman?.AddCreatorUser(...)</c>, the one member of
-        /// <c>IUserManagement</c> the notice paths reach and Q771's accept is the
-        /// first case to reach it. The arguments are the item's creator id read as
-        /// a uuid and its creator data.
-        /// </summary>
-        public readonly List<(UUID CreatorId, string CreatorData)> UserManagement = new();
 
         /// <summary>
         /// Why a case's wire datagrams are recorded without their hex, or null when
@@ -1834,15 +2284,7 @@ public static class Program
             Scene.RegisterModuleInterface(Connector.Proxy());
             Scene.RegisterModuleInterface(Inventory.Proxy());
             Scene.RegisterModuleInterface(Transfer.Proxy());
-            Scene.RegisterModuleInterface(InputProxy.For<IUserManagement>((method, args) =>
-            {
-                if (method == "AddCreatorUser")
-                {
-                    UserManagement.Add(((UUID)args[0], (string)args[1]));
-                    return null;
-                }
-                throw new InvalidOperationException($"unexpected IUserManagement.{method}");
-            }));
+            Scene.RegisterModuleInterface(User.Proxy());
 
             Module = new GroupsModule();
             var config = new IniConfigSource();
@@ -1974,7 +2416,7 @@ public static class Program
         /// create-update at 586 or 643 -- and <see cref="DrainAll"/> reads it after.
         /// </para>
         /// </summary>
-        public GridInstantMessage[] RunDialog(byte dialog, UUID agent, UUID notice, byte[] bucket)
+        public GridInstantMessage[] RunAttachmentDialog(byte dialog, UUID agent, UUID notice, byte[] bucket)
         {
             var im = new GridInstantMessage
             {
@@ -1992,6 +2434,59 @@ public static class Program
             OnInstantMessage.Invoke(Module, new object[] { Client(agent).Proxy, im });
             DrainAll();
             return OrderedClients.SelectMany(client => client.InstantMessages).ToArray();
+        }
+
+        /// <summary>
+        /// One improved instant message through the pin's real private
+        /// OnInstantMessage (342), over the rig's own client for
+        /// <paramref name="from"/> -- the way LLClientView's
+        /// HandlerImprovedInstantMessage (9126-9149) hands one to the module,
+        /// with AgentData.AgentID as the sending agent (9136), MessageBlock.Dialog
+        /// as the dialog (9139) and MessageBlock.ID as the session id (9142).
+        /// Returns the messages the first branch of OutgoingInstantMessage
+        /// (1660-1664) delivered locally; the second branch's (1666-1673) are on
+        /// Transfer.Messages. Both paths are synchronous, so unlike RunNotice
+        /// this waits for nothing.
+        /// </summary>
+        public GridInstantMessage[] RunDialog(UUID from, byte dialog, UUID session, string message = "")
+        {
+            var im = new GridInstantMessage
+            {
+                dialog = dialog,
+                fromGroup = false,
+                fromAgentID = from.Guid,
+                toAgentID = Group.Guid,
+                fromAgentName = InviterName,
+                message = message,
+                imSessionID = session.Guid,
+                timestamp = 0,
+                offline = 0,
+                binaryBucket = Array.Empty<byte>(),
+            };
+            OnInstantMessage.Invoke(Module, new object[] { Client(from).Proxy, im });
+            DrainAll();
+            return OrderedClients.SelectMany(client => client.InstantMessages).ToArray();
+        }
+
+        /// <summary>
+        /// GroupsModule.InviteGroup (1408-1456), which is public. The (349)
+        /// handler calls InviteGroupRequest (1403-1406), the same call with the
+        /// requesting client's own id in place of the agent argument; case 13d
+        /// drives the handler and the rest call this, so the invite id the pin
+        /// minted at 1423 is the rig's only way to see one.
+        ///
+        /// The drain is part of the call and not of the cases. InviteGroup's
+        /// message leaves through the real LLClientView.SendInstantMessage into
+        /// the invitee's outbox, and a case that left it there would have the
+        /// next case's own drain record it as its datagram: `Rig.Reset` clears
+        /// what a client has already recorded and cannot take a packet back out
+        /// of the pin.
+        /// </summary>
+        public bool RunInvite(UUID inviter, UUID invitee)
+        {
+            bool invited = Module.InviteGroup(Client(inviter).Proxy, inviter, Group, invitee, Role);
+            DrainAll();
+            return invited;
         }
 
         /// <summary>
@@ -2030,7 +2525,7 @@ public static class Program
             Connector.Reset();
             Inventory.Reset();
             Transfer.Reset();
-            UserManagement.Clear();
+            User.Reset();
             WireHexUnpinnable = null;
             MintedItemId = false;
             WallClockCreationDate = false;
@@ -2135,9 +2630,10 @@ public static class Program
     /// <summary>
     /// The rig's IGroupsServicesConnector. It records every method the pin's
     /// module actually asked for, in call order, and answers the six the notice
-    /// paths read. Every other member throws by name: no case's path reaches
-    /// one, and a pin move that made a notice path ask for a seventh read would
-    /// fail the run rather than answer a default.
+    /// paths read and the six the invitation paths read. Every other member
+    /// throws by name: no case's path reaches one, and a pin move that made
+    /// either path ask for a seventh read would fail the run rather than answer
+    /// a default.
     /// </summary>
     sealed class NoticeRig
     {
@@ -2183,6 +2679,34 @@ public static class Program
         public readonly List<ExtendedGroupNoticeData> Listed = new();
         public readonly List<string> Updates = new();
         public ExtendedGroupMembershipData Membership;
+
+        // The six members the invitation paths of GroupsModule read and write:
+        // GetGroupRecord (1415), AddAgentToGroupInvite (1425), GetAgentToGroupInvite
+        // (361), AddAgentToGroup (384), RemoveAgentToGroupInvite (411 and 420)
+        // and RemoveAgentFromGroup (421). The rig stands in for the groups
+        // service here, as it does for the notice paths, so what these answer is
+        // the rig's choice and the `in` line of each case says which. The
+        // service's own five refusals (GroupsService.cs 484-620) are already
+        // ported and are not what these cases decide.
+        public ExtendedGroupRecord GroupRecord;
+        public GroupInviteInfo Invite;
+        public bool AddAgentToGroupResult = true;
+        public string AddAgentToGroupReason = string.Empty;
+
+        /// <summary>
+        /// The one-based call of AddAgentToGroupInvite this rig refuses, or 0 to
+        /// answer every call. Case 13d refuses the second of two blocks, which
+        /// is how a (349) whose later entries the service turns down is built.
+        /// </summary>
+        public int RefuseInviteFromCall;
+
+        public readonly List<string> GroupRecordReads = new();
+        public readonly List<string> InviteStores = new();
+        public readonly List<string> InviteReads = new();
+        public readonly List<string> MemberAdds = new();
+        public readonly List<string> MemberRemovals = new();
+        public readonly List<string> InviteWithdrawals = new();
+        public UUID? MintedInvite;
 
         public IGroupsServicesConnector Proxy() => InputProxy.For<IGroupsServicesConnector>((method, args) =>
         {
@@ -2230,6 +2754,49 @@ public static class Program
                 }
                 case "GetGroupNotices":
                     return Listed;
+                // ------------------------------------------------ the invitations
+                case "GetGroupRecord":
+                    GroupRecordReads.Add($"requesting_agent={args[0]} group={args[1]} name={NameOrEmpty(args[2])}");
+                    return GroupRecord;
+                case "AddAgentToGroupInvite":
+                {
+                    UUID inviteId = (UUID)args[1];
+                    InviteStores.Add($"requesting_agent={args[0]} invite_id={inviteId} group={args[2]} role={args[3]} agent={args[4]}");
+                    bool refused = RefuseInviteFromCall != 0 && RefuseInviteFromCall == InviteStores.Count;
+                    if (refused || !AddAgentToGroupResult)
+                    {
+                        return false;
+                    }
+
+                    // The row 361 reads back. The pin stores what 1425 passed and
+                    // reads it by the invitee's own agent string and the id it
+                    // minted, so the rig keys the row the same way.
+                    Invite = new GroupInviteInfo
+                    {
+                        GroupID = (UUID)args[2],
+                        RoleID = (UUID)args[3],
+                        AgentID = (string)args[4],
+                        InviteID = inviteId,
+                    };
+                    MintedInvite = inviteId;
+                    return true;
+                }
+                case "GetAgentToGroupInvite":
+                    InviteReads.Add($"requesting_agent={args[0]} invite_id={args[1]}");
+                    return Invite is { } info && info.InviteID.Equals((UUID)args[1]) ? info : null;
+                case "AddAgentToGroup":
+                    MemberAdds.Add($"requesting_agent={args[0]} agent={args[1]} group={args[2]} role={args[3]} token={NameOrEmpty(args[4])}");
+                    // The `out string reason` at GroupsService.cs 484: DispatchProxy
+                    // hands the out slot in the argument array, so writing it here
+                    // is what the pin's 384 receives.
+                    args[5] = AddAgentToGroupReason;
+                    return AddAgentToGroupResult;
+                case "RemoveAgentFromGroup":
+                    MemberRemovals.Add($"requesting_agent={args[0]} agent={args[1]} group={args[2]}");
+                    return null;
+                case "RemoveAgentToGroupInvite":
+                    InviteWithdrawals.Add($"requesting_agent={args[0]} invite_id={args[1]}");
+                    return null;
                 case "UpdateMembership":
                     Updates.Add($"requesting_agent={args[0]} agent={args[1]} group={args[2]} "
                         + $"accept_notices={B((bool)args[3])} list_in_profile={B((bool)args[4])}");
@@ -2249,6 +2816,18 @@ public static class Program
             Listed.Clear();
             Updates.Clear();
             Membership = null;
+            GroupRecord = null;
+            Invite = null;
+            AddAgentToGroupResult = true;
+            AddAgentToGroupReason = string.Empty;
+            RefuseInviteFromCall = 0;
+            GroupRecordReads.Clear();
+            InviteStores.Clear();
+            InviteReads.Clear();
+            MemberAdds.Clear();
+            MemberRemovals.Clear();
+            InviteWithdrawals.Clear();
+            MintedInvite = null;
         }
     }
 
@@ -2263,7 +2842,7 @@ public static class Program
     /// answers true in both, so 689's folder is built and asked for either way,
     /// and <c>AddItem</c> answers false in case 6 -- which is what leaves 501's
     /// <c>?? item</c> carrying the sender's item, the held copy's id being
-    /// <c>UUID.Random()</c> at 694 and so unpinnable -- and true in case 13a, the
+    /// <c>UUID.Random()</c> at 694 and so unpinnable -- and true in case 15a, the
     /// road where the notice carries the group's own copy.
     /// </para>
     ///
@@ -2285,14 +2864,14 @@ public static class Program
         /// </summary>
         public bool AddItemAnswer;
 
-        /// <summary>624's answer, and null in every case but 13c.</summary>
+        /// <summary>624's answer, and null in every case but 15c.</summary>
         public InventoryFolderBase Trash;
 
         /// <summary>Every folder 689 asked the service to build, in call order.</summary>
         public readonly List<InventoryFolderBase> AddedFolders = new();
 
-        /// <summary>Every item the service was handed, which for 13a is the hold's
-        /// copy and for 13b the one <c>GiveInventoryItem</c> made.</summary>
+        /// <summary>Every item the service was handed, which for 15a is the hold's
+        /// copy and for 15b the one <c>GiveInventoryItem</c> made.</summary>
         public readonly List<InventoryItemBase> Added = new();
 
         /// <summary>688's <c>GetFolder</c> reads: the principal and the folder.</summary>
@@ -2368,25 +2947,87 @@ public static class Program
 
     /// <summary>
     /// The rig's IMessageTransferModule, the one GroupNoticeSender's workers
-    /// would be handed (GroupsModule.cs 90 and 530-531). It records the call
-    /// and nothing else, so a case whose away list was empty proves it: an away
-    /// message would show up here and nowhere else.
+    /// would be handed (GroupsModule.cs 90 and 530-531) and the one
+    /// OutgoingInstantMessage's second branch (1666-1673) hands a message whose
+    /// recipient is not an active root client on any scene the module serves. It
+    /// records the call and the whole message, so a case whose away list was
+    /// empty proves it: a message queued there shows up here and nowhere else.
+    /// The result notification at 1671 is passed and not invoked, because the
+    /// pin's own delegate only logs under m_debugEnabled and the real module
+    /// invokes it when the transfer finishes, which is after the case has
+    /// returned.
     /// </summary>
     sealed class TransferRig
     {
         public readonly List<string> Calls = new();
+        public readonly List<(GridInstantMessage Message, bool ToRootOnly, bool ResultPassed)> Messages = new();
 
         public IMessageTransferModule Proxy() => InputProxy.For<IMessageTransferModule>((method, args) =>
         {
             Calls.Add(method);
             if (method == "SendInstantMessage")
             {
+                // IMessageTransferModule.cs 49: (GridInstantMessage im,
+                // MessageResultNotification result, bool ToRootOnly = false).
+                // GroupsModule.cs 1672 passes ToRootOnly: msg.dialog == 210.
+                Messages.Add((
+                    (GridInstantMessage)args[0],
+                    args.Length > 2 && args[2] is bool rootOnly && rootOnly,
+                    args.Length > 1 && args[1] is not null));
                 return null;
             }
             throw new InvalidOperationException($"unexpected IMessageTransferModule.{method}");
         });
 
-        public void Reset() => Calls.Clear();
+        public void Reset()
+        {
+            Calls.Clear();
+            Messages.Clear();
+        }
+    }
+
+    /// <summary>
+    /// The rig's IUserManagement, and the two members the rows reach. GroupsModule.cs
+    /// 1412 reads the inviter's display name before anything else InviteGroup does,
+    /// and 1442 puts it in the message's text, so a case that records the message
+    /// records this name beside it. 1240's <c>uman?.AddCreatorUser(...)</c> is the
+    /// notice paths' member, Q771's accept being the first case to reach it; its two
+    /// arguments are the item's creator id read as a uuid and its creator data, and
+    /// they are recorded rather than answered. Every other member throws by name, as
+    /// the rig's others do; the two-argument GetUserName overload is not the one 1412
+    /// resolves to and is refused by argument count rather than by name.
+    /// </summary>
+    sealed class UserRig
+    {
+        public readonly List<string> Reads = new();
+
+        /// <summary>Every AddCreatorUser the pin made, in call order.</summary>
+        public readonly List<(UUID CreatorId, string CreatorData)> Creators = new();
+
+        public string Name = InviterName;
+
+        public IUserManagement Proxy() => InputProxy.For<IUserManagement>((method, args) =>
+        {
+            if (method == "GetUserName" && args.Length == 1)
+            {
+                Reads.Add($"agent={args[0]}");
+                return Name;
+            }
+
+            if (method == "AddCreatorUser")
+            {
+                Creators.Add(((UUID)args[0], (string)args[1]));
+                return null;
+            }
+
+            throw new InvalidOperationException($"unexpected IUserManagement.{method}");
+        });
+
+        public void Reset()
+        {
+            Reads.Clear();
+            Creators.Clear();
+        }
     }
 
     /// <summary>
@@ -2729,6 +3370,14 @@ public static class Program
 
     static string Empty(string text) => string.IsNullOrEmpty(text) ? "(empty)" : text;
 
+    /// <summary>
+    /// An argument box that may hold null, as GetGroupRecord's name argument
+    /// does when 1415 passes null and AddAgentToGroup's token does when 384
+    /// passes string.Empty. Recorded as (empty) for either, and named so a
+    /// reader can tell the two apart from the call's own signature.
+    /// </summary>
+    static string NameOrEmpty(object argument) => argument is string text ? Empty(text) : "(null)";
+
     static string Join(IEnumerable<string> values)
     {
         string joined = string.Join(",", values);
@@ -2764,6 +3413,34 @@ public static class Program
         OnlineStatus = "online",
         Title = "member",
         ListInProfile = true,
+    };
+
+    /// <summary>
+    /// The group record GroupsModule.cs 1415 reads and 1442 puts its name in the
+    /// invite text. ExtendedGroupRecord adds four fields (GroupsExtendedData.cs
+    /// 40-46) that InviteGroup does not read, so only the two it does read are
+    /// set and the rest stay at GroupRecord's own defaults (GroupData.cs 33-46).
+    /// </summary>
+    static ExtendedGroupRecord GroupRecord(string name) => new()
+    {
+        GroupID = Group,
+        GroupName = name,
+    };
+
+    /// <summary>
+    /// The invite row 361 reads back. GroupsService.AddAgentToGroupInvite (555-589)
+    /// stores the invitee's agent string and the id it was given, and 374 parses
+    /// that string back into a UUID with the six-argument
+    /// ParseUniversalUserIdentifier (Util.cs 3928-4009), so the row's AgentID is
+    /// the invitee's own and the accept's 375 test compares it against the
+    /// sending agent.
+    /// </summary>
+    static GroupInviteInfo Invite(UUID invitee, UUID inviteId) => new()
+    {
+        GroupID = Group,
+        RoleID = Role,
+        AgentID = invitee.ToString(),
+        InviteID = inviteId,
     };
 
     static ExtendedGroupNoticeData ListedNotice(UUID noticeId, uint timestamp, string subject, bool hasAttachment) => new()

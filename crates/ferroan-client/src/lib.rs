@@ -61,13 +61,14 @@ pub use circuit::{
     GROUP_ANSWER_PARTS, InventoryRez, LoginPose, LoginReservation, LoginScene,
     MAX_CREATE_WRITE_SLOTS, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
-    SceneAvatarNotes, SceneAvatarProfile, SceneAvatarPropertiesUpdate, SceneCall,
-    SceneClassifiedInfo, SceneDeparture, SceneGroupMember, SceneGroupMembership, SceneGroupNotice,
-    SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate,
-    SceneMove, ScenePickInfo, ScenePickerUser, ScenePresenceNotifications, SceneRefused,
-    SceneReply, SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters,
-    ViewerAddresses, WriteHold, WriteHoldRelease, avatar_groups_reply_event,
-    avatar_interests_packet, avatar_properties_packet,
+    SceneAvatarInterestsUpdate, SceneAvatarNotes, SceneAvatarProfile, SceneAvatarPropertiesUpdate,
+    SceneCall, SceneClassifiedInfo, SceneDeparture, SceneGroupInvitee, SceneGroupMember,
+    SceneGroupMembership, SceneGroupNotice, SceneGroupProfile, SceneGroupReply, SceneGroupRole,
+    SceneGroupRoleMember, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneMove,
+    ScenePickInfo, ScenePickerUser, ScenePresenceNotifications, SceneRefused, SceneReply,
+    SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
+    WriteHold, WriteHoldRelease, avatar_groups_reply_event, avatar_interests_packet,
+    avatar_properties_packet,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
