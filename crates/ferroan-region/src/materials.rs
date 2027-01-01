@@ -1462,11 +1462,15 @@ pub async fn fill_stored_objects_with_clock(
     // 392 needs an asset service and a region with no `asset_server_uri` has
     // none, so the fetch loop is the whole of what is skipped and the walk above
     // — the legacy adoption at 348 and the collection at 355-364 — is all of it.
-    // Nothing goes on `outstanding` either: the capability returns before it
-    // takes anything when it has no client (`MaterialsCaps::resolve_pending`'s
-    // own first line), so a carried id would be an id with no path back to a
-    // fetch, and the pin's null `AssetService` throwing at 392 after it stored
-    // the embedded value at 322 is the same store and no debt.
+    // Nothing goes on `outstanding` either, and the reason is not that the
+    // capability declines the work — it does not. Its no-client leg takes what
+    // it can reach: the embedded references the admission queue holds, and, since
+    // Q923's fifth finding, the scene's own references past the cut mark, of
+    // which again only the embedded. A **bare** id is what a carried list would
+    // hold and what nothing can resolve, because 392 is the only thing that
+    // resolves one and there is no service to answer it, so carrying one would
+    // move it rather than serve it. The pin's null `AssetService` throwing at 392
+    // after it stored the embedded value at 322 is the same store and no debt.
     let Some(assets) = assets else {
         return fill;
     };
@@ -2622,8 +2626,10 @@ mod tests {
     /// with no URI therefore adopts exactly what the region with a dead port
     /// adopts, and the difference between the two runs is only in `named`: the
     /// walk still counts the id the texture names, and carries nothing, because
-    /// the capability returns before it takes anything when it has no client and
-    /// a carried id would have no path back to a fetch.
+    /// the capability does not decline the work with no client: its no-client leg
+    /// adopts the embedded references and leaves the bare ones, 392 being the only
+    /// thing that resolves one and no service being there to resolve it, so a
+    /// carried id would have no path back to a fetch.
     #[tokio::test]
     async fn the_startup_fill_adopts_with_no_asset_service_at_all() {
         let Some((legacy, face)) = recorded_legacy_element() else {

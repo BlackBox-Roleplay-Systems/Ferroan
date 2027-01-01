@@ -7018,8 +7018,13 @@ impl StoredScene {
         // Q923: every part of the linkset joins the scene here, and the pin
         // raises the object-added event for each one it admits, so each names
         // its own material references. Taken before the loop below moves the
-        // parts, and folded across members so that two of them naming one id
-        // carry one entry between them — 322's rule, applied inside the linkset.
+        // parts. Two members naming one id arrive as two references and are not
+        // folded here — the collection below is a `flat_map` and keeps both — and
+        // they do not have to be: `note_material_ids`' queue rule is what makes
+        // them one entry, and it is 311-312's first-wins applied inside the
+        // linkset, the first reference taking the slot and a material-bearing one
+        // attaching to a slot still bare and leaving one that already carries a
+        // material alone.
         let materials: Vec<MaterialRef> = members
             .iter()
             .flat_map(|member| Self::admitted_materials(&member.part))
