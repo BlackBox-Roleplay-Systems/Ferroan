@@ -398,6 +398,9 @@ pub(super) fn run(
             None,
             None,
             scripted.as_deref(),
+            // No second shirt: this recovery re-runs a bot against an already
+            // provisioned account and seeds nothing of its own (Q937 FIX 3).
+            None,
         )?;
         viewer(&proc.log, count)
     };

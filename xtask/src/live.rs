@@ -1588,23 +1588,59 @@ pub(crate) fn harness(
         // servers started, and every standalone run keeps the empty list
         // because `--scripted` is refused outside grid mode.
         scripted_witnesses: Vec::new(),
+        // Q937 FIX 3: no second shirt was seeded here. `grid.rs`'s `run_bot`
+        // replaces this with the two ids the run's own seed chose before any
+        // region started, and a standalone run keeps `None` because the seed is
+        // part of the grid harness and of no other mode.
+        shirt: None,
     })
 }
 
+/// The bound on one read of the pin's `rainbow.j2c`, reported as
+/// `live.texture-file-bytes` in `docs/limits/`. The number is the 2 MiB
+/// [`texture_bytes`] already refused past and Q937 moves its position and not
+/// its value: the read is charged as it goes, so an oversized file costs the
+/// bound plus one chunk and a refusal rather than an allocation of its own
+/// size. 1127 bytes at Pin10.
 #[cfg(target_os = "linux")]
-pub(crate) fn texture_bytes() -> Result<Vec<u8>, String> {
-    let path = source_dir().join(
-        "Source/OpenSim.Services.InventoryService/AppData/assets/TexturesAssetSet/rainbow.j2c",
-    );
-    let bytes =
-        fs::read(&path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return Err(format!("{} is larger than 2 MiB", path.display()));
-    }
+const TEXTURE_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The pin's `rainbow.j2c`, the JPEG 2000 codestream the walk uploads, read
+/// with its bound enforced **before** it allocates and its marker checked
+/// before the bytes are handed out.
+///
+/// `fs::read` loaded the whole file and only then compared its length, so a
+/// clone carrying a gigabyte put a gigabyte in memory before the check that
+/// refuses it ran, and the refusal carried no readout under a limit id. This is
+/// the shape [`read_capped_bytes`] already takes for the evidence logs, and the
+/// read goes through the same `hg_pair::read_capped` the seed's four replies
+/// and the pin's `newshirt.dat` go through (Q937).
+///
+/// The path, the cap and the id are [`read_texture`]''s parameters and not
+/// [`texture_bytes`]''s, so the oversize refusal and both marker refusals run
+/// in the tests on small files and on no reference checkout.
+#[cfg(target_os = "linux")]
+fn read_texture(path: &Path, cap: u64, id: &'static str) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let bytes = crate::grid::hg_pair::read_capped(file, cap, id, &path.display().to_string())?;
     if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0x4f {
         return Err(format!("{} is not a JPEG 2000 codestream", path.display()));
     }
     Ok(bytes)
+}
+
+/// [`read_texture`] over the pin's own file, at the bound [`TEXTURE_FILE_BYTES`]
+/// carries and under the id its entry names.
+#[cfg(target_os = "linux")]
+pub(crate) fn texture_bytes() -> Result<Vec<u8>, String> {
+    read_texture(
+        &source_dir().join(
+            "Source/OpenSim.Services.InventoryService/AppData/assets/TexturesAssetSet/rainbow.j2c",
+        ),
+        TEXTURE_FILE_BYTES,
+        ferroan_diag::LIVE_TEXTURE_FILE_BYTES,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -4268,6 +4304,90 @@ mod tests {
         let mut budget = 4;
         assert!(read_evidence(&dir.path().join("absent.log"), 0, &mut budget).is_ok());
         assert_eq!(budget, 4);
+        dir.assert_removed();
+    }
+
+    /// Q937's bounds walk reached `texture_bytes` on the walk's own path: the
+    /// pin's `rainbow.j2c` is outside input like every other read of the pin,
+    /// and `fs::read` loaded the whole file and only then compared its length,
+    /// so an oversized clone cost an allocation of its own size before the
+    /// refusal ran and that refusal carried no readout. The read now charges as
+    /// it goes. The production cap is the 2 MiB
+    /// `docs/limits/live.texture-file-bytes.md` documents and this test does not
+    /// write it; the bound itself runs on small files, the way the physics
+    /// evidence cap does, and the one oversize case runs on the production cap
+    /// against a sparse file four times it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_walk_s_texture_read_is_bounded_before_it_allocates_and_names_its_limit() {
+        assert_eq!(
+            TEXTURE_FILE_BYTES,
+            2 * 1024 * 1024,
+            "docs/limits/live.texture-file-bytes.md says 2 MiB"
+        );
+        let id = ferroan_diag::LIVE_TEXTURE_FILE_BYTES;
+        assert_eq!(id, "live.texture-file-bytes");
+        // The readout is a delta and not an absolute: the counter is
+        // process-global and libtest runs a crate's tests on several threads.
+        fn refusals() -> u64 {
+            let id = ferroan_diag::LIVE_TEXTURE_FILE_BYTES;
+            let row = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| line.strip_prefix(&row))
+                .and_then(|count| count.trim().parse().ok())
+                .unwrap_or(0)
+        }
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q937-texture-cap");
+        // The pin's two marker bytes and two more, under a cap of eight.
+        let codestream = dir.path().join("rainbow.j2c");
+        fs::write(&codestream, [0xff, 0x4f, b'a', b'b']).unwrap();
+        assert_eq!(
+            read_texture(&codestream, 8, id).unwrap(),
+            [0xff, 0x4f, b'a', b'b']
+        );
+
+        // Both marker refusals, and the two lengths that cannot carry a marker.
+        for (name, bytes) in [
+            ("one.j2c", vec![0xff]),
+            ("empty.j2c", Vec::new()),
+            ("wrong.j2c", vec![0x4f, 0xff, b'a', b'b']),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, &bytes).unwrap();
+            let error = read_texture(&path, 8, id).unwrap_err();
+            assert_eq!(
+                error,
+                format!("{} is not a JPEG 2000 codestream", path.display())
+            );
+        }
+
+        // An absent file is the harness's own no-reference-checkout case and
+        // reads as a refusal naming the open and not as an empty codestream.
+        let error = read_texture(&dir.path().join("absent.j2c"), 8, id).unwrap_err();
+        assert!(error.contains("could not open"), "{error}");
+
+        // Past the bound on the production cap. The file is sparse, so four
+        // times the bound costs no disk, and the read stops at the bound plus
+        // one chunk, so the refusal names the id and the bound rather than the
+        // file's whole length and leaves its readout under the id.
+        let big = dir.path().join("huge.j2c");
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(TEXTURE_FILE_BYTES * 4)
+            .unwrap();
+        let before = refusals();
+        let error = read_texture(&big, TEXTURE_FILE_BYTES, id).expect_err("four times the bound");
+        assert!(
+            error.contains(id) && error.contains(&TEXTURE_FILE_BYTES.to_string()),
+            "{error}"
+        );
+        assert_eq!(
+            refusals(),
+            before + 1,
+            "the refusal left a readout under its own id"
+        );
         dir.assert_removed();
     }
 

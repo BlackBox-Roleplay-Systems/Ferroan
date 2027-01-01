@@ -91,7 +91,8 @@ pub struct Step {
     pub id: &'static str,
     /// What the resident does, in the brief's words.
     pub label: &'static str,
-    /// The packet the viewer sends to knock on the door.
+    /// What the viewer knocks with: the packet, or for a step whose door is a
+    /// capability rather than a packet the capability's name.
     pub door: &'static str,
     /// The transport the door is on: `udp` for the region's circuit, `http`
     /// for a capability, `service` for a grid-side call the viewer makes
@@ -120,16 +121,42 @@ impl Step {
     }
 }
 
-/// The steps this part of Q922 knocks on: the ones whose answer this crate can
-/// bound from the region's own dispatch.
+/// The steps this walk knocks on: the ones whose answer this crate can bound from
+/// the region's own dispatch, or whose witness is an inventory fetch the pin sends
+/// nothing on the circuit for, plus Q937's four, which it bounds from a fixture and
+/// from a CAPS exchange instead and which `scenario::first_hour::q937` knocks on
+/// before this crate's answer table is consulted.
 ///
-/// Every other step the walk does not do yet, and so says `Untried` on both
-/// servers, is named in `fixtures/first-hour/untried.txt`. The test at the bottom
-/// of this file holds the two lists to each other in both directions: a knocked
-/// step in the untried list and an unknocked one out of it are both errors.
+/// Q922 opened it with nine, Q935 added `take-object` and `rez-object` to those
+/// nine's seven, and Q967 added the nine of the inventory family and the two doors
+/// that read a prim: the seven inventory writes, `open-object-contents` and
+/// `select-land`. Every other step the walk does not do yet, and so says `Untried`
+/// on both servers, is named in `fixtures/first-hour/untried.txt`. The test at the
+/// bottom of this file holds the two lists to each other in both directions: a
+/// knocked step in the untried list and an unknocked one out of it are both errors.
+///
+/// In [`STEPS`] order, which is the order the recording carries, the order a
+/// reader of the table expects to find them and the order the walk's own test
+/// compares against: `teleport-map`, `make-friendship` and `end-friendship` are
+/// Q936's, and their answers are bounded by
+/// `tools/bot/src/scenario/first_hour_people_travel.rs` and not by that file's
+/// `answers`, which lists message numbers and cannot say which of them answers on
+/// which circuit. A step listed out of order reads as a step the walk does not
+/// do.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
+    "change-clothes",
+    "create-folder",
+    "create-notecard",
+    "create-script",
+    "rename-item",
+    "copy-item",
+    "move-item",
+    "delete-item",
+    "teleport-map",
+    "make-friendship",
+    "end-friendship",
     "instant-message",
     "look-at-profile",
     "build-object",
@@ -137,16 +164,34 @@ pub const KNOCKED: &[&str] = &[
     "copy-object",
     "take-object",
     "rez-object",
+    "open-object-contents",
+    "select-land",
+    "upload-texture",
+    "upload-mesh",
+    "edit-shirt-save",
 ];
 
 /// The first hour, in the order the brief lists it. Steps 1 to 38 are the
 /// brief's; step 39 is the shirt edit Q931 adds to the clothes family, and it
 /// stays last so the first fifteen are the brief's first fifteen by position.
 ///
-/// The `door` column names the packet the viewer sends. Whether a running region
-/// answers it is decided by the pin's own handler dictionary,
-/// `LLClientView.cs` 8487-8752 at Pin10 `7dbaf74dd6`, whose 222 entries
-/// [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) surveys.
+/// The `door` column names what the viewer knocks with, a packet for every step
+/// but the two uploads, whose door is a capability and whose transport is
+/// therefore `http`. Whether a running region answers a packet is decided by the
+/// pin's own handler dictionary, `LLClientView.cs` 8487-8752 at Pin10
+/// `7dbaf74dd6`, whose 222 entries
+/// [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) surveys; a
+/// capability is outside that dictionary, which is why the uploads' door names
+/// `NewFileAgentInventory` and not an upload packet.
+///
+/// The shirt step is the other way round and its door column is right: the pin
+/// answers `UpdateInventoryItem` at 8603 and `AssetUploadRequest` at 8589, and the
+/// survey's line 104 records the second as **Ferroan**'s dropped packet -- its
+/// `circuit.rs` column is a dash and its C# column is the handler, which exists.
+/// What that row does not say, and this step now needs saying, is that a viewer
+/// saves an edited wearable by knocking on both: the asset first and the save
+/// second. The column names the save, because the save is the step's subject and
+/// the asset is what makes the row MISSING on a server with no arm for it.
 pub const STEPS: &[Step] = &[
     Step::new("walk", "walk", "AgentUpdate, CompleteAgentMovement", "udp"),
     Step::new("fly", "fly", "AgentUpdate", "udp"),
@@ -284,25 +329,58 @@ pub const STEPS: &[Step] = &[
     Step::new(
         "open-object-contents",
         "open an object's contents",
-        "RequestMultipleObjects",
+        "RequestTaskInventory",
         "udp",
     ),
     Step::new("select-land", "select land", "ParcelSelectObjects", "udp"),
+    // The two uploads name the capability and not a packet, because an upload is
+    // not one: Q937 walks them through `NewFileAgentInventory`, an offer POST
+    // answering an `uploader` URL and then a raw-bytes POST to it, so the
+    // transport is `http` -- the value this column already allows for a
+    // capability. They used to name `AssetUploadRequest, RequestXfer` on `udp`,
+    // and the reason given for that was wrong.
+    // [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) line 104 does
+    // not say the reference drops `AssetUploadRequest`: its C# column cites the
+    // handler, `LLClientView.cs` 10334, which exists and is wired at 8589, and its
+    // dash is in **Ferroan**'s column. What is true, and what made the old door
+    // wrong, is that these two uploads do not go through that packet at all -- the
+    // pin serves them from the capability's own uploader
+    // (`BunchOfCaps.cs` 641-655) -- while `edit-shirt-save` below does go through
+    // it, and is MISSING on a server with no arm for it.
     Step::new(
         "upload-texture",
         "upload a texture",
-        "AssetUploadRequest, RequestXfer",
-        "udp",
+        "NewFileAgentInventory",
+        "http",
     ),
     Step::new(
         "upload-mesh",
         "upload a mesh",
-        "AssetUploadRequest, RequestXfer",
-        "udp",
+        "NewFileAgentInventory",
+        "http",
     ),
     Step::new("log-out-in", "log out and in again", "LogoutRequest", "udp"),
     // Q931, the clothes family's second step. Last, so positions 1 to 15 stay
     // the brief's first fifteen.
+    //
+    // The step knocks on two packets and the column names the second, because the
+    // second is its subject. A viewer saves an edited wearable by uploading the
+    // clothing asset with `AssetUploadRequest` (`LLClientView.cs` 8589, handler
+    // 10334-10346, which combines the packet's transaction id with the session's
+    // secure half before it invokes), waiting for the `AssetUploadComplete` that
+    // comes back carrying the derived asset id, and then naming the transaction in
+    // `UpdateInventoryItem` (8603, handler 10479-10509). The region stores the
+    // asset, points the item at it and answers with a 267 under the transaction it
+    // was given (`AssetXferUploader.cs` 417-444). A zero transaction id takes the
+    // other arm -- `Scene.Inventory.cs` 1148-1157 hands it to
+    // `SendBulkUpdateInventory`, which goes to `IEventQueue` and no viewer ever
+    // dequeues it -- so the step cannot use it, and the old form of this row
+    // waited on a reply neither server writes.
+    //
+    // On Ferroan the row is MISSING at the **first** of the two packets, because
+    // `crates/ferroan-client/src/circuit.rs` has no arm for `AssetUploadRequest`
+    // ([docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) line 104), and
+    // `fixtures/first-hour/gaps.txt` names Q931 for it.
     Step::new(
         "edit-shirt-save",
         "edit a shirt and save it",
@@ -318,10 +396,13 @@ pub enum Verdict {
     Pass,
     /// The region answered and the answer is not the one the step looks for, or
     /// there was no answer to judge at all: the walk never sent the step, either
-    /// because an earlier one left it no local id to link, copy or take or
-    /// because the circuit refused to send it. Either way the fault is this bot's
-    /// and not a door the server failed to open, so a `Fail` row is named in no
-    /// expected-gap list and carries its own note instead.
+    /// because an earlier one left it no local id to link, copy or take, because
+    /// the circuit refused to send it, or because the step's own setup left it
+    /// nothing to send -- no free place to draw, a copy already in the root the
+    /// move's witness would read, a standing box the region never reported. Either
+    /// way the fault is this bot's and not a door the server failed to open, so a
+    /// `Fail` row is named in no expected-gap list and carries its own note
+    /// instead.
     Fail,
     /// The viewer's packet went out and nothing came back inside [`STEP_WAIT`].
     /// The walk did the step; the server did not answer it.
