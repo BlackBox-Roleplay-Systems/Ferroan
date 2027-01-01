@@ -287,8 +287,8 @@ pub(super) struct Created {
 /// block's `ItemID = Item.ID` (2883) and its `FolderID = Item.Folder` (2889), and
 /// `Item.Folder` is where the item **ended up** and not where the request asked
 /// for it -- `AddInventoryItem` may have moved it first (`Scene.Inventory.cs`
-/// 616-664, the folder-for-type at 629 and the root at 639 both rewriting it
-/// before `AddItem` at 652). A reader that took the block's word for all three
+/// 614-672, the folder-for-type lookup at 629 rewriting it at 635 and the root
+/// fallback at 639 rewriting it at 642, both before `AddItem` at 652). A reader that took the block's word for all three
 /// would advance the chain on an item the region stored nowhere the step asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Create {
@@ -365,9 +365,9 @@ pub(super) enum CreateRead {
 ///   was built from it at 1775-1777.
 /// - `InventoryData.FolderID` is `Item.Folder` (`LLClientView.cs` 2889), which is
 ///   where the item **ended up** and not where the request asked for it:
-///   `AddInventoryItem` may have moved it first (`Scene.Inventory.cs` 616-664, the
-///   folder-for-type at 629 and the root at 639 both rewriting `item.Folder`
-///   before `AddItem` at 652). A copy the region stored in the root is not a copy
+///   `AddInventoryItem` may have moved it first (`Scene.Inventory.cs` 614-672, the
+///   folder-for-type lookup at 629 rewriting `item.Folder` at 635 and the root
+///   fallback at 639 rewriting it at 642, both before `AddItem` at 652). A copy the region stored in the root is not a copy
 ///   made in the folder the step named, and the move step behind it looks for the
 ///   copy in the root, so the walk would fetch a witness for an item that was
 ///   already there before `MoveInventoryItem` went out.
@@ -1106,7 +1106,7 @@ mod tests {
     /// Both are the item's own facts rather than the request's, which is why a
     /// create step has to read them: 2889 carries the folder the item **ended in**,
     /// because `AddInventoryItem` may have moved it before the packet was built
-    /// (`Scene.Inventory.cs` 616-664), and 2877 is the one byte that says the store
+    /// (`Scene.Inventory.cs` 614-672), and 2877 is the one byte that says the store
     /// took the item at all.
     fn create_full(
         who: Uuid,
