@@ -84,9 +84,15 @@ const ASSET_LSL: i32 = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
 /// (`SceneObjectPart.cs` 48-65): the say the listener below must hear.
 const CHANGED_INVENTORY_WIRE: i32 = 1;
 
-/// `Changed.REGION_START` (1024), the arrival the region start posts and the
-/// control run below is held to. It rides every run of the rig and is what tells
-/// the save's `changed 1` from a listener that was never wired.
+/// `Changed.REGION_RESTART` (1024), the pin's own member name at
+/// `SceneObjectPart.cs` 48-65 and the arrival the region start posts. LSL and
+/// `ferroan_scripting::CHANGED_REGION_START` (`executor.rs` 354) spell the same
+/// value `CHANGED_REGION_START`, which is why this constant carries that name; the
+/// number is written out here and not read off that constant, because the arrival
+/// is what the control run below is held to and an expectation taken from the
+/// constant the production path posts would agree with it whatever it held. It
+/// rides every run of the rig and is what tells the save's `changed 1` from a
+/// listener that was never wired.
 const CHANGED_REGION_START_WIRE: i32 = 0x400;
 
 fn save_part_uuid() -> Uuid {
