@@ -2671,13 +2671,13 @@ public static class PickerCases
     ///
     /// Every field this row writes is a value the pin decides, because the fixture is compared
     /// whole and a field the host decides fails the compare on a host that differs. Three used
-    /// to be recorded here and are not: `culture_before` and
-    /// `default_thread_current_before`, which read `CultureInfo.CurrentCulture` and
-    /// `DefaultThreadCurrentCulture` *before* the pin's two setters run and so carry the host's
-    /// locale environment -- measured, this oracle under `LANG=en_US.utf8` writing `en-US`
-    /// where the committed file carries `""`, five bytes and one unmasked field -- and
-    /// `installed_cultures`, which is `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`,
-    /// a count over the runtime's own ICU culture data that nothing in the pin produces.
+    /// to be recorded here and are not: `culture_before` and `default_thread_current_before`,
+    /// which read `CultureInfo.CurrentCulture` and `DefaultThreadCurrentCulture` *before* the
+    /// pin's two setters run and so carry the host's locale environment — measured, this oracle
+    /// under `LANG=en_US.utf8` writing `en-US` where the committed file carries `""`, five bytes
+    /// and one unmasked field — and `installed_cultures`, which is
+    /// `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`, a count over the runtime's own
+    /// ICU culture data that nothing in the pin produces.
     ///
     /// `ignorable` is the one field added since, and it breaks the rule above on purpose. It is a
     /// function of the runtime's collation data and not of the pin's C#, so a host with different
@@ -2862,7 +2862,8 @@ public static class PickerCases
     ///
     /// Each hit is written as an inclusive range over the code points it covers, in increasing
     /// order, with the count of the code points behind them so a reader can see the ranges are the
-    /// whole of the set and not a list of the interesting ones. U+0300..U+036F are *not* in it, and
+    /// whole of the set and not a list of the interesting ones. 111 of the 112 code points in
+    /// U+0300..U+036F are *not* in it, U+034F the combining grapheme joiner being the one that is, and
     /// that is a result rather than an oversight: it is why `an-accented-name-under-a-query-without-
     /// the-accent` is false, and why a rule that folded accents away would answer true where the
     /// pin answers false.
