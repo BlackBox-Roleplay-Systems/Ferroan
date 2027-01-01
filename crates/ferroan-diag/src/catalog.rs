@@ -342,6 +342,28 @@ pub const UDP_MAP_HOLD: &str = "udp.map-hold";
 /// held, and the rows a refused list would have added when the sum is what
 /// refused it; both are soft, a delay and a refusal respectively.
 pub const UDP_GROUP_MEMBER_HOLD: &str = "udp.group-member-hold";
+/// The (role, member) pairs one circuit may hold across every (373) answer
+/// waiting for the task outbox (Q763, row P5.25). The same bound as
+/// `udp.group-member-hold` over the same queue and the same configured figure,
+/// and a separate id because the held rows are a different list: the two share
+/// one policy in `State::take_member_blocks` and differ in the block they cut —
+/// 32 pairs to the (374), 25 member rows to the (367) — so a readout that named
+/// only one of them would leave the operator to guess which request had waited.
+///
+/// `HandleGroupRoleMembersRequest` (`LLClientView.cs` 12024-12068) reads
+/// `mappings.Count` once at 12034, writes that number into every packet's
+/// `AgentData.TotalPairs` at 12049 and walks the whole list with
+/// `while (mappings.Count > 0)` at 12036, cutting 32 pairs to a packet at
+/// 12039-12040. Each packet goes to `LLUDPClient.EnqueueOutgoing`, which bounds
+/// nothing (`LLUDPClient.cs` 156, 513-528), so a refusal of the tail would
+/// contradict the count the head advertises. What binds is the count and not the
+/// width: a full block is the 1,087-byte datagram the recording measures, so
+/// 3,125 packets —
+/// the 100,000 rows `groups.store-rows` admits — cross `udp.task-outbox`'s 1,024
+/// and `udp.unacked`'s 256 is not what stops them, a single-datagram message
+/// bypassing the window check by design. The tail waits here and leaves as
+/// `State::drain_task` empties the outbox, in the order the handler wrote it.
+pub const UDP_GROUP_ROLE_MEMBER_HOLD: &str = "udp.group-role-member-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
@@ -362,6 +384,17 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `InviteDataBlock` entries one `InviteGroupRequest` (349) carries (Q760,
+/// row P5.26). `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) walks the packet's block
+/// list with no bound and runs `GroupsModule.InviteGroup` (1408-1456) once per
+/// entry, and each entry is a group read, an invite store and an instant message,
+/// so an unbounded list is an unbounded fan-out from a single datagram on a
+/// remote connector. The same 64 as `client.group-names`, being the same shape of
+/// unbounded block list on the same queue. Ferroan's own bound under AGENTS.md
+/// section 6; the pin has no counterpart, and a request past it is refused whole
+/// rather than honoured partway.
+pub const CLIENT_GROUP_INVITES: &str = "client.group-invites";
 /// The text one `CreateGroupReply` (340) message field carries (Q759, row
 /// P5.24c). `LLClientView.SendCreateGroupReply` (4469-4481 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the message through the
@@ -3080,6 +3113,64 @@ pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
 /// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
 /// is the sending region's only signal that the text arrived.
 pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
+/// Inventory offers one grid instant message handler has admitted and its
+/// inventory worker has not answered yet, one job each (`im.grid-offer-jobs`,
+/// Q907). `InventoryTransferModule.OnGridInstantMessage` 429-471 and 472-506 run
+/// the recipient's copy read, the bulk update and the delivery to completion on
+/// the caller's own thread — `scene.InventoryService.GetFolder` at 445 or 483 and
+/// `GetItem` at 457 or 491 are HTTP calls into the inventory service — so the pin
+/// has no queue and bounds nothing, and a slow service holds the sending region's
+/// request for as long as the read takes. Ferroan does no I/O on the frame thread
+/// (D39) and the dispatch point runs on the HTTP task, which may not block, so the
+/// read belongs to a region-side worker and the queue in front of it is this
+/// bound. Sixteen is the depth `region.response-jobs`, `region.inventory-op-jobs`
+/// and `region.notecard-fetch-jobs` give the other inventory workers and for the
+/// same reason. One job is one offer and not one read: a folder offer's walk of
+/// the folder's contents is one job, bounded by the same `iar.walk-folders` and
+/// `iar.walk-items` ceilings the IAR push of the same walk (`LLClientView.cs`
+/// 2726-2776) reports, because it is the same walk. The worker is one long-lived
+/// task and takes jobs in order, so two offers to one recipient keep the order
+/// the grid sent them in. A full queue refuses the offer before any service call:
+/// the message is answered `FALSE` with a warning naming the dialog and the
+/// sending region is told to look the recipient up again, which is the answer
+/// `im.grid-inflight` gives a request its own bound turned away. The pin has no
+/// queue-full condition to answer that with, and 425-429's catch gives a request
+/// it could not finish the same `FALSE`.
+pub const IM_GRID_OFFER_JOBS: &str = "im.grid-offer-jobs";
+/// Grid instant messages one region's outbound send route holds at once
+/// (`im.grid-send-queue`, Q944). Ferroan's bound; the pin bounds nothing here.
+/// `MessageTransferModule.SendGridInstantMessageViaXMLRPC` 455-463 hands every
+/// message to `IMXMLRPCSendWorkers`, the `ObjectJobEngine` built at 87 with a
+/// 1000 ms hold time and a concurrency of 3, and that engine's
+/// `BlockingCollection<object>` has no capacity, so a region that cannot reach
+/// the grid grows the collection for as long as it runs. The three workers are
+/// the pin's own figure and are kept — one long-lived task drains this queue
+/// holding at most three sends, so three are in flight at a time and no more.
+/// The depth is Ferroan's
+/// and sits with the two other bounded routes in this crate, the
+/// instant-message door's 64 (`script.instant-message-queue`) and the estate
+/// connector's 16 (`estate.post-queue`). A full queue refuses the send with this
+/// readout and a warning: the message is not sent, and the route's undeliverable
+/// hook is not raised either, because a queue that is full is this region's own
+/// load and not the grid's verdict on the recipient. The door's offline arm is
+/// reached from that hook and not from a hand beside the send — with a route
+/// installed a seat miss goes to the route alone — so a refused message is
+/// dropped and no store hears it, and the region goes on either way.
+pub const IM_GRID_SEND_QUEUE: &str = "im.grid-send-queue";
+/// Agents one region remembers a successful send region for
+/// (`im.grid-send-remembers`, Q944). Ferroan's bound; the pin's map is
+/// unbounded. `MessageTransferModule` keeps `m_UserRegionMap`, declared at 53,
+/// read under its lock at 495-500 and written at 567-575 on every success, with
+/// no eviction and no cap, so a region that serves messages to a million
+/// avatars holds a million entries for as long as it runs. One entry is one
+/// recipient and two uuids. 1024 is above a region's own resident count and
+/// below what a busy cross-grid region reaches in a day; past it the send still
+/// happens and only the *remembering* stops, with this readout, so the next
+/// message to that recipient pays a fresh presence lookup. The pin's own loop is
+/// why a miss costs little: 489-602 looks the agent up, sends, and retries once
+/// with the fresh region on failure, so an unremembered agent takes the path it
+/// takes anyway.
+pub const IM_GRID_SEND_REMEMBERS: &str = "im.grid-send-remembers";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
