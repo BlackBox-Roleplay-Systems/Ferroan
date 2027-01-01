@@ -1,0 +1,1627 @@
+{
+  "tool": "tools/xfer-upload-oracle",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AssetTransactionModule.cs",
+    "Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AgentAssetsTransactions.cs",
+    "Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AssetXferUploader.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/OutgoingPacket.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs",
+    "Source/OpenSim.Region.Framework/Scenes/SceneBase.cs",
+    "Source/OpenSim.Services.InventoryService/XInventoryService.cs",
+    "Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Asset/LocalAssetServiceConnector.cs",
+    "Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Inventory/LocalInventoryServiceConnector.cs",
+    "Source/OpenSim.Region.CoreModules/World/Estate/EstateTerrainXferHandler.cs",
+    "Source/OpenSim.Framework/AnimationSet.cs",
+    "Source/OpenSim.Framework/CustomTypes.cs",
+    "Source/OpenSim.Framework/InventoryItemBase.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestLLUDPServer.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestXInventoryDataPlugin.cs",
+    "Tests/OpenSim.Region.CoreModules.Tests/Asset/LibraryTextureInWearableTests.cs"
+  ],
+  "agent": "00000000-0000-4000-8000-000000000736",
+  "session": "00000000-0000-4000-8000-000000000737",
+  "secure_session": "00000000-0000-4000-8000-000000000737",
+  "region": "00000000-0000-4000-8000-000000000738",
+  "transaction": "00000000-0000-4000-8000-000000000739",
+  "item": "00000000-0000-4000-8000-00000000073a",
+  "folder": "00000000-0000-4000-8000-00000000073b",
+  "old_asset": "00000000-0000-4000-8000-00000000073c",
+  "derived_asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+  "creation_date": 1767225600,
+  "refusal_branch": {
+    "cited_not_measured": true,
+    "alert_text": "Not enough permissions on asset(s) referenced by item \u0027{0}\u0027, update failed",
+    "alert_source": "AssetXferUploader.cs 426",
+    "bulk_update_source": "AssetXferUploader.cs 429, LLClientView.SendBulkUpdateInventory",
+    "why_unreachable": "The refusal needs ValidateAssets to return 0 at 620, which needs the lookup at 602 to answer rather than throw. The scene\u0027s inventory service is SceneHelpers.cs 255-267\u0027s LocalInventoryServicesConnector over XInventoryService (StorageProvider OpenSim.Tests.Common.dll), whose GetAssetPermissions (XInventoryService.cs 802-805, delegated to by LocalInventoryServiceConnector.cs 327-330) reaches TestXInventoryDataPlugin.GetAssetPermissions (190), which is \u0060throw new NotImplementedException()\u0060. The per-line catch at 630-633 swallows it, \u0060textures--\u0060 at 627 is skipped and retPerms keeps the 0x7fffffff 548 gave it, so 620 is never reached and CompleteItemUpdate 423 takes the else branch at 431. The pin\u0027s own test for this area agrees that the instance path is not drivable from a scene: all four of its facts (Tests/OpenSim.Region.CoreModules.Tests/Asset/LibraryTextureInWearableTests.cs 52-92) call the static IsLibraryTexture overload with the two lookups injected, and AssetXferUploader.cs says why at 533-534 \u2014 \u0027The rule itself, with the two lookups injected so it is a plain unit test: no Scene, no inventory service\u0027 \u2014 the instance overload at 525-530 being the one that reads the scene. scene.get_asset_permissions below is the measurement of the throw, and the wearable cases record the refusal\u0027s preconditions and what the pin does instead rather than the refusal."
+  },
+  "scene": {
+    "asset_service": "LocalAssetServicesConnector",
+    "asset_cache": null,
+    "inventory_service": "LocalInventoryServicesConnector",
+    "money_module": null,
+    "event_queue_module": null,
+    "library_service": null,
+    "level_upload": 0,
+    "avatar_present": false,
+    "level_gate": "skipped: TryGetScenePresence at 249 returns false, so 252\u0027s \u0060if (avatar != null)\u0060 is false and no level is compared",
+    "funds_gate": "skipped: RequestModuleInterface\u003CIMoneyModule\u003E() at 262 is null, so 264\u0027s \u0060if (mm != null)\u0060 is false and UploadCovered is never called",
+    "type_gate": "AssetTransactionModule.cs 241-246 admits the four types below with tempFile false; every other type, Clothing (5) and Bodypart (13) among them, never reaches either gate and goes straight to 274-276",
+    "get_asset_permissions": "NotImplementedException: The method or operation is not implemented.",
+    "validate_assets_clothing_branch": "AssetXferUploader.cs 569-635, the Clothing-or-Bodypart branch of ValidateAssets (546-637); the permissions lookup at 602 throws here and the per-line catch at 630-633 swallows it, so the \u0060return 0\u0060 at 620 is unreachable and retPerms keeps the 0x7fffffff 548 gave it",
+    "library_texture_escape": "AssetXferUploader.cs 613-616 asks IsLibraryTexture before the refusal at 620: the instance overload at 525-530 reads m_Scene?.LibraryService?.LibraryRootFolder?.Owner ?? UUID.Zero at 528 and delegates to the static rule at 537-544, whose \u0060libraryOwner.IsZero()\u0060 test at 539 returns false. A scene with no library service gives UUID.Zero, which is what \u0060library_service\u0060 measures null here. The pin\u0027s own test a_region_with_no_library_changes_nothing (Tests/OpenSim.Region.CoreModules.Tests/Asset/LibraryTextureInWearableTests.cs 83-92) states that rule. Measured because it decides whether a wearable case can reach 620 at all.",
+    "store_local_path": "SendCompleteMessage stores only through the \u0060else if (m_asset.Local)\u0060 at 269-272, and every case here requests storeLocal true, so 271 runs. What that call amounts to is LocalAssetServicesConnector.Store (LocalAssetServiceConnector.cs 312-325): it caches when the field above is set and then returns asset.ID at 317-319 **without** calling m_AssetService.Store, because the asset the request made is Local. CompleteItemUpdate 433 makes the same call and meets the same connector. asset_cache is null here, so neither half happens: nothing is cached and nothing is persisted, and \u0060stored_asset\u0060 reads null in every case below however many bytes the uploader holds. \u0060uploader.asset_bytes\u0060 is the witness of what the transfer assembled and not of what the service kept.",
+    "asset_types": {
+      "Texture": 0,
+      "Sound": 1,
+      "TextureTGA": 12,
+      "Animation": 20,
+      "Clothing": 5,
+      "Bodypart": 13
+    },
+    "default_textures": [
+      "5748decc-f629-461c-9a36-a35a221fe21f",
+      "7ca39b4c-bd19-4699-aff7-f93fd03d3e7b",
+      "6522e74d-1660-4e7f-b601-6f48c1659a77",
+      "c228d1cf-4b5d-4ba8-84f4-899a0796aa97",
+      "8dcd4a48-2d37-4909-9f78-f7a9eb4ef903",
+      "00000000-0000-1111-9999-000000000010",
+      "00000000-0000-1111-9999-000000000011",
+      "00000000-0000-1111-9999-000000000012",
+      "3a367d1c-bef1-6d43-7595-e88c1e3aadb3",
+      "1578a2b1-5179-4b53-b618-fe00ca5a5594"
+    ]
+  },
+  "cases": [
+    {
+      "name": "upload_request_asks_with_the_derived_asset_id",
+      "why": "\u0060HandleAssetUploadRequest\u0060 (LLClientView.cs 10334-10346) derives the asset id at 10340 as \u0060UUID.Combine(request.AssetBlock.TransactionID, c.SecureSessionId)\u0060 \u2014 the transaction the viewer named, combined with the secure session the \u0060LLClientView\u0060 constructor copied from \u0060LoginInfo.SecureSession\u0060 at 534, which the document fixes to \u0060session\u0060 \u2014 and raises \u0060OnAssetUploadRequest\u0060 with that id, the request\u0027s own transaction id, the type, the data and the two flags. \u0060AssetTransactionModule.NewClient\u0060 (95-99) had subscribed the handler, \u0060HandleUDPUploadRequest\u0060 (233-276) passes the type gate at 241-246 for Texture with \u0060tempFile\u0060 false and both further gates are skipped in this scene (\u0060scene\u0060 above measures which and why), and 274-276 makes an uploader for the transaction and calls \u0060StartUpload\u0060 (194-235). With no inline data 227\u0027s \u0060m_asset.Data.Length \u003E 2\u0060 is false, so 233 takes \u0060RequestStartXfer\u0060 (237-246): 239 takes the process-wide id off \u0060Util.GetNextXferID\u0060 and 245 sends the ask carrying that id, the request\u0027s type as \u0060vfile_type\u0060, the **derived** id as \u0060vfile_id\u0060, \u0060file_path\u0060 0 and an empty filename. The five fields are read off the pin\u0027s own \u0060RequestXferPacket\u0060 because \u0060SendXferRequest\u0060 (6047-6057) sets \u0060Header.Zerocoded\u0060 at 6055. Nothing is stored and no \u0060AssetUploadComplete\u0060 goes out: \u0060m_uploadState\u0060 is Uploading (64-69) and the transfer is open.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 33,
+              "datagram": "c00000000000ffff00019c9b13000aae3dd34aed545cb558c2cb1c178b4aa20002",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5019,
+                "vfile_type": 0,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5019,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 0,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        }
+      ]
+    },
+    {
+      "name": "pieces_confirm_each_and_complete_at_the_last_bit",
+      "why": "\u0060HandleXferPacket\u0060 (138-179) is the whole of the piece path. 144 matches the id against the uploader\u0027s and takes nothing on a mismatch; inside the \u0060lock (this)\u0060 at 146 the branch is chosen by what the asset already holds and not by the packet\u0027s number: 151\u0027s \u0060m_asset.Data.Length \u003E 1\u0060 appends, and the else at 158 strips the first four bytes when the payload is longer than four (160-163) and **assigns nothing** when it is not (164-165). So the first piece, twelve bytes, leaves the eight payload bytes; the second, two bytes, appends to those eight because the asset is then longer than one. 169 confirms every datagram that reached the id match, with the number the viewer sent, whatever happened to its bytes \u2014 so both are confirmed and the second confirm is on the wire beside the completion. 171\u0027s high bit then takes \u0060SendCompleteMessage\u0060 (248-289): no create, update or task item is held, \u0060m_asset.Local\u0060 is true because the request said \u0060storeLocal\u0060, so 271 calls \u0060Store\u0060 on the derived id and 273 sends \u0060AssetUploadComplete\u0060 with that id, the request\u0027s type and \u0060Success\u0060 true. The transfer\u0027s own witness is \u0060uploader.asset_bytes\u0060, which reads 10 here; what that store call amounts to is \u0060scene.store_local_path\u0060, and \u0060stored_asset\u0060 is what the connector holds afterwards.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 33,
+              "datagram": "c00000000000ffff00019c9c13000aae3dd34aed545cb558c2cb1c178b4aa20002",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5020,
+                "vfile_type": 0,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5020,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 0,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c00000000000139c130006010003",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5020,
+                "packet": 1
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5020,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 8,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5020,
+          "number": 1,
+          "data": "080000000102030405060708"
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000139c13000602000280",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5020,
+                "packet": 2147483650
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "400000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20001",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 0,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Complete",
+              "xfer_id": 5020,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 10,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "packet",
+          "id": 5020,
+          "number": 2147483650,
+          "data": "090a"
+        }
+      ]
+    },
+    {
+      "name": "short_first_datagram_stores_nothing",
+      "why": "The first and only datagram carries four bytes. 151\u0027s \u0060m_asset.Data.Length \u003E 1\u0060 is false on the empty array \u0060StartUpload\u0060 221 assigned, and 160\u0027s \u0060dataLength \u003E 4\u0060 is false as well, so the else branch at 158 has nothing to strip and assigns nothing: \u0060m_asset.Data\u0060 stays empty. The confirm at 169 still goes out and 171\u0027s high bit still takes \u0060SendCompleteMessage\u0060, which at 271 calls \u0060Store\u0060 on the derived id because \u0060m_asset.Local\u0060 is true and at 273 reports \u0060Success\u0060 true \u2014 an upload that succeeded on no data at all. \u0060uploader.asset_bytes\u0060 reads 0, and that is the witness: what the store call amounts to is \u0060scene.store_local_path\u0060. Ferroan reproduces this and a reader will ask why a four-byte first packet is not the declared length the terrain handler reads at EstateTerrainXferHandler.cs 114-119: the two handlers are different code, only the terrain one reads a header, and the asset handler\u0027s \u0060dataLength \u003E 4\u0060 test at 160 is the only place a short first packet is treated differently at all.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 33,
+              "datagram": "c00000000000ffff00019c9d13000aae3dd34aed545cb558c2cb1c178b4aa20002",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5021,
+                "vfile_type": 0,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5021,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 0,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000139d13000601000280",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5021,
+                "packet": 2147483649
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "400000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20001",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 0,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Complete",
+              "xfer_id": 5021,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "packet",
+          "id": 5021,
+          "number": 2147483649,
+          "data": "deadbeef"
+        }
+      ]
+    },
+    {
+      "name": "update_transaction_after_the_upload_completed",
+      "why": "The wearable is in the inventory service under \u0060old_asset\u0060 before the flow starts, because Scene.Inventory.cs 1027 reads the item and the whole of \u0060UpdateInventoryItem\u0060 (1016-1166) sits inside \u0060if (item is not null)\u0060 at 1028, the else at 1160-1165 only logging that it was not found. The request is \u0060AssetType.Clothing\u0060, which the type gate at 241-246 does not admit, so both gates are skipped and the uploader is made as usual. The two pieces carry the pin\u0027s own default texture and complete the transfer, and at that point \u0060SendCompleteMessage\u0060 262-264 finds no item held, so it stores the asset and sends \u0060AssetUploadComplete\u0060 and the uploader stays in \u0060XferUploaders\u0060 with \u0060m_uploadState\u0060 Complete. The update then arrives: Scene.Inventory.cs 1144-1147 sees a transaction id and calls \u0060HandleItemUpdateFromTransaction\u0060 (AssetTransactionModule.cs 185-195), \u0060AgentAssetTransactions.RequestUpdateInventoryItem\u0060 (AgentAssetsTransactions.cs 189-206) finds the existing uploader and fetches the old asset at 196-203 \u2014 nothing, because the wire block carries no asset id and the stored one is \u0060old_asset\u0060, for which \u0060LocalAssetServiceConnector.Get\u0060 (139-164) answers null: its cache arm at 142-146 is skipped because \u0060scene.asset_cache\u0060 measures null, and \u0060m_AssetService.Get\u0060 at 150 finds nothing \u2014 and \u0060AssetXferUploader.RequestUpdateInventoryItem\u0060 (341-389) takes 361\u0027s \u0060m_uploadState == UploadState.Complete\u0060 branch and returns \u0060CompleteItemUpdate(item)\u0060 at 363. That runs \u0060ValidateAssets\u0060 (423), gets a non-zero \u00600x7fffffff\u0060, and at 431-441 calls \u0060Store\u0060 on the asset (433), repoints the item to the derived id (436), writes it (437), sends \u0060UpdateCreateInventoryItem\u0060 with the transaction id and **callback id 0** (439), removes the uploader (440) and fires \u0060TriggerOnNewInventoryItemUploadComplete\u0060 (441). The item\u0027s \u0060asset_id\u0060 is \u0060old_asset\u0060 before the update and the derived id after it, and the probe\u0027s \u0060default_textures_contain\u0060 is the reason \u0060ValidateAssets\u0060 did not ask anyone.",
+      "steps": [
+        {
+          "sent": [],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "stored",
+          "op": "store",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          }
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 34,
+              "datagram": "c00000000000ffff00019c9e13000aae3dd34aed545cb558c2cb1c178b4aa2050001",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5022,
+                "vfile_type": 5,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5022,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 5,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c00000000000139e130006010003",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5022,
+                "packet": 1
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5022,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 20,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5022,
+          "number": 1,
+          "data": "14000000746578747572657320310a302035373438646563"
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000139e13000602000280",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5022,
+                "packet": 2147483650
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "c00000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20501",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 5,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Complete",
+              "xfer_id": 5022,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 50,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "packet",
+          "id": 5022,
+          "number": 2147483650,
+          "data": "632d663632392d343631632d396133362d6133356132323166653231660a"
+        },
+        {
+          "op": "probe",
+          "validate_assets_returned": 2147483647,
+          "is_zero": false,
+          "default_textures_contain": true
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 147,
+              "datagram": "c00000000000ffff010b000640000180000507360100064000018000050739010006400001800005073a0006400001800005073b000a4000018000050736000640000180000507360011e0080002e0080002e0080002e0080002e0080002ae3dd34aed545cb558c2cb1c178b4aa205120009065368697274000110616e206564697465642073686972740002b955696d1426ab",
+              "fields": {
+                "message": "UpdateCreateInventoryItem",
+                "agent_id": "00000000-0000-4000-8000-000000000736",
+                "sim_approved": true,
+                "transaction_id": "00000000-0000-4000-8000-000000000739",
+                "item_id": "00000000-0000-4000-8000-00000000073a",
+                "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "creator_id": "00000000-0000-4000-8000-000000000736",
+                "base_mask": 581632,
+                "description": "616e2065646974656420736869727400",
+                "everyone_mask": 581632,
+                "folder_id": "00000000-0000-4000-8000-00000000073b",
+                "inv_type": 18,
+                "name": "536869727400",
+                "next_owner_mask": 581632,
+                "owner_id": "00000000-0000-4000-8000-000000000736",
+                "owner_mask": 581632,
+                "type": 5,
+                "callback_id": 0,
+                "group_id": "00000000-0000-0000-0000-000000000000",
+                "group_owned": false,
+                "group_mask": 581632,
+                "flags": 0,
+                "sale_price": 0,
+                "sale_type": 0,
+                "creation_date": 1767225600,
+                "crc": 2871399533
+              }
+            }
+          ],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "updated",
+          "op": "update",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          },
+          "upload_state_before": "Complete"
+        }
+      ]
+    },
+    {
+      "name": "update_transaction_while_the_upload_is_still_running",
+      "why": "\u0060AssetXferUploader.RequestUpdateInventoryItem\u0060 (341-389) does not wait for the transfer. 361\u0027s test is false while \u0060m_uploadState\u0060 is Uploading, so 368-375 runs instead: the comment at 370-372 names the race it exists for \u2014 the appearance module retrieving the item to set its asset id in the \u0060AvatarAppearance\u0060 structure \u2014 and 373-374 repoint the item to the derived id and write it **straight away**, before a single byte of the asset has arrived. 382-383 then hold the item for later and 388 returns true, so nothing goes on the wire at this step and the step\u0027s \u0060sent\u0060 is empty while \u0060state.item.asset_id\u0060 is already the derived id. The reply comes only when the transfer finishes: the last piece takes 171, \u0060SendCompleteMessage\u0060 262-264 finds \u0060m_updateItem\u0060 set and calls \u0060CompleteItemUpdate\u0060 (417-445), which validates, stores, repoints and writes again and sends \u0060UpdateCreateInventoryItem\u0060 at 439 with the transaction id and callback id 0. The two \u0060UpdateItem\u0060 calls are why the item is written twice and why the second write is the one the fixture records as final.",
+      "steps": [
+        {
+          "sent": [],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "stored",
+          "op": "store",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          }
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 34,
+              "datagram": "c00000000000ffff00019c9f13000aae3dd34aed545cb558c2cb1c178b4aa2050001",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5023,
+                "vfile_type": 5,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5023,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 5,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        },
+        {
+          "sent": [],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5023,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": true,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "held",
+          "op": "update",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          },
+          "upload_state_before": "Uploading"
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c00000000000139f130006010003",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5023,
+                "packet": 1
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5023,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 20,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": true,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5023,
+          "number": 1,
+          "data": "14000000746578747572657320310a302035373438646563"
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000139f13000602000280",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5023,
+                "packet": 2147483650
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 147,
+              "datagram": "c00000000000ffff010b000640000180000507360100064000018000050739010006400001800005073a0006400001800005073b000a4000018000050736000640000180000507360011e0080002e0080002e0080002e0080002e0080002ae3dd34aed545cb558c2cb1c178b4aa205120009065368697274000110616e206564697465642073686972740002b955696d1426ab",
+              "fields": {
+                "message": "UpdateCreateInventoryItem",
+                "agent_id": "00000000-0000-4000-8000-000000000736",
+                "sim_approved": true,
+                "transaction_id": "00000000-0000-4000-8000-000000000739",
+                "item_id": "00000000-0000-4000-8000-00000000073a",
+                "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "creator_id": "00000000-0000-4000-8000-000000000736",
+                "base_mask": 581632,
+                "description": "616e2065646974656420736869727400",
+                "everyone_mask": 581632,
+                "folder_id": "00000000-0000-4000-8000-00000000073b",
+                "inv_type": 18,
+                "name": "536869727400",
+                "next_owner_mask": 581632,
+                "owner_id": "00000000-0000-4000-8000-000000000736",
+                "owner_mask": 581632,
+                "type": 5,
+                "callback_id": 0,
+                "group_id": "00000000-0000-0000-0000-000000000000",
+                "group_owned": false,
+                "group_mask": 581632,
+                "flags": 0,
+                "sale_price": 0,
+                "sale_type": 0,
+                "creation_date": 1767225600,
+                "crc": 2871399533
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "c00000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20501",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 5,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "packet",
+          "id": 5023,
+          "number": 2147483650,
+          "data": "632d663632392d343631632d396133362d6133356132323166653231660a"
+        }
+      ]
+    },
+    {
+      "name": "wearable_texture_the_agent_does_not_hold",
+      "why": "The wearable\u0027s asset data names a texture in nobody\u0027s \u0060defaultIDs\u0060 (40-54) and not the zero id, so 595-599 does not short-circuit and 602 asks the inventory service for it under the resident\u0027s id \u2014 the lookup the refusal at 604-620 turns on. In this scene that lookup does not answer. \u0060scene.get_asset_permissions\u0060 measures it: the inventory service is SceneHelpers.cs 255-267\u0027s \u0060LocalInventoryServicesConnector\u0060 over \u0060XInventoryService\u0060 with \u0060StorageProvider\u0060 OpenSim.Tests.Common.dll, and \u0060TestXInventoryDataPlugin.GetAssetPermissions\u0060 (190) is \u0060throw new NotImplementedException()\u0060. The per-line catch at 630-633 swallows it, \u0060textures--\u0060 at 627 is skipped, \u0060retPerms\u0060 keeps the \u00600x7fffffff\u0060 548 gave it and the \u0060return 0\u0060 at 620 is never reached, so \u0060CompleteItemUpdate\u0060 423 takes the else branch at 431 and the viewer gets the reply rather than the alert at 426-429. The probe\u0027s \u0060validate_assets_returned\u0060 is the measurement of that, and \u0060is_zero\u0060 is false. Two further doors are shut and are recorded rather than argued: the library escape at 613-616 asks \u0060IsLibraryTexture\u0060, whose instance overload (525-530) reads \u0060m_Scene?.LibraryService?.LibraryRootFolder?.Owner ?? UUID.Zero\u0060 at 528 and hands it to the static rule at 537-544, which returns false on \u0060libraryOwner.IsZero()\u0060 at 539 \u2014 \u0060scene.library_service\u0060 measures null here, and the pin\u0027s own test \u0060a_region_with_no_library_changes_nothing\u0060 (LibraryTextureInWearableTests.cs 83-92) states that rule \u2014 and even a reached refusal would send no bulk update, because \u0060SendBulkUpdateInventoryItem\u0060 (LLClientView.cs 2855-2860) goes through \u0060eq?.\u0060 on a scene with no \u0060IEventQueue\u0060 (\u0060scene.event_queue_module\u0060 measures null). The pin\u0027s own test for this area drives only the static overload, all four of its facts at 52-92 passing the two lookups in, and \u0060AssetXferUploader.cs\u0060 says why at 533-534: \u0027with the two lookups injected so it is a plain unit test: no Scene, no inventory service\u0027.",
+      "steps": [
+        {
+          "sent": [],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "stored",
+          "op": "store",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          }
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 34,
+              "datagram": "c00000000000ffff00019ca013000aae3dd34aed545cb558c2cb1c178b4aa2050001",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5024,
+                "vfile_type": 5,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5024,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 5,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013a0130006010003",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5024,
+                "packet": 1
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5024,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 20,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5024,
+          "number": 1,
+          "data": "14000000746578747572657320310a302031313131313131"
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c0000000000013a013000602000280",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5024,
+                "packet": 2147483650
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "c00000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20501",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 5,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Complete",
+              "xfer_id": 5024,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 50,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "packet",
+          "id": 5024,
+          "number": 2147483650,
+          "data": "312d323232322d333333332d343434342d3535353535353535353535350a"
+        },
+        {
+          "op": "probe",
+          "validate_assets_returned": 2147483647,
+          "is_zero": false,
+          "default_textures_contain": false
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 147,
+              "datagram": "c00000000000ffff010b000640000180000507360100064000018000050739010006400001800005073a0006400001800005073b000a4000018000050736000640000180000507360011e0080002e0080002e0080002e0080002e0080002ae3dd34aed545cb558c2cb1c178b4aa205120009065368697274000110616e206564697465642073686972740002b955696d1426ab",
+              "fields": {
+                "message": "UpdateCreateInventoryItem",
+                "agent_id": "00000000-0000-4000-8000-000000000736",
+                "sim_approved": true,
+                "transaction_id": "00000000-0000-4000-8000-000000000739",
+                "item_id": "00000000-0000-4000-8000-00000000073a",
+                "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "creator_id": "00000000-0000-4000-8000-000000000736",
+                "base_mask": 581632,
+                "description": "616e2065646974656420736869727400",
+                "everyone_mask": 581632,
+                "folder_id": "00000000-0000-4000-8000-00000000073b",
+                "inv_type": 18,
+                "name": "536869727400",
+                "next_owner_mask": 581632,
+                "owner_id": "00000000-0000-4000-8000-000000000736",
+                "owner_mask": 581632,
+                "type": 5,
+                "callback_id": 0,
+                "group_id": "00000000-0000-0000-0000-000000000000",
+                "group_owned": false,
+                "group_mask": 581632,
+                "flags": 0,
+                "sale_price": 0,
+                "sale_type": 0,
+                "creation_date": 1767225600,
+                "crc": 2871399533
+              }
+            }
+          ],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "updated",
+          "op": "update",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          },
+          "upload_state_before": "Complete"
+        }
+      ]
+    },
+    {
+      "name": "wearable_default_texture_is_accepted",
+      "why": "The same flow as \u0060wearable_texture_the_agent_does_not_hold\u0060 with the texture taken from the pin\u0027s own \u0060defaultIDs\u0060 list (40-54), whose first entry is the viewer\u0027s notion of the default blank. 595\u0027s \u0060defaultIDs.Contains(tx)\u0060 is then true and 598\u0027s \u0060continue\u0060 skips both the permissions lookup at 602 and the \u0060textures--\u0060 at 627, so \u0060ValidateAssets\u0060 returns \u00600x7fffffff\u0060 without asking the inventory service anything at all \u2014 which is what makes this side reachable in a harness whose \u0060GetAssetPermissions\u0060 throws, and why the brief\u0027s contrast is drawn here rather than against a library texture. The probe reads \u0060default_textures_contain\u0060 off the live uploader\u0027s own list rather than off a transcription, and \u0060validate_assets_returned\u0060 is the number \u0060CompleteItemUpdate\u0060 423 got. The reply goes out at 439 with the transaction id and callback id 0.",
+      "steps": [
+        {
+          "sent": [],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "stored",
+          "op": "store",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          }
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 34,
+              "datagram": "c00000000000ffff00019ca113000aae3dd34aed545cb558c2cb1c178b4aa2050001",
+              "fields": {
+                "message": "RequestXfer",
+                "xfer_id": 5025,
+                "vfile_type": 5,
+                "vfile_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "file_path": 0,
+                "filename": ""
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5025,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 0,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "asked",
+          "op": "request",
+          "type": 5,
+          "data": "",
+          "store_local": true,
+          "tempfile": false
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013a1130006010003",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5025,
+                "packet": 1
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Uploading",
+              "xfer_id": 5025,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 20,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5025,
+          "number": 1,
+          "data": "14000000746578747572657320310a302035373438646563"
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c0000000000013a113000602000280",
+              "fields": {
+                "message": "ConfirmXfer",
+                "xfer_id": 5025,
+                "packet": 2147483650
+              }
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "c00000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20501",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 5,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Complete",
+              "xfer_id": 5025,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "asset_bytes": 50,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": {
+              "asset_id": "00000000-0000-4000-8000-00000000073c",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "packet",
+          "id": 5025,
+          "number": 2147483650,
+          "data": "632d663632392d343631632d396133362d6133356132323166653231660a"
+        },
+        {
+          "op": "probe",
+          "validate_assets_returned": 2147483647,
+          "is_zero": false,
+          "default_textures_contain": true
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 147,
+              "datagram": "c00000000000ffff010b000640000180000507360100064000018000050739010006400001800005073a0006400001800005073b000a4000018000050736000640000180000507360011e0080002e0080002e0080002e0080002e0080002ae3dd34aed545cb558c2cb1c178b4aa205120009065368697274000110616e206564697465642073686972740002b955696d1426ab",
+              "fields": {
+                "message": "UpdateCreateInventoryItem",
+                "agent_id": "00000000-0000-4000-8000-000000000736",
+                "sim_approved": true,
+                "transaction_id": "00000000-0000-4000-8000-000000000739",
+                "item_id": "00000000-0000-4000-8000-00000000073a",
+                "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "creator_id": "00000000-0000-4000-8000-000000000736",
+                "base_mask": 581632,
+                "description": "616e2065646974656420736869727400",
+                "everyone_mask": 581632,
+                "folder_id": "00000000-0000-4000-8000-00000000073b",
+                "inv_type": 18,
+                "name": "536869727400",
+                "next_owner_mask": 581632,
+                "owner_id": "00000000-0000-4000-8000-000000000736",
+                "owner_mask": 581632,
+                "type": 5,
+                "callback_id": 0,
+                "group_id": "00000000-0000-0000-0000-000000000000",
+                "group_owned": false,
+                "group_mask": 581632,
+                "flags": 0,
+                "sale_price": 0,
+                "sale_type": 0,
+                "creation_date": 1767225600,
+                "crc": 2871399533
+              }
+            }
+          ],
+          "state": {
+            "uploader": null,
+            "item": {
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 5,
+              "inv_type": 18,
+              "name": "Shirt",
+              "description": "an edited shirt",
+              "owner": "00000000-0000-4000-8000-000000000736",
+              "creator": "00000000-0000-4000-8000-000000000736",
+              "folder": "00000000-0000-4000-8000-00000000073b",
+              "creation_date": 1767225600,
+              "base_permissions": 581632,
+              "current_permissions": 581632,
+              "next_permissions": 581632,
+              "everyone_permissions": 581632,
+              "flags": 0
+            },
+            "stored_asset": null
+          },
+          "reply": "updated",
+          "op": "update",
+          "item": {
+            "id": "00000000-0000-4000-8000-00000000073a",
+            "asset_id": "00000000-0000-4000-8000-00000000073c",
+            "asset_type": 5,
+            "inv_type": 18,
+            "name": "Shirt",
+            "description": "an edited shirt",
+            "creation_date": 1767225600,
+            "folder": "00000000-0000-4000-8000-00000000073b"
+          },
+          "upload_state_before": "Complete"
+        }
+      ]
+    },
+    {
+      "name": "inline_data_completes_at_once",
+      "why": "\u0060StartUpload\u0060 227\u0027s \u0060m_asset.Data.Length \u003E 2\u0060 is true for eight inline bytes, so 229 calls \u0060SendCompleteMessage\u0060 inside the request itself and 233\u0027s \u0060RequestStartXfer\u0060 never runs. The uploader therefore keeps the xfer id 0 \u0060RequestStartXfer\u0060 239 would have given it, **no \u0060RequestXfer\u0060 goes out**, and \u0060m_uploadState\u0060 is Complete by the time the request returns \u2014 which is why the step\u0027s reply reads \u0060completed\u0060 and not \u0060asked\u0060, and why the step\u0027s \u0060sent\u0060 holds one datagram and that datagram is the \u0060AssetUploadComplete\u0060 and not an ask. 254 sets Complete, 262-268 finds no item held, 271 calls \u0060Store\u0060 on the derived id and 273 reports that id with the request\u0027s type and \u0060Success\u0060 true. \u0060uploader.asset_bytes\u0060 reads the eight inline bytes, which is the witness that 221 assigned them and 229 ran before the request returned. This is the shape a notecard or a task-item save takes, and \u0060AssetTransactionModule.cs\u0060 197-205 names it at 201-203: \u0027a notecard in a prim is saved. The data is sent up through a single AssetUploadRequest\u0027. It is the one path through the module that needs no \u0060SendXferPacket\u0060 at all.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 28,
+              "datagram": "400000000000ffff014eae3dd34aed545cb558c2cb1c178b4aa20001",
+              "fields": {
+                "message": "AssetUploadComplete",
+                "uuid": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+                "type": 0,
+                "success": true
+              }
+            }
+          ],
+          "state": {
+            "uploader": {
+              "upload_state": "Complete",
+              "xfer_id": 0,
+              "asset_id": "ae3dd34a-ed54-5cb5-58c2-cb1c178b4aa2",
+              "asset_type": 0,
+              "asset_bytes": 8,
+              "asset_local": true,
+              "old_data_bytes": 0,
+              "create_item": false,
+              "update_item": false,
+              "update_task_item": false
+            },
+            "item": null,
+            "stored_asset": null
+          },
+          "reply": "completed",
+          "op": "request",
+          "type": 0,
+          "data": "0102030405060708",
+          "store_local": true,
+          "tempfile": false
+        }
+      ]
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}
