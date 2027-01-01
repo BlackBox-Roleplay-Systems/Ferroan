@@ -12,6 +12,9 @@ use tokio::sync::Notify;
 
 use ferroan_protocol::{build_packet, parse_packet};
 
+#[path = "lookup_outcome_replay.rs"]
+mod lookup_outcome_replay;
+
 const IMMEDIATE_ACK: &[u8] = include_bytes!("../../../fixtures/circuit/packet-ack.bin");
 const ESTABLISHED_ACK: &[u8] =
     include_bytes!("../../../fixtures/circuit/packet-ack-established.bin");
@@ -26568,7 +26571,10 @@ const LANDMARK_LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 /// either sentence changes a recorded byte, `verify` fails on it, and these tests
 /// fail on it too. `landmark_oracle_tests` in ferroan-scene replays the whole file
 /// and asserts its shape; this reads three rows out of it and asserts what a
-/// circuit test needs beside them.
+/// circuit test needs beside them. Its `lookupOutcomes` section belongs to
+/// `lookup_outcome_replay`, which drives each recorded case through the two
+/// viewer doors the handlers answer on and compares the wire, the service calls
+/// and the reads against what the pin left.
 const LANDMARK_ROUND: &str = include_str!("../../../fixtures/landmark/round.json");
 
 /// One recorded `sourceText` row.
