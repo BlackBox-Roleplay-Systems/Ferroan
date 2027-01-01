@@ -6152,13 +6152,16 @@ fn q957_the_gap_between_two_arrivals_decides_the_rest() {
         // held the owner's contact normal bit-identical across its three runs
         // while its settled X and Y moved one way in one and the other way in
         // two; the normal is the same at both gaps here and the rest position is
-        // not, which is the same anomaly and not a different one.
+        // not, which is the same anomaly and not a different one. The record is
+        // [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md)
+        // 5, which carries both figures and the split between them.
         assert_eq!(
             to_plane, ap_plane,
             "the owner's contact plane at a gap of {gap} frames is the one a gap \
              of no frames gives, while its rest position is the other one: the live \
-             capture recorded the normal as bit-identical across its three runs and \
-             the owner as moving along both diagonals, matching neither"
+             capture recorded the normal as bit-identical across its three runs \
+             while its settled X and Y were 127.99950408935547 in one run and \
+             128.00015258789062 in the other two"
         );
         // The newcomer's ground is the owner's capsule and not the terrain, so
         // its normal moves with the gap where the owner's does not.
