@@ -778,13 +778,35 @@ mod tests {
         }
     }
 
-    fn terminating(other: Uuid) -> TerminateFriendship {
+    /// A (300): `from` is the agent id the sender names and `other` the friend being
+    /// dropped, which is the `ExBlock.OtherID` and the only field [`sever_read`] reads.
+    /// `SendTerminateFriend` writes both (4167-4174 at Pin10), the sender being the
+    /// agent id of the client it sends to and the other the ex-friend the request
+    /// named, so the region's own echo is [`terminating`] with the walker as `from`.
+    fn terminating(from: Uuid, other: Uuid) -> TerminateFriendship {
         TerminateFriendship {
             agent_data: terminate_friendship::AgentData {
-                agent_id: stranger(),
+                agent_id: from,
                 session_id: Uuid::nil(),
             },
             ex_block: terminate_friendship::ExBlock { other_id: other },
+        }
+    }
+
+    /// The (297) [`super::friendship`] sends: `AcceptFriendship` with the friend in
+    /// `TransactionBlock.TransactionID`, which `HandlerAcceptFriendship` reads as the
+    /// `friendID` it hands `OnApproveFriendRequest` (9151-9167 at Pin10).
+    fn accepting(friend: Uuid) -> AcceptFriendship {
+        AcceptFriendship {
+            agent_data: accept_friendship::AgentData {
+                agent_id: walker(),
+                session_id: Uuid::from_u128(2),
+            },
+            transaction_block: accept_friendship::TransactionBlock {
+                transaction_id: friend,
+            },
+            folder_data: Vec::new(),
+            omitted_trailing_blocks: 0,
         }
     }
 
@@ -1170,19 +1192,19 @@ mod tests {
         // `RemoveFriendship` tells the friend too (1012-1040 at Pin10), and that copy
         // names the walker. A predicate that took any echo would let one viewer's
         // circuit answer for a packet addressed to the other.
-        let asked = packet_of(TerminateFriendship::ID, &terminating(stranger()));
+        let asked = packet_of(TerminateFriendship::ID, &terminating(observer(), walker()));
         assert!(matches!(
             sever_read(&asked, Where::Chat, observer()),
             Read::Other
         ));
-        let echoed = packet_of(TerminateFriendship::ID, &terminating(observer()));
+        let echoed = packet_of(TerminateFriendship::ID, &terminating(walker(), observer()));
         assert!(matches!(
             sever_read(&echoed, Where::Owner, observer()),
             Read::Answer
         ));
         // An echo naming a third party is the region reporting a friendship neither
         // of these two viewers made.
-        let third = packet_of(TerminateFriendship::ID, &terminating(Uuid::nil()));
+        let third = packet_of(TerminateFriendship::ID, &terminating(walker(), Uuid::nil()));
         assert!(matches!(
             sever_read(&third, Where::Owner, observer()),
             Read::Other
@@ -1350,6 +1372,84 @@ mod tests {
         SETTLE + first_hour::STEP_WAIT + RETURN_WAIT + PRELOAD + REGION_SLACK
     }
 
+    /// What the loopback region saw: one entry per request it answered that was not
+    /// traffic, carrying the packet's message number and the friend id that packet
+    /// named, [`Uuid::nil`] for one that names no friend.
+    ///
+    /// The id is the half a count cannot witness, and it is the half the two
+    /// friendship doors turn on. A step that named the walker instead of the standing
+    /// observer, that sent the other friendship door's packet, or that sent nothing at
+    /// all, all leave every test in this file green but a recorder that reads
+    /// differently: the count of the first is one and of the last is none, and neither
+    /// says *whose* friend was asked for. One region task writes these and one test
+    /// reads them, and neither holds the lock across an `await`.
+    #[derive(Default)]
+    struct Saw {
+        answered: std::sync::Mutex<Vec<(MsgId, Uuid)>>,
+    }
+
+    impl Saw {
+        /// Record one request the region answered: its message number and the friend
+        /// it named, [`Uuid::nil`] for one that names none.
+        fn record(&self, id: MsgId, named: Uuid) {
+            self.answered
+                .lock()
+                .expect("the recorder is held by one region task and never across a wait")
+                .push((id, named));
+        }
+
+        /// Everything recorded so far, oldest first.
+        fn entries(&self) -> Vec<(MsgId, Uuid)> {
+            self.answered
+                .lock()
+                .expect("the recorder is held by one region task and never across a wait")
+                .clone()
+        }
+
+        /// How many requests the region answered that were not traffic.
+        fn count(&self) -> usize {
+            self.entries().len()
+        }
+
+        /// The friend ids the requests of message number `want` named, in order.
+        fn named_of(&self, want: MsgId) -> Vec<Uuid> {
+            self.entries()
+                .into_iter()
+                .filter(|(id, _)| *id == want)
+                .map(|(_, named)| named)
+                .collect()
+        }
+    }
+
+    /// What the loopback region answers the two friendship doors with.
+    #[derive(Clone, Copy)]
+    enum FriendAnswer {
+        /// The packet the row is owed, naming the friend the request itself named: the
+        /// (322) `AddFriendship` sends on the circuit that approved (757 at Pin10,
+        /// `LLClientView.SendAgentOnline` 3446-3462) and the (300)
+        /// `SendTerminateFriend` echoes to the circuit that asked (812 at Pin10,
+        /// `LLClientView.cs` 4167-4174). Reading the id out of the request and not
+        /// taking it from a constant is what makes the region answer the pin: it
+        /// answers with the friend it was handed, so a request that named another
+        /// avatar is answered about that avatar and the row fails.
+        AsThePinSendsIt,
+        /// The same two packets naming a stranger instead, so a row cannot be bought
+        /// by a region that answers anything of the right shape. A (322) about
+        /// somebody else is a wrong answer and a (300) about somebody else is not an
+        /// answer at all, which is the difference [`super::friendship_read`] and
+        /// [`super::sever_read`] draw and the one these two tests witness.
+        NamingAStranger,
+    }
+
+    /// Which door the loopback region answers, and what it answers it with.
+    #[derive(Clone, Copy)]
+    enum DoorAnswer {
+        /// The map door, whose four shapes are [`RegionAnswer`].
+        Teleport(RegionAnswer),
+        /// The two friendship doors, answering for whoever their request names.
+        Friendship(FriendAnswer),
+    }
+
     /// A landing the region puts on the walker's circuit before the step runs, and
     /// the flag that says it went out.
     struct Leftover {
@@ -1378,20 +1478,39 @@ mod tests {
     }
 
     impl Region {
-        /// Start a region for `answer`, keeping its handle and the socket it reads.
+        /// Start a region for the map door's `answer`, keeping its handle and the
+        /// socket it reads.
         async fn start(
             socket: tokio::net::UdpSocket,
             answer: RegionAnswer,
-            seen: std::sync::Arc<std::sync::atomic::AtomicU32>,
+            saw: std::sync::Arc<Saw>,
             leftover: Option<Leftover>,
         ) -> Self {
             let socket = std::sync::Arc::new(socket);
-            let task = tokio::spawn(answer_teleports(
+            let task = tokio::spawn(answer_region(
                 std::sync::Arc::clone(&socket),
-                answer,
-                seen,
+                DoorAnswer::Teleport(answer),
+                saw,
                 region_budget(),
                 leftover,
+            ));
+            Self { task, socket }
+        }
+
+        /// Start a region for the two friendship doors, answering `answer` and
+        /// recording what every request it answered named.
+        async fn start_friendships(
+            socket: tokio::net::UdpSocket,
+            answer: FriendAnswer,
+            saw: std::sync::Arc<Saw>,
+        ) -> Self {
+            let socket = std::sync::Arc::new(socket);
+            let task = tokio::spawn(answer_region(
+                std::sync::Arc::clone(&socket),
+                DoorAnswer::Friendship(answer),
+                saw,
+                region_budget(),
+                None,
             ));
             Self { task, socket }
         }
@@ -1400,19 +1519,21 @@ mod tests {
         ///
         /// This is the witness for the kept handle: a region left detached and
         /// inside its own budget keeps reading the circuit the test stopped driving,
-        /// and the request below is one it would count.
-        async fn stopped(&self, owner: &mut Session, seen: &std::sync::atomic::AtomicU32) {
+        /// and `request` is one it would count. The request is the door under test's
+        /// own and not another's, because a region that answers only one door leaves a
+        /// request of another door uncounted however long it runs, and the witness
+        /// would then be about a packet shape this region never answers.
+        async fn stopped<M: Msg>(&self, owner: &mut Session, saw: &Saw, request: &M) {
             self.task.abort();
             assert!(
                 self.socket.local_addr().is_ok(),
                 "the region's port went away, so the request below proves nothing"
             );
-            let before = seen.load(std::sync::atomic::Ordering::SeqCst);
-            let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
-            let _ = owner.send(&request, true).await;
+            let before = saw.count();
+            let _ = owner.send(request, true).await;
             let _ = owner.drive(Duration::from_millis(400)).await;
             assert_eq!(
-                seen.load(std::sync::atomic::Ordering::SeqCst),
+                saw.count(),
                 before,
                 "the region answered a request sent after the step was over"
             );
@@ -1477,15 +1598,19 @@ mod tests {
         region.send_to(&bytes, peer).await.unwrap();
     }
 
-    /// Answer every teleport request until [`region_budget`] runs out, counting
-    /// them, and put `leftover` on the circuit with the first packet it reads.
+    /// Answer every request of the door `answer` names until [`region_budget`] runs
+    /// out, recording each one in `saw`, and put `leftover` on the circuit with the
+    /// first packet it reads.
     ///
     /// The region acks what it receives reliably, because a circuit that is never
-    /// acked resends and the walk would then read the same answer twice.
-    async fn answer_teleports(
+    /// acked resends and the walk would then read the same answer twice. A packet of
+    /// no door of this region is traffic: it is acked when it asks to be and recorded
+    /// nowhere, because a count of everything read would say nothing about what the
+    /// walk asked for.
+    async fn answer_region(
         region: std::sync::Arc<tokio::net::UdpSocket>,
-        answer: RegionAnswer,
-        seen: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        answer: DoorAnswer,
+        saw: std::sync::Arc<Saw>,
         budget: Duration,
         leftover: Option<Leftover>,
     ) {
@@ -1522,46 +1647,97 @@ mod tests {
                     });
                 send_packet(&region, from, &mut seq, &ack, false).await;
             }
-            if packet.id != TeleportLocationRequest::ID {
-                continue;
-            }
-            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            send_packet(&region, from, &mut seq, &start(), true).await;
             match answer {
-                RegionAnswer::FailAfterAnnounce => {
-                    send_packet(
-                        &region,
-                        from,
-                        &mut seq,
-                        &failed_from(walker(), b"Internal error\0"),
-                        true,
-                    )
-                    .await;
-                }
-                RegionAnswer::LandAtFixedPlace(at) => {
-                    send_packet(&region, from, &mut seq, &landing(walker(), at), true).await;
-                }
-                // The announce above is all this region sends: 73 carries no agent
-                // id and says only that a teleport began, so the leg is left without
-                // the one packet that could answer it.
-                RegionAnswer::Silence => {}
-                RegionAnswer::LandWhereAsked => {
-                    // The place is read out of the request and not taken from a
-                    // constant, so the region answers each leg with that leg's own
-                    // place the way 759 does. A request this crate cannot read is one
-                    // it does not answer, which is the region's own behaviour and not
-                    // a shortcut through the step under test.
-                    let Ok(request) = packet.decode::<TeleportLocationRequest>() else {
+                DoorAnswer::Teleport(shape) => {
+                    if packet.id != TeleportLocationRequest::ID {
                         continue;
-                    };
-                    send_packet(
-                        &region,
-                        from,
-                        &mut seq,
-                        &landing(walker(), request.info.position),
-                        true,
-                    )
-                    .await;
+                    }
+                    // A teleport request names a place and a region handle and no
+                    // friend, so what is recorded of it is its message number.
+                    saw.record(packet.id, Uuid::nil());
+                    send_packet(&region, from, &mut seq, &start(), true).await;
+                    match shape {
+                        RegionAnswer::FailAfterAnnounce => {
+                            send_packet(
+                                &region,
+                                from,
+                                &mut seq,
+                                &failed_from(walker(), b"Internal error\0"),
+                                true,
+                            )
+                            .await;
+                        }
+                        RegionAnswer::LandAtFixedPlace(at) => {
+                            send_packet(&region, from, &mut seq, &landing(walker(), at), true)
+                                .await;
+                        }
+                        // The announce above is all this region sends: 73 carries no agent
+                        // id and says only that a teleport began, so the leg is left without
+                        // the one packet that could answer it.
+                        RegionAnswer::Silence => {}
+                        RegionAnswer::LandWhereAsked => {
+                            // The place is read out of the request and not taken from a
+                            // constant, so the region answers each leg with that leg's own
+                            // place the way 759 does. A request this crate cannot read is one
+                            // it does not answer, which is the region's own behaviour and not
+                            // a shortcut through the step under test.
+                            let Ok(request) = packet.decode::<TeleportLocationRequest>() else {
+                                continue;
+                            };
+                            send_packet(
+                                &region,
+                                from,
+                                &mut seq,
+                                &landing(walker(), request.info.position),
+                                true,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                DoorAnswer::Friendship(shape) => {
+                    // Each of the two requests names the friend it is about, and the name
+                    // is read out of the request and not taken from a constant: it is what
+                    // the region answers about and what the test requires, so a step that
+                    // named another avatar is answered about that one and recorded as
+                    // having named it. A request this crate cannot decode is one it does
+                    // not answer, which is the region's own behaviour and not a shortcut
+                    // through the step under test.
+                    if packet.id == AcceptFriendship::ID {
+                        let Ok(request) = packet.decode::<AcceptFriendship>() else {
+                            continue;
+                        };
+                        let named = request.transaction_block.transaction_id;
+                        saw.record(packet.id, named);
+                        // 757 sends `SendAgentOnline` with the friend it stored, to the
+                        // client that approved and to no other.
+                        let friend = match shape {
+                            FriendAnswer::AsThePinSendsIt => named,
+                            FriendAnswer::NamingAStranger => stranger(),
+                        };
+                        send_packet(&region, from, &mut seq, &notifying(&[friend]), true).await;
+                    } else if packet.id == TerminateFriendship::ID {
+                        let Ok(request) = packet.decode::<TerminateFriendship>() else {
+                            continue;
+                        };
+                        let named = request.ex_block.other_id;
+                        saw.record(packet.id, named);
+                        // 812 echoes `SendTerminateFriend` to the circuit that asked,
+                        // whatever the delete did, with the region's own agent id as the
+                        // sender (4167-4174 at Pin10).
+                        let friend = match shape {
+                            FriendAnswer::AsThePinSendsIt => named,
+                            FriendAnswer::NamingAStranger => stranger(),
+                        };
+                        send_packet(
+                            &region,
+                            from,
+                            &mut seq,
+                            &terminating(walker(), friend),
+                            true,
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -1583,11 +1759,11 @@ mod tests {
     async fn a_region_that_starts_and_then_fails_does_not_answer_the_map_step() {
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let saw = std::sync::Arc::new(Saw::default());
         let region = Region::start(
             owner_region,
             RegionAnswer::FailAfterAnnounce,
-            seen.clone(),
+            saw.clone(),
             None,
         )
         .await;
@@ -1612,11 +1788,12 @@ mod tests {
         // The walker never left, so the way back is not asked for: a second
         // request would teleport an avatar that is where it stood.
         assert_eq!(
-            seen.load(std::sync::atomic::Ordering::SeqCst),
+            saw.count(),
             1,
             "the walk asked for a round trip the region had already refused"
         );
-        region.stopped(&mut owner, &seen).await;
+        let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
+        region.stopped(&mut owner, &saw, &request).await;
     }
 
     #[tokio::test]
@@ -1627,11 +1804,11 @@ mod tests {
         // the request, and the walk asks for two.
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let saw = std::sync::Arc::new(Saw::default());
         let region = Region::start(
             owner_region,
             RegionAnswer::LandWhereAsked,
-            seen.clone(),
+            saw.clone(),
             None,
         )
         .await;
@@ -1646,12 +1823,9 @@ mod tests {
             "the map step recorded {verdict:?} ({note}) against a region that landed the \
              walker where each leg asked"
         );
-        assert_eq!(
-            seen.load(std::sync::atomic::Ordering::SeqCst),
-            2,
-            "the round trip was not two requests"
-        );
-        region.stopped(&mut owner, &seen).await;
+        assert_eq!(saw.count(), 2, "the round trip was not two requests");
+        let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
+        region.stopped(&mut owner, &saw, &request).await;
     }
 
     #[tokio::test]
@@ -1662,11 +1836,11 @@ mod tests {
         // asked for, so it fails the row rather than passing it.
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let saw = std::sync::Arc::new(Saw::default());
         let region = Region::start(
             owner_region,
             RegionAnswer::LandAtFixedPlace(Vec3::new(128.0, 128.0, 128.0)),
-            seen.clone(),
+            saw.clone(),
             None,
         )
         .await;
@@ -1685,7 +1859,8 @@ mod tests {
             note.contains("m from the place"),
             "the note does not say the landing was elsewhere: {note}"
         );
-        region.stopped(&mut owner, &seen).await;
+        let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
+        region.stopped(&mut owner, &saw, &request).await;
     }
 
     #[tokio::test]
@@ -1704,12 +1879,12 @@ mod tests {
         // none.
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let saw = std::sync::Arc::new(Saw::default());
         let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let region = Region::start(
             owner_region,
             RegionAnswer::Silence,
-            seen.clone(),
+            saw.clone(),
             Some(Leftover {
                 packet: landing(walker(), AWAY),
                 sent: sent.clone(),
@@ -1738,10 +1913,184 @@ mod tests {
             "the map step recorded a PASS off a landing the region never sent: {note}"
         );
         assert_eq!(
-            seen.load(std::sync::atomic::Ordering::SeqCst),
+            saw.count(),
             1,
             "the walk asked for a way back from a teleport the region never made"
         );
-        region.stopped(&mut owner, &seen).await;
+        let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
+        region.stopped(&mut owner, &saw, &request).await;
+    }
+
+    // ---------------------------------------------------------------------
+    // The two friendship doors, driven through `knock` over the same region.
+    // ---------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_region_that_answers_the_accept_as_the_pin_does_answers_the_friendship_step() {
+        // The accept door driven through [`knock`] and not through its predicate
+        // alone. [`super::friendship_read`] is held by a test that hands it a packet,
+        // and nothing else in this file held the *request*: a step that named the
+        // walker instead of the standing observer, that sent the severance door's
+        // packet in its place, or that sent nothing at all, left every other test
+        // here green while the row claimed a PASS for a request nobody sent. The
+        // region answers the (322) 757 writes with the friend the request named, so
+        // the verdict and the recorder say together whose friend was asked for.
+        let harness = harness_with_neighbour();
+        // The standing observer, read out of the harness [`knock`] reads it from and
+        // not invented here: a test with an id of its own would agree with the step
+        // about nothing and pass whatever the step named.
+        let observer = harness.chat.principal_id;
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let saw = std::sync::Arc::new(Saw::default());
+        let region =
+            Region::start_friendships(owner_region, FriendAnswer::AsThePinSendsIt, saw.clone())
+                .await;
+        let step = crate::first_hour::Step::find("make-friendship")
+            .expect("the walk names a make-friendship step");
+        let mut built = Built::default();
+        let heard = match knock(&harness, &mut owner, &mut chat, step, &mut built).await {
+            Knock::Heard(heard) => heard,
+            // `Knock` carries no `Debug`. `Unready` is the step that never sent and
+            // `Refused` is the circuit that would not, and neither is this test's.
+            _ => panic!("the friendship step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the friendship step recorded {verdict:?} ({note}) against a region that \
+             answered the accept the way 757 does"
+        );
+        assert_eq!(
+            saw.named_of(AcceptFriendship::ID),
+            vec![observer],
+            "the walk did not ask the region to accept the standing observer, which is \
+             the friend the row's request has to name"
+        );
+        let request = accepting(observer);
+        region.stopped(&mut owner, &saw, &request).await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_reports_a_stranger_online_does_not_answer_the_friendship_step() {
+        // The other half of the same door, and what makes the test above falsifiable:
+        // the region answers a (322) of the right shape and the wrong friend, so a row
+        // that took the packet number, or a read that took any notification, would
+        // record a PASS here. The step and its request are the first test's, and the
+        // region is the one that answers about somebody else.
+        let harness = harness_with_neighbour();
+        // The standing observer, read out of the harness [`knock`] reads it from and
+        // not invented here: a test with an id of its own would agree with the step
+        // about nothing and pass whatever the step named.
+        let observer = harness.chat.principal_id;
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let saw = std::sync::Arc::new(Saw::default());
+        let region =
+            Region::start_friendships(owner_region, FriendAnswer::NamingAStranger, saw.clone())
+                .await;
+        let step = crate::first_hour::Step::find("make-friendship")
+            .expect("the walk names a make-friendship step");
+        let mut built = Built::default();
+        let heard = match knock(&harness, &mut owner, &mut chat, step, &mut built).await {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the friendship step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the friendship step recorded {verdict:?} ({note}) against a region that \
+             reported an avatar online this step did not accept"
+        );
+        assert_eq!(
+            saw.named_of(AcceptFriendship::ID),
+            vec![observer],
+            "the walk did not ask the region to accept the standing observer"
+        );
+        let request = accepting(observer);
+        region.stopped(&mut owner, &saw, &request).await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_echoes_the_termination_the_step_asked_for_answers_the_severance_step() {
+        // The severance door, for the reason the accept door is: its request is the
+        // one thing no test in this file held before, and 812's echo is the row's
+        // answer. The region echoes whatever the delete did, so what witnesses the
+        // round trip is the id the echo names and the id the request named.
+        let harness = harness_with_neighbour();
+        // The standing observer, read out of the harness [`knock`] reads it from and
+        // not invented here: a test with an id of its own would agree with the step
+        // about nothing and pass whatever the step named.
+        let observer = harness.chat.principal_id;
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let saw = std::sync::Arc::new(Saw::default());
+        let region =
+            Region::start_friendships(owner_region, FriendAnswer::AsThePinSendsIt, saw.clone())
+                .await;
+        let step = crate::first_hour::Step::find("end-friendship")
+            .expect("the walk names an end-friendship step");
+        let mut built = Built::default();
+        let heard = match knock(&harness, &mut owner, &mut chat, step, &mut built).await {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the severance step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Pass),
+            "the severance step recorded {verdict:?} ({note}) against a region that \
+             echoed the termination the way 812 does"
+        );
+        assert_eq!(
+            saw.named_of(TerminateFriendship::ID),
+            vec![observer],
+            "the walk did not ask the region to end the friendship with the standing \
+             observer, which is the friend the row's request has to name"
+        );
+        let request = terminating(walker(), observer);
+        region.stopped(&mut owner, &saw, &request).await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_echoes_a_strangers_termination_does_not_answer_the_severance_step() {
+        // The severance door's falsifiable half. The region answers a (300) of the
+        // right shape and the wrong friend, and [`super::sever_read`] refuses it as
+        // traffic rather than as a wrong answer -- the echo names a friendship neither
+        // of these two viewers made -- so the row is a MISSING and not a PASS. That
+        // the verdict is the one a gaps line would excuse is the point of asserting it
+        // here: an echo about a third party buys this row nothing, and a read that
+        // took the packet number instead of the id would record a PASS.
+        let harness = harness_with_neighbour();
+        // The standing observer, read out of the harness [`knock`] reads it from and
+        // not invented here: a test with an id of its own would agree with the step
+        // about nothing and pass whatever the step named.
+        let observer = harness.chat.principal_id;
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let saw = std::sync::Arc::new(Saw::default());
+        let region =
+            Region::start_friendships(owner_region, FriendAnswer::NamingAStranger, saw.clone())
+                .await;
+        let step = crate::first_hour::Step::find("end-friendship")
+            .expect("the walk names an end-friendship step");
+        let mut built = Built::default();
+        let heard = match knock(&harness, &mut owner, &mut chat, step, &mut built).await {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the severance step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            !matches!(verdict, first_hour::Verdict::Pass),
+            "the severance step recorded a PASS off an echo naming a stranger: \
+             {verdict:?} ({note})"
+        );
+        assert_eq!(
+            saw.named_of(TerminateFriendship::ID),
+            vec![observer],
+            "the walk did not ask the region to end the friendship with the standing \
+             observer"
+        );
+        let request = terminating(walker(), observer);
+        region.stopped(&mut owner, &saw, &request).await;
     }
 }
