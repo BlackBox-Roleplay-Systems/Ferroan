@@ -607,6 +607,20 @@ pub struct SharedRuntime {
     /// A placeholder both [`Self::mark`] and [`Self::forget`] insert starts at
     /// zero, so neither fires for a session that has published nothing yet and
     /// a region with no script never raises the flag.
+    ///
+    /// A test module cannot reach the thread's own call sites. The ten
+    /// assertions in `the_subscription_change_flag_moves_on_the_word_and_not_on_the_call`
+    /// drive [`Self::mark`], [`Self::forget`] and [`Self::publish_subscription`]
+    /// directly, so one of those call sites going missing is invisible to them,
+    /// and none of the ten publishes a word that **shrinks**. Two tests in
+    /// `thread.rs` do both:
+    /// `a_stop_clears_the_published_subscription_and_a_start_restores_it` takes
+    /// the flag after a start, a stop and a re-start, and
+    /// `a_state_change_inside_a_drive_moves_the_published_word` takes it after a
+    /// drive that parks and changes nothing — which must leave the flag down,
+    /// that being 4628's republish — and after two state changes, the second of
+    /// which takes the word back down to the state-entry bit alone. A raiser
+    /// firing only on the way up reddens those two and none of the ten.
     subscriptions_changed: AtomicBool,
 }
 
