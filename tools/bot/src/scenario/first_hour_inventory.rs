@@ -339,9 +339,12 @@ pub(super) enum CreateRead {
 /// carries a different one is an answer to a question the walk already asked and
 /// got -- this walk's own earlier step, or the take whose call passes zero --
 /// and reading it as a wrong answer would put this step's FAIL on a packet that
-/// is not this step's. The hazard runs both ways: a create step whose answer
-/// arrived late would otherwise have its own 267 read by `take-object`, whose
-/// predicate matches on the message number alone. What the callback does buy is
+/// is not this step's. The hazard runs both ways, and the second way is why the
+/// take's predicate matches the callback with it: a create step whose answer
+/// arrived late would have its own 267 read by `take-object`, whose predicate
+/// matched on the message number and the agent id alone before
+/// `first_hour_objects::TAKE_CALLBACK` was added to it, and what that loopback run
+/// did is recorded in `take_read`'s own note. What the callback does buy is
 /// the absence. A region that answers a create with no block carrying *this*
 /// number has not answered it, the wait runs out, and the row records a
 /// `super::first_hour::Verdict::Missing` a gaps line can excuse -- the right

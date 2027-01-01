@@ -263,22 +263,38 @@ pub fn deselect_objects(agent: Agent, local_ids: &[u32]) -> ObjectDeselect {
 }
 
 /// `ParcelObjectOwnersRequest`: the parcel whose prim tally the region is asked to
-/// recount, with no list of return ids.
+/// recount and to send back, with no list of return ids.
 ///
 /// The packet a viewer sends before a parcel select, and the reason is a staleness
 /// rather than a permission. `LandObject.primsOverMe` is the list
 /// `SendForceObjectSelect` (`LandObject.cs` 1750-1772 at Pin10 `7dbaf74dd6`) walks,
-/// and it is refilled only by `ResetOverMeRecords` plus a re-add of every entity of
-/// the region (`LandManagementModule.cs` 1195-1211), which runs only from
-/// `TriggerParcelPrimCountUpdate` -- and the one packet that triggers it is this
-/// one (`LandManagementModule.cs` 1711-1727, `ClientOnParcelObjectOwnerRequest`).
-/// A select on its own therefore reads whatever the last recount left, and an empty
-/// list sends **nothing at all**, because `SendForceClientSelectObjects`'
+/// and the recount rebuilds it from nothing: `ResetOverMeRecords` plus a re-add of
+/// every entity of the region (`LandManagementModule.cs` 1195-1211), run from
+/// `TriggerParcelPrimCountUpdate`. Additions reach the same list as they happen
+/// too -- the module subscribes `OnObjectAddedToScene` at 162 and its handler adds
+/// the prim to the land under it at 1142 -- so a list can be current and still not
+/// be the one the parcel's own tally was written from. A select on its own
+/// therefore reads whatever the last recount left, and an empty list sends
+/// **nothing at all**, because `SendForceClientSelectObjects`'
 /// `while (ObjectIDs.Count > 0)` (`LLClientView.cs` 6928) never runs for one.
+///
+/// **The recount is not all the packet does, and the trigger is not this packet's
+/// alone.** `GetPrimsFree` (`LandObject.cs` 81), the two land edits (769, 783) and
+/// the two land-update sends (997, 1009) run it as well, beside the module's own
+/// request handler (1213-1216). `ClientOnParcelObjectOwnerRequest` (1711-1727)
+/// recounts at 1725 and then answers at 1726 with `land.SendLandObjectOwners`,
+/// which re-reads the same permission gate at 1794, tallies `primsOverMe` by owner
+/// under its lock and hands the tally to `LLClientView.SendLandObjectOwners`
+/// (6975-7007), which `OutPacket`s a `ParcelObjectOwnersReply` at 7006: one data
+/// block per owner, and an empty tally still a packet (7003). A client that may
+/// not edit the parcel is turned away at 1721 before either, and that is the one
+/// case where the request really does send nothing back.
 ///
 /// `ParcelData` carries the local id and nothing else; there is no return-id list
 /// on this packet and none is wanted, since the answer is a tally and not a
-/// selection.
+/// selection. This walk sends the recount and reads neither the recount nor the
+/// tally, because the reply is not in the `select-land` step's answer list and a
+/// packet a step does not name for itself is traffic.
 pub fn parcel_owners(agent: Agent, local_id: i32) -> ParcelObjectOwnersRequest {
     let mut message = ParcelObjectOwnersRequest::default();
     message.agent_data.agent_id = agent.agent_id;
@@ -1046,9 +1062,14 @@ mod tests {
     /// Q967: the owners request names the parcel and the agent, and nothing else.
     ///
     /// `LandManagementModule.ClientOnParcelObjectOwnerRequest` (1711-1727) reads the
-    /// parcel's local id, runs `TriggerParcelPrimCountUpdate` on it and sends nothing
-    /// back, so the packet exists to make the recount happen and the only field a
-    /// builder can get wrong is the one the recount is run for.
+    /// parcel's local id, runs `TriggerParcelPrimCountUpdate` on it at 1725 and
+    /// answers at 1726 with the parcel's owners, so the packet exists to make the
+    /// recount happen and to fetch the tally, and the only field a builder can get
+    /// wrong is the one the recount is run for. The builder sets the agent as well,
+    /// and that is not a free field: the gate at 1721 reads `remote_client.AgentId`
+    /// and turns a client that may not edit the parcel away before either half
+    /// runs. The walk reads neither half -- the reply is not in the step's answer
+    /// list -- so the test holds the three fields and not the answer.
     #[test]
     fn the_parcel_owners_request_names_the_parcel_and_the_agent() {
         let agent = Agent {

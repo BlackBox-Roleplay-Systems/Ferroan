@@ -1914,12 +1914,13 @@ async fn knock(
                 }
                 Standing::Unanswered(heard) => return Knock::Heard(heard),
             };
-            // The recount first, because `primsOverMe` is refilled only by a prim
-            // count update and an empty selection sends nothing at all
-            // (`LLClientView.cs` 6928): a select on its own can be answered by
-            // silence from a region that is working correctly, and
+            // The recount first, because an empty `primsOverMe` sends nothing at
+            // all (`LLClientView.cs` 6928) and a select on its own can therefore
+            // be answered by silence from a region that is working correctly.
             // `ClientOnParcelObjectOwnerRequest` (`LandManagementModule.cs`
-            // 1711-1727) is the packet that triggers it.
+            // 1711-1727) recounts at 1725 and answers with the parcel's owners at
+            // 1726, which is the tally this step does not read; `world.rs`'s note
+            // on the builder carries the pin's lines and the seven triggers.
             let recount = world::parcel_owners(agent, PARCEL);
             if let Err(error) = owner.send(&recount, true).await {
                 return Knock::Refused(error.to_string());
