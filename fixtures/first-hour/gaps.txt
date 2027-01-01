@@ -37,5 +37,14 @@
 # line used to name as its closer, as P5.119. A listed step that begins to pass
 # fails the compare, so a line the run witnesses cannot stay; the run and both
 # determinations are in `docs/found/Q936.md`.
+#
+# `end-friendship` was a row here and is not any more. Q972 gave
+# TerminateFriendship (300) its arm, and the Ferroan leg of the walk recorded
+# `end-friendship PASS the region answered TerminateFriendship` beside the
+# reference's own PASS, so the compare refused the row for beginning to work while
+# this file still named it as a gap; with the row gone the compare leaves
+# `look-at-profile`, which no line excuses because the reference region does not
+# answer it either. Both legs ran on `FERROAN_LIVE_PORT_BASE=24576`, a multiple of
+# 32 clear of the canonical block another lane's grid held, and the run, both
+# recordings and the determinations are in `docs/found/Q972.md`.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
-end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
