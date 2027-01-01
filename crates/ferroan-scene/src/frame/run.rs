@@ -169,11 +169,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             // existing actor and recreates nothing (`SceneObjectPart.cs`
             // 1754–1757 and `JoltPrim.cs` 2571–2580 at Pin10 `7dbaf74dd6`).
             // `gates` is the same difference the other way round: the moves the
-            // worker is asked for after the loop. Both read the two lists as
-            // the same parts, and when they are not — a different part count, a
-            // part reordered — `carries_old_gate` is shorter or unequal and
-            // every test below answers false, so the recreate takes the root as
-            // it always has.
+            // worker is asked for after the loop. Both read the two lists as the
+            // same parts, which `same_parts` alone establishes: `carries_old_gate`
+            // is a zip, a zip stops at the shorter list, and a root whose part
+            // count moved would be compared against a prefix of itself.
+            let same_parts = old.len() == prims.len();
             let carries_old_gate: Vec<ferroan_physics::ScenePrim> = old
                 .iter()
                 .zip(&prims)
@@ -182,7 +182,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                     ..*now
                 })
                 .collect();
-            let gates: Vec<(u32, bool)> = if old.len() == prims.len() {
+            let gates: Vec<(u32, bool)> = if same_parts {
                 old.iter()
                     .zip(&prims)
                     .filter(|(was, now)| was.wants_contact_events != now.wants_contact_events)
@@ -192,7 +192,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 Vec::new()
             };
             let mut kept = false;
-            if old.len() == prims.len() && carries_old_gate == old {
+            if same_parts && carries_old_gate == old {
                 // Only the gate moved. Q932: `JoltPrim.SubscribeEvents` and
                 // `UnSubscribeEvents` (`JoltPrim.cs` 2286–2296 at Pin9
                 // `41f18f983b`) flip the contact-event gate where the part stands
@@ -203,7 +203,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 // (5415–5449) subscribes and unsubscribes an actor and never
                 // re-places one.
                 kept = true;
-            } else if material_only(&old, &carries_old_gate) {
+            } else if same_parts && material_only(&old, &carries_old_gate) {
                 materials.extend(
                     old.iter()
                         .zip(&carries_old_gate)
@@ -211,7 +211,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                         .map(|(_, now)| (now.local, now.friction, now.restitution)),
                 );
                 kept = true;
-            } else if shape_only(&old, &carries_old_gate) {
+            } else if same_parts && shape_only(&old, &carries_old_gate) {
                 // `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168) re-cook
                 // the part where it is: a lone part keeps its body and its
                 // handle, and a welded part keeps its place in its root's
@@ -225,7 +225,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                         .map(|(_, now)| *now),
                 );
                 kept = true;
-            } else if buoyancy_only(&old, &carries_old_gate) {
+            } else if same_parts && buoyancy_only(&old, &carries_old_gate) {
                 // `JoltPrim.Buoyancy` (`JoltPrim.cs` 1784–1808) rewrites the
                 // body's stored value and its gravity factor in place, with a
                 // wake: the body stays where the fall left it, as a
