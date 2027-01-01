@@ -1346,6 +1346,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // a packet the sender's own feed carries.
             | SceneCall::PrivateMessage(_)
             | SceneCall::GroupNoticeSend(_)
+            // Q771's accept and decline post the same way: the pin's two arms
+            // (`GroupsModule.cs` 535-587 and 589-648) return void and answer the
+            // viewer with packets on its feed — the create-update at 586 or 643
+            // and the refusal alert at 582 — and not with a scene reply.
+            | SceneCall::GroupNoticeAttachment(_)
             | SceneCall::EstateChangeInfo(_)
             // Q726's estate commands answer `Applied` too: the restart is the
             // pin's void delegate, and the home and kick raises answer Applied
@@ -29397,9 +29402,13 @@ async fn notice_post(name: &str, dialog: u8) -> Option<crate::group_notice_send:
     // The worker asks the stub on its own task, so the record is waited
     // for here and not read the instant the packet was handled. The wait
     // ends on the record: a dialog the switch routes here posts within a
-    // few yields, and one it leaves alone — 33, 34 and 37 above — runs the
-    // loop to its bound and still posts nothing, which is the negative
-    // assertion the test below makes of them.
+    // few yields, and one it leaves alone — 37 above — runs the loop to
+    // its bound and still posts nothing, which is the negative assertion
+    // the test below makes of it.
+    //
+    // The stub records `SceneCall::GroupNoticeSend` alone. A dialog the switch
+    // routed to another variant would therefore read as one left alone, which is
+    // why Q771's two dialogs are witnessed by `notice_call` and not here.
     for _ in 0..1024 {
         if !posted
             .lock()
@@ -29449,24 +29458,24 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
         .expect("the recorded dialog is a byte");
     assert_eq!(dialog, crate::group_notice_send::DIALOG_GROUP_NOTICE);
 
-    // The three the fixture's own env block names as belonging elsewhere — 33 and 34
-    // to Q771 (P5.29) and 37 to the request path — which the switch leaves alone.
-    // They go first, so a refusal that killed the circuit would show up as a missing
-    // post below and not as a quiet pass.
-    for key in [
-        "dialog_group_notice_inventory_accepted",
-        "dialog_group_notice_inventory_declined",
-        "dialog_group_notice_requested",
-    ] {
-        let other = notice_value(&env, key)
-            .parse::<u8>()
-            .expect("the recorded dialog is a byte");
-        assert_ne!(other, dialog, "{key} is not the notice's own dialog");
-        assert!(
-            notice_post("4", other).await.is_none(),
-            "dialog {other} posts nothing"
-        );
-    }
+    // 37, the request path's, which this switch leaves alone. It goes first, so a
+    // refusal that killed the circuit would show up as a missing post below and not
+    // as a quiet pass.
+    //
+    // Q942 wrote this loop over three keys and two of them — 33 and 34, which Q771
+    // (P5.29) now answers — were **vacuous**: `notice_post`'s recording stub keeps
+    // `SceneCall::GroupNoticeSend` and drops every other variant, so a dialog routed
+    // to a different post read here as one left alone. They are in
+    // `a_group_notice_accept_and_decline_post_the_scene_call`, whose stub records
+    // every variant, and 37 is the only negative left here.
+    let requested = notice_value(&env, "dialog_group_notice_requested")
+        .parse::<u8>()
+        .expect("the recorded dialog is a byte");
+    assert_ne!(requested, dialog, "the request path is not the notice's own dialog");
+    assert!(
+        notice_post("4", requested).await.is_none(),
+        "dialog {requested} posts nothing"
+    );
 
     for name in ["4", "6"] {
         let pair = notice_pairs(name, "in ");
@@ -29510,6 +29519,199 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
         );
     }
 }
+
+/// Q771 (P5.29): dialogs 33 and 34, the viewer answering a notice it was sent, are
+/// the same handler's other two branches and ride the same switch. Each posts one
+/// [`SceneCall::GroupNoticeAttachment`], and this is the decode half of both doors:
+/// the region's tests in `ferroan-region` witness everything from
+/// `group_notice_attachment_post` onward and this witnesses the switch that produces
+/// that post.
+///
+/// It has a helper of its own and not a second assertion in
+/// [`a_group_notice_dialog_posts_the_scene_call`], and the reason is worth recording
+/// because it is a test that could not otherwise fail: that test's recording stub
+/// keeps `SceneCall::GroupNoticeSend` and drops every other variant, so a dialog the
+/// switch routed to a *different* post read there as one it left alone. Q942 wrote
+/// that loop over 33, 34 and 37 as three negatives and only 37 was ever a real one.
+/// This helper records every variant, and the negative below is 37 alone.
+///
+/// The pin reads four fields off the block for these two: 354's `remoteClient.AgentId`
+/// as the agent, 539's and 593's `new UUID(im.imSessionID)` as the notice, 552-554's
+/// first sixteen bytes of `im.binaryBucket` as the folder, and the dialog byte
+/// itself, which decides which of 535 and 589 runs. It reads no `toAgentID` — 568
+/// takes one into `giver` and 570 overwrites it before anything reads it — and no
+/// message, no name, no timestamp and no region id, and the packet below sets a
+/// session id and a region id that are neither the notice's nor the group's so that a
+/// post which took either would fail rather than pass.
+#[tokio::test]
+async fn a_group_notice_accept_and_decline_post_the_scene_call() {
+    let env = notice_pairs("", "env ");
+    for (key, want) in [
+        (
+            "dialog_group_notice_inventory_accepted",
+            crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+        ),
+        (
+            "dialog_group_notice_inventory_declined",
+            crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+        ),
+    ] {
+        let recorded = notice_value(&env, key)
+            .parse::<u8>()
+            .expect("the recorded dialog is a byte");
+        assert_eq!(recorded, want, "{key} names the dialog the switch reads");
+    }
+
+    // 37 is the third dialog the fixture's env block names and the only one of the
+    // three this row does not answer: `GroupNoticeRequested` is Q767's read side and
+    // its post is `SceneCall::GroupNoticeRequest`. It is the negative this test can
+    // still make, and it is made against a stub that records every variant.
+    let requested = notice_value(&env, "dialog_group_notice_requested")
+        .parse::<u8>()
+        .expect("the recorded dialog is a byte");
+    assert!(
+        notice_call("13b", requested).await.is_none(),
+        "dialog {requested} posts no attachment post"
+    );
+
+    for name in ["13b", "13c"] {
+        let pair = notice_pairs(name, "in ");
+        let value = |key: &str| notice_value(&pair, key);
+        let dialog = value("dialog")
+            .parse::<u8>()
+            .expect("the case's own dialog parses");
+        let post = notice_call(name, dialog)
+            .await
+            .unwrap_or_else(|| panic!("case {name}: dialog {dialog} posts a scene call"));
+        let SceneCall::GroupNoticeAttachment(packet) = post else {
+            panic!("case {name}: the switch posted {post:?}, not the attachment's");
+        };
+        assert_eq!(packet.dialog, dialog, "case {name}: the dialog rides the post");
+        assert_eq!(
+            packet.from_agent,
+            value("agent").parse::<Uuid>().expect("the recorded agent"),
+            "case {name}: 354's `remoteClient.AgentId`, the id the circuit matched \
+             against this connection and which the block carries no field of its own \
+             to replace"
+        );
+        assert_eq!(
+            packet.notice,
+            value("notice_id")
+                .parse::<Uuid>()
+                .expect("the recorded notice"),
+            "case {name}: 539's and 593's `new UUID(im.imSessionID)`"
+        );
+        // 552-554's cut. Case 13b records the sixteen bytes and 13c records no
+        // bucket at all, which is 553's false and 549's zero id standing; the
+        // decline arm reads no part of the block, so both are the right answer.
+        match pair
+            .iter()
+            .find(|(key, _)| key == "bucket")
+            .map(|(_, text)| text.as_str())
+        {
+            Some(text) => {
+                let bytes = notice_bytes(text);
+                assert_eq!(
+                    bytes.len(),
+                    value("bucket_length").parse::<usize>().expect("the recorded length"),
+                    "case {name}: the recorded bucket is the length it names"
+                );
+                let mut expected = [0u8; 16];
+                expected.copy_from_slice(bytes.first_chunk::<16>().expect("sixteen bytes"));
+                assert_eq!(
+                    packet.bucket,
+                    Some(expected),
+                    "case {name}: 552-554 read the first sixteen and the switch cut \
+                     no further"
+                );
+            }
+            None => assert_eq!(
+                packet.bucket,
+                None,
+                "case {name}: no block, so 553's test is false and 549's zero stands"
+            ),
+        }
+    }
+}
+
+/// One dialog over the packet case `name` recorded, with **every** scene call the
+/// switch made out of it.
+///
+/// [`notice_post`] is the same shape for dialog 32's post alone; see the test above
+/// for why a second variant needed a second helper rather than a second assertion.
+async fn notice_call(name: &str, dialog: u8) -> Option<SceneCall> {
+    let pair = notice_pairs(name, "in ");
+    let value = |key: &str| notice_value(&pair, key);
+    let expect = identity(value("agent").parse().expect("the recorded agent"));
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posted = Arc::clone(&posted);
+        Arc::new(move |_agent, call| {
+            posted
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            Ok(SceneReply::Applied).into()
+        })
+    });
+    // The worker is armed here the way `notice_post` arms it and for the reason its
+    // comment gives: without an engine installed the post would be admitted and
+    // dropped silently.
+    let scene = state
+        .login_scene
+        .clone()
+        .expect("the stub installed above is the scene the worker asks");
+    let (engine, _answers) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
+
+    let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.message_block.to_agent_id = value("to_group").parse().expect("the recorded group");
+    packet.message_block.id = value("notice_id").parse().expect("the recorded notice");
+    // Not decoys for anything these two arms read: 535-648 takes no region id and no
+    // session id of its own, and both are set to figures that are neither.
+    packet.message_block.region_id = expect.region_id;
+    packet.message_block.dialog = dialog;
+    // A name with a second one behind its NUL, so a post that read 503's field here
+    // would carry something the case never recorded.
+    packet.message_block.from_agent_name = b"Second Name\0Third Name\0".to_vec();
+    packet.message_block.message = b"No message is read\0".to_vec();
+    packet.message_block.from_group = true;
+    packet.message_block.offline = 1;
+    if let Some(text) = pair
+        .iter()
+        .find(|(key, _)| key == "bucket")
+        .map(|(_, text)| text.as_str())
+    {
+        packet.message_block.binary_bucket = notice_bytes(text);
+    }
+
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 7, &[])).await;
+
+    for _ in 0..1024 {
+        if !posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    let mut posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        posted.len() <= 1,
+        "one dialog posts at most one scene call, and this posted {}",
+        posted.len()
+    );
+    posted.pop()
+}
+
 
 /// Q942's FIX 1: a (58) notice-list request sent after a group notice must
 /// not reach the region before that notice's work is done. The pin's

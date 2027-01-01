@@ -447,6 +447,21 @@ impl State {
         self.request_group(expect, SceneCall::GroupNoticeSend(packet), |_| None)
     }
 
+    /// `GroupsModule.OnInstantMessage`'s two attachment arms (`GroupsModule.cs`
+    /// 535-587 and 589-648 at Pin10), which the viewer reaches with dialog 33 or 34
+    /// on the packet above (Q771). The same post, the same worker and the same void
+    /// answer as [`Self::request_group_notice_send`]: the pin's arms are `void`, and
+    /// what the viewer reads back — the create-update at 586 and 643, or the refusal
+    /// alert at 582 — the region's worker posts to the frame's feed and not through
+    /// this call.
+    pub(super) fn request_group_notice_attachment(
+        &mut self,
+        expect: &CircuitExpect,
+        packet: crate::group_notice_attachment::Packet,
+    ) -> Result<(), CircuitError> {
+        self.request_group(expect, SceneCall::GroupNoticeAttachment(packet), |_| None)
+    }
+
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
     /// before the request is queued, as the pin reads and writes it in its

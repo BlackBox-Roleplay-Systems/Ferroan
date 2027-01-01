@@ -20,6 +20,7 @@ mod entity_feed;
 mod estate_owner_message;
 pub mod friends;
 mod group_chat;
+mod group_notice_attachment;
 mod group_notice_send;
 mod map_items;
 mod material;
@@ -84,6 +85,10 @@ pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use group_chat::{
     DIALOG_SESSION_ADD, DIALOG_SESSION_DROP, DIALOG_SESSION_GROUP_START, DIALOG_SESSION_SEND,
     Packet as GroupChatPacket, is_session_dialog,
+};
+pub use group_notice_attachment::{
+    DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED, DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+    Packet as GroupNoticeAttachmentPacket,
 };
 pub use group_notice_send::{DIALOG_GROUP_NOTICE, Packet as GroupNoticeSendPacket};
 pub use handshake::{HandshakeConfig, StoredHandshake};
