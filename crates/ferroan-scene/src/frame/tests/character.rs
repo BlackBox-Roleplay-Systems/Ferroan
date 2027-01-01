@@ -24,9 +24,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::{
-    EAST, FRAME_TIME, REGION_SIZE, Scene, answer, arrive_in, bare_scene, default_jolt_config,
-    flat_map, hand_to_physics, no_physics, object_scene, pose_at, step_avatars, sync_prim_bodies,
-    take_physics_heartbeat, tick,
+    EAST, FRAME_TIME, REGION_SIZE, Scene, answer, arrive_at_rest, arrive_in, bare_scene,
+    default_jolt_config, flat_map, hand_to_physics, hold_for_arrival, no_physics, object_scene,
+    pose_at, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
 };
 use crate::animation::{MOTION_JUMPING, MOTION_ON_SURFACE, MOTION_PREJUMPING};
 use crate::frame::character::{
@@ -6976,10 +6976,17 @@ fn a_press_reported_under_the_stand_in_owner_launches_on_no_later_post() {
 /// `_jumpLatched` (`JoltCharacter.cs` 56) starts false.
 ///
 /// The route table, which door or function each takes and what happens to the
-/// press, is in `docs/found/Q981.md`. These four are the four it names a test
-/// for: the review's own case, the same with a sit on a prim, one teleport, and
-/// the control where the same actor stays standing across the pause and keeps
-/// its press.
+/// press, is in `docs/found/Q981.md`, and this enum is the routes it names: the
+/// four the review's case asks for — the review's own, the same with a sit on a
+/// prim, one teleport, and the control where the same actor stays standing
+/// across the pause and keeps its press — and the three the self-review found
+/// uncovered, a sit target, the non-finite branch and the child agent, which
+/// runs the two doors as the pair production runs them. The two doors cannot be
+/// separated by any route, because every production caller of one pairs it with
+/// the other, so each has a test of its own at the foot of this file. The
+/// eighth writer, `TeleportOnEject`, needs a rezzed parcel under a freeze, which
+/// `frame/tests/parcel_freeze_eject_replay.rs` drives off a fixture, and no
+/// test here reaches it.
 enum Q981Paused {
     /// Nothing at all, which is the control. The same actor stands across the
     /// pause and keeps the press, and that is the pin's answer to the same
@@ -7002,6 +7009,28 @@ enum Q981Paused {
     /// `AddToPhysicalScene` pair (1885, 1888) Ferroan stands with
     /// `Body::clear_contact` and nothing else.
     Teleport,
+    /// A sit target, the third seat writer and the one `PrimSit` does not reach:
+    /// `Body::set_sit` writes the seat the engine's own answers with, and the
+    /// pin takes the actor away on it at `HandleAgentSit` (3817) before it
+    /// writes it. `Body::stand_up` clears no press of its own —
+    /// `Animator::stand_up` sets the animation and the movement and leaves
+    /// `jump_press` alone — so the sit's clear is the only thing between the
+    /// press and the resume.
+    SitTarget,
+    /// `handle_movement`'s non-finite branch, the one route Ferroan answers
+    /// differently from the pin: `ScenePresence.cs` 2774-2791 takes the actor
+    /// away around the fix, where Ferroan writes the centre back from
+    /// `last_finite` and keeps the flag, so the press goes at the branch
+    /// instead. The pose is poisoned before the beat and the branch is the only
+    /// thing that restores it.
+    NonFinite,
+    /// The child agent, the route the table names at 1791: `Request::MakeChild`
+    /// pairs `set_child(true)` with `remove_actor`, and the way back is a
+    /// re-arrival, `arrive_at_rest`, which pairs `set_child(false)` with
+    /// `add_actor`. Both ends are doors and a route that runs both cannot say
+    /// which one dropped the press, so this is the route as production runs it
+    /// and the two door tests are what separates them.
+    ChildAgent,
 }
 
 /// One resumed beat: where the worker put the avatar, what it was doing when it
@@ -7050,20 +7079,16 @@ fn q981_post(physics: &Physics, scene: &mut Scene, map: &Heightmap, agent: Uuid)
     }
 }
 
-/// The review's case and its three neighbours on the real worker: one avatar
-/// arrived on flat ground and placed, one Page Up with finish-animation, then
-/// `paused` while the physics is off, then [`Q981_FRAMES`] beats of the resume.
+/// One avatar pressing, on the real worker: arrived on flat ground and placed,
+/// the beat that puts it on the ground and the post that drains it, then one
+/// Page Up with finish-animation. No post runs after the press, so the report
+/// is still on the animator when this answers — which is what
+/// [`q981_across_a_pause`] and the two door tests at the foot of this file both
+/// start from.
 ///
-/// The pause is `frame/run.rs` 735's gate and not a call: with `physics_enabled`
-/// false the loop takes no heartbeat, so none of the four legs runs and the
-/// press stays on the animator. The same gate is what keeps the seat in the map
-/// across the sit and the stand, because `work_for` is the only remover and it
-/// is behind it too — so the resume finds a placed seat and a press and writes
-/// the one onto the other.
-///
-/// The answer is the resumed beats and the centre the arrival answered, which is
-/// the ground the avatar stands on to within [`Q910_SETTLE`].
-fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>, f32) {
+/// The answer is the rig, the agent, the map, and the centre the arrival
+/// answered, which is the ground the avatar stands on to within [`Q910_SETTLE`].
+fn q981_press(agent_id: u128) -> (Physics, Scene, Uuid, Heightmap, f32) {
     let (physics, mut scene, agent, map) = q910_rig(agent_id);
     let seat = [128.0, 128.0, 0.0];
     let arrived = q910_arrive(&physics, &mut scene, agent, &map, seat);
@@ -7098,12 +7123,31 @@ fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>,
             CONTROL_UP_POS | CONTROL_FINISH_ANIM,
         ),
     );
-    sequence += 1;
     assert_eq!(
         scene.presences[&agent].body.animator().state(),
         MOTION_JUMPING,
-        "the press put the animator in the jump"
+        "the press put the animator in the jump, and the press with it"
     );
+    (physics, scene, agent, map, ground)
+}
+
+/// The review's case and its six neighbours on the real worker: [`q981_press`],
+/// then `paused` while the physics is off, then [`Q981_FRAMES`] beats of the
+/// resume.
+///
+/// The pause is `frame/run.rs` 735's gate and not a call: with `physics_enabled`
+/// false the loop takes no heartbeat, so none of the four legs runs and the
+/// press stays on the animator. The same gate is what keeps the seat in the map
+/// across the sit and the stand, because `work_for` is the only remover and it
+/// is behind it too — so the resume finds a placed seat and a press and writes
+/// the one onto the other.
+///
+/// The answer is the resumed beats and the ground [`q981_press`] answered.
+fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>, f32) {
+    let (physics, mut scene, agent, map, ground) = q981_press(agent_id);
+    // [`q981_press`] ran two beats, so the filter holds sequence 2 and
+    // `apply` drops anything at or below it.
+    let mut sequence = 3;
 
     // The physics goes off, and the route runs while no post can collect.
     scene.physics_enabled = false;
@@ -7184,6 +7228,75 @@ fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>,
                 "and the body is still stepping"
             );
         }
+        Q981Paused::SitTarget => {
+            use crate::motion::SitSeat;
+            let body = &mut scene.presences.get_mut(&agent).expect("the presence").body;
+            body.set_sit(SitSeat {
+                part: Uuid::from_u128(0x981_000B),
+                group_local_id: 117,
+                offset: [0.0, 0.0, 0.0],
+            });
+            assert!(body.is_sitting(), "the sit target seated it");
+            assert!(!body.steps(), "and took the actor out of the tick");
+            body.stand_up();
+            assert!(!body.is_sitting(), "the stand stood it up");
+            assert!(body.steps(), "and gave it back a stepping body");
+        }
+        Q981Paused::NonFinite => {
+            // Poison the centre. The branch is the first thing
+            // `handle_movement` reads, and the only thing that restores it: a
+            // poisoned centre that survived would be repaired by the resume's
+            // own write-back and prove nothing.
+            let avatar = scene.presences.get_mut(&agent).expect("the presence");
+            avatar.pose.position[2] = f32::NAN;
+            inbound(
+                &mut scene,
+                agent,
+                &update_at(Q981_FIRST_MS + 2 * Q981_BEAT_MS, sequence, 0),
+            );
+            // No `sequence += 1` here as in the other arms: this is the arm's
+            // only beat and nothing reads the counter after the match.
+            let restored = scene.presences[&agent].pose.position;
+            assert!(
+                (restored[2] - ground).abs() <= Q910_SETTLE,
+                "the branch restored the centre to {} from the poisoned one",
+                restored[2]
+            );
+            assert!(
+                scene.presences[&agent].body.is_colliding(),
+                "and kept the contact flag, which is Ferroan's side of the \
+                 pin's `isphysical`"
+            );
+        }
+        Q981Paused::ChildAgent => {
+            use crate::frame::Request;
+            let (reply, _stored) = tokio::sync::oneshot::channel();
+            assert!(
+                answer(
+                    Request::MakeChild { agent, reply },
+                    &mut scene,
+                    Some(&map),
+                    &[],
+                    0,
+                    no_physics(),
+                    Some(&physics),
+                ),
+                "the child request was answered"
+            );
+            let avatar = scene.presences.get_mut(&agent).expect("the presence");
+            assert!(avatar.body.is_child(), "the request made it a child");
+            assert!(
+                !avatar.body.steps(),
+                "and took the actor with it, as `MakeChildAgent` (1791) does"
+            );
+            // The way back is the re-arrival, which is `arrive_at_rest`:
+            // `set_child(false)` and a fresh actor.
+            arrive_at_rest(avatar, 0.0);
+            assert!(
+                avatar.body.steps(),
+                "and the re-arrival gave it back a stepping body"
+            );
+        }
     }
 
     // The physics comes back and the four legs run again. No viewer update runs
@@ -7198,7 +7311,7 @@ fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>,
     (resumed, ground)
 }
 
-/// The assertion the three dropping routes share: the press the animator made
+/// The assertion the six dropping routes share: the press the animator made
 /// before the pause reached no seat, and the avatar stayed on the ground it
 /// stood on.
 ///
@@ -7367,5 +7480,97 @@ fn a_press_held_across_a_pause_launches_when_the_physics_comes_back() {
         land < resumed.len(),
         "the flight of {rise} m landed inside {} beats",
         resumed.len()
+    );
+}
+
+/// Q981's fix round, the third seat writer: a sit target, which is the seat the
+/// engine's own answers with and the one `PrimSit`'s object-seat flag does not
+/// reach. The pin takes the actor away at `HandleAgentSit` (3817) before it
+/// writes the seat, and `Body::stand_up` gives the sitter back a new actor at
+/// 3418.
+///
+/// What earns it a test of its own is that `Body::stand_up` clears no press:
+/// `Animator::stand_up` sets the sit animation and the movement and leaves
+/// `jump_press` alone, so the sit's clear is the only thing between the press
+/// and the resume. `set_object_seat` and `set_sit` are the two halves of one
+/// seat and the pin takes the actor away on both, at 3738 and 3817.
+#[test]
+fn a_press_outlives_a_sit_target_and_a_stand_up_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_000B, Q981Paused::SitTarget);
+    q981_assert_no_rise(&resumed, ground, "the sit target and the stand");
+}
+
+/// The non-finite branch, the one route of the eight Ferroan answers differently
+/// from the pin: `ScenePresence.cs` 2774-2791 takes the actor away around the
+/// fix — `isphysical`, then `RemoveFromPhysicalScene` and
+/// `AddToPhysicalScene(false)` — while Ferroan writes the centre back from
+/// `last_finite` and keeps the flag, so the press goes at the branch instead.
+///
+/// The route is the poisoning and one beat: the branch is the first thing
+/// `handle_movement` reads, and the arm's own assertion is what witnesses the
+/// branch ran rather than the centre being repaired downstream by the resume's
+/// write-back.
+#[test]
+fn a_press_outlives_a_non_finite_position_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_000C, Q981Paused::NonFinite);
+    q981_assert_no_rise(&resumed, ground, "the non-finite position");
+}
+
+/// The child agent, the route the table names at 1791, and the one that runs
+/// both doors: `Request::MakeChild` pairs `set_child(true)` with `remove_actor`
+/// and the re-arrival that follows pairs `set_child(false)` with `add_actor`.
+///
+/// A route that runs both cannot say which one dropped the press, so this test
+/// is the route as production runs it — the child flag closing `steps()` at one
+/// end and the fresh actor at the other — and the two below are what separates
+/// the doors.
+#[test]
+fn a_press_outlives_a_child_agent_and_a_re_arrival_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_000D, Q981Paused::ChildAgent);
+    q981_assert_no_rise(&resumed, ground, "the child agent and the re-arrival");
+}
+
+/// The two doors, each on its own, which no route test can separate: every
+/// production caller of one pairs it with the other. `Request::Arrive`'s hop
+/// takes the actor away through `hold_for_arrival` and the arrival that follows
+/// builds a fresh one through `arrive_at_rest`, and so does the child agent
+/// route above, so a route that runs both leaves the press dropped by whichever
+/// clear fires first and a deleted clear on the other invisible.
+///
+/// The witness that a press was there is `MOTION_JUMPING`, which `determine`
+/// writes at the same two sites as the press, and the control that this exact
+/// setup reports one is `a_finish_anim_press_reports_at_once_and_not_again`.
+/// `take_jump_press` is the only reader and it consumes, so the door runs
+/// between the two and the empty take is the answer.
+#[test]
+fn a_press_dies_at_the_door_that_takes_the_actor_away() {
+    let (_physics, mut scene, agent, _map, _ground) = q981_press(0x981_000E);
+    let avatar = scene.presences.get_mut(&agent).expect("the presence");
+    hold_for_arrival(avatar);
+    assert!(!avatar.body.has_actor(), "the door took the actor away");
+    assert!(
+        avatar.body.take_jump_press().is_none(),
+        "and the press that belonged to the actor it took went with it"
+    );
+}
+
+/// The other door, and the same argument: `hold_for_arrival` is the pin's
+/// `RemoveFromPhysicalScene` and this is its `AddToPhysicalScene`, which builds
+/// a fresh `CharacterVirtual` whose `_jumpLatched` starts false
+/// (`JoltCharacter.cs` 56) whatever the animator still holds. The stored height
+/// is zero, which takes the pin's 1.9 default as an arrival of no appearance
+/// does.
+#[test]
+fn a_press_dies_at_the_door_that_builds_a_fresh_actor() {
+    let (_physics, mut scene, agent, _map, _ground) = q981_press(0x981_000F);
+    let avatar = scene.presences.get_mut(&agent).expect("the presence");
+    arrive_at_rest(avatar, 0.0);
+    assert!(
+        avatar.body.steps(),
+        "the door gave the presence a fresh actor"
+    );
+    assert!(
+        avatar.body.take_jump_press().is_none(),
+        "and the press that belonged to the actor it replaces died with it"
     );
 }
