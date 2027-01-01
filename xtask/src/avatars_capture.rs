@@ -2408,14 +2408,12 @@ mod tests {
         // full block the capture carries for it.
         let mut local_id = None;
         for packet in outgoing(&kept) {
-            if packet.id == ObjectUpdate::ID {
-                if let Some(report) =
+            if packet.id == ObjectUpdate::ID
+                && let Some(report) =
                     full_avatar(&packet, &[owner, chat]).expect("a full block decodes")
-                {
-                    if report.agent == Some(owner) {
-                        local_id = Some(report.local_id);
-                    }
-                }
+                && report.agent == Some(owner)
+            {
+                local_id = Some(report.local_id);
             }
         }
         let local_id = local_id.expect("the capture carries a full block for the owner");
