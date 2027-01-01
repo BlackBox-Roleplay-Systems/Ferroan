@@ -47,14 +47,21 @@
 //! patterns compare equal in either sign, because the pin's carries the sign
 //! bit and Rust's does not and nothing downstream can tell them apart.
 //!
-//! The three `sourceText` rows are recordings against the pinned reference text
-//! and not behavioural ones — the oracle read the sentences out of the source,
-//! it did not run them — so this file asserts the sentences Ferroan sends as
-//! literals and says where each is checked: the miss sentence by
-//! `landmark_miss_body` in `crates/ferroan-scene/src/frame/scene_landmark_teleport.rs`,
-//! and `"Landmark region not found"` as `ferroan_client::teleport::LANDMARK_NO_REGION`,
+//! The six `sourceText` rows are recordings against the pinned reference text
+//! and not behavioural ones — the oracle read the sentences and the delivery
+//! category out of the source, it did not run them — so this file asserts the
+//! sentences Ferroan sends as literals and says where each is checked: the miss
+//! sentence by `landmark_miss_body` in
+//! `crates/ferroan-scene/src/frame/scene_landmark_teleport.rs`, and
+//! `"Landmark region not found"` as `ferroan_client::teleport::LANDMARK_NO_REGION`,
 //! which this crate cannot read. A literal asserted here is a transcription of
-//! that declaration, not a link to it.
+//! that declaration, not a link to it. The two the viewer's own asset door
+//! sends — `landmark-no-asset` and `landmark-unreadable` — are transcribed and
+//! consumed where they are sent, by
+//! `the_viewer_asset_door_answers_the_pins_two_failure_sentences` in
+//! `crates/ferroan-client/src/circuit_tests.rs`, which reads the row instead of
+//! restating it; `region-handle-delivery` is the category that reply travels on
+//! and is consumed by the Land-bucket case in that file.
 
 use super::{LandmarkDecode, decode_asset_landmark};
 use crate::inventory_edits::{dotnet_single_parse, long_to_uints};
@@ -780,27 +787,46 @@ fn the_landmark_culture_section_names_the_separators_the_divergence_rides() {
     );
 }
 
-/// The two sentences, read out of the pinned source text by the oracle and not
-/// executed there. This side asserts the literals it sends; see the module doc
-/// for where each is declared and checked.
+/// The sentences and the delivery category, read out of the pinned source text
+/// by the oracle and not executed there. This side asserts the literals it
+/// sends; see the module doc for where each is declared and checked.
 #[test]
-fn the_two_landmark_sentences_are_the_ones_ferroan_sends() {
+fn the_landmark_sentences_are_the_ones_ferroan_sends() {
     let round = round();
     let rows = round["sourceText"]
         .as_array()
         .unwrap_or_else(|| panic!("the fixture carries a sourceText section"));
-    assert_eq!(rows.len(), 3, "the three source-text rows");
+    // Five sentences and one category, and the split is asserted rather than
+    // only the total: a row that arrived with neither kind would otherwise be
+    // counted and pass.
+    let sentences = rows
+        .iter()
+        .filter(|row| row["kind"].as_str() == Some("source-text"))
+        .count();
+    let categories = rows
+        .iter()
+        .filter(|row| row["kind"].as_str() == Some("source-category"))
+        .count();
+    assert_eq!(sentences, 5, "the five recorded sentences");
+    assert_eq!(categories, 1, "the one recorded delivery category");
+    assert_eq!(rows.len(), 6, "and no row of any other kind");
     for row in rows {
         let name = row["name"].as_str().expect("a row name");
-        assert_eq!(
-            row["kind"].as_str().expect("a kind"),
-            "source-text",
+        assert!(
+            matches!(
+                row["kind"].as_str().expect("a kind"),
+                "source-text" | "source-category"
+            ),
             "{name}: the oracle read this out of the pinned text and did not run it"
         );
         assert_eq!(
             row["fileSha256"].as_str().expect("a file sha").len(),
             64,
             "{name}: a SHA-256 of the whole pinned file"
+        );
+        assert!(
+            row["note"].as_str().expect("a note").len() > 40,
+            "{name}: a row that records a line says why that line is the pin's answer"
         );
     }
 
@@ -894,6 +920,123 @@ fn the_two_landmark_sentences_are_the_ones_ferroan_sends() {
             .as_str()
             .expect("a file"),
         "the sentence is recorded twice because two modules send it"
+    );
+
+    // The viewer's own two asset sentences, both out of
+    // `HandleTeleportLandmarkRequest`. Ferroan's are
+    // `ferroan_client::teleport::LANDMARK_NO_ASSET` and `…::LANDMARK_UNREADABLE`,
+    // which this crate cannot read; the consumption that matters is in
+    // `crates/ferroan-client/src/circuit_tests.rs`, where the door's test reads
+    // these two rows and asserts the packet carries what they record.
+    for (name, line, sentence) in [
+        (
+            "landmark-no-asset",
+            10730,
+            "Could not find the landmark asset data",
+        ),
+        (
+            "landmark-unreadable",
+            10743,
+            "Could not read the landmark asset data",
+        ),
+    ] {
+        let row = source_row(&round, name);
+        assert_eq!(
+            row["file"].as_str().expect("a file"),
+            "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+            "{name}: the viewer's own handler and not a module's"
+        );
+        assert_eq!(
+            row["line"].as_u64().expect("a line number"),
+            line,
+            "{name}: the line the pin sends from"
+        );
+        assert_eq!(
+            row["sentence"].as_str().expect("the recorded sentence"),
+            sentence,
+            "{name}: the sentence the viewer hears"
+        );
+        let literals = row["stringLiterals"]
+            .as_array()
+            .expect("the literals on the line");
+        assert_eq!(
+            literals.len(),
+            1,
+            "{name}: one literal, because neither sentence interpolates the asset"
+        );
+        assert_eq!(
+            literals[0].as_str().expect("the literal"),
+            sentence,
+            "{name}: the literal and the sentence are the same text"
+        );
+        assert!(
+            row["landmark"].is_null(),
+            "{name}: the sentence takes no argument"
+        );
+        assert!(
+            row["sourceLine"]
+                .as_str()
+                .expect("a source line")
+                .contains(sentence),
+            "{name}: the recorded source line carries the sentence verbatim"
+        );
+    }
+    assert_ne!(
+        source_row(&round, "landmark-no-asset")["line"],
+        source_row(&round, "landmark-unreadable")["line"],
+        "the two answers are two sends and not one"
+    );
+
+    // The category the region-handle reply travels on. It is not a sentence and
+    // carries no string literal, which is why the oracle gives it its own kind:
+    // `SendRegionHandle`'s line names a `ThrottleOutPacketType` member and
+    // nothing a sentence half could read. Ferroan's consumption is the Land
+    // bucket — `crates/ferroan-client/src/circuit_tests.rs`'s
+    // `the_region_handle_reply_waits_for_the_land_bucket_and_leaves_when_it_resumes`
+    // — and this row is what says Land is the right category to wait in.
+    let delivery = source_row(&round, "region-handle-delivery");
+    assert_eq!(
+        delivery["kind"].as_str().expect("a kind"),
+        "source-category",
+        "the row records a category and not a sentence"
+    );
+    assert_eq!(
+        delivery["file"].as_str().expect("a file"),
+        "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+        "the viewer's own send"
+    );
+    assert_eq!(
+        delivery["line"].as_u64().expect("a line number"),
+        3833,
+        "the line `SendRegionHandle` writes packet 310 on"
+    );
+    assert_eq!(
+        delivery["sentence"]
+            .as_str()
+            .expect("the recorded category"),
+        "Land",
+        "the category the pin delivers the reply on"
+    );
+    assert!(
+        delivery["stringLiterals"]
+            .as_array()
+            .expect("the literals on the line")
+            .is_empty(),
+        "a line naming an enum member holds no string literal"
+    );
+    assert!(
+        delivery["sourceLine"]
+            .as_str()
+            .expect("a source line")
+            .contains("ThrottleOutPacketType.Land"),
+        "the recorded source line carries the category verbatim"
+    );
+    assert!(
+        delivery["sourceLine"]
+            .as_str()
+            .expect("a source line")
+            .contains("OutPacket(reply,"),
+        "and the send itself, so the row names the call and not only its argument"
     );
 }
 

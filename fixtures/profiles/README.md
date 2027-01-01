@@ -487,3 +487,46 @@ never sets. What the four owe the wire is the same — nothing — and that is a
 their empty captures establish and all that is asserted; the zero id is the one
 control that is stopped by the pin's own early return (1631-1636), with the bot in
 the presence graph beside it.
+
+`userinfo.json` is `ProfilesOracle.dll userinfo` at the same revision (Q921, row
+P5.120), and it is the second packet record here — the one packet
+`LLClientView.SendUserInfoReply` (4453-4468) writes for the asker's own (399)
+`UserInfoRequest`, read back off a capture of the pinned `LLClientView`. It needs
+no scene, no module, no database and no server, because the sender reads two
+fields off the client and nothing else: `m_agentId` at 4457 and `m_udpServer`,
+which `OutPacket` (12895) reaches. An `LLClientView` made without its constructor
+with those two set is the whole harness, and `SetField` reads each back so a field
+name that has moved fails the run and not a later test.
+
+Fifteen top-level keys name the provenance — `pin`, `runtime`, `openmetaverse`,
+`sender`, `no_subscriber_answer`, `caller`, `agent_id_is`, `template` and
+`email_rule`, the two visibility literals under `visibility_literals`, the ids
+`agent_id` and `past_width` — and two arrays carry the measurement. `cases` holds
+eleven rows, every one of which sends: the three arguments `HandleUserInfoRequest`'s
+`else` (9552) and `UserProfileModule.UserPreferencesRequest` (1532) pass, over an
+empty email, an ASCII one, one wider than one byte a code unit, three carrying a
+U+0000 (inside, leading, trailing), a 300-unit one and one of 70000 units. An
+answering row carries `sent`, `threw`, the input's units and bytes, and then the
+(400): `type`, `agent_id`, `im_via_email`, `directory_visibility_hex` and its
+length, `email_units_of_input`, the `EMail` array, and the packet in both forms
+with the two lengths — `plain_hex` and `zero_hex` cut above 4096 bytes to their
+first and last thirty-two bytes and their length, which only the 70000-unit row
+reaches. None of the eleven is zero-coded, `UserInfoReply` being `Unencoded` at
+`message_template.msg` 8632, though `zero_len` is shorter than `plain_len` on all
+eleven; both are carried so a reader comparing sizes alone does not conclude the
+pin coded them. `strings` holds fifteen rows of the one-argument
+`Utils.StringToBytes` measured apart from any packet, each with its text's units
+and bytes, `nul_at_units` — the first U+0000's code unit, or `-1` — the array's
+length and its hex, cut the same way above 4096 bytes. Texts up to 256 units are
+recorded verbatim and the two long ones as one repeated character and its count;
+`System.Text.Json` escapes the NULs as `\u0000`, so a verbatim text round-trips and
+a test reads the same string back.
+
+No step carries a wall clock, so the file is a whole-file compare and was re-run
+byte-identical after `UserInfoCases.cs` joined the project. Four tests in
+`crates/ferroan-client/src/circuit_user_info.rs` read it through `include_str!`.
+What the file witnesses and what it does not is in
+[docs/found/Q921.md](../../docs/found/Q921.md): nine of the fifteen `strings` rows
+agree with Ferroan's rule and six do not, and the six are named in the test rather
+than reconciled, because the rule's source is OpenMetaverse's and is not in the
+pin's checkout.
