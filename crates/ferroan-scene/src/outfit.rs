@@ -114,8 +114,12 @@ pub struct Outfit {
     /// type's own order, each a list in `AvatarWearable`'s insertion order.
     pub wearables: Vec<WearableLayers>,
     /// `AvatarAppearance.m_attachments` read the way `GetAttachments` (568–580)
-    /// reads it: point by point in key order and insertion order inside a
-    /// point, which is the order the pin's copy re-appends them in.
+    /// reads it: point by point in the pin's enumeration order — the order its
+    /// dictionary's keys were first inserted, which is not numeric order
+    /// wherever a later point was reached first — and insertion order inside a
+    /// point. That is the order the pin's copy re-appends them in (291–294) and
+    /// the order [`crate::appearance_data::pack`] writes into the row (863), so
+    /// point 6 attached before point 4 stays 6, 4 across all three (Q899 FIX 7).
     pub attachments: Vec<AttachmentRecord>,
 }
 
@@ -146,6 +150,12 @@ pub fn wearable_layers(layers: &[Vec<AppearanceItem>]) -> Vec<WearableLayers> {
 /// one beside it (Q571e). An arrival hands the answer to the look it builds
 /// ([`crate::avatars::AvatarLook`]'s `outfit`) beside posting the same rows to
 /// the presence.
+///
+/// The sequence the answer carries is the pin's enumeration order and not a
+/// sorted one: the model keeps [`AppearanceAttachments::order`] beside its map
+/// for exactly that, and a row written from this projection reads back the way
+/// the pin's own `Unpack` (1049–1062) appends, which is in the order the array
+/// holds them (Q899 FIX 7).
 pub fn worn_attachments(rows: &[crate::attachments::StoredAttachment]) -> Vec<AttachmentRecord> {
     let mut model = crate::frame::scene_detach::AppearanceAttachments::default();
     model.load(rows);
@@ -232,5 +242,61 @@ mod tests {
             "a repeated item keeps its first place and takes the last asset"
         );
         assert_eq!(items[4], item(5), "and the seventh item is dropped");
+    }
+
+    /// Q899 FIX 7. The pin's `GetAttachments` (568–580) walks a
+    /// `Dictionary<int, List<AvatarAttachment>>`, whose enumerator answers the
+    /// keys in the order they were first inserted, and its `Pack` writes that
+    /// sequence into the row (863). A sorted walk answers the same points in
+    /// numeric order and so reorders them wherever a later point was reached
+    /// first: the rows below name point 6 ahead of point 4, the pinned copy
+    /// returns 6 then 4, and a `BTreeMap`'s key order returned 4 then 6.
+    ///
+    /// The third leg is the clear row. `Unpack`'s own append (1049–1062) goes
+    /// through `SetAttachment`, whose nil-item branch lifts the key (645–646),
+    /// and a lifted key leaves the enumeration: a point cleared and worn again
+    /// takes the END of the order, which is what the pin's dictionary does and
+    /// what a map that kept the key's old place would not.
+    #[test]
+    fn the_attachment_sequence_is_the_pins_enumeration_and_not_a_sorted_one() {
+        let row = |point: i32, byte: u8| crate::attachments::StoredAttachment {
+            point,
+            item: Some(id(byte)),
+        };
+        let points = |rows: &[crate::attachments::StoredAttachment]| -> Vec<i32> {
+            worn_attachments(rows)
+                .iter()
+                .map(|record| record.point)
+                .collect()
+        };
+
+        let descending = [row(6, 1), row(4, 2)];
+        assert_eq!(
+            points(&descending),
+            vec![6, 4],
+            "point 6 was reached first, so the pin enumerates it first"
+        );
+        let ascending = [row(4, 2), row(6, 1)];
+        assert_eq!(points(&ascending), vec![4, 6], "and the other order stays");
+        assert_eq!(
+            worn_attachments(&descending)
+                .iter()
+                .map(|record| record.item)
+                .collect::<Vec<_>>(),
+            vec![id(1), id(2)],
+            "each record keeps the item its own row carried"
+        );
+
+        let mut cleared = descending.to_vec();
+        cleared.push(crate::attachments::StoredAttachment {
+            point: 6,
+            item: None,
+        });
+        cleared.push(row(6, 3));
+        assert_eq!(
+            points(&cleared),
+            vec![4, 6],
+            "the clear lifted point 6, so the re-append takes the end of the order"
+        );
     }
 }
