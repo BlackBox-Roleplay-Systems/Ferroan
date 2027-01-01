@@ -1,4 +1,32 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Also cited, under its own notice (BSD-3-Clause (OpenSimulator)):
+//   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsActor.cs,
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs,
+//   Source/OpenSim.Framework/PhysicsInertia.cs, and 4 more.
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsActor.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.Kinematic.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
+//   Source/OpenSim.Framework/PhysicsInertia.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   plus 5 more, each cited with its lines in the comments below.
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The physics thread and its request queue.

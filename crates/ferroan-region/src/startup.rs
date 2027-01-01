@@ -1,4 +1,47 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Server.RegionServer/OpenSimBase.cs
+//   Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//   Source/OpenSim.Framework/GridInfo.cs
+//   Source/OpenSim.Region.CoreModules/Scripting/LSLHttp/UrlModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//   Source/OpenSim.Region.CoreModules/Scripting/EMailModules/EmailModule.cs
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Framework/RegionInfo.cs
+//   Source/OpenSim.Services.Interfaces/IGridService.cs
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs
+//   plus 28 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The region's startup: `serve` split into one function per stage, in the
@@ -291,6 +334,25 @@ pub(super) async fn serve(
         &mut estate_fanout_jobs,
     )
     .await?;
+    // Q942's first finding needs a delivery handle in two places that start at
+    // different stages: the group subscription `grid_instant_message::attach`
+    // builds for the region's XML-RPC dispatch, and the group chat and notice
+    // create paths `stage_circuits` builds inside the circuit dispatch. Both must
+    // spend from **one** budget, because `FrameDelivery::new` allocates a fresh
+    // `DeliveryBudget` and a clone shares it — Q942's second finding, and
+    // [docs/limits/region.group-chat-deliveries.md](../../../docs/limits/region.group-chat-deliveries.md)
+    // registers one aggregate for the region. So the handle is built here, from
+    // the same `terrain` both consumers read, and split the way `estate_connector`
+    // is split below: a clone to `stage_http`, the original moved to
+    // `stage_circuits`. A region with no frame has nothing to deliver and no
+    // subscriber is built, so the two are `Some` together.
+    let group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>> =
+        terrain.as_ref().map(|frame| {
+            let delivery: Arc<dyn ferroan_region::group_chat::Delivery> = Arc::new(
+                ferroan_region::group_chat::FrameDelivery::new(Arc::clone(frame)),
+            );
+            delivery
+        });
     let (
         mut http,
         stop_http,
@@ -314,6 +376,7 @@ pub(super) async fn serve(
         remote_admin_listener,
         &teleport_hub,
         estate_connector.clone(),
+        group_delivery.clone(),
     )
     .await?;
     // Q675: the region's one map upload worker. It draws the tile from a
@@ -381,6 +444,7 @@ pub(super) async fn serve(
         &mut http,
         estate_handler,
         estate_connector,
+        group_delivery,
         estate_fanout_jobs,
         restart,
         end,
@@ -3290,6 +3354,13 @@ async fn stage_http(
     // `stage_circuits`, so the route and the (260) `estatechangeinfo`
     // completion post through the one connector and the one queue.
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding), a clone of the
+    // one `serve` builds. `attach` spends it on the group subscription it mounts
+    // for the XML-RPC dispatch, and `serve` moves the original to `stage_circuits`
+    // so the circuit's group chat and notice create path spend from the same
+    // `DeliveryBudget`; a second handle would be a second aggregate, which
+    // `docs/limits/region.group-chat-deliveries.md` does not register.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -3457,6 +3528,8 @@ async fn stage_http(
         terrain,
         &config.control_plane,
         remote_admin_shared.as_ref(),
+        &config.groups,
+        group_delivery,
     )
     .await;
     let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
@@ -3915,6 +3988,14 @@ async fn stage_circuits(
     // posts through. `serve` moves it here after cloning it for `stage_http`,
     // so the route and the cap share the one connector and the one queue.
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame and clones it into `stage_http` for the group subscription
+    // `grid_instant_message::attach` mounts, moving the original here; the dispatch
+    // clones it into group chat and into the notice create path. The two stages
+    // must share it, because a construction allocates a fresh `DeliveryBudget` and
+    // a clone shares the `Arc`, and
+    // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
     estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     restart: tokio::sync::watch::Receiver<bool>,
     end: tokio::sync::watch::Receiver<bool>,
@@ -3942,6 +4023,7 @@ async fn stage_circuits(
         caps.clone(),
         estate_handler,
         estate_connector,
+        group_delivery,
         estate_fanout,
         simulation.clone(),
     ));

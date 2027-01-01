@@ -47,9 +47,15 @@
 //! the item owner's presence otherwise. C# ignores the asset store and item
 //! add results and swallows a failed batch; this logs and keeps draining, and
 //! only a bundle whose XML cannot be built stops the rest of its job, the way
-//! a serializer exception does. Shutdown aborts the task, as it aborts the
-//! child drive: a copy in flight is abandoned the way the pin's worker thread
-//! dies with the process.
+//! a serializer exception does.
+//!
+//! A job carrying [`TakeJob::report`] — one the frame parked a script call on
+//! (Q451) — answers when it finishes: the worker posts whether every bundle
+//! copied, and the frame gates the object's removal on that verdict the way
+//! the pin's `CopyToInventory` return does before its `DeleteSceneObject`
+//! (`LSLSystemAPI.cs` 10642–10651). A failure posts too, and the object stays.
+//! Shutdown still aborts the task, as it aborts the child drive: a copy in
+//! flight is abandoned the way the pin's worker thread dies with the process.
 
 use std::sync::Arc;
 #[cfg(test)]
@@ -103,7 +109,12 @@ async fn run(
     propagate: bool,
 ) {
     while let Some(job) = inbox.recv().await {
-        copy_job(
+        // The call identifier and the root count are read before the job is
+        // moved into the copy: `plan_bundles` inside the copy may coalesce or
+        // drop groups, and the verdict rides the identifier and not the roots.
+        let count = job.root_ids().len();
+        let call = job.call;
+        let copied = copy_job(
             job,
             &inventory,
             &assets,
@@ -112,12 +123,24 @@ async fn run(
             propagate,
         )
         .await;
+        if let Some(call) = call
+            && let Err(error) = frame.take_verdict(call, copied)
+        {
+            // The frame is stopped or its channel is gone: the parked script
+            // call is behind the same stop, so nothing has to be said here.
+            tracing::error!(
+                "ferroan-region: the copy verdict for {count} roots was not posted: {error}"
+            );
+        }
     }
 }
 
 /// One holder: the `try` block of `InventoryDeQueueAndDelete` (123–146). The
 /// store rows go once every bundle ran; a serializer refusal stops the job
 /// before them, as the C# exception skips every `DeleteSceneObject` with it.
+/// The answer is whether every bundle copied: the caller posts it as a job's
+/// verdict, and the pin's own code reads it the same way — the delete at
+/// `LSLSystemAPI.cs` 10650 runs only when `CopyToInventory` 10642 returned.
 async fn copy_job(
     job: TakeJob,
     inventory: &InventoryClient,
@@ -125,13 +148,16 @@ async fn copy_job(
     backup_tx: Option<&tokio::sync::mpsc::Sender<QueuedBackup>>,
     frame: &Arc<TerrainFrame>,
     propagate: bool,
-) {
+) -> bool {
     let TakeJob {
         agent,
         action,
         destination,
         groups,
         named_item,
+        // The roots and the call identifier were read before the move; the
+        // copy itself needs neither.
+        ..
     } = job;
     let bundles = ferroan_scene::plan_bundles_named(
         agent,
@@ -157,7 +183,7 @@ async fn copy_job(
             tracing::error!(
                 "ferroan-region: a take bundle had no XML; the rest of the job and its store deletes were skipped"
             );
-            return;
+            return false;
         }
     }
     if let Some(backup_tx) = backup_tx
@@ -165,6 +191,7 @@ async fn copy_job(
     {
         queue_store_deletes(backup_tx, store_deletes).await;
     }
+    true
 }
 
 /// Tell the frame that a copy which named this item made no item, so a ground
@@ -1130,6 +1157,9 @@ mod tests {
                 action: DerezAction::TakeCopy,
                 destination: Uuid::nil(),
                 groups: vec![root_group(700, 1)],
+                // An attachment copy is the region's own door and parks no
+                // script call on its verdict.
+                call: None,
                 named_item: Some(named),
             },
             &inventory,
@@ -1796,6 +1826,8 @@ mod tests {
                 },
                 destination: Uuid::nil(),
                 groups: vec![root],
+                // A viewer's derez door asks for no verdict.
+                call: None,
                 named_item: None,
             })
             .await
@@ -1826,6 +1858,193 @@ mod tests {
         assert!(queued.batch.save.is_empty());
         assert!(!queued.finish);
         assert!(backup_rx.try_recv().is_err(), "the take-copy queued none");
+    }
+
+    /// Everything a subscriber formatted, so an assertion's failure can say what
+    /// the worker did instead of that it did something else. The same shape
+    /// `main.rs`'s and `rez_drive.rs`'s test modules carry; the registration of
+    /// the always-interested dispatchers is [`ferroan_testkit::log_capture`]'s,
+    /// which is what keeps this capture from losing a line to another test's
+    /// thread (`docs/found/Q817.md`).
+    #[derive(Clone, Default)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    fn captured_text(lines: &CapturedLines) -> String {
+        String::from_utf8(
+            lines
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8")
+    }
+
+    /// The verdict post itself, witnessed through the one refusal it can meet
+    /// from this side of the crate.
+    ///
+    /// A job carrying a call identifier is a parked script call's, and the
+    /// worker posts the copy's verdict for it; a job carrying none is a viewer's
+    /// own derez door's, which asks for no verdict and is never posted at all.
+    /// The worker's own guard is an `if let Some(call)` around the post, so with
+    /// no identifier `TerrainFrame::take_verdict` is never reached: neither the
+    /// door nor its error line is met, and the capture below counts one refusal
+    /// rather than two. The frame's own `take_verdict` does remove nothing and
+    /// return for an identifier no call waits for — that is the viewer's derez
+    /// door's case, and it is a different one from this guard. Nothing else
+    /// in this crate drives the worker over a job with an identifier — the rig
+    /// above takes and deletes through `derez_take` and `derez_delete`, both of
+    /// which ask for none, and the scene replay answers its own jobs with a
+    /// stand-in copier — so the post could be deleted and every test here stay
+    /// green while every parked `llTransferOwnership` fell through to the
+    /// lane's deadline unanswered.
+    ///
+    /// The frame is stopped, which refuses the post and makes the worker's own
+    /// error line the observable. The claim is therefore the narrow one: the
+    /// worker **reaches the door**, once and only for the job that carries an
+    /// identifier. What the frame then does with a verdict that reaches a parked
+    /// call — the group gone, the call answered the pin's 0 — is the scene
+    /// replay's witness, and it reaches it through the same public
+    /// [`TerrainFrame::take_verdict`] the worker posts through. An end-to-end
+    /// version of both halves in one test needs a region-side door that parks a
+    /// transfer, and there is none: `Request::TransferOwnership` is `pub(crate)`
+    /// to the scene crate and the parking happens inside its handler, so it
+    /// would mean joining this module's store-and-worker rig with `main.rs`'s
+    /// script rig and making two private test helpers reachable across modules.
+    ///
+    /// The current-thread runtime is declared and not left to the attribute's
+    /// default, because the capture is a thread-local default and the worker is
+    /// a task this test polls here.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_worker_posts_a_verdict_only_for_a_job_that_carries_a_call() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (backup_tx, mut backup_rx) = tokio::sync::mpsc::channel(8);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let inbox = TakeInbox::new(rx, Arc::clone(&waiting));
+        let frame = test_frame();
+        // A stopped frame refuses every post, which is what makes the worker's
+        // own readout the observable below and what the two refusals counted
+        // there witness about the frame rather than about the worker.
+        frame.stop();
+        // `stop` only queues the request: the run loop answers it by returning
+        // and the receiving end drops with it, so until that has happened a
+        // post succeeds and none of the refusals below has occurred yet.
+        // Waiting on the door the worker posts through is what makes those
+        // counts a witness rather than a race between the worker's speed and
+        // the frame thread's, which on a loaded host the worker used to win
+        // and the capture come back empty. The bound and the shape are the
+        // stopped-region test in `land_console.rs`'s. A verdict no call waits
+        // for is dropped, and the frame is on its way out, so the probes cost
+        // nothing and the subscriber below is not yet installed to catch them.
+        let mut refused = false;
+        for _ in 0..500 {
+            if frame.take_verdict(0, false).is_err() {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+        assert!(
+            refused,
+            "the stopped frame went on accepting a post, so the refusals \
+             counted below would witness nothing"
+        );
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing::Level::ERROR)
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let worker = tokio::spawn(run(
+            inbox,
+            inventory,
+            assets,
+            Some(backup_tx),
+            Arc::clone(&frame),
+            true,
+        ));
+        // One job carrying an identifier, one carrying none: a parked call's and
+        // a viewer's derez door's, in the one order that cannot pass by having
+        // the two answer the same way.
+        for (index, call) in [Some(451u64), None].into_iter().enumerate() {
+            waiting.fetch_add(1, Ordering::AcqRel);
+            tx.send(TakeJob {
+                agent: Uuid::from_u128(1),
+                action: DerezAction::Take,
+                destination: Uuid::nil(),
+                groups: vec![root_group(600 + index as u128, 1)],
+                call,
+                named_item: None,
+            })
+            .await
+            .unwrap();
+        }
+        // The channel closes, the worker drains it and returns.
+        drop(tx);
+        worker.await.unwrap();
+
+        let text = captured_text(&lines);
+        // Both jobs ran their copy against the mock services, so the worker
+        // reached the end of the loop twice and the frame refused each one's
+        // item reply: that is the frame being stopped, witnessed rather than
+        // assumed, and without it the missing verdict line below could mean a
+        // worker that never got as far as the post.
+        assert_eq!(
+            services.bodies("ADDITEM").len(),
+            2,
+            "both jobs copied their bundle; captured:\n{text}"
+        );
+        assert_eq!(
+            text.matches("the create-update reply for item").count(),
+            2,
+            "the stopped frame refused both jobs' item replies; captured:\n{text}"
+        );
+        assert_eq!(
+            text.matches("the copy verdict for 1 roots was not posted")
+                .count(),
+            1,
+            "exactly one of the two jobs carried a call identifier, so exactly \
+             one verdict was posted and exactly one was refused; captured:\n{text}"
+        );
+        // Each receipt freed its reserved slot, as the ordering test above
+        // requires, so the counter ends where it began.
+        assert_eq!(waiting.load(Ordering::Acquire), 0);
+        let first = backup_rx.recv().await.expect("the take queued its rows");
+        assert_eq!(first.batch.delete, vec![Uuid::from_u128(600)]);
+        assert!(
+            backup_rx.recv().await.is_some(),
+            "the second take queued too"
+        );
+        assert!(backup_rx.try_recv().is_err());
     }
 
     /// A bundle with no groups has no XML, and `copy_bundle` refuses rather

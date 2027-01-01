@@ -125,6 +125,8 @@ tools/environment-caps-oracle/bin/
 tools/environment-caps-oracle/obj/
 tools/script-control-oracle/bin/
 tools/script-control-oracle/obj/
+tools/land-stat-oracle/bin/
+tools/land-stat-oracle/obj/
 tools/pos-oracle/bin/
 tools/pos-oracle/obj/
 tools/sort-oracle/bin/

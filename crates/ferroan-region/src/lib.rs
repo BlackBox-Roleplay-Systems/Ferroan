@@ -46,6 +46,7 @@ pub mod grid_instant_message;
 pub mod grid_send;
 pub mod group_chat;
 pub mod group_member_data;
+pub mod group_notice_delivery;
 pub mod group_powers_drive;
 pub mod groups;
 pub mod hg_arrival;
