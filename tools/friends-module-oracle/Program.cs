@@ -14,12 +14,13 @@
 // Local* helpers (960-1010) that decide whether the other viewer is here.
 //
 // The world is the presence-module oracle's: SceneHelpers' scene, a
-// TestLLUDPServer that is never started, a real LLUDPClient and a real
+// TestLLUDPServer subclass that is never started, a real LLUDPClient and a real
 // LLClientView, the module seeded through its own protected fields rather than
-// through InitModule, and the client's own JobEngine started so the packet's
-// job is not dropped (JobEngine.cs 184-185).
+// through InitModule, a recording friends service that keeps its rows, and the
+// client's own JobEngine started so the packet's job is not dropped
+// (JobEngine.cs 184-185).
 //
-// Three things about this row are harness facts and are recorded as such rather
+// Five things about this row are harness facts and are recorded as such rather
 // than hidden.
 //
 // **The offerer is a real viewer and the friend is the pin's own TestClient.**
@@ -66,6 +67,32 @@
 // (102-114) first reads it, the same workaround the presence-module and
 // estate-delta oracles use.
 //
+// **The friend is seated once and its arrival is raised once.**
+// `AddScenePresence` enters `SceneHelpers.IntroduceClientToScene` (571-584),
+// whose stage 2 is `scene.AddNewAgent(client, PresenceType.User)` (581), and
+// `AddNewAgent` raises `EventManager.TriggerOnNewClient` itself at Scene.cs
+// 3466 when the presence is really new. Raising it a second time -- as this row
+// did, in every shape seated or not -- runs `CacheFriends` (383-406) twice: the
+// refcount reaches 2 on the second pass (390) and the service is read only on
+// the first (398-399), so the seated cases started with the friend at refcount 2
+// and the absent case started holding a cache entry for an agent this region
+// never saw. Seating now raises it, and the absent shape is left out of the
+// region cache altogether, which is what an ordinary one-circuit arrival and an
+// agent who is not here both produce.
+//
+// **Every send is in one ordered log, taken at both of the pin's send
+// boundaries.** The friend's instant messages (966, 981 and 1004) are read off
+// `TestClient.SendInstantMessage` (646-650), which raises
+// `OnReceivedInstantMessage`; the offerer's alert (3243) and online notification
+// (3461) are read off `LLUDPServer.SendPacket`, which `OutPacket` reaches at
+// 12970. Both append to one list with a sequence number taken at the send, so
+// the pin's order -- the friend's accepted message at 981 *before* the
+// acceptor's own online notification at 757 -- is recorded as an order and not
+// as two arrays a port that reversed them would match. `SendAckImmediate`
+// (TestLLUDPServer.cs 56-60) is a third boundary and is deliberately not on the
+// log: nothing is enqueued for the offerer to acknowledge, and the fixture
+// carrying no ack rows is the witness.
+//
 // generate writes fixtures/friends-module/observations.json; verify recomputes
 // and compares.
 
@@ -73,6 +100,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Nini.Config;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
 using OpenSim.Framework;
@@ -193,8 +221,25 @@ public static class Program
     static void Publish(string path, string text, string action)
     {
         if (action == "generate")
+        {
             File.WriteAllText(path, text, new UTF8Encoding(false));
-        else if (!File.Exists(path) || File.ReadAllText(path) != text)
+            return;
+        }
+
+        // The comparison is bounded by the generated text before any of the
+        // developer-supplied file is read. Two strings are equal only when their
+        // UTF-8 byte counts are equal, so a fixture of another length cannot
+        // match whatever it holds, and reading it first would allocate all of it
+        // to learn that. `generate` writes without a BOM (95-96 of the writer
+        // below is the encoding this passes), so the length of the file on disk
+        // is the length of the text it would have to hold. Both rejections throw
+        // the same message as the comparison behind them, so `verify`'s verdict
+        // does not depend on which of the three fired.
+        if (!File.Exists(path))
+            throw new InvalidOperationException(Path.GetFileName(path) + " differs from the C# observation");
+        if (new FileInfo(path).Length != (long)Encoding.UTF8.GetByteCount(text))
+            throw new InvalidOperationException(Path.GetFileName(path) + " differs from the C# observation");
+        if (File.ReadAllText(path) != text)
             throw new InvalidOperationException(Path.GetFileName(path) + " differs from the C# observation");
     }
 
@@ -213,13 +258,18 @@ public static class Program
                 "Source/OpenSim.Services.Interfaces/IFriendsService.cs",
                 "Source/OpenSim.Services.Interfaces/IPresenceService.cs",
                 "Source/OpenSim.Services.Connectors/Friends/FriendsSimConnector.cs",
+                "Source/OpenSim.Services.Friends/FriendsService.cs",
+                "Source/OpenSim.Data.SQLite/SQLiteFriendsData.cs",
+                "Source/OpenSim.Data.SQLite/SQLiteGenericTableHandler.cs",
                 "Source/OpenSim.Framework/GridInstantMessage.cs",
                 "Source/OpenSim.Framework/ThrottleOutPacketType.cs",
+                "Source/OpenSim.Framework/Util.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/OpenSimUDPBase.cs",
                 "Source/OpenSim.Framework.Monitoring/JobEngine.cs",
+                "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
                 "Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs",
                 "Tests/OpenSim.Tests.Common/Mock/TestLLUDPServer.cs",
                 "Tests/OpenSim.Tests.Common/Mock/TestClient.cs",
@@ -286,12 +336,12 @@ public static class Program
         };
 
         var cases = (JsonArray)document["cases"];
-        foreach ((string name, Shape shape, Door door, ServiceMode mode, bool friends) in Table())
-            cases.Add(Run(name, shape, door, mode, friends));
+        foreach (Case item in Table())
+            cases.Add(Run(item));
 
         // The permission answer is read from a world like the cases' own, so it
         // is taken after them: the scene it asks is one the cases built.
-        using (var probe = World.Open(Shape.Here, ServiceMode.Normal, alreadyFriends: false))
+        using (var probe = World.Open(Shape.Here, ServiceMode.Normal, seeded: false))
         {
             document["env"]["can-instant-message"] =
                 probe.Scene.Permissions.CanInstantMessage(Offerer, Friend);
@@ -299,25 +349,55 @@ public static class Program
         return document;
     }
 
+    /// One recorded case. `Seeded` writes a friendship row straight into the
+    /// service before the arrival, the one arrangement no door can build for
+    /// itself; `Prelude` is a second door raised first in the same world, whose
+    /// own observation is recorded beside the case's, so the state a door starts
+    /// from is witnessed and not assumed.
+    sealed record Case(
+        string Name,
+        Shape Shape,
+        Door Door,
+        ServiceMode Mode,
+        bool Seeded = false,
+        Door? Prelude = null);
+
     /// The case table: the three doors over the three shapes, the
-    /// already-a-friends gate, and the two service shapes on the two doors that
-    /// write.
-    static (string, Shape, Door, ServiceMode, bool)[] Table() =>
+    /// already-a-friends gate, the two service shapes on all three doors that
+    /// write, and a decline on a pair the service already holds.
+    static Case[] Table() =>
     [
-        ("offer-here", Shape.Here, Door.Offer, ServiceMode.Normal, false),
-        ("offer-child", Shape.Child, Door.Offer, ServiceMode.Normal, false),
-        ("offer-absent", Shape.Absent, Door.Offer, ServiceMode.Normal, false),
-        ("offer-already-friends", Shape.Here, Door.Offer, ServiceMode.Normal, true),
-        ("offer-service-refuses", Shape.Here, Door.Offer, ServiceMode.Refuses, false),
-        ("offer-service-fails", Shape.Here, Door.Offer, ServiceMode.Fails, false),
-        ("accept-here", Shape.Here, Door.Accept, ServiceMode.Normal, false),
-        ("accept-child", Shape.Child, Door.Accept, ServiceMode.Normal, false),
-        ("accept-absent", Shape.Absent, Door.Accept, ServiceMode.Normal, false),
-        ("accept-service-refuses", Shape.Here, Door.Accept, ServiceMode.Refuses, false),
-        ("accept-service-fails", Shape.Here, Door.Accept, ServiceMode.Fails, false),
-        ("decline-here", Shape.Here, Door.Decline, ServiceMode.Normal, false),
-        ("decline-child", Shape.Child, Door.Decline, ServiceMode.Normal, false),
-        ("decline-absent", Shape.Absent, Door.Decline, ServiceMode.Normal, false),
+        new("offer-here", Shape.Here, Door.Offer, ServiceMode.Normal),
+        new("offer-child", Shape.Child, Door.Offer, ServiceMode.Normal),
+        new("offer-absent", Shape.Absent, Door.Offer, ServiceMode.Normal),
+        new("offer-already-friends", Shape.Here, Door.Offer, ServiceMode.Normal, Seeded: true),
+        new("offer-service-refuses", Shape.Here, Door.Offer, ServiceMode.Refuses),
+        new("offer-service-fails", Shape.Here, Door.Offer, ServiceMode.Fails),
+        new("accept-here", Shape.Here, Door.Accept, ServiceMode.Normal),
+        new("accept-child", Shape.Child, Door.Accept, ServiceMode.Normal),
+        new("accept-absent", Shape.Absent, Door.Accept, ServiceMode.Normal),
+        new("accept-service-refuses", Shape.Here, Door.Accept, ServiceMode.Refuses),
+        new("accept-service-fails", Shape.Here, Door.Accept, ServiceMode.Fails),
+        new("decline-here", Shape.Here, Door.Decline, ServiceMode.Normal),
+        new("decline-child", Shape.Child, Door.Decline, ServiceMode.Normal),
+        new("decline-absent", Shape.Absent, Door.Decline, ServiceMode.Normal),
+        // The decline writes too, and `DeleteFriendship` (1150-1155) discards
+        // both of its answers, so a service that refuses changes the recorded
+        // calls and nothing else: 779 still returns and 786 still notifies the
+        // friend. A service that throws is the other outcome and the only one a
+        // grid can leave the module in -- the throw leaves `OnDenyFriendRequest`
+        // at 779, before the second delete and before the notification, which the
+        // job engine catches (JobEngine.cs 238-247).
+        new("decline-service-refuses", Shape.Here, Door.Decline, ServiceMode.Refuses),
+        new("decline-service-fails", Shape.Here, Door.Decline, ServiceMode.Fails),
+        // A decline on a pair the service already holds, reached by raising the
+        // accept first in the same world. `OnDenyFriendRequest` (775-802) deletes
+        // the service's two rows and recaches nobody, while the accept beside it
+        // recaches both at 748 and 987, so the cache and the service then disagree
+        // about the same friendship: that disagreement is TB483, and it is only
+        // visible in a recording once the service keeps what a successful write
+        // put in it.
+        new("decline-after-accept-here", Shape.Here, Door.Decline, ServiceMode.Normal, Prelude: Door.Accept),
     ];
 
     static JsonArray Ids()
@@ -338,14 +418,25 @@ public static class Program
     }
 
     /// One case: a world of its own, the arrangement, the door, and everything
-    /// the pin did with it.
-    static JsonObject Run(string name, Shape shape, Door door, ServiceMode mode, bool alreadyFriends)
+    /// the pin did with it. A case with a prelude raises that door first, records
+    /// what it left behind, clears the recording and then raises the case's own;
+    /// the store and the cache are **not** cleared, because both are the state the
+    /// second door starts from and clearing either would record a case no grid can
+    /// produce.
+    static JsonObject Run(Case item)
     {
-        using var world = World.Open(shape, mode, alreadyFriends);
+        using var world = World.Open(item.Shape, item.Mode, item.Seeded);
         JsonObject arrival = world.Arrival;
         world.Clear();
-        world.Raise(door);
-        return world.Record(name, shape, door, mode, arrival);
+        JsonObject prelude = null;
+        if (item.Prelude is Door first)
+        {
+            world.Raise(first);
+            prelude = world.Observations();
+            world.Clear();
+        }
+        world.Raise(item.Door);
+        return world.Record(item, arrival, prelude);
     }
 
     #region The doors
@@ -469,6 +560,51 @@ public static class Program
         /// The messages the friend's client received, in the order they arrived.
         public readonly List<GridInstantMessage> Messages = new();
 
+        /// **One ordered log of every send this world made, across both boundaries
+        /// the three doors reach.** The friend's instant messages (966, 981 and
+        /// 1004, read off its own client) and the offerer's packets (3243 and 3461,
+        /// both through `OutPacket` at LLClientView.cs 12970) used to be recorded
+        /// in two arrays with no shared sequence, so reversing the friend's
+        /// accepted message and the acceptor's online notification produced
+        /// byte-identical expectations. `Seq` is taken at the send, and the door
+        /// runs on one thread -- the offerer's own `JobEngine` worker -- so the
+        /// sequence is the order the pin ran in and not two orders interleaved
+        /// afterwards.
+        public readonly List<Send> Sends = new();
+
+        /// One entry of that log: the sequence number, the recipient the send was
+        /// addressed to, which boundary carried it and what it carried.
+        ///
+        /// `To` is text and not a `UUID` because the two boundaries do not agree
+        /// on the type: `LLUDPClient.AgentID` is a `UUID`, while
+        /// `GridInstantMessage.toAgentID` (37) is a `Guid`, the struct being the
+        /// wire form and the scene constructor at 74-82 writing `_toAgentID.Guid`
+        /// into it. Both spell the id the same way, which is what the fixture's
+        /// `env.ids` rows are written with, so the log carries the text and the
+        /// conversion happens once at each boundary instead of being assumed.
+        public readonly record struct Send(int Seq, string To, string Kind, string Detail);
+
+        /// The friend's half of the log, taken where the pin hands the message
+        /// over: `TestClient.SendInstantMessage` (646-650) raises
+        /// `OnReceivedInstantMessage`, the event the world subscribes and the one
+        /// 966, 981 and 1004 reach.
+        public void NoteFriendMessage(GridInstantMessage im)
+        {
+            NoteSend(im.toAgentID.ToString(), "instant-message", "dialog " + (int)im.dialog);
+            Messages.Add(im);
+        }
+
+        /// The offerer's half, taken at `LLUDPServer.SendPacket`. `SendAckImmediate`
+        /// (56-60) is a different boundary and is not on this log; no case here
+        /// raises one, and the fixture's absence of any is the witness. The
+        /// recipient is read off the client the pin passed and not assumed to be
+        /// the offerer.
+        public void NoteOffererPacket(LLUDPClient client, Packet packet, ThrottleOutPacketType category) =>
+            NoteSend(client.AgentID.ToString(), "packet", packet.Type + " category " + category);
+
+        void NoteSend(string to, string kind, string detail) =>
+            Sends.Add(new Send(Sends.Count, to, kind, detail));
+
         /// The datagram the door went in as, written by `Wire` from the packet
         /// the case built. A replay that built its own input would prove only
         /// that Ferroan's encoder and decoder agree with each other.
@@ -479,15 +615,21 @@ public static class Program
         /// first step is the arrival's.
         public JsonObject Arrival { get; private set; }
 
-        public static World Open(Shape shape, ServiceMode mode, bool alreadyFriends)
+        public static World Open(Shape shape, ServiceMode mode, bool seeded)
         {
             Scene scene = new SceneHelpers().SetupScene("FriendsModuleOracle", Region, 1000, 1000);
 
             // The offerer: a real viewer over its own test server, because it
             // raises the doors and the alert and the (322) come back to it
             // through OutPacket to LLUDPServer.SendPacket, which TestLLUDPServer
-            // overrides (62-67) to record and not to call the base.
-            TestLLUDPServer udp = ClientStackHelpers.AddUdpServer(scene);
+            // overrides (62-67) to record and not to call the base. The server is
+            // built here rather than by `ClientStackHelpers.AddUdpServer` (78-92)
+            // because this oracle needs the send boundary itself and not only its
+            // list: `SequencedUdp` is the same construction line for line with one
+            // override added, and the override is where the ordered send log takes
+            // the offerer's half of it.
+            SequencedUdp udp = new(scene.AuthenticateHandler);
+            udp.AddScene(scene);
             var client = new LLUDPClient(udp, udp.ThrottleRates, udp.Throttle, 1, Offerer, Remote, 0, 0);
             var session = new AuthenticateResponse
             {
@@ -508,9 +650,14 @@ public static class Program
             service.Fail = mode == ServiceMode.Fails;
             // The one case whose list is not empty: 679-687's gate reads the
             // offerer's cached list and answers with an alert when the pair is
-            // already on it.
-            if (alreadyFriends)
-                service.Lists[Offerer] = [Row(Offerer, Friend, (int)FriendRights.None, (int)FriendRights.None)];
+            // already on it. The row is written straight into the store and
+            // records no call, because no call was made -- the arrangement is the
+            // service's state before the world is built. Its reciprocal is
+            // deliberately absent, so the pin's own join answers `TheirFlags` -1
+            // for it and the fixture says -1 rather than the 0 this used to write
+            // by hand.
+            if (seeded)
+                service.Seed(Offerer, Friend, (int)FriendRights.None);
 
             var presence = new StubPresence();
             var connector = new RecordingConnector();
@@ -519,11 +666,12 @@ public static class Program
             var friendCircuit = Circuit(Friend, FriendSession, FriendSecureSession);
             var friendClient = new TestClient(friendCircuit, scene);
             var world = new World(scene, udp, view, friendClient, service, presence, connector, module);
+            udp.World = world;
             // The friend's deliveries are read off its own client, which is the
             // object 966, 981 and 1004 hand the message to. Nothing arrives
-            // before the door: the two events below subscribe and cache, and
-            // seating sends no instant message.
-            friendClient.OnReceivedInstantMessage += message => world.Messages.Add(message);
+            // before the door: the events below subscribe and cache, and seating
+            // sends no instant message.
+            friendClient.OnReceivedInstantMessage += message => world.NoteFriendMessage(message);
 
             // The pin's own wiring (202-216): the scene is added, the module
             // registers itself as the region's IFriendsModule and the four
@@ -531,11 +679,26 @@ public static class Program
             // handlers and what caches the list at 372.
             module.AddRegion(scene);
 
-            // Arrival. OnNewClient (352-373) subscribes and caches; the order of
-            // the two calls is the order the pin's own login raises them in, and
-            // the fixture records which list was read for whom.
+            // The offerer's arrival, raised here because the offerer is a viewer
+            // and not a presence in this world and nothing else raises it for it
+            // (the comment at its seat). OnNewClient (352-373) subscribes the four
+            // handlers and caches the list at 372.
+            //
+            // **The friend's arrival is not raised here, and it used to be.** It
+            // was raised in every shape, and for a seated friend seating raised it
+            // a second time: `AddScenePresence` enters
+            // `SceneHelpers.IntroduceClientToScene` (571-584), whose stage 2 is
+            // `scene.AddNewAgent(client, PresenceType.User)` (581), and
+            // `AddNewAgent` raises `EventManager.TriggerOnNewClient(client)` at
+            // Scene.cs 3466 when the presence is really new. `CacheFriends`
+            // (383-406) increments the refcount on the second pass and reads the
+            // service again only on the first, so the two seated shapes started
+            // with the friend at refcount 2 and the absent shape started with a
+            // cache entry for an agent this region never saw -- an expectation the
+            // ordinary one-circuit arrival and the absent agent would both reject.
+            // Seating now raises it exactly once, for the two shapes that seat,
+            // and the absent shape is left out of the region cache altogether.
             scene.EventManager.TriggerOnNewClient(view);
-            scene.EventManager.TriggerOnNewClient(friendClient);
 
             // The offerer holds **no** ScenePresence, and that is the arrangement
             // and not a shortcut. None of the three doors reads one: 667-696 and
@@ -564,14 +727,6 @@ public static class Program
             acd.SecureSessionID = secure;
             return acd;
         }
-
-        static FriendInfo Row(UUID principal, UUID friend, int my, int theirs) => new()
-        {
-            PrincipalID = principal,
-            Friend = friend.ToString(),
-            MyFlags = my,
-            TheirFlags = theirs,
-        };
 
         World(Scene scene, TestLLUDPServer udp, LLClientView view, TestClient friendClient,
             RecordingFriends service, StubPresence presence, RecordingConnector connector,
@@ -617,6 +772,7 @@ public static class Program
             Udp.PacketsSent.Clear();
             Udp.CategoriesSent.Clear();
             Messages.Clear();
+            Sends.Clear();
             Service.Reset();
             Presence.Reset();
             Connector.Reset();
@@ -704,16 +860,14 @@ public static class Program
         }
 
         /// Everything one case observed, after the door.
-        public JsonObject Record(
-            string name, Shape shape, Door door, ServiceMode mode, JsonObject arrival)
+        public JsonObject Record(Case item, JsonObject arrival, JsonObject prelude)
         {
-            (JsonArray online, JsonArray offline) = NoticeIds();
             var document = new JsonObject
             {
-                ["case"] = name,
-                ["shape"] = shape.ToString().ToLowerInvariant(),
-                ["door"] = door.ToString().ToLowerInvariant(),
-                ["service-mode"] = mode.ToString().ToLowerInvariant(),
+                ["case"] = item.Name,
+                ["shape"] = item.Shape.ToString().ToLowerInvariant(),
+                ["door"] = item.Door.ToString().ToLowerInvariant(),
+                ["service-mode"] = item.Mode.ToString().ToLowerInvariant(),
                 // Where each of the two was, read off the scene after the
                 // arrangement: the three doors ask nothing else, and `child` and
                 // `absent` differ here and nowhere else the pin can see.
@@ -726,12 +880,53 @@ public static class Program
                 },
                 ["arrival"] = arrival,
                 ["in"] = LastInput,
+            };
+            // **The one two-door case's first step, written beside the second's
+            // so the pair is read as a pair.** TB483 is a disagreement between
+            // the service rows and the cached rows, and neither half says it
+            // alone: the accept's own observations carry both reciprocal rows in
+            // the store and both cached lists, and the decline's carry the store
+            // emptied and the cache untouched. Read apart they look like two
+            // ordinary cases; read together they are the stale cache. The
+            // prelude's observations were taken before `Clear`, so this is the
+            // accept's and not a second copy of the decline's.
+            if (prelude is not null)
+            {
+                Door first = item.Prelude ?? throw new InvalidOperationException(
+                    "a prelude was recorded for a case whose table entry names no first door");
+                document["prelude"] = new JsonObject
+                {
+                    ["door"] = first.ToString().ToLowerInvariant(),
+                    ["observations"] = prelude,
+                };
+            }
+            // Merges by value, and `DeepClone` is what makes it so: a `JsonNode`
+            // has one parent, and every node here is still a child of the object
+            // `Observations` just returned, so moving one in throws `The node
+            // already has a parent`. Cloning also keeps the door's observations
+            // and the prelude's separate trees, so nothing either step recorded is
+            // aliased into the other.
+            foreach ((string key, JsonNode value) in Observations())
+                document[key] = value.DeepClone();
+            return document;
+        }
+
+        /// The observations one step left behind, in one projection so a
+        /// prelude's snapshot and a door's are the same thing and cannot drift
+        /// apart. Taken twice for `decline-after-accept-here`: once before the
+        /// second door clears the world, once after.
+        public JsonObject Observations()
+        {
+            (JsonArray online, JsonArray offline) = NoticeIds();
+            return new JsonObject
+            {
                 ["service"] = Service.Calls(),
                 ["presence-service"] = Presence.Calls(),
                 ["connector"] = Connector.Calls(),
                 ["cache"] = Module.CacheRows(),
                 ["online-cache"] = Module.OnlineRows(),
                 ["flags"] = Module.Flags(),
+                ["sends"] = SendsNode(),
                 ["offerer"] = new JsonObject
                 {
                     ["sent"] = Sent(),
@@ -743,7 +938,31 @@ public static class Program
                     ["messages"] = MessagesNode(),
                 },
             };
-            return document;
+        }
+
+        /// **The ordered send log**, one row per send carrying the sequence
+        /// number the send took it at. This is what the fourth FIX asks for.
+        /// `offerer.sent` and `friend.messages` were two arrays with no shared
+        /// sequence, so the pin's order -- the friend's accepted message at 981
+        /// *before* the acceptor's own online notification at 757 -- and its
+        /// reverse produced byte-identical expectations, and a port that reversed
+        /// them passed. Each row also names the recipient, because the two
+        /// boundaries carry different agents and a count could not say who heard
+        /// what first.
+        JsonArray SendsNode()
+        {
+            var sends = new JsonArray();
+            foreach (Send send in Sends)
+            {
+                sends.Add(new JsonObject
+                {
+                    ["seq"] = send.Seq,
+                    ["to"] = send.To,
+                    ["kind"] = send.Kind,
+                    ["detail"] = send.Detail,
+                });
+            }
+            return sends;
         }
 
         static JsonObject PresenceRow(ScenePresence presence) => presence is null
@@ -797,6 +1016,51 @@ public static class Program
             Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - seconds) < 60
                 ? "clock"
                 : seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// `TestLLUDPServer` with one override: the send boundary the ordered log
+    /// takes the offerer's half of.
+    ///
+    /// The construction is `ClientStackHelpers.AddUdpServer` (78-92) line for
+    /// line -- the same five arguments to the same constructor
+    /// (TestLLUDPServer.cs 50-54), including the empty `IniConfigSource` that
+    /// overload passes at 80, and the same `AddScene`, which `LLUDPServer`
+    /// declares at 519 and `TestLLUDPServer` does not override (`LLUDPServerShim`
+    /// at 48 has its own at 94 and is a different class). `SendPacket` is
+    /// `public override` at 62-67 with five parameters, records the packet and
+    /// the category and does not call the base, so nothing is enqueued and no
+    /// datagram is split; this override runs the base first so `PacketsSent` and
+    /// `CategoriesSent` keep the entries `Sent()` reads by index, then hands the
+    /// client, the packet and the category to the world. `LLClientView.OutPacket`
+    /// reaches it at 12970, which is the one place both the alert (3243) and the
+    /// online notification (3461) go out through.
+    ///
+    /// **`SendAckImmediate` (56-60) is deliberately not overridden.** It is a
+    /// different boundary -- it records an ack packet and the `Unknown` category
+    /// and never touches the world -- and no case here raises one, because the
+    /// offerer's viewer never acknowledges anything: nothing is enqueued for it to
+    /// acknowledge. The fixture carrying no ack rows is the witness for that, and
+    /// a port that acked would still look identical here, which is a limit of this
+    /// row and not a claim.
+    sealed class SequencedUdp : TestLLUDPServer
+    {
+        /// Set once the world exists, because the world takes the server and the
+        /// server takes the world. Null only between the two constructions, and
+        /// nothing sends in that window.
+        public World World;
+
+        public SequencedUdp(AgentCircuitManager circuitManager)
+            : base(IPAddress.Any, 0, 0, new IniConfigSource(), circuitManager)
+        {
+        }
+
+        public override void SendPacket(
+            LLUDPClient udpClient, Packet packet, ThrottleOutPacketType category,
+            bool allowSplitting, UnackedPacketMethod method)
+        {
+            base.SendPacket(udpClient, packet, category, allowSplitting, method);
+            World?.NoteOffererPacket(udpClient, packet, category);
+        }
     }
 
     /// The pin's module with its three services already held, so
@@ -914,22 +1178,83 @@ public static class Program
     }
 
     /// One call the module made on the friends service, with the answer it got
-    /// and the exception it threw, if either. `IFriendsService` has five members
-    /// (IFriendsService.cs 52-58) and the module reaches four of them: both
-    /// `GetFriends` spellings are possible, `StoreFriend` comes from
-    /// `StoreRights`/`StoreBackwards`/`StoreFriendships` (1133-1148) and both
-    /// `Delete` spellings from `DeleteFriendship` (1150-1155). The overload a
-    /// call arrived through is recorded, because the two `GetFriends` and the two
-    /// `Delete` are different members of the interface and a port that called
-    /// the wrong one is a different region.
+    /// and the exception it threw, if either, and **the rows the store held**.
+    ///
+    /// `IFriendsService` has five members (IFriendsService.cs 52-58) and the
+    /// module reaches four of them: both `GetFriends` spellings are possible,
+    /// `StoreFriend` comes from `StoreRights`/`StoreBackwards`/`StoreFriendships`
+    /// (1133-1148) and both `Delete` spellings from `DeleteFriendship`
+    /// (1150-1155). The overload a call arrived through is recorded, because the
+    /// two `GetFriends` and the two `Delete` are different members of the
+    /// interface and a port that called the wrong one is a different region.
+    ///
+    /// **The stub used to answer from whatever array the case had put in `Lists`
+    /// and record a write as a line without writing it**, so a successful accept
+    /// stored two rows the next read never saw, and the `RecacheFriends` that
+    /// followed installed the same stale list twice. That is the second FIX. On
+    /// the pin `FriendsService.StoreFriend` (85-95) builds a `FriendsData` and
+    /// returns `m_Database.Store(d)` at 94; the store is
+    /// `SQLiteGenericTableHandler.Store` (248-285), a `replace into` at 276 that
+    /// answers false when nothing went at 280-284; and the module reads the rows
+    /// back through `GetFriendsFromService` and installs them at 1116-1125, the
+    /// install being 1123. So a write is visible to the next read, and the
+    /// `RecacheFriends` after it (748 and 987) is what leaves the cache holding
+    /// what the store held *before* the write. Stale cache against an emptied
+    /// store is TB483, and it needs the rows kept in order to exist at all.
+    ///
+    /// `GetFriends` answers from that one list and recomputes both flags arms on
+    /// every call. `MyFlags` is the row's own; `TheirFlags` is the **reciprocal**
+    /// row's flags, or -1 when there is no reciprocal row -- the
+    /// `case when b.Flags is null then -1 else b.Flags end` arm of the reciprocal
+    /// left self-join at SQLiteFriendsData.cs 49. The seeded row has no
+    /// reciprocal, so the already-friends case answers -1 and not the 0 the old
+    /// harness wrote by hand.
+    ///
+    /// `Refuse` answers false and changes nothing, as a store that refused does;
+    /// `Fail` throws before touching the store, as a store that is down does.
+    /// Both leave the rows alone. That is the fifth FIX for the decline: 1152 and
+    /// 1153 discard both answers and `DeleteFriendship` returns true at 1154
+    /// whatever they said, so a refusal changes nothing at `OnDenyFriendRequest`
+    /// (775-802) and the friend is still notified at 786 -- but a throw leaves
+    /// the method at 779 and never reaches it. Two outcomes, two recordings. The
+    /// earlier round's claim that the decline's service modes could not change its
+    /// outcome holds for `refuses` and not for `fails`.
+    ///
+    /// The two `GetFriends` spellings answer the same rows here. They do not at
+    /// the pin: 63-83 parses the principal with `Util.ParseUniversalUserIdentifier`
+    /// (4333-4340) and skips a row that is neither a uuid nor a "uuid;url;name"
+    /// id, while 43-61 hands it to `new UUID(...)` and so throws on the same junk.
+    /// Every principal stored here is a bare uuid, so the divergence is
+    /// unreachable; the recorded `method` is what says which one the module
+    /// called.
     sealed class RecordingFriends : IFriendsService
     {
-        public readonly Dictionary<UUID, FriendInfo[]> Lists = new();
+        /// One row of the store. Both ids are text because the pin's
+        /// `FriendsData.Friend` is text and the pair is what the join matches on.
+        readonly record struct Row(string Principal, string Friend, int Flags);
+
+        /// The store, in write order. A repeated pair replaces, as the
+        /// `replace into` at 276 does: the old row goes and the new one is
+        /// appended. No case here repeats a pair -- the accept's two halves are
+        /// stored once and the seeded case stores none -- so the distinction is
+        /// not witnessed by the fixture, and it is implemented rather than
+        /// assumed.
+        readonly List<Row> store = new();
+
         public readonly List<JsonObject> CallsList = new();
         public bool Refuse;
         public bool Fail;
 
+        /// **The call log only.** The rows are the store's state and survive the
+        /// clear, which is what lets `decline-after-accept-here`'s accept leave
+        /// rows for the decline to delete, and what lets the seeded case's row
+        /// reach the door's gate at 679-687.
         public void Reset() => CallsList.Clear();
+
+        /// A row the arrangement put in the store before the world was built. It
+        /// records no call, because no call was made.
+        public void Seed(UUID principal, UUID friend, int flags) =>
+            store.Add(new Row(principal.ToString(), friend.ToString(), flags));
 
         /// The calls in the order the module made them, each with the answer the
         /// stub gave or the exception it threw.
@@ -941,9 +1266,11 @@ public static class Program
             return calls;
         }
 
-        public FriendInfo[] GetFriends(UUID principalID) => Answer("GetFriends(UUID)", principalID.ToString(), null, 0);
+        public FriendInfo[] GetFriends(UUID principalID) =>
+            Answer("GetFriends(UUID)", principalID.ToString());
 
-        public FriendInfo[] GetFriends(string principalID) => Answer("GetFriends(string)", principalID, null, 0);
+        public FriendInfo[] GetFriends(string principalID) =>
+            Answer("GetFriends(string)", principalID);
 
         public bool StoreFriend(string principalID, string friend, int flags) =>
             Write("StoreFriend", principalID, friend, flags);
@@ -954,17 +1281,15 @@ public static class Program
         public bool Delete(string principalID, string friend) =>
             Write("Delete(string)", principalID, friend, 0);
 
-        FriendInfo[] Answer(string method, string principal, string friend, int flags)
+        FriendInfo[] Answer(string method, string principal)
         {
-            JsonObject call = Call(method, principal, friend, flags);
+            JsonObject call = Call(method, principal, null, 0);
             if (Fail)
             {
                 call["threw"] = "InvalidOperationException";
                 throw new InvalidOperationException("the friends service is down");
             }
-            FriendInfo[] rows = Lists.TryGetValue(UUID.Parse(principal), out FriendInfo[] list)
-                ? list ?? Array.Empty<FriendInfo>()
-                : Array.Empty<FriendInfo>();
+            FriendInfo[] rows = Read(principal);
             var answered = new JsonArray();
             foreach (FriendInfo info in rows)
             {
@@ -980,6 +1305,44 @@ public static class Program
             return rows;
         }
 
+        /// The store's answer for one principal: every row whose principal is
+        /// this one, each carrying its own flags and the reciprocal row's flags or
+        /// -1. The join is SQLiteFriendsData.cs 49's, written out rather than
+        /// executed -- `a.PrincipalID = b.Friend and a.Friend = b.PrincipalID` --
+        /// because a left join with no reciprocal row is the -1 arm and not a
+        /// missing row.
+        FriendInfo[] Read(string principal)
+        {
+            var answered = new List<FriendInfo>();
+            foreach (Row row in store)
+            {
+                if (!Same(row.Principal, principal))
+                    continue;
+                // 63-83 skips a principal that is not a universal user
+                // identifier; 43-61 would throw. Skipping is the safe reading of
+                // an unreachable input and is what this harness can do.
+                if (!Util.ParseUniversalUserIdentifier(row.Principal, out UUID id))
+                    continue;
+                int reciprocal = -1;
+                foreach (Row other in store)
+                {
+                    if (Same(other.Principal, row.Friend) && Same(other.Friend, row.Principal))
+                    {
+                        reciprocal = other.Flags;
+                        break;
+                    }
+                }
+                answered.Add(new FriendInfo
+                {
+                    PrincipalID = id,
+                    Friend = row.Friend,
+                    MyFlags = row.Flags,
+                    TheirFlags = reciprocal,
+                });
+            }
+            return answered.ToArray();
+        }
+
         bool Write(string method, string principal, string friend, int flags)
         {
             JsonObject call = Call(method, principal, friend, flags);
@@ -988,10 +1351,24 @@ public static class Program
                 call["threw"] = "InvalidOperationException";
                 throw new InvalidOperationException("the friends service is down");
             }
-            bool answer = !Refuse;
-            call["answer"] = answer;
-            return answer;
+            if (Refuse)
+            {
+                call["answer"] = false;
+                return false;
+            }
+            // A repeated pair replaces, as the `replace into` at 276 does: the old
+            // row goes and the new one is appended. `SQLiteFriendsData.Delete`
+            // (61-73) returns true unconditionally at 72 whether or not a row
+            // went, so the delete's answer is true on every path that reaches it.
+            store.RemoveAll(row => Same(row.Principal, principal) && Same(row.Friend, friend));
+            if (method == "StoreFriend")
+                store.Add(new Row(principal, friend, flags));
+            call["answer"] = true;
+            return true;
         }
+
+        static bool Same(string left, string right) =>
+            string.Equals(left, right, StringComparison.Ordinal);
 
         JsonObject Call(string method, string principal, string friend, int flags)
         {
