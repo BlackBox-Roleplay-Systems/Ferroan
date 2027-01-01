@@ -7635,7 +7635,8 @@ mod tests {
     ///
     /// The review's first finding, driven through the arm: in a loopback run the
     /// only reply the take saw was a copy carrying callback 903, so because the
-    /// predicate matched on the message number alone the take recorded a PASS and
+    /// predicate matched on the message number and the agent id alone -- and the
+    /// copy's block was addressed to the walker -- the take recorded a PASS and
     /// handed the copy's id to the rez step behind it. The pin passes zero on a
     /// take (`InventoryAccessModule.cs` 635 at Pin10 `7dbaf74dd6`) and 903 on a
     /// copy (`first_hour::COPY_CALLBACK`), so the two are distinguishable on the
