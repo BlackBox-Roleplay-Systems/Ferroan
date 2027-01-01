@@ -794,8 +794,19 @@ pub(super) enum Shown {
         parent: Uuid,
         id: Uuid,
     },
-    /// An item called `name`: `rename-item`.
-    Named { name: &'static str },
+    /// The item `item`, now called `name`: `rename-item`.
+    ///
+    /// **The id is part of the witness, for the reason [`Shown::Folder`] gives its
+    /// own.** The request names the notecard in `UpdateInventoryItem` and the walk
+    /// has held its id since `create-notecard`'s answer, but the witness asked only
+    /// for a name -- so a listing holding the notecard under its **original** name
+    /// and a sibling under the requested one satisfied it, and the row PASSed on a
+    /// region that had renamed the wrong item or none at all. A name is a fact about
+    /// a row and not a fact about the row, and this was the one witness of the four
+    /// that was a name alone: [`Shown::Present`], [`Shown::Absent`] and
+    /// [`Shown::Folder`] each carry an id, and the review found the fourth by
+    /// supplying the listing that says so.
+    Named { item: Uuid, name: &'static str },
     /// The item `id` is in this folder: `move-item`.
     Present(Uuid),
     /// The item `id` is not in this folder: `delete-item`.
@@ -814,7 +825,7 @@ pub(super) fn describe(want: &Shown) -> String {
         Shown::Folder { name, id, .. } => {
             format!("the folder {id} called {name} under its parent")
         }
-        Shown::Named { name } => format!("an item called {name} in the folder"),
+        Shown::Named { item, name } => format!("the item {item} called {name} in the folder"),
         Shown::Present(item) => format!("the item {item} in the folder"),
         Shown::Absent(item) => format!("no item {item} in the folder"),
     }
@@ -941,7 +952,10 @@ pub(super) fn shows(folder: &Folder, want: &Shown) -> bool {
             .folders
             .iter()
             .any(|(found, under, called)| found == id && called == name && under == parent),
-        Shown::Named { name } => folder.items.iter().any(|(_, called)| called == name),
+        Shown::Named { item, name } => folder
+            .items
+            .iter()
+            .any(|(id, called)| id == item && called == name),
         Shown::Present(item) => folder.items.iter().any(|(id, _)| id == item),
         Shown::Absent(item) => !folder.items.iter().any(|(id, _)| id == item),
     }
@@ -1733,12 +1747,14 @@ mod tests {
         assert!(shows(
             &folder,
             &Shown::Named {
+                item: ITEM,
                 name: "Q967 renamed"
             }
         ));
         assert!(!shows(
             &folder,
             &Shown::Named {
+                item: ITEM,
                 name: "Q967 notecard"
             }
         ));
@@ -1767,13 +1783,25 @@ mod tests {
             panic!("the folder was asked for and returned");
         };
         assert!(
-            !shows(&folder, &Shown::Named { name: RENAMED }),
+            !shows(
+                &folder,
+                &Shown::Named {
+                    item: ITEM,
+                    name: RENAMED
+                }
+            ),
             "a listing with the notecard under its original name and the sibling \
              under the requested one passed as the notecard renamed"
         );
-        // The row that does carry it is the sibling's, which is what makes the
-        // refusal above about the pairing and not about the name.
-        assert!(shows(&folder, &Shown::Named { name: NAME }));
+        // The notecard's own row does carry its original name, which is what makes
+        // the refusal above about the pairing and not about either field alone.
+        assert!(shows(
+            &folder,
+            &Shown::Named {
+                item: ITEM,
+                name: NAME
+            }
+        ));
     }
 
     /// A collection with no readable `items` array shows nothing, and in particular
@@ -1841,6 +1869,7 @@ mod tests {
                 id: FOLDER,
             }),
             describe(&Shown::Named {
+                item: ITEM,
                 name: "Q967 renamed",
             }),
             describe(&Shown::Present(ITEM)),

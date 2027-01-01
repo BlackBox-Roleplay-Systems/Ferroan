@@ -1755,7 +1755,13 @@ async fn knock(
             );
             match owner.send(&request, true).await {
                 Ok(()) => {
-                    let want = first_hour_inventory::Shown::Named { name: RENAMED_NAME };
+                    // The request above names this item, so the witness reads this
+                    // item's row and not any row carrying the new name: a sibling
+                    // renamed under `RENAMED_NAME` would otherwise answer for it.
+                    let want = first_hour_inventory::Shown::Named {
+                        item,
+                        name: RENAMED_NAME,
+                    };
                     Knock::Fetched(fetch_witness(context, owner, chat, built, folder, &want).await)
                 }
                 Err(error) => Knock::Refused(error.to_string()),
