@@ -613,6 +613,24 @@ impl Body {
         self.animator.take_jump_press()
     }
 
+    /// Drops a reported press without reading it (Q981). [`Self::take_jump_press`]
+    /// returns the report to the frame that owns the actor; this is the pin's
+    /// other half of the round trip — the actor it belongs to is gone, and the
+    /// latch it set went with the actor. [`Animator::drop_jump_press`] states why
+    /// a fresh one starts unlatched, and the eight writers that call this are:
+    /// the two doors in `frame/inbound.rs`, `Avatar::add_actor` and
+    /// `Avatar::remove_actor` (the port of the pin's `AddToPhysicalScene` and
+    /// `RemoveFromPhysicalScene`); the four seat writes the pin takes an actor
+    /// away on and Ferroan changes a flag for, `set_sit`, `set_object_seat`, and
+    /// `handle_movement`'s ground-sit and non-finite branches; and the two
+    /// teleport routes that round trip the actor without passing either door,
+    /// `Request::Teleport` in `frame.rs` and `TeleportOnEject`.
+    /// docs/found/Q981.md gives them route by route, with the routes that do not
+    /// clear and why.
+    pub(crate) fn drop_jump_press(&mut self) {
+        self.animator.drop_jump_press()
+    }
+
     /// `HandleAgentAnimation`'s starts and stops. A child (away, or not yet
     /// arrived) changes nothing and owes no pack (`avnChangeAnim`).
     pub(crate) fn viewer_animations(&mut self, changes: &[(Uuid, bool)]) {
@@ -821,6 +839,9 @@ impl Body {
     /// way: `animation.rs` answers on `Inputs::sitting_on_object` before it
     /// looks at the actor.
     pub(crate) fn set_sit(&mut self, seat: SitSeat) {
+        // The 3817 removal the doc above names, which Ferroan does not pass a
+        // door for: the actor goes and the latch with it (Q981).
+        self.drop_jump_press();
         self.seated = true;
         self.sit = Some(seat);
     }
@@ -998,6 +1019,14 @@ impl Body {
     /// `HandleAgentSit` parents the avatar to a part and clears it on a stand,
     /// a teleport or a removal.
     pub(crate) fn set_object_seat(&mut self, seated: bool) {
+        if seated {
+            // Only the way in: `HandleAgentSit` (3817), `SendSitResponse`
+            // (3520) and `PhysicsSitResponse` (3738) each take the actor away
+            // before they seat, while the stand out replaces none — `StandUp`'s
+            // add is guarded on `PhysicsActor == null` (3417-3418). The press
+            // belongs to the actor that was taken (Q981).
+            self.drop_jump_press();
+        }
         self.object_seat = seated;
     }
 
@@ -1238,6 +1267,15 @@ impl Body {
         let flags = remove_ignored_controls(all_flags, ignored);
 
         if !finite3(pose.position) {
+            // `ScenePresence.cs` 2774-2791 takes the actor away around the fix —
+            // `bool isphysical = PhysicsActor != null`, then
+            // `RemoveFromPhysicalScene()` and `AddToPhysicalScene(false)` — so a
+            // fresh actor arrives and the latch dies with the one it replaces.
+            // Ferroan writes the position and keeps the flag, so the press goes
+            // here instead, and only where the pin's `isphysical` did (Q981).
+            if self.actor {
+                self.drop_jump_press();
+            }
             pose.position = if finite3(self.last_finite) {
                 self.last_finite
             } else {
@@ -1267,6 +1305,11 @@ impl Body {
         if all_flags & CONTROL_SIT_ON_GROUND != 0 {
             self.motion.sit_ground = true;
             self.seated = true;
+            // `HandleAgentSitOnGround`'s own removal, in its own place: 3950
+            // sits between `SitGround = true` and the velocity zeroes, and
+            // Ferroan's ground sit takes no actor away. A press reported before
+            // this beat belonged to that actor (Q981).
+            self.drop_jump_press();
             self.motion.angular_velocity = [0.0, 0.0, 0.0];
             self.motion.target_velocity = [0.0, 0.0, 0.0];
             self.physics_velocity = [0.0, 0.0, 0.0];

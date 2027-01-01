@@ -19221,6 +19221,15 @@ fn answer(
             // character takes the same velocity through the carry door below.
             avatar.body.set_step_velocity(velocity);
             avatar.body.clear_contact();
+            // `TeleportWithMomentum`'s own round trip: `StandUp(false)` at 1877
+            // adds no actor, `RemoveFromPhysicalScene()` at 1885 takes it and
+            // `AddToPhysicalScene(isFlying)` at 1888 builds a fresh one, so the
+            // latch a press belonged to died at 1885 and the carry below writes a
+            // new actor's momentum (Q981). `clear_contact` above cannot carry it:
+            // `frame/scene_local_teleport.rs` 604 calls the same method for the
+            // stand-in arm of `LocalTeleport`, and the pin's `LocalTeleport`
+            // (1909-2000) round trips nothing, so the latch survives there.
+            avatar.body.drop_jump_press();
             if let (Some(physics), Some(handle)) = (physics, carry) {
                 // `SetCharacterCarry` (`JoltPhysicsBackend.cs` 3963-3975 at
                 // Pin10), the door the pin's `PhysicsActor?.SetMomentum` (1995)

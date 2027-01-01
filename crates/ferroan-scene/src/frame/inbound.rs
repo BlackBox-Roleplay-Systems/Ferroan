@@ -2318,6 +2318,11 @@ impl Avatar {
     /// flag twice and clears the contact, as a new actor's does.
     /// Q465a's review round, FIX 1.
     pub(super) fn add_actor(&mut self, stored_height: f32) {
+        // `AddToPhysicalScene` (1628, 1633) calls `scene.AddAvatar` (5550) for a
+        // fresh actor, and a fresh `CharacterVirtual`'s `_jumpLatched` starts
+        // false (`JoltCharacter.cs` 56): any press the animator still holds
+        // belonged to the actor this one replaces and dies here (Q981).
+        self.body.drop_jump_press();
         self.body.new_actor();
         let box_size = crate::sit::avatar_box_for_height(stored_height);
         self.mass = ferroan_physics::mass_for(box_size);
@@ -2329,12 +2334,22 @@ impl Avatar {
     /// call is at 1791) is the call this port reaches; the sit, crossing and
     /// teleport paths reach the same method at the pin (1289, 1885, 1901, 2776,
     /// 3520, 3738, 3817, 3950, 4961, 5358) and Ferroan takes no actor away on
-    /// any of them, so nothing is lost by writing it here and not there.
+    /// any of them, so nothing is lost by writing it here and not there — except
+    /// the jump press, which belonged to the actor each of those ten took away
+    /// and would have been written onto the next one (Q981). Each clears it
+    /// through the same `Body::drop_jump_press`; docs/found/Q981.md has the
+    /// routes that clear, the routes that need nothing and why.
     ///
     /// A presence that holds no actor keeps what it remembered: the pin's
     /// `Interlocked.Exchange` finds null and the `if (pa != null)` body does not
     /// run (1823-1824). Q465a's review round.
     pub(super) fn remove_actor(&mut self) {
+        // 1821-1836's `Interlocked.Exchange` nulls `m_physActor` and the scene
+        // destroys the `CharacterVirtual` and the query marker with it
+        // (`JoltScene.cs` 1000-1003), so the latch the removed actor took goes too and
+        // is not carried to the next one (Q981). Ungated as the pin's is: only
+        // the mass below remembers a presence that holds none.
+        self.body.drop_jump_press();
         if self.body.has_actor() && self.mass > 0.0 {
             self.last_known_mass = self.mass;
         }

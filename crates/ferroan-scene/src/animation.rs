@@ -1297,6 +1297,32 @@ impl Animator {
         self.jump_press.take()
     }
 
+    /// A reported press dropped without being read (Q981). [`Self::take_jump_press`]
+    /// hands the report to the frame that owns the actor; this is the pin's other
+    /// half of the round trip. `RemoveFromPhysicalScene` (`ScenePresence.cs`
+    /// 1821-1836) nulls `m_physActor` and the scene destroys the
+    /// `CharacterVirtual` with it (`JoltScene.cs` 1000-1003), and
+    /// `AddToPhysicalScene` (5527-5563) calls `scene.AddAvatar` for a fresh one
+    /// whose `_jumpLatched` (`JoltCharacter.cs` 56) starts false: a latch the
+    /// removed actor took is not carried over, so a press the animator made while
+    /// that actor was the presence's would be written onto the new one at the
+    /// next post. Every write that gives the presence a different actor clears
+    /// here first — [`crate::motion::Body::drop_jump_press`] is the presence's
+    /// half, and docs/found/Q981.md lists the routes.
+    ///
+    /// A route that takes no actor away does not clear, and two of those are the
+    /// pin's own: `StandUp`'s add at 3417-3418 is guarded on `PhysicsActor ==
+    /// null`, so a stand never replaces an actor, and `LocalTeleport` (1909-2000)
+    /// writes the momentum through the actor it keeps at 1995-1996 with no round
+    /// trip. The gate is shut on both sides of the question as well: `determine`
+    /// answers on `Inputs::actor` being `None` at 1542, before it reads
+    /// `colliding` at 1611, and `Body::animator_inputs` (`motion.rs` 674-679)
+    /// gives a body that is not stepping no actor at all — so a press is only
+    /// ever reported while the presence is stepping.
+    pub(crate) fn drop_jump_press(&mut self) {
+        self.jump_press = None;
+    }
+
     /// `HandleAgentAnimation`: `avnChangeAnim` for each block, then the pack
     /// once (`avnChangeAnim(UUID.Zero, false, true)`), whether or not the set
     /// changed. A start adds the animation with the next sequence number and
