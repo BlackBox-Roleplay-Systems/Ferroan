@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Seven
+// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Eight
 // runs of one scene that can rez, each its own harness:
 //
 // - rez: a full-permission object item, the scene's own bypass answer (true
@@ -33,9 +33,13 @@
 //   6469's return sitting ahead of both. `HostSimChat` (670-683) runs no
 //   `ChatSleep` either, so nothing else pauses on the way. What no section held
 //   before this one is the branch itself: a run stopped at 6469 by an item name
-//   the prim does hold, so a port that read the inventory before the distance
-//   test would find the item and rez the object, and differ on `added` and on
-//   every `rez` line beside it.
+//   the prim does hold. A third review run narrowed the clause that finished
+//   there, which said a port that read the inventory before the distance test
+//   would find the item, rez the object and differ on `added` and on every `rez`
+//   line beside it; that is too strong, an implementation could find the item,
+//   *then* test the distance, and speak this same recording, because both orders
+//   refuse. What the section establishes is the observable refusal for an item
+//   the prim holds beyond 10 m, and not the order of the two checks.
 // - noasset: the same item under the same name, but naming an asset id the
 //   service holds nothing under. `GetRezReadySceneObjects` 1241-1254 reads the
 //   asset before anything else and answers false, `Scene.RezObject` 3354-3355
@@ -57,9 +61,21 @@
 //   posts a `PhloxLoadRequest`, and the scheduler compiles and runs it over later
 //   passes). So the inner script's `state_entry` and `on_rez` — the second
 //   carrying the call's parameter — are delivered before the caller's
-//   `object_rez`. The other six sections hold no script item and the three that
+//   `object_rez`. The other seven sections hold no script item and the four that
 //   reach a placement record `rez scripts 0`, which is why this one exists: a
-//   port that dropped the list would match all six of them.
+//   port that dropped the list would match all seven of them.
+// - pair (Q450f): the same call, but the item is stored under a name holding one
+//   code point outside the BMP — `box` and U+1F600 — and the script never writes
+//   that name out. It reads it back with `llGetInventoryName(INVENTORY_OBJECT, 0)`,
+//   copies it one `llGetSubString` unit at a time with `+=`, and hands the copy to
+//   `llRezObject`. Five UTF-16 units are copied as five single-unit substrings, so
+//   the string the call names is the concatenation of the two surrogate units and
+//   not a literal: `Op_Concat` (`Source/InWorldz.Phlox/VM/Interpreter.Actions.cs`
+//   1756) rejoins them into the one code point and `FindInventoryItem` 19524
+//   compares that against the stored name, so the run places the object. The
+//   recording holds `units 5` — the pin's own count of the copy — `added 1`, the
+//   rezzed root named with the bytes `GetRezReadySceneObjects` 1277 copies out of
+//   the item, and the item still in the prim.
 //
 // The scene that can rez is the first deliverable of the row, and the reason
 // this set exists is that the harness scene already answers it. Every path that
@@ -115,6 +131,11 @@ internal static partial class Program
             // Q450e: the stored object carries a script item, so the rez starts one
             // inside the object it rezzes.
             AppendScriptRez(sb, yengine, "scripted", RezSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true, scripted: true, said: 4);
+            // Q450f: the same call, but the item name is the script's own copy of
+            // the stored name and not a literal. `said` stays two — the marker and
+            // the unit count the copy holds — and this source carries no
+            // `object_rez` handler, so those two lines are the whole of the run.
+            AppendScriptRez(sb, yengine, "pair", PairSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true, itemName: PairItemName);
             return sb.ToString();
         }
 
@@ -125,15 +146,25 @@ internal static partial class Program
                 ("script-rez-missing.lsl", MissingSource),
                 ("script-rez-far.lsl", FarSource),
                 ("script-rez-inner.lsl", RezScriptSource),
+                ("script-rez-pair.lsl", PairSource),
             };
     }
 
     // The object item every run of this helper stores, by name and id. The asset
-    // id is the helper's own for four of the six (`TestHelpers.ParseTail(0x10)`,
+    // id is the helper's own for six of the eight (`TestHelpers.ParseTail(0x10)`,
     // TaskInventoryHelpers.cs 204), fixed because each run stores one item in one
     // harness: `scripted` names its own below and `noasset` replaces it further
     // down still.
     private const string ItemName = "box";
+
+    // The `pair` run's item name (Q450f): `box` and U+1F600, one code point
+    // outside the BMP and therefore five UTF-16 units. The two units are what
+    // `llGetSubString` hands back one at a time and what `Op_Concat` rejoins, and
+    // the name is the whole of what this section changes — the item id, the asset,
+    // the position, the permissions and the call are `rez`'s. The escape is the
+    // code point and not the character, so the bytes the recording hexes are the
+    // bytes this literal holds whatever encoding the file is read as.
+    private const string PairItemName = "box\U0001F600";
     private static readonly UUID RezItemId = new("00000000-0000-0000-0000-000000004501");
 
     // The `noasset` run replaces the item's asset id with one nothing was stored
@@ -179,9 +210,16 @@ internal static partial class Program
     /// to that group before the call rides into the stored document.
     /// <paramref name="said"/> is how many lines the section's scripts and the
     /// engine put on the chat channel together: two for every section here — the
-    /// calling script's marker and then either its `object_rez` line or the
-    /// engine's own refusal shout on DEBUG_CHANNEL — and four for `scripted`,
-    /// whose rezzed object adds a script that says two of its own.
+    /// calling script's marker and then either its `object_rez` line, the unit
+    /// count `pair` says, or the engine's own refusal shout on DEBUG_CHANNEL — and
+    /// four for `scripted`, whose rezzed object adds a script that says two of its
+    /// own.
+    /// <paramref name="itemName"/> is the name the stored object item carries,
+    /// which is the name `RezChecked` 6472 looks up and the one
+    /// `GetRezReadySceneObjects` 1277 copies onto the rezzed root, so it is a
+    /// recorded value on two lines and not only an input. Every section here
+    /// stores `box` except `pair`, which stores `box` and U+1F600 so that the
+    /// script has a name to copy one UTF-16 unit at a time.
     /// </summary>
     private static void AppendScriptRez(
         StringBuilder sb,
@@ -193,7 +231,8 @@ internal static partial class Program
         bool voidEdge,
         bool storeAsset,
         bool scripted = false,
-        int said = 2)
+        int said = 2,
+        string itemName = ItemName)
     {
         using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
         RequireEngines(h, yengine);
@@ -217,8 +256,8 @@ internal static partial class Program
 
         TaskInventoryItem item = scripted
             ? TaskInventoryHelpers.AddSceneObject(
-                h.Scene.AssetService, part, ItemName, RezItemId, ScriptedObject(h), ScriptedAssetId)
-            : TaskInventoryHelpers.AddSceneObject(h.Scene.AssetService, part, ItemName, RezItemId, Owner);
+                h.Scene.AssetService, part, itemName, RezItemId, ScriptedObject(h), ScriptedAssetId)
+            : TaskInventoryHelpers.AddSceneObject(h.Scene.AssetService, part, itemName, RezItemId, Owner);
         // The helper leaves every permission field at the pin's full mask
         // (`TaskInventoryItem.cs` 118-122, the constant at 40), so each section
         // states what the item carries rather than inheriting it. The second is
@@ -413,7 +452,7 @@ internal static partial class Program
 
     private static string Num(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-    // The three scripts. Every one says a marker first, so the run's pump has a
+    // The five sources. Every one says a marker first, so the run's pump has a
     // line to wait for before the rez answers; the success runs say a second
     // line from `object_rez`, which is the pin's own proof that the rezzed root's
     // key reached the calling script (LSLSystemAPI.cs 6413-6420).
@@ -454,9 +493,12 @@ internal static partial class Program
     // refusals do not: 6469 returns before the `ScriptSleep(100)` at 6476, and
     // 6463's, 6483's and 6494's returns sit before it too, while the missing item
     // at 6476 and the success at 6496 are the two that leave one. The item name is
-    // the one the prim holds, which is what no section held before this: a port
-    // that read the inventory first would find it and rez the object, and the
-    // recording would differ on `added` and on every `rez` line beside it.
+    // the one the prim holds, which is what no section held before this. A third
+    // review run narrowed the clause that finished there, which read that a port
+    // which read the inventory first would find it and rez the object and differ
+    // on `added` and on every `rez` line beside it; that is too strong, an
+    // implementation could find the item, then test the distance, and speak this
+    // same recording, because both orders refuse.
     private static readonly string FarSource = """
         // Q450f: a position more than 10 m from the calling prim. RezChecked
         // 6466-6469 shouts the distance text and returns, with no sleep.
@@ -466,6 +508,48 @@ internal static partial class Program
             {
                 llSay(0, "start");
                 llRezObject("box", <12.5, 60.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
+            }
+        }
+        """;
+
+    // Q450f: the item's own name, read back and copied one UTF-16 unit at a time
+    // rather than written out. `llGetInventoryName` (`LSLSystemAPI.cs` 5373-5377)
+    // hands the script the stored name, `llStringLength` counts it in units — five
+    // for `box` and U+1F600 — and each `llGetSubString(source, i, i)` yields one,
+    // so `result` is built by five concatenations and the two surrogate units are
+    // two of them. `Op_Concat` (`Interpreter.Actions.cs` 1756) is what rejoins the
+    // pair into the one code point, and `FindInventoryItem` 19524 is what compares
+    // the rejoined name against the inventory, so this source places the object
+    // that `missing` refuses by name and does so through a name no literal in the
+    // file spells. The unit count is said because it is the pin's own figure for
+    // the copy and the one number a port decoding the name byte by byte would get
+    // wrong; the source carries no `object_rez` handler, so the section's two lines
+    // are the marker and that count. The loop variable is declared beside the other
+    // locals and not in the `for`'s init clause, because the pin's LSL grammar
+    // refuses a type there — `for (integer i = 0; …)` answers "extraneous input
+    // 'integer'" — which is what this section's first generate run stopped on: the
+    // script never compiled, never loaded and never said `start`, and the pump ran
+    // to its cap on a scene with no interpreter. `Sets/FormatStrings.cs` 173-175
+    // carries the same rule and `docs/found/Q348.md` the probe that found it.
+    private static readonly string PairSource = """
+        // Q450f: the stored object item's name, copied one UTF-16 unit at a time
+        // and rezzed by the copy. RezChecked 6472 looks the copy up at 19524 after
+        // Op_Concat (Interpreter.Actions.cs 1756) rejoined the two surrogate units.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "start");
+                string source = llGetInventoryName(INVENTORY_OBJECT, 0);
+                integer units = llStringLength(source);
+                integer i;
+                string result = "";
+                for (i = 0; i < units; i++)
+                {
+                    result += llGetSubString(source, i, i);
+                }
+                llSay(0, "units " + (string)units);
+                llRezObject(result, <12.5, 40.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
             }
         }
         """;
@@ -486,7 +570,7 @@ internal static partial class Program
     // the four said lines rather than on an item key it cannot name.
     //
     // Its first line is the pin's engine first-line rule naming Phlox
-    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the five
+    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the seven
     // sections above. Those reach the engine through `SchedulerHarness.RezScript`
     // and `RezScriptInto`, which invoke `OnRezScript` with `Engine.Name` themselves
     // (`SchedulerHarness.cs` 298-318); this one reaches it through the scene's own
