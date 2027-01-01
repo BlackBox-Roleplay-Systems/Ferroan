@@ -94,19 +94,33 @@ const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
 /// walker, measured along the ground in metres.
 ///
 /// Five is the bound [`super::super::teleport_scenario`] already puts on the same
-/// question, and it separates the two substitutions from the place asked for:
-/// [`AWAY`] and [`super::HERE`] are seventeen metres apart along the ground, and
-/// both of the places the pin substitutes for sit on [`super::HERE`]'s own column --
-/// `(128, 128, 128)` from 709-713 and `RegionInfo.DefaultLandingPoint`'s field
-/// initial `(128, 128, 30)` (`RegionInfo.cs` 117, the value the shipped
-/// `RegionServerDefaults.ini` lands on because it carries no `DefaultLanding` key)
-/// -- so neither is within five of [`AWAY`].
+/// question, and along the ground it separates the two substitutions from
+/// [`AWAY`], the place the outbound leg asks for: [`AWAY`] and [`super::HERE`] are
+/// seventeen metres apart along the ground, and both of the places the pin
+/// substitutes for sit on [`super::HERE`]'s own column -- `(128, 128, 128)` from
+/// 709-713 and `RegionInfo.DefaultLandingPoint`'s field initial `(128, 128, 30)`
+/// (`RegionInfo.cs` 117, the value the shipped `RegionServerDefaults.ini` lands on
+/// because it carries no `DefaultLanding` key) -- so neither is within five of
+/// [`AWAY`].
 ///
 /// `Z` is left out of the measure on purpose. The pin clamps the height it sends to
 /// the ground under the place plus half the avatar and a tenth (726-733), then to
 /// the simulation's own minimum and maximum (735-737), so the height that comes back
 /// is the region's and not the request's; comparing it would refuse a landing the
 /// pin itself made.
+///
+/// What that costs on the way back is stated here because it is a hole and not a
+/// virtue. The return leg asks for [`super::HERE`], and both substitutions sit on
+/// that column, so a region that landed the walker at either of them **on the way
+/// back** is within five metres of the place that leg asked for and reads as the
+/// answer. The pin does not make either substitution on the way back: it substitutes
+/// for a position outside the region or for one of exactly `(128, 128, 22.5)`
+/// (709-718), and [`super::HERE`] is neither, so opening this hole takes a region
+/// that is not the pin. Closing it needs either a bound on `Z`, which the paragraph
+/// above forbids, or a way back that stands off the substitutions' column, which
+/// would move the walk's own spot. Neither is a question this bound can answer, so
+/// what is witnessed on both legs is the horizontal refusal and the vertical one is
+/// named here.
 const LANDING_TOLERANCE: f32 = 5.0;
 
 /// The region is 256 metres on each side, so a place inside it is inside on both
@@ -1343,6 +1357,21 @@ mod tests {
         /// succeeds. Each leg's request carries that leg's own place, so the region
         /// answers the round trip without being told about the two legs.
         LandWhereAsked,
+        /// [`RegionAnswer::LandWhereAsked`] for the first request and a landing at
+        /// `at` for every request after it.
+        ///
+        /// The shape the way back needs, and the reason it is a shape of its own:
+        /// [`super::map`] sends the return only when the outbound leg was answered,
+        /// so a region that answers both legs wrong never reaches the return and one
+        /// that answers the first leg right and the second wrong is the only shape
+        /// that puts a refusal there. Without it every region test in this file
+        /// exercises the outbound leg alone, and a read that took every landing on
+        /// the way back for the answer would leave them all green.
+        ///
+        /// Which leg a request is can only be learned by counting, because the region
+        /// reads the door and the place out of the packet and holds nothing of the
+        /// step's own.
+        LandFirstWhereAskedThenAt(Vec3),
     }
 
     /// How long a test drives the walker's circuit before the step runs, to put a
@@ -1616,6 +1645,10 @@ mod tests {
     ) {
         let mut buf = [0u8; 4096];
         let mut seq = 1u32;
+        // How many teleport requests this region has answered, and the only thing
+        // that tells the two legs of a round trip apart: the region reads the door
+        // and the place out of the packet and holds nothing of the step's own.
+        let mut teleports = 0usize;
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             let Ok(Ok((len, from))) =
@@ -1655,6 +1688,7 @@ mod tests {
                     // A teleport request names a place and a region handle and no
                     // friend, so what is recorded of it is its message number.
                     saw.record(packet.id, Uuid::nil());
+                    teleports += 1;
                     send_packet(&region, from, &mut seq, &start(), true).await;
                     match shape {
                         RegionAnswer::FailAfterAnnounce => {
@@ -1692,6 +1726,24 @@ mod tests {
                                 true,
                             )
                             .await;
+                        }
+                        RegionAnswer::LandFirstWhereAskedThenAt(at) => {
+                            // The first request where it asked and every request after it
+                            // at `at`, so a step's second leg is answered at a place the
+                            // second leg never asked for. The place is still read out of
+                            // the request for the first leg, for the reason above: a
+                            // constant here would answer the round trip whether or not the
+                            // step asked for one.
+                            let Ok(request) = packet.decode::<TeleportLocationRequest>() else {
+                                continue;
+                            };
+                            let place = if teleports == 1 {
+                                request.info.position
+                            } else {
+                                at
+                            };
+                            send_packet(&region, from, &mut seq, &landing(walker(), place), true)
+                                .await;
                         }
                     }
                 }
@@ -1858,6 +1910,57 @@ mod tests {
         assert!(
             note.contains("m from the place"),
             "the note does not say the landing was elsewhere: {note}"
+        );
+        let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
+        region.stopped(&mut owner, &saw, &request).await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_lands_the_way_back_where_it_was_not_asked_does_not_answer_the_map_step()
+    {
+        // The return leg's refusal, which no other region shape here reaches.
+        // [`super::map`] sends the way back only when the outbound leg was answered,
+        // and every other shape is either answered or refused on the outbound leg, so
+        // a read that took every landing on the way back for the answer left this
+        // file green. This one answers the first leg where it asked and the second at
+        // [`AWAY`] -- the place the walk had just left, seventeen metres from the
+        // place the way back asked for -- which is the landing [`LANDING_TOLERANCE`]
+        // exists to refuse.
+        //
+        // The count is asserted as well as the verdict, because what separates this
+        // test from the two above is that the round trip *happened*: those never asked
+        // for a way back at all, so a step that stopped after its outbound leg would
+        // satisfy a count of one and a count of two is the witness that the second
+        // landing is the one being refused.
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let saw = std::sync::Arc::new(Saw::default());
+        let region = Region::start(
+            owner_region,
+            RegionAnswer::LandFirstWhereAskedThenAt(AWAY),
+            saw.clone(),
+            None,
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the map step ran no wait"),
+        };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the map step recorded {verdict:?} ({note}) against a region that landed the \
+             way back at a place the way back never asked for"
+        );
+        assert!(
+            note.contains("m from the place"),
+            "the note does not say the landing was elsewhere: {note}"
+        );
+        assert_eq!(
+            saw.count(),
+            2,
+            "the walk did not make the round trip whose second landing was wrong"
         );
         let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
         region.stopped(&mut owner, &saw, &request).await;
