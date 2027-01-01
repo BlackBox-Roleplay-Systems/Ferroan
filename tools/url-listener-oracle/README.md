@@ -32,15 +32,15 @@ Nothing in a run depends on a certificate left on the host by whoever ran it.
 
 `fixtures/url-listener/answers.txt` is one compact text file. Its header names
 the pin, the runtime, the culture and the time zone the run was pinned to, the
-loopback address it bound, the three placeholder rules and the one normalisation
-they do not cover. Then one line naming the four addresses the two scripts were
-granted, and thirty-eight cases of seven lines each: `case`, `port` (`h` the plain
-socket, `s` the TLS one), `req` the request head, `body` the payload after it,
-`ans` the answer's bytes, `end` how the answer's stream ended (`eof` the peer
-closed it, `cap` the recorder gave up — its 20 s or 120 s deadline, or the
-megabyte an answer may accumulate, `Recorder.AnswerBound` — `reset` the peer broke
-the connection, `tls` the handshake failed) and `said` what the script said, its
-lines joined with `" | "`. A `-` is nothing at all.
+loopback address it bound, the four placeholder rules and the one normalisation
+they do not cover. Then one line naming four of the six addresses the two
+scripts were granted, and thirty-eight cases of seven lines each: `case`, `port`
+(`h` the plain socket, `s` the TLS one), `req` the request head, `body` the
+payload after it, `ans` the answer's bytes, `end` how the answer's stream ended
+(`eof` the peer closed it, `cap` the recorder gave up — its 20 s or 120 s
+deadline, or the megabyte an answer may accumulate, `Recorder.AnswerBound` —
+`reset` the peer broke the connection, `tls` the handshake failed) and `said`
+what the script said, its lines joined with `" | "`. A `-` is nothing at all.
 
 The cases, in the order the fixture holds them: a hit the script answers; the
 four methods and one unusual one; the path and query as the script reads them; a
@@ -82,13 +82,14 @@ tells the two apart.
 
 The order is not free. The release case releases one of the recorder's two plain
 addresses and every case after it would answer 404 from the other, so it runs
-after every case that uses one; and the last three cases each send a body over
-the script VM's memory ceiling, which stops the script it reaches, so all three
-run after every case that needs the script to answer. `body-over-script-memory`
-is the first of the three and records what a live script does with a body it
-cannot hold — `500` and the said line `Script error: … Out of memory`, naming the
-**first** script's item. The other two go to the **second** script, in the second
-prim, and between them they are the reason that prim exists.
+after every case that uses one; and the last three cases run after every case
+that needs the script to answer, two of them because each sends a body over the
+script VM's memory ceiling, which stops the script it reaches.
+`body-over-script-memory` is the first of the three and records what a live
+script does with a body it cannot hold — `500` and the said line
+`Script error: … Out of memory`, naming the **first** script's item. The other
+two go to the **second** script, in the second prim, and between them they are
+the reason that prim exists.
 `at-limit-script-answer` sends one small `GET` to the second script first, and
 the recorder refuses the recording when the script does not answer: a second
 script that never compiled, was never rez'd, or was killed by the case above
@@ -129,7 +130,7 @@ finished text in `Tokens.cs`, and nothing else is replaced — every other byte 
 literal, which is what makes a one-byte change in an answer a failure rather than
 a token.
 
-The fourth is not a value and cannot become one. The pin writes its answer's
+The fifth is not a value and cannot become one. The pin writes its answer's
 header block from a single `Hashtable` (`UrlModule.cs` 639) and enumerates it,
 and .NET seeds `string.GetHashCode()` per process, so two runs of the same pin
 on one host put the same eight `X-SecondLife-*` headers in two different orders.

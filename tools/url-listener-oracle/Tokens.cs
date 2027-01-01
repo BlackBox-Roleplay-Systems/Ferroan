@@ -12,7 +12,7 @@ namespace Ferroan.UrlListenerOracle;
 /// The recording's placeholder rule, applied once to the finished text.
 ///
 /// <para>
-/// Three kinds of value in a recording are not the same on the next run, and a
+/// Four kinds of value in a recording are not the same on the next run, and a
 /// fixture that carries one fails for no reason at all:
 /// </para>
 ///
