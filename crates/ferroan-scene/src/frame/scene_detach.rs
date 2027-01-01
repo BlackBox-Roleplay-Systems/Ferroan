@@ -294,7 +294,7 @@ impl AppearanceAttachments {
     pub(super) fn seed(&mut self, records: &[AttachmentRecord]) {
         self.clear();
         for record in records {
-            self.append(record.clone());
+            self.append(*record);
         }
     }
 
