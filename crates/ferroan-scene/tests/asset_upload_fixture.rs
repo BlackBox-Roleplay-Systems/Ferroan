@@ -287,7 +287,7 @@ fn the_uuid_spellings_are_read_as_the_pins_constructor_reads_them() {
         if !text.contains(char::is_whitespace) {
             wired += 1;
             let old = format!("textures 1\n0 {text}\n");
-            let pairs = asset_xfer::extract_textures_from_old_data(Some(old.as_bytes()));
+            let pairs = asset_xfer::extract_textures_from_old_data(Some(old.as_bytes())).pairs;
             match omv_uuid_parsed(text) {
                 Some(value) => assert_eq!(
                     pairs,
@@ -751,6 +751,7 @@ fn probe_step(step: &Value, place: &mut Place, where_: &str) {
     // shares line for line: the texture the wearable names, if it names one.
     // The expectation is the recording's and not this parse's.
     let asked = asset_xfer::extract_textures_from_old_data(Some(&data))
+        .pairs
         .first()
         .map(|(_, id)| *id);
     let recorded = step["default_textures_contain"]

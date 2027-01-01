@@ -206,6 +206,19 @@ pub const IDLE_MS: i64 = 2 * 60 * 1000;
 /// index they were read at (596), so a pair past the cap has its texture asked
 /// of the inventory service instead of allowed, and one the agent does not hold
 /// is `return 0` at 620 — a refusal that costs the resident their save.
+///
+/// A text past the cap is an **unestablished** mapping and not merely a short
+/// one, and that is a second consequence of the same event which the paragraph
+/// above does not reach. There the margin is argued pair by pair: a pair past the
+/// cap has its texture asked instead of allowed. With the flag the ask is not
+/// confined to the pairs past the cap — 685's `result[id] = tx` keeps the last
+/// assignment at an index while the retention keeps the first this many pairs, so
+/// an index the text assigned again among the pairs it dropped is keyed here at a
+/// texture it has since replaced, and 596 comparing against that pair exempts a
+/// texture the old asset no longer holds at that index. [`OldTextures`]'s
+/// `established` closes the grant by closing the whole exemption, every texture
+/// the wearable names being asked at 602; the readout figure and the flag are the
+/// same event seen twice.
 pub const MAX_OLD_TEXTURES: usize = 256;
 
 /// The largest number of bytes of an old asset's text that
@@ -230,6 +243,15 @@ pub const MAX_OLD_TEXTURES: usize = 256;
 /// The parse stops at the ceiling and reports under this id with the text's true
 /// length, so [`MAX_OLD_TEXTURES`]'s observed value for a longer text is the pairs
 /// in its first this many bytes and not the whole text's.
+///
+/// The cut is the same event on the bytes rather than on the pairs, and it costs
+/// in two ways: a line the ceiling ends inside reads as a complete field it is
+/// not, and an index a later line assigns again is keyed here at the texture the
+/// later line replaced, 685's last write being one the parse never reached.
+/// [`OldTextures`]'s `established` is false for either and [`validate_assets`]
+/// then exempts nothing at 596 — a mapping the ceiling cut short is not a mapping
+/// the ceiling did not cut.
+///
 /// `region.landmark-asset-text-bytes` is the same shape on the landmark route:
 /// the pin bounds nothing there either and Ferroan caps the work and not the
 /// memory.
@@ -531,14 +553,19 @@ pub fn is_library_texture(
 ///
 /// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
 /// asset's textures come from [`extract_textures_from_old_data`] and are allowed
-/// only at the index they were already at (596). A lookup that **throws** is
+/// only at the index they were already at (596). `old_textures` is an
+/// [`OldTextures`] and not a bare list of pairs because the pairs are the
+/// exemption only while they are the **whole** mapping: a mapping either ceiling
+/// cut short may hold an index the old text assigned again past the cut, and
+/// 596 comparing against a superseded pair exempts a texture the pin would ask
+/// of the inventory service. A lookup that **throws** is
 /// the pin's `catch` at 630-633 and skips its line without decrementing, which
 /// leaves the count above the textures left to read; that looseness is the
 /// pin's and is kept, and [`PermissionsUnavailable`] is its face here.
 pub fn validate_assets(
     asset_type: i8,
     data: &[u8],
-    old_textures: &[(i32, Uuid)],
+    old_textures: &OldTextures,
     library_owner: Uuid,
     agent: Uuid,
     required: u32,
@@ -562,7 +589,21 @@ pub fn validate_assets(
     // before the map, and it would answer "does any pair at this index match"
     // instead as well as being quadratic in the two texts together. The map
     // makes each line O(1) whatever the cap is.
-    let allowed: HashMap<i32, Uuid> = old_textures.iter().copied().collect();
+    //
+    // [`OldTextures::established`] is the figure the pin's dictionary does not
+    // carry, because the pin bounds nothing and so always has the whole mapping.
+    // A mapping either ceiling cut short is keyed from no pairs at all, which is
+    // 663-665's empty dictionary as far as 596 is concerned: the exemption at
+    // 595-599 then degrades to the check it exists to skip and every texture the
+    // wearable names is asked at 602. The alternative — keying the map from a
+    // prefix and exempting on a pair whose index may have been assigned again
+    // beyond the cut — grants the exemption on the strength of a texture the old
+    // asset no longer holds at that index.
+    let allowed: HashMap<i32, Uuid> = if old_textures.established {
+        old_textures.pairs.iter().copied().collect()
+    } else {
+        HashMap::new()
+    };
 
     for line in content.split('\n') {
         // 585-586: `textures N`, the count taken from the ninth byte on.
@@ -656,6 +697,56 @@ pub fn validate_assets(
     ret_perms
 }
 
+/// `ExtractTexturesFromOldData` (660-696)'s answer, and the one figure the
+/// pin's `Dictionary<int, UUID>` does not have to carry.
+///
+/// The pin bounds nothing. `m_oldData` is decoded whole (103) and 688's loop
+/// walks every line of it, so the dictionary 685 fills is the complete mapping
+/// and 596's `allowed[id] == tx` compares against it without qualification.
+/// Ferroan puts a ceiling on each half of that walk — [`MAX_OLD_TEXT_BYTES`] on
+/// the bytes read and [`MAX_OLD_TEXTURES`] on the pairs retained — and either one
+/// can stop the walk before an index is assigned again. A mapping cut short still
+/// holds every pair it did read, but a pair it holds is no longer proof that the
+/// index sits *at* that texture: the last assignment the text made can be one the
+/// ceiling never saw, and 685 would have replaced the pair this side kept. So
+/// [`validate_assets`] keys its map only while the mapping is established, and an
+/// unestablished one is 663-665's empty dictionary as far as 596 is concerned —
+/// every texture the wearable names is asked of the inventory service at 602,
+/// which is the check 595-599 exists to skip. The port of 596 stays the port of
+/// 596 and does not become a second rule.
+///
+/// The fallback is the dearer of the two outcomes and it is the one to take: a
+/// false exemption grants a texture the resident may not hold and the upload
+/// lands, a false question costs a save only where the service answers that they
+/// do not. Both ceilings sit far above any rig an editor saves — 256 pairs
+/// against `AvatarWearable.MAX_WEARABLES`' 16 — so the path is the rare one.
+///
+/// `None` old data is established and empty, which is 663-665's empty dictionary
+/// and not a cut: there is no old asset to have a mapping of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldTextures {
+    /// The pairs the old text named, in the order it named them, retained to
+    /// [`MAX_OLD_TEXTURES`].
+    pub pairs: Vec<(i32, Uuid)>,
+    /// Whether the pairs are the whole mapping the old text holds. `false` when
+    /// [`MAX_OLD_TEXT_BYTES`] cut the bytes or [`MAX_OLD_TEXTURES`] stopped the
+    /// retention, either of which reports through `ferroan_diag` under its own
+    /// id, and either of which can leave a pair in [`Self::pairs`] whose index
+    /// the text assigned again past the cut.
+    pub established: bool,
+}
+
+impl OldTextures {
+    /// An established mapping with no pairs: 663-665's answer over `null` old
+    /// data, and what a caller holding no old asset hands [`validate_assets`].
+    pub const fn none() -> Self {
+        Self {
+            pairs: Vec::new(),
+            established: true,
+        }
+    }
+}
+
 /// `ExtractTexturesFromOldData` (660-696): the textures the asset being replaced
 /// already carried, as `(index, uuid)` pairs in the order the old text names
 /// them. The same loose parse as [`validate_assets`], and the same rule: a line
@@ -669,25 +760,35 @@ pub fn validate_assets(
 /// way. The order is kept here because the fixture replay reads its first pair
 /// from it.
 ///
-/// Two figures the pin has no bound on and Ferroan puts one on each.
+/// Two figures the pin has no bound on and Ferroan puts one on each, and each can
+/// stop the walk before an index is assigned again, which is why the answer is an
+/// [`OldTextures`] and not a bare list of pairs.
 /// [`MAX_OLD_TEXTURES`] and `asset-xfer.old-textures` bound how many pairs a text
 /// contributes: the parse still runs to the end of the text, so the reported
 /// observed value is the number the text really held and not the first line past
 /// the bound. [`MAX_OLD_TEXT_BYTES`] and `asset-xfer.old-text-bytes` bound how
 /// many bytes of it are read at all, which bounds the cost of the parse rather
 /// than what it collects: a text longer than the ceiling is cut, and the observed
-/// value reported under either id is the one for the part that was read.
-pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid)> {
+/// value reported under either id is the one for the part that was read. A text
+/// that reached either bound is reported under that id and comes back
+/// `established: false` with the pairs it did retain, which are not the mapping
+/// 685's dictionary would have held.
+pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> OldTextures {
     let Some(old_data) = old_data else {
-        return Vec::new();
+        return OldTextures::none();
     };
     // [`MAX_OLD_TEXT_BYTES`]: the parse's cost is the stored asset's length and
     // nothing on this route caps it, so the ceiling is put on the bytes before
     // they are decoded rather than on the lines they turn out to be. The ceiling
     // is bytes and not characters, so a cut landing inside a multi-byte `char`
     // is the lossy decode's own case — one `U+FFFD` at the seam — and not a
-    // panic, and the pairs after it are the only ones the cut can cost.
-    let read: &[u8] = if old_data.len() > MAX_OLD_TEXT_BYTES {
+    // panic, and the pairs after it are the only ones the cut can cost. The cut
+    // is also what makes the mapping unestablished: the lines past it are ones
+    // the parse never walked, an index one of them assigns again is an assignment
+    // 685 applied and this side cannot see, and a line the cut ends inside reads
+    // as a complete field it is not.
+    let cut = old_data.len() > MAX_OLD_TEXT_BYTES;
+    let read: &[u8] = if cut {
         ferroan_diag::drop_bound(
             ferroan_diag::ASSET_XFER_OLD_TEXT_BYTES,
             Kind::Hard,
@@ -741,7 +842,11 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
         }
         textures -= 1;
     }
-    if found > MAX_OLD_TEXTURES as u64 {
+    // [`MAX_OLD_TEXTURES`]: the retention stops at the bound and the parse runs
+    // on, so a text past it can have assigned an index again among the pairs it
+    // dropped, and the half retained is not the mapping 685's dictionary held.
+    let stopped = found > MAX_OLD_TEXTURES as u64;
+    if stopped {
         ferroan_diag::drop_bound(
             ferroan_diag::ASSET_XFER_OLD_TEXTURES,
             Kind::Hard,
@@ -750,7 +855,10 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
             ROUTE,
         );
     }
-    result
+    OldTextures {
+        pairs: result,
+        established: !cut && !stopped,
+    }
 }
 
 /// One agent's uploader for one transaction — the pin's `AssetXferUploader`
@@ -1097,8 +1205,9 @@ impl AssetXferUploader {
         self.old_data.as_deref()
     }
 
-    /// `ExtractTexturesFromOldData` (660-696) over the old asset's bytes.
-    pub fn old_textures(&self) -> Vec<(i32, Uuid)> {
+    /// `ExtractTexturesFromOldData` (660-696) over the old asset's bytes, and
+    /// [`OldTextures::none`] over `None`, which is 663-665's empty dictionary.
+    pub fn old_textures(&self) -> OldTextures {
         extract_textures_from_old_data(self.old_data.as_deref())
     }
 
@@ -2139,7 +2248,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 unheld.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2154,7 +2263,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2173,7 +2282,7 @@ mod tests {
                 validate_assets(
                     asset_types::CLOTHING,
                     text.as_bytes(),
-                    &[],
+                    &OldTextures::none(),
                     Uuid::nil(),
                     AGENT,
                     REQUIRED,
@@ -2190,7 +2299,10 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[(0, TEXTURE)],
+                &OldTextures {
+                    pairs: vec![(0, TEXTURE)],
+                    established: true
+                },
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2202,7 +2314,10 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[(1, TEXTURE)],
+                &OldTextures {
+                    pairs: vec![(1, TEXTURE)],
+                    established: true
+                },
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2218,7 +2333,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 LIBRARY,
                 AGENT,
                 REQUIRED,
@@ -2231,7 +2346,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2245,7 +2360,7 @@ mod tests {
             validate_assets(
                 asset_types::ANIMATION_SET,
                 held.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2261,7 +2376,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 malformed.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2301,7 +2416,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 unheld.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2320,7 +2435,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 two.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2345,7 +2460,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 LIBRARY,
                 AGENT,
                 REQUIRED,
@@ -2366,7 +2481,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 held.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2381,12 +2496,19 @@ mod tests {
     fn the_old_assets_textures_are_read_at_the_index_they_were_at() {
         let old = format!("textures 2\n0 {TEXTURE}\n1 {OTHER}\n");
         let parsed = extract_textures_from_old_data(Some(old.as_bytes()));
-        assert_eq!(parsed, vec![(0, TEXTURE), (1, OTHER)]);
-        assert!(extract_textures_from_old_data(None).is_empty(), "663-665");
+        assert_eq!(parsed.pairs, vec![(0, TEXTURE), (1, OTHER)]);
+        // No old data is 663-665's empty dictionary and not a cut, so the two
+        // figures come apart here: no pairs, and a mapping nothing stopped.
+        let none = extract_textures_from_old_data(None);
+        assert!(none.pairs.is_empty(), "663-665");
+        assert!(
+            none.established,
+            "663-665 is no cut and exempts nothing twice"
+        );
         // 679: a line after the count runs out is not a texture.
         let short = format!("textures 1\n0 {TEXTURE}\n1 {OTHER}\n");
         assert_eq!(
-            extract_textures_from_old_data(Some(short.as_bytes())),
+            extract_textures_from_old_data(Some(short.as_bytes())).pairs,
             vec![(0, TEXTURE)]
         );
 
@@ -2397,7 +2519,7 @@ mod tests {
             .unwrap()
             .set_old_data(Some(old.into_bytes()));
         assert_eq!(
-            uploads.get(TRANSACTION).unwrap().old_textures(),
+            uploads.get(TRANSACTION).unwrap().old_textures().pairs,
             vec![(0, TEXTURE), (1, OTHER)]
         );
     }
@@ -2435,7 +2557,7 @@ mod tests {
                 validate_assets(
                     asset_types::CLOTHING,
                     text.as_bytes(),
-                    &[],
+                    &OldTextures::none(),
                     Uuid::nil(),
                     AGENT,
                     REQUIRED,
@@ -2453,7 +2575,10 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 text.as_bytes(),
-                &[(0, TEXTURE)],
+                &OldTextures {
+                    pairs: vec![(0, TEXTURE)],
+                    established: true
+                },
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2472,7 +2597,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 text.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2498,7 +2623,7 @@ mod tests {
         // keeps the second; both pairs are read, in the order the text names them.
         let old = format!("textures 2\n0 {OTHER}\n0 {TEXTURE}\n");
         let pairs = extract_textures_from_old_data(Some(old.as_bytes()));
-        assert_eq!(pairs, vec![(0, OTHER), (0, TEXTURE)]);
+        assert_eq!(pairs.pairs, vec![(0, OTHER), (0, TEXTURE)]);
 
         // 596 with the pair the dictionary kept: the new text's texture is the old
         // asset's at that index, so it passes without asking.
@@ -2555,6 +2680,14 @@ mod tests {
     /// parsed to its end and only what is retained stops, so the figure the bound
     /// reports is the number the text really held and not the first line past it.
     ///
+    /// The test's second half measures what being past the cap costs beyond that
+    /// figure: a repeated index whose second assignment is among the dropped
+    /// pairs, so the pair retained at that index is one 685 replaced, and the same
+    /// pairs keyed as established and as the text produced them answer 596
+    /// differently. It lands after the test's own readout assertion because it
+    /// reports this id a second time, and the ring holds one line per id per
+    /// [`ferroan_diag::RATE_INTERVAL`].
+    ///
     /// The pin counts nothing. `ExtractTexturesFromOldData` (660-696) writes one
     /// entry per well-formed line into a `Dictionary<int, UUID>` whose size comes
     /// from the stored asset and not from the upload: 35 bytes is the shortest
@@ -2604,21 +2737,22 @@ mod tests {
 
         // Exactly at the cap: retained whole, in the order the text names them,
         // and silent.
-        let pairs = extract_textures_from_old_data(Some(at_cap.as_bytes()));
-        assert_eq!(pairs.len(), MAX_OLD_TEXTURES);
-        assert_eq!(pairs.first(), Some(&(0, TEXTURE)));
+        let old = extract_textures_from_old_data(Some(at_cap.as_bytes()));
+        assert_eq!(old.pairs.len(), MAX_OLD_TEXTURES);
+        assert_eq!(old.pairs.first(), Some(&(0, TEXTURE)));
         assert_eq!(
-            pairs.last(),
+            old.pairs.last(),
             Some(&((MAX_OLD_TEXTURES as i32) - 1, TEXTURE))
         );
+        assert!(old.established, "the cap is the cap and not past it");
         assert_eq!(reported(), before, "a text at the cap reports nothing");
 
         // One past it: the same 256 pairs retained, and the readout carrying the
         // total the text really held rather than the bound that stopped it — which
         // is what the parse running to the end of the text is for.
-        let pairs = extract_textures_from_old_data(Some(whole.as_bytes()));
-        assert_eq!(pairs.len(), MAX_OLD_TEXTURES, "the cap holds");
-        assert_eq!(pairs.first(), Some(&(0, TEXTURE)));
+        let old = extract_textures_from_old_data(Some(whole.as_bytes()));
+        assert_eq!(old.pairs.len(), MAX_OLD_TEXTURES, "the cap holds");
+        assert_eq!(old.pairs.first(), Some(&(0, TEXTURE)));
         assert_eq!(
             reported(),
             before + 1,
@@ -2637,6 +2771,121 @@ mod tests {
                 .filter(|line| line.contains(ferroan_diag::ASSET_XFER_OLD_TEXTURES))
                 .collect::<Vec<_>>()
         );
+
+        // **A repeated index spanning the cap**, which is the shape the two
+        // figures come apart in. The text names index 0 twice, and 685's
+        // `result[id] = tx` keeps the second while the retention keeps the first,
+        // so past the cap the pair held at index 0 is one the old text has since
+        // replaced. 596 comparing against it exempts a texture the old asset no
+        // longer holds at that index and the wearable lands on it without the
+        // inventory service ever being asked; [`OldTextures::established`] is what
+        // closes that, the mapping not being the whole one, and the texture is
+        // asked at 602 instead.
+        //
+        // The witness is the same pairs keyed both ways, because the flag is the
+        // only thing between the two answers. This section reports the cap's id a
+        // second time and lands after the readout assertion above for the reason
+        // the two bounds are in separate tests: the ring holds one line per id per
+        // `RATE_INTERVAL`, so a second reporter would take the first's line.
+        const REQUIRED: u32 = 0x0000_0017;
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+        // Two pairs of the text are the repeat itself, so the fillers are the cap
+        // less those two, and one more pair is what crosses it.
+        let repeat = |fillers: u32| {
+            let mut text = format!("textures {}\n", fillers + 2);
+            text.push_str(&format!("0 {compact}\n"));
+            for index in 1..=fillers {
+                text.push_str(&format!("{index} {compact}\n"));
+            }
+            text.push_str(&format!("0 {OTHER}\n"));
+            text
+        };
+        let before = reported();
+
+        // At the cap: nothing dropped, the mapping established, and the index
+        // keyed at the second assignment, which is 685's last write.
+        let kept =
+            extract_textures_from_old_data(Some(repeat(MAX_OLD_TEXTURES as u32 - 2).as_bytes()));
+        assert!(
+            kept.established,
+            "two hundred and fifty-six pairs is the cap"
+        );
+        assert_eq!(kept.pairs.len(), MAX_OLD_TEXTURES);
+        assert_eq!(kept.pairs[0], (0, TEXTURE));
+        assert_eq!(kept.pairs[MAX_OLD_TEXTURES - 1], (0, OTHER));
+        assert_eq!(reported(), before, "a text at the cap reports nothing");
+
+        // One past it: the repeat is the pair the retention dropped. The text
+        // still names it, 685 still applied it, and the mapping is not the whole
+        // one, so nothing is exempted and the bound reports the total.
+        let stale =
+            extract_textures_from_old_data(Some(repeat(MAX_OLD_TEXTURES as u32 - 1).as_bytes()));
+        assert!(
+            !stale.established,
+            "the dropped pair is an assignment 685 applied"
+        );
+        assert_eq!(stale.pairs.len(), MAX_OLD_TEXTURES);
+        assert_eq!(
+            stale.pairs[0],
+            (0, TEXTURE),
+            "the stale pair is the one the retention kept"
+        );
+        assert_eq!(reported(), before + 1, "reported once for the text");
+
+        // The wearable naming the texture the old asset holds *first* at index 0.
+        // Asked of a service holding nothing, 602-620 refuses it, and that is the
+        // answer when a cut mapping is not trusted; the same wearable against the
+        // same pairs keyed as established is exempted at 596 and returns the full
+        // mask. That one call is the stale exemption the flag closes.
+        let first = format!("textures 1\n0 {compact}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                first.as_bytes(),
+                &stale,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0,
+            "596 exempts nothing, because the mapping is not the whole one"
+        );
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                first.as_bytes(),
+                &OldTextures {
+                    pairs: stale.pairs.clone(),
+                    established: true,
+                },
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff,
+            "the same pairs keyed as established exempt the stale texture, which is \
+             what the flag closes"
+        );
+
+        // And the established mapping does exempt, so the two calls above are not
+        // a pair of refusals: this is the wearable naming the texture 685 kept.
+        let second = format!("textures 1\n0 {OTHER}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                second.as_bytes(),
+                &kept,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff,
+            "596 exempts the texture 685 kept at the index"
+        );
     }
 
     /// [`MAX_OLD_TEXT_BYTES`] and `asset-xfer.old-text-bytes`: the cost of the
@@ -2651,6 +2900,13 @@ mod tests {
     /// so two tests of this module reporting one id would leave the second
     /// reading the first's line out of the readout. `asset-xfer.old-textures`
     /// belongs to the test above and `asset-xfer.old-text-bytes` to this one.
+    ///
+    /// Each of the two tests' second halves measures a repeated index spanning
+    /// its own bound, which is the shape that turns a short mapping into a wrong
+    /// one: the pair retained at the index is the one 685 replaced, and 596
+    /// exempts on it a texture the old asset no longer holds there. Both land
+    /// after the readout assertion of the test they are in, each reporting its
+    /// own id a second time.
     ///
     /// The pin cuts nothing. `ExtractTexturesFromOldData` (660-696) decodes all
     /// of `m_oldData` (103) and walks every line of it, and `m_oldData` is the
@@ -2724,10 +2980,14 @@ mod tests {
 
         // The control, one filler shorter: every tail the text names is a pair,
         // and nothing is cut, so the byte bound is silent.
-        let pairs = extract_textures_from_old_data(Some(control.as_bytes()));
+        let old = extract_textures_from_old_data(Some(control.as_bytes()));
         assert_eq!(
-            pairs, wanted,
+            old.pairs, wanted,
             "the text under the ceiling yields every pair it names"
+        );
+        assert!(
+            old.established,
+            "a text under the ceiling is the whole mapping"
         );
         assert_eq!(
             bytes_reported(),
@@ -2740,11 +3000,16 @@ mod tests {
         // pair is gone — the text names it and the parse never reaches it. The
         // retention bound stays silent too, because the text names
         // `whole_tails + 1` pairs and not more than 256.
-        let pairs = extract_textures_from_old_data(Some(cut.as_bytes()));
+        let old = extract_textures_from_old_data(Some(cut.as_bytes()));
         assert_eq!(
-            pairs,
+            old.pairs,
             wanted[..wanted.len() - 1],
             "the cut costs the last pair the text named"
+        );
+        assert!(
+            !old.established,
+            "the cut is also an assignment the parse never walked, whether or not \
+             it cost a pair"
         );
         assert_eq!(
             bytes_reported(),
@@ -2771,6 +3036,147 @@ mod tests {
                 .lines()
                 .filter(|line| line.contains(ferroan_diag::ASSET_XFER_OLD_TEXT_BYTES))
                 .collect::<Vec<_>>()
+        );
+
+        // **A repeated index spanning the cut**, which is the other half of what
+        // the cut costs. Index 0 is assigned twice and the second assignment is
+        // past the ceiling, so the parse never walks it: the pair retained at
+        // index 0 is the one 685 replaced, and 596 comparing against that stale
+        // pair exempts a texture the old asset no longer holds at that index. The
+        // pair the text above loses is a cut ending inside a field; this is a cut
+        // ending after a whole field, and it grants an exemption the whole text
+        // would have superseded. Both are why the cut makes the mapping
+        // unestablished and not merely short.
+        //
+        // The one-filler step and the derived arithmetic are the above section's
+        // again, with the two tails' 70 bytes taken off the budget first. This
+        // section reports the byte id a second time and lands after the readout
+        // assertion above for the reason the two bounds are in separate tests: the
+        // ring holds one line per id per `RATE_INTERVAL`, so a second reporter
+        // would take the first's line.
+        const REQUIRED: u32 = 0x0000_0017;
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+        let other = "0123456789abcdef0123456789abcdef";
+        assert_eq!(Uuid::parse_str(other).unwrap(), OTHER);
+        assert_eq!(
+            format!("0 {other}\n").len(),
+            tail(0).len(),
+            "the second assignment occupies the same 35 bytes as the first, so the \
+             arithmetic below does not move with it"
+        );
+        let repeat = |count: usize| {
+            let mut text = String::from(header);
+            text.push_str(&tail(0));
+            text.push_str(&filler.repeat(count));
+            text.push_str(&format!("0 {other}\n"));
+            text
+        };
+        let budget = MAX_OLD_TEXT_BYTES - header.len() - 2 * tail(0).len();
+        let fits = budget / filler.len();
+        let under = repeat(fits);
+        let over = repeat(fits + 1);
+        assert!(
+            under.len() <= MAX_OLD_TEXT_BYTES,
+            "the control fits the ceiling: {} of {}",
+            under.len(),
+            MAX_OLD_TEXT_BYTES
+        );
+        assert!(
+            over.len() > MAX_OLD_TEXT_BYTES,
+            "one filler more crosses it: {} past by {}",
+            over.len(),
+            over.len() - MAX_OLD_TEXT_BYTES
+        );
+
+        let before_bytes = bytes_reported();
+
+        // The control: both assignments read, nothing cut, the mapping established
+        // and index 0 keyed at 685's last write.
+        let kept = extract_textures_from_old_data(Some(under.as_bytes()));
+        assert!(
+            kept.established,
+            "a text under the ceiling is the whole mapping"
+        );
+        assert_eq!(kept.pairs, vec![(0, TEXTURE), (0, OTHER)]);
+        assert_eq!(
+            bytes_reported(),
+            before_bytes,
+            "a text under the ceiling reports nothing under the byte id"
+        );
+
+        // The cut text: the second assignment is past the ceiling and never read,
+        // so index 0 is retained at the texture 685 replaced.
+        let stale = extract_textures_from_old_data(Some(over.as_bytes()));
+        assert!(!stale.established, "the second assignment is past the cut");
+        assert_eq!(
+            stale.pairs,
+            vec![(0, TEXTURE)],
+            "the stale pair is the one the parse retained"
+        );
+        assert_eq!(
+            bytes_reported(),
+            before_bytes + 1,
+            "reported once for the cut"
+        );
+        assert_eq!(
+            pairs_reported(),
+            before_pairs,
+            "and the retention bound is silent, two pairs being nowhere near it"
+        );
+
+        // The wearable naming the texture the old asset holds *first* at index 0.
+        // Asked of a service holding nothing, 602-620 refuses it, and that is the
+        // answer when a cut mapping is not trusted; the same wearable against the
+        // same pairs keyed as established is exempted at 596 and returns the full
+        // mask. The one figure between the two is the flag.
+        let wearable = format!("textures 1\n0 {TEXTURE}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                wearable.as_bytes(),
+                &stale,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0,
+            "596 exempts nothing, because the cut left a pair the text replaced"
+        );
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                wearable.as_bytes(),
+                &OldTextures {
+                    pairs: stale.pairs.clone(),
+                    established: true,
+                },
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff,
+            "the same pairs keyed as established exempt the stale texture, which is \
+             what the flag closes"
+        );
+
+        // And the established mapping exempts what 685 kept, so the two calls
+        // above are not a pair of refusals.
+        let wearable_last = format!("textures 1\n0 {other}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                wearable_last.as_bytes(),
+                &kept,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff,
+            "596 exempts the texture 685 kept at the index"
         );
     }
 
@@ -2811,7 +3217,7 @@ mod tests {
                 validate_assets(
                     asset_types::CLOTHING,
                     text.as_bytes(),
-                    &[],
+                    &OldTextures::none(),
                     Uuid::nil(),
                     AGENT,
                     REQUIRED,
@@ -2821,7 +3227,7 @@ mod tests {
                 "{field}"
             );
             assert_eq!(
-                extract_textures_from_old_data(Some(text.as_bytes())),
+                extract_textures_from_old_data(Some(text.as_bytes())).pairs,
                 vec![(0, TEXTURE)],
                 "{field}"
             );
@@ -2837,7 +3243,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 padded.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 REQUIRED,
@@ -2867,7 +3273,7 @@ mod tests {
                 validate_assets(
                     asset_types::CLOTHING,
                     text.as_bytes(),
-                    &[],
+                    &OldTextures::none(),
                     Uuid::nil(),
                     AGENT,
                     REQUIRED,
@@ -2877,7 +3283,9 @@ mod tests {
                 "{field}: nothing is asked, because nothing parsed"
             );
             assert!(
-                extract_textures_from_old_data(Some(text.as_bytes())).is_empty(),
+                extract_textures_from_old_data(Some(text.as_bytes()))
+                    .pairs
+                    .is_empty(),
                 "{field}"
             );
         }
@@ -2900,7 +3308,7 @@ mod tests {
                 validate_assets(
                     asset_types::CLOTHING,
                     text.as_bytes(),
-                    &[],
+                    &OldTextures::none(),
                     Uuid::nil(),
                     AGENT,
                     REQUIRED,
@@ -2940,7 +3348,7 @@ mod tests {
             validate_assets(
                 asset_types::CLOTHING,
                 text.as_bytes(),
-                &[],
+                &OldTextures::none(),
                 Uuid::nil(),
                 AGENT,
                 0x7fff_ffff,
@@ -2953,7 +3361,7 @@ mod tests {
         // and it reads both. 660-696 and 546-637 over the same text.
         let leading = format!("textures 1\n 0 {TEXTURE}\n");
         assert_eq!(
-            extract_textures_from_old_data(Some(leading.as_bytes())),
+            extract_textures_from_old_data(Some(leading.as_bytes())).pairs,
             vec![(0, TEXTURE)],
             "681-685: the port contributes the pair the pin's skipped line costs `allowed`"
         );
@@ -2968,7 +3376,7 @@ mod tests {
         // puts `""` in `parts[1]` itself.
         let run = format!("textures 1\n0  {TEXTURE}\n");
         assert_eq!(
-            extract_textures_from_old_data(Some(run.as_bytes())),
+            extract_textures_from_old_data(Some(run.as_bytes())).pairs,
             vec![(0, TEXTURE)],
             "the same line with the empties between the figures reads the same"
         );
@@ -2979,7 +3387,7 @@ mod tests {
         // agree on, and the control the two above are read against.
         let plain = format!("textures 1\n0 {TEXTURE}\n");
         assert_eq!(
-            extract_textures_from_old_data(Some(plain.as_bytes())),
+            extract_textures_from_old_data(Some(plain.as_bytes())).pairs,
             vec![(0, TEXTURE)]
         );
         assert_eq!(validate(&plain), 0, "the control: refused for the texture");
@@ -3214,7 +3622,8 @@ mod tests {
                 let what = format!("{spelling:?} ({label}/{culture})");
 
                 let old = format!("textures {spelling}\n0 {TEXTURE}\n");
-                let pairs = extract_textures_from_old_data(Some(old.as_bytes()));
+                let OldTextures { pairs, .. } =
+                    extract_textures_from_old_data(Some(old.as_bytes()));
                 assert_eq!(
                     pairs.len(),
                     usize::from(taken),
@@ -3228,7 +3637,7 @@ mod tests {
                 let mask = validate_assets(
                     asset_types::CLOTHING,
                     text.as_bytes(),
-                    &[],
+                    &OldTextures::none(),
                     Uuid::nil(),
                     AGENT,
                     REQUIRED,
@@ -3293,7 +3702,7 @@ mod tests {
             );
 
             let old = format!("textures 1\n{spelling} {TEXTURE}\n");
-            let pairs = extract_textures_from_old_data(Some(old.as_bytes()));
+            let OldTextures { pairs, .. } = extract_textures_from_old_data(Some(old.as_bytes()));
             if ok {
                 assert_eq!(
                     pairs,
