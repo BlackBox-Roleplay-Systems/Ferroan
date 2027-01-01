@@ -55,6 +55,7 @@ use crate::object_item_save::{
     ObjectItemCommit, ObjectItemFacts, ObjectItemPhase, ObjectItemRefusal, ObjectItemSave,
     ObjectItemSaveAnswer,
 };
+use crate::object_permissions::ItemPerms;
 use crate::objects::InventoryItem;
 use crate::stored_scene::ObjectItemRead;
 use ferroan_scripting::apply_save_target;
@@ -255,7 +256,7 @@ impl Scene {
         if row.inv_type == INV_TYPE_NOTECARD
             && !self
                 .object_item_gate(agent, local_id, |actor, target| {
-                    actor.can_edit_notecard(target, Some(&row))
+                    actor.can_edit_notecard(target, Some(&ItemPerms::from(&row)))
                 })
                 .unwrap_or(false)
         {
@@ -513,7 +514,7 @@ impl Scene {
         if row.inv_type == INV_TYPE_NOTECARD
             && !self
                 .object_item_gate(agent, local_id, |actor, target| {
-                    actor.can_edit_notecard(target, Some(&row))
+                    actor.can_edit_notecard(target, Some(&ItemPerms::from(&row)))
                 })
                 .unwrap_or(false)
         {

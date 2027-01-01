@@ -21,9 +21,12 @@
 // through a child, the cut count, a NONE part, the build tool's flag update
 // and its told mark, rez at and over the limit, region load, a sixth part
 // linked into a physical group, a shape change that does not come back when
-// the count drops, no limit, and the cost sums. Two reads must match. It
-// writes fixtures/jolt-record/complexity.txt. The pinned checkout is not
-// modified.
+// the count drops, no limit, the cost sums, and — Q889 (P4.G8.4a), the spin of
+// a physical root — the public `AngularVelocity` on a physical root and on a
+// child of the same group, with the part's copy, the actor's cache and whether
+// the part holds a body recorded after each, then an impulse and one step. Two
+// reads must match. It writes fixtures/jolt-record/complexity.txt. The pinned
+// checkout is not modified.
 
 using System.Globalization;
 using System.Reflection;
@@ -111,10 +114,11 @@ static partial class RecordOracle
         var text = new StringBuilder("format 1\n");
         text.Append("scenario complexity\n");
         text.Append("baseline ").Append(Baseline).Append('\n');
-        text.Append("source JoltPrim.cs 269-277 283-291 294-304 306-316 318-332 339-341 422 448 1151-1163 1185 1993-2042 2242-2260\n");
-        text.Append("scene JoltScene.cs 92 2743-2746\n");
-        text.Append("group SceneObjectGroup.cs 3452-3478 3462-3465 3484-3491 3528-3534 3536-3544 5311-5322 5324-5395\n");
-        text.Append("part SceneObjectPart.cs 3178-3181 3508\n");
+        text.Append("source JoltPrim.cs 57 269-277 283-291 294-304 306-316 318-332 339-341 422 448 574 678-727 1151-1163 1185 1594-1605 1993-2042 2199-2208 2242-2260\n");
+        text.Append("scene JoltScene.cs 92 160 2743-2746 2786-2797 3107-3118\n");
+        text.Append("group SceneObjectGroup.cs 3452-3478 3462-3465 3484-3491 3528-3534 3536-3544 3579-3590 5311-5322 5324-5395\n");
+        text.Append("part SceneObjectPart.cs 1076-1083 1097-1120 2298-2307 3178-3181 3508\n");
+        text.Append("api LSLSystemAPI.cs 11211-11226\n");
         text.Append("dialog DialogModule.cs 94-98\n");
         text.Append("client LLClientView.cs 3232-3243\n");
         text.Append("util Util.cs 2851-2868\n");
@@ -583,6 +587,61 @@ static partial class RecordOracle
             r.State(0xF0);
             r.Alerts();
         });
+
+        // Q889 (P4.G8.4a), the spin of a physical root: the body, not the
+        // stored part. Every omega row the script oracle holds is taken on a
+        // part whose actor is inert — `NullPhysicsActor` in the speed set, the
+        // module's null in the look-at set — so `PrimTargetOmega`'s physical
+        // branch (LSLSystemAPI.cs 11222) is witnessed nowhere in it, which is
+        // the gap Q504's own note names (`PrimParamsPhysicsSit.cs` 57-58). This
+        // case drives the property both entry points end at, the public
+        // `AngularVelocity` (SceneObjectPart.cs 1108-1120), on a root whose
+        // actor is a real body and on a child of the same group, and records
+        // what the part's copy and the actor hold after each write, then what
+        // an impulse and one step leave of both.
+        CxFrame(text, "root-spin", 0, 0x100, r =>
+        {
+            r.Group(0x100, 2);
+            r.Add(0x100);
+            r.Physics(0x100, -1, true);
+            // The four products `PrimTargetOmega` stores on a physical root at
+            // the row's rate and gains: the axis <0,0,1> times `spinrate *
+            // gain` (11222). The gain of 0 and the negative rate land on what
+            // the else branch gives too (11223, and the recorded row at
+            // lookat.txt 121 carries its signed zeros); the two gains are the
+            // products no harness prim takes.
+            r.Spin(0x100, -1, "gain-0.5", CxSpin(2f, 0.5f));
+            r.Spin(0x100, 1, "gain-0.5", CxSpin(2f, 0.5f));
+            r.Spin(0x100, -1, "gain-2", CxSpin(2f, 2f));
+            r.Spin(0x100, 1, "gain-2", CxSpin(2f, 2f));
+            r.Spin(0x100, -1, "gain-0", CxSpin(2f, 0f));
+            r.Spin(0x100, 1, "gain-0", CxSpin(2f, 0f));
+            r.Spin(0x100, -1, "neg-rate", CxSpin(-2f, 1f));
+            r.Spin(0x100, 1, "neg-rate", CxSpin(-2f, 1f));
+            // An angular impulse reaches the body and not the part's copy, and
+            // the copy is refreshed from the actor only on a read (1097-1107),
+            // while the actor's own cache is the last drained one (JoltPrim.cs
+            // 57, 721). So the read here answers what the setter stored: the
+            // torque has been handed to the backend and not yet drained.
+            r.Impulse(0x100, "impulse", new Vector3(0f, 0f, 4f));
+            // One step of the engine, at the frame the Rust worker drives its
+            // complexity scenes with (`FileOracle.cs` 455-491 passes the same
+            // 0.0909f). The drain inside it writes the body's new angular
+            // velocity into the actor's cache and the part's read follows.
+            r.Simulate(0x100, "step", 0.0909f);
+            r.Alerts();
+        });
+    }
+
+    /// <summary>What `PrimTargetOmega`'s physical branch stores at one rate and
+    /// gain (LSLSystemAPI.cs 11222): the axis &lt;0,0,1&gt; times the product,
+    /// component by component, so a negative rate leaves the signed zeros the
+    /// recorded else-branch row carries (lookat.txt 121) and a gain of 0 leaves
+    /// the same positive zeros the stop at 11223 gives.</summary>
+    static Vector3 CxSpin(float rate, float gain)
+    {
+        float scalar = rate * gain;
+        return new Vector3(0f * scalar, 0f * scalar, 1f * scalar);
     }
 
     static void CxFrame(StringBuilder text, string name, int limit, int tail, Action<CxRegion> work)
@@ -773,6 +832,73 @@ static partial class RecordOracle
             Text.Append('\n');
         }
 
+        /// <summary>One part's spin through the public property
+        /// (SceneObjectPart.cs 1108-1120), which is where both entry points the
+        /// row names end: `llTargetOmega` and the PRIM_OMEGA rule reach it
+        /// through `UpdateAngularVelocity` (1076-1083), and the setter is the
+        /// only place the actor write at 1115-1119 lives. Index -1 is the root,
+        /// as `Physics` takes it.</summary>
+        public void Spin(int tail, int index, string label, Vector3 omega)
+        {
+            SceneObjectPart part = Part(tail, index);
+            part.AngularVelocity = omega;
+            CxSpinRead(tail, index, label, omega, part);
+        }
+
+        /// <summary>An angular impulse on the group, which finds the root's
+        /// actor (SceneObjectPart.cs 2298-2307, SceneObjectGroup.cs
+        /// 3579-3590) and hands the torque to the backend (JoltPrim.cs
+        /// 2199-2208) without touching the part's copy or the actor's cache.</summary>
+        public void Impulse(int tail, string label, Vector3 impulse)
+        {
+            SceneObjectPart part = Part(tail, -1);
+            part.ApplyAngularImpulse(impulse, false);
+            CxSpinRead(tail, -1, label, impulse, part);
+        }
+
+        /// <summary>One step of the engine, as FileOracle.cs 455-491 drives it,
+        /// and the reads after it. The drain inside the step is what moves the
+        /// actor's cache off the part's copy (JoltPrim.cs 57, 678-727). The line
+        /// carries the step's own time and what the engine answered, so a reader
+        /// sees the figure the read after it was taken at.</summary>
+        public void Simulate(int tail, string label, float dt)
+        {
+            SceneObjectPart part = Part(tail, -1);
+            Vector3 before = ActorSpin(part);
+            float returned = Jolt.Simulate(dt);
+            Text.Append("fstep ").Append(Hex(tail)).Append(' ').Append(label)
+                .Append(" dt ").Append(F(dt)).Append(" returned ").Append(F(returned)).Append('\n');
+            CxSpinRead(tail, -1, label, before, part);
+        }
+
+        /// <summary>One `fomega` line: the tail, the part, the label, the value
+        /// the phase handed over, the part's own copy as it stands before the
+        /// read (the field behind 1097-1120, by reflection), the public read —
+        /// which for a physical root refreshes that copy from the actor at
+        /// 1104 — the actor's own `RotationalVelocity`, and whether the part
+        /// holds a body at all, so a zero reads as a body at rest and not as
+        /// the absence of one. Every float as its exact bits, as the fixture's
+        /// other words are.</summary>
+        void CxSpinRead(int tail, int index, string label, Vector3 set, SceneObjectPart part)
+        {
+            Vector3 cache = (Vector3)Member(part, "m_angularVelocity");
+            Vector3 read = part.AngularVelocity;
+            Vector3 actor = ActorSpin(part);
+            Text.Append("fomega ").Append(Hex(tail)).Append(' ')
+                .Append(index < 0 ? "root" : index.ToString(CultureInfo.InvariantCulture))
+                .Append(' ').Append(label).Append(' ').Append(CxVec(set))
+                .Append(" cache ").Append(CxVec(cache))
+                .Append(" part ").Append(CxVec(read))
+                .Append(" actor ").Append(CxVec(actor))
+                .Append(" body ").Append(part.PhysActor is null ? 0 : 1).Append('\n');
+        }
+
+        /// <summary>The actor's own spin, zero where the part holds no body.
+        /// The property's actor branch (1115-1119) writes one only for the
+        /// group's root, so a child's stands at what it was created with.</summary>
+        static Vector3 ActorSpin(SceneObjectPart part) =>
+            part.PhysActor is PhysicsActor actor ? actor.RotationalVelocity : Vector3.Zero;
+
         SceneObjectGroup Group(int tail) =>
             groups.TryGetValue(tail, out SceneObjectGroup sog)
                 ? sog
@@ -856,6 +982,11 @@ static partial class RecordOracle
     }
 
     static string Hex(int tail) => tail.ToString("x2", CultureInfo.InvariantCulture);
+
+    /// <summary>One vector as its three exact-bit words, the fixture's own
+    /// encoding for a float (RecordOracle.cs 2340).</summary>
+    static string CxVec(Vector3 value) =>
+        F(value.X) + " " + F(value.Y) + " " + F(value.Z);
 
     static string Bit(bool value) => value ? "1" : "0";
 

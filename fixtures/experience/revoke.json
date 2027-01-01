@@ -1,0 +1,4149 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "backend": "in-process",
+  "facts": {
+    "grant_mask": 408628,
+    "ordinary_mask": 22,
+    "access_list_allowed": 8,
+    "access_list_members": {
+      "Access": 1,
+      "Ban": 2,
+      "Both": 3
+    },
+    "reason_block": 4,
+    "reason_parcel": 17
+  },
+  "cases": [
+    {
+      "label": "an entry into a parcel that does not allow the experience ends the grant",
+      "note": "660 reads the estate\u0027s allowed and key lists and finds neither, 662 finds no access row and 664 finds the fill\u0027s \u0060true\u0060, so 666\u0027s intersection is empty; 675 matches 408628 and \u0060avatar.UUID\u0060, 677 finds the item\u0027s experience excluded and 678 ends it. 704 reads \u0060via_agent\u0060 false as 17, 705 read the mask before 707-708 zeroed both words, and 718\u0027s first argument is the part\u0027s UUID \u2014 the group\u0027s, because 701 received the root part and \u0060SetRootPart\u0060 added it under the UUID it carries.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an entry into a parcel the estate allows leaves the grant",
+      "note": "The same walk with \u0060Rows.First\u0060 in the estate\u0027s allowed list: 666\u0027s intersection holds the item\u0027s experience, 677 does not fire, and 682 is 675\u0027s else, so nothing is ended and nothing is posted.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "the key list admits where the allowed list does not",
+      "note": "660 is \u0060AllowedExperiences.Union(KeyExperiences)\u0060, so an experience in the key list alone reaches 666\u0027s intersection and 677 does not fire. The row rules out a port that read only the allowed list.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "the estate\u0027s blocked list does not subtract from the union",
+      "note": "660 names \u0060AllowedExperiences\u0060 and \u0060KeyExperiences\u0060 and never \u0060BlockedExperiences\u0060, so the estate\u0027s blocked list cannot exclude an experience the estate also allows. This row puts \u0060Rows.First\u0060 in both lists and records that the grant stands and nothing is posted: a port reading the blocked list at 660, or subtracting it from the union, would have ended this grant at reason 17.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "the estate\u0027s blocked list does not add to the union",
+      "note": "The same line from the other side: \u0060Rows.First\u0060 is in the blocked list alone, the cache still holds it as allowed, and the grant is ended at reason 17 exactly as the row with no estate lists at all ends it. The blocked list contributes to neither half of 660\u0027s union, so it cannot be the reason a grant stands or falls.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a parcel access row admits the experience id it carries",
+      "note": "662 selects \u0060x.AgentID\u0060 from the rows whose \u0060Flags\u0060 equal 8 and 666 intersects that with the avatar\u0027s allowed experience ids, so a row admits \u0060Rows.First\u0060 only because the row\u0027s \u0060AgentID\u0060 field carries \u0060Rows.First\u0060. The \u0060expires\u0060 field is never read and this row carries a non-zero one.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 8,
+            "expires": 1234567
+          }
+        ]
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 8,
+            "expires": 1234567
+          }
+        ],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an access row carrying the allow bit with another admits nothing",
+      "note": "662 is \u0060(int)x.Flags == ACCESS_LIST_ALLOWED\u0060, an equality and not a bit test, so a row carrying \u00608 | 1\u0060 is refused and 677 ends the grant at reason 17. This is the row that tells the equality apart from the bit-test reading of the same line.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 9,
+            "expires": 0
+          }
+        ]
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 9,
+            "expires": 0
+          }
+        ],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an access row carrying 0x10 admits nothing",
+      "note": "The same equality against a flag above the allow bit: refused, and the grant ends at reason 17.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 16,
+            "expires": 0
+          }
+        ]
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 16,
+            "expires": 0
+          }
+        ],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an access row carrying 0 admits nothing",
+      "note": "The same equality against the empty flag: refused, and the grant ends at reason 17. A parcel with no access rows at all behaves as this one does, which is why the row with no access list and this one agree.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 0,
+            "expires": 0
+          }
+        ]
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 0,
+            "expires": 0
+          }
+        ],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an access row carrying the avatar\u0027s own id admits no experience",
+      "note": "662 selects the row\u0027s \u0060AgentID\u0060 and 666 intersects it with the avatar\u0027s allowed *experience* ids, so a row naming the avatar rather than an experience admits nothing and the grant ends. The pin compares the two kinds of id in one field; this row records what that comparison answers when they differ.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "11111111-1111-4111-8111-111111111111",
+            "flags": 8,
+            "expires": 0
+          }
+        ]
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "11111111-1111-4111-8111-111111111111",
+            "flags": 8,
+            "expires": 0
+          }
+        ],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "another avatar\u0027s grant stands on the parcel path",
+      "note": "675 and 682 both compare \u0060item.PermsGranter == avatar.UUID\u0060, so the second group\u0027s grant \u2014 carried by \u0060Rows.AgentB\u0060 \u2014 is refused at 675 and again at 682, and only the driving avatar\u0027s item is ended. The walk visits both groups: the post arrives once, for the one item.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "local_id": 2,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "local_id": 2,
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "22222222-2222-4222-8222-222222222222",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "granter": "22222222-2222-4222-8222-222222222222",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an ordinary grant stands on the parcel path",
+      "note": "675\u0027s equality against 408628 refuses an item the engine recorded at another mask, and 682 is its else, so the ordinary grant survives a parcel entry however the estate stands. The row records the mask it survived at.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 22,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 22,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an agent the cache does not hold loses every grant",
+      "note": "664\u0027s \u0060ContainsKey(avatar.UUID)\u0060 is false, so \u0060agent_allowed\u0060 is empty and 666\u0027s intersection is empty however the estate and the parcel stand. This is the pin\u0027s cold-cache reading of 664, recorded by a row with no fill.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [],
+      "cache_after": {},
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {},
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a second entry over the cleared grant posts nothing",
+      "note": "707-708 zero \u0060PermsGranter\u0060 and \u0060PermsMask\u0060 and leave \u0060ExperienceID\u0060, so the second walk\u0027s 675 equality fails on the granter and on the mask and 682 fails on \u0060via_agent\u0060. Two drives, one post; \u0060cleared\u0060 holds the item\u0027s words after both, which are the words the first drive left.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        },
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ],
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a walk that throws is swallowed by the trigger",
+      "note": "\u0060TriggerAvatarEnteringNewParcel\u0060 2067-2074 iterates the delegate list and catches each subscriber\u0027s throw, logging and continuing, so a walk that throws leaves no record and proves nothing about the items. This row leaves the land channel 658 reads unset and drives that one state twice. Through the trigger, which records that nothing threw out, that no post arrived, that no grant was cleared and that the land channel was never asked. Through the walk itself, by reflection, which records the throw the trigger swallowed. The pair is what makes \u0027swallowed\u0027 a measurement rather than an inference: the first drive alone would leave \u0027the trigger never called the handler\u0027 indistinguishable from \u0027the handler threw at 658\u0027, and the second is the only witness of which it was.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        },
+        {
+          "kind": "walk",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "00000000-0000-0000-0000-000000000000",
+          "via_agent": false,
+          "threw": "NullReferenceException",
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": false,
+        "local_land_id": 1,
+        "requests": []
+      },
+      "threw": true,
+      "threw_type": "NullReferenceException"
+    },
+    {
+      "label": "a block ends the grant at the grant mask",
+      "note": "367-387 is the pin\u0027s own caller: 370 branches on the service\u0027s answer, 372-373 opens the agent\u0027s entry, 375 writes the cache\u0027s \u0060false\u0060, 377 takes the \u0060!allow\u0060 branch, 380 finds the presence and 382 walks with \u0060via_agent\u0060 true and the blocked experience named. 675 matches, 677 finds the exclusion \u2014 666\u0027s intersection is empty here on both counts, the estate and the parcel admitting nothing and 375 having taken the cache\u0027s \u0060true\u0060 \u2014 and 704 reads \u0060via_agent\u0060 true as 4 while 705 read the mask before 707-708 zeroed it.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 4,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "revoked_mask": 408628,
+          "reason": 4
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "the estate allowing the blocked experience does not save the grant",
+      "note": "375 writes the \u0060false\u0060 before 382\u0027s walk and 664 reads only the \u0060true\u0060 entries, so the blocked experience is absent from 666\u0027s intersection even when the estate\u0027s allowed list names it. 677 ends the grant and 682 \u2014 675\u0027s else \u2014 is never reached. This is the row that tells 677 and 682 apart on the block path.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 4,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "revoked_mask": 408628,
+          "reason": 4
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a block ends a grant the engine recorded at another mask",
+      "note": "675\u0027s equality against 408628 refuses an ordinary mask, so 682 \u2014 reachable only for an item the mask equality refused \u2014 takes it: \u0060via_agent\u0060 true, a non-zero blocked experience, a matching \u0060ExperienceID\u0060, a matching granter and a non-zero \u0060PermsMask\u0060 all hold, and 685 ends it. 705 read the mask before 707-708 zeroed it, so the record carries 22 and the item is left at 0. The estate and the parcel admit nothing here, so this row witnesses 682 and not 677. A port that flattened the \u0060else if\u0060 into an independent \u0060if\u0060 ends this same item through the same branch and passes; the row that catches it is \u0060the block branch does not run beside the mask equality\u0060, where 675 matches and the two readings part.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 22,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 4,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "revoked_mask": 22,
+          "reason": 4
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "another avatar\u0027s grant stands on the block path",
+      "note": "675 and 682 both compare the granter against the driving avatar, so \u0060Rows.AgentB\u0060\u0027s grant is refused at both and only the blocked avatar\u0027s item is ended, at reason 4.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "local_id": 2,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "local_id": 2,
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "22222222-2222-4222-8222-222222222222",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 4,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "revoked_mask": 408628,
+          "reason": 4
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "granter": "22222222-2222-4222-8222-222222222222",
+          "mask": 408628,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a block names one experience and ends no other",
+      "note": "675 matches, so 682 \u2014 its \u0060else\u0060 \u2014 is never reached, and 677\u0027s exclusion does not hold the item: the estate allows \u0060Rows.First\u0060 and 664\u0027s cache still holds it as allowed, because 375 wrote the blocked experience\u0027s \u0060false\u0060 beside the entry rather than over it. The row records nothing posted and the grant intact, which is what tells 375\u0027s write of one experience from a write that clears the agent\u0027s whole entry.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true,
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an un-block writes the cache and walks nothing",
+      "note": "375 writes the entry the caller asked for and 377\u0027s \u0060if (!allow)\u0060 closes, so 382 never runs: the cache answers allowed afterwards and the grant stands. The row records 377\u0027s conjunct rather than assuming it.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": false
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": false
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": true,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Allowed"
+          ]
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": []
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a refused block writes nothing and walks nothing",
+      "note": "370\u0027s \u0060if (updated)\u0060 is the whole gate: a service that refuses leaves the cache as it was, and 375, 377 and 382 all sit inside it. The row records the cache unchanged and the grant standing, which is Q644\u0027s \u0060set refused leaves the cache\u0060 seen from the walk\u0027s side.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": false,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": []
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a block for an avatar the scene does not hold writes the cache and walks nothing",
+      "note": "380\u0027s \u0060TryGetScenePresence\u0060 is the block path\u0027s gate and it closes: 375 has already written the cache\u0027s \u0060false\u0060 and the walk never runs, so the grant stands until the avatar\u0027s next parcel entry. The row records the cache written and nothing posted.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": false,
+        "uuid": null,
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": []
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "the block branch does not run beside the mask equality",
+      "note": "682 is 675\u0027s \u0060else\u0060, so it is reachable only for an item the mask equality refused *and* \u0060via_agent\u0060 true. This row holds the state that makes the two halves visible: 664\u0027s cache still answers allowed for the blocked experience, which the block cause cannot produce because 375 writes the \u0060false\u0060 first, so 666\u0027s intersection holds the item\u0027s experience, 675 matches and 677 does not fire \u2014 and 682, beside 675 rather than after it, would have ended the grant anyway. It does not. The drive is the private walk itself, by reflection, because no public caller reaches this state; the label, this note and the drive\u0027s kind all say so. The row beside it with the entry gone is reachable through the public block and records 677 ending what 682 would.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": true
+          }
+        },
+        "estate_allowed": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "walk",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "via_agent": true,
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "the same walk with the cache\u0027s entry gone ends the grant through 677",
+      "note": "The state the row above holds, with 664\u0027s \u0060true\u0060 removed so 666\u0027s intersection excludes the item\u0027s experience: 675 matches, 677 fires and the grant ends at reason 4 through 375\u0027s write rather than through 682. A port that flattened 682 into an independent \u0060if\u0060 fails the row above and passes this one.",
+      "cause": "block",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "77777777-7777-4777-8777-777777777777": false
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "77777777-7777-4777-8777-777777777777": false
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "77777777-7777-4777-8777-777777777777": false
+          }
+        },
+        "estate_allowed": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "block",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "blocked_experience": "77777777-7777-4777-8777-777777777777",
+          "allow": false,
+          "returned": true,
+          "service_calls": [
+            "updatepermission 11111111-1111-4111-8111-111111111111 77777777-7777-4777-8777-777777777777 Blocked"
+          ]
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 4,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "77777777-7777-4777-8777-777777777777",
+          "revoked_mask": 408628,
+          "reason": 4
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "77777777-7777-4777-8777-777777777777"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an attachment whose experience is no longer allowed is detached",
+      "note": "691\u0027s two conjuncts and 693\u0027s exclusion: the group is an attachment, its \u0060AttachedExperienceID\u0060 is non-zero and 666\u0027s intersection excludes it, so 695 passes the walk\u0027s own \u0060ScenePresence\u0060 \u2014 where the parameter is \u0060IScenePresence\u0060 \u2014 and the group to the attachments module. Both legs are recorded on one row because 678 and 695 are reached by the same walk over the same state: the item\u0027s grant ends at reason 17 and the group is detached.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": true,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": true,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [
+        {
+          "avatar": "11111111-1111-4111-8111-111111111111",
+          "avatar_type": "ScenePresence",
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "attachment": true,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an attachment whose experience is still allowed is not detached",
+      "note": "693\u0027s \u0060!allowed.Contains(sog.AttachedExperienceID)\u0060 closes, so the group stands and the module is never asked. The row records the attachment intact beside an unchanged grant.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": true,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": true,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "an attachment carrying no experience is not detached",
+      "note": "691\u0027s first conjunct refuses a group that is not an attachment and its second refuses one whose \u0060AttachedExperienceID\u0060 is zero, so 693\u0027s exclusion is tested for neither. The row carries both shapes beside a grant the walk *does* end, so the row is not vacuous: the grant on the non-attachment group ends at reason 17 and neither group is detached, which is what tells the two conjuncts apart.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": true,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "local_id": 2,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "local_id": 2,
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000002",
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000002",
+          "item": "b2000000-0000-4000-8000-000000000002",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a change to the estate\u0027s lists raises nothing and lands at the next entry",
+      "note": "Both lists are read fresh at 660 inside every call and nothing in the module raises anything on a list write, so removing the experience from the estate\u0027s allowed list raises no event, asks the land channel nothing and leaves the grant standing \u2014 and the next parcel entry ends it. The row records the quiet and then the entry in one document: the change is not lost, it is deferred to the next walk.",
+      "cause": "lists",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": {
+        "events": [],
+        "revoked": [],
+        "detach": [],
+        "land_requests": 0,
+        "cleared": [
+          {
+            "group": "a1000000-0000-4000-8000-000000000001",
+            "item": "b2000000-0000-4000-8000-000000000001",
+            "granter": "11111111-1111-4111-8111-111111111111",
+            "mask": 408628,
+            "experience": "66666666-6666-4666-8666-666666666666"
+          }
+        ]
+      },
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a change to the estate\u0027s lists that admits raises nothing and leaves the grant",
+      "note": "The same measured position in the other direction: adding \u0060Rows.First\u0060 to the estate\u0027s allowed list raises nothing, asks the land channel nothing and clears nothing \u2014 \u0060quiet\u0060 records the moment of the write itself \u2014 and the entry that follows then leaves the grant standing, because 666\u0027s intersection now holds it. The grant was not re-examined on the write; it was re-examined on the entry, and the write is what the entry read.",
+      "cause": "lists",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": {
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [
+          "66666666-6666-4666-8666-666666666666"
+        ],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": {
+        "events": [],
+        "revoked": [],
+        "detach": [],
+        "land_requests": 0,
+        "cleared": [
+          {
+            "group": "a1000000-0000-4000-8000-000000000001",
+            "item": "b2000000-0000-4000-8000-000000000001",
+            "granter": "11111111-1111-4111-8111-111111111111",
+            "mask": 408628,
+            "experience": "66666666-6666-4666-8666-666666666666"
+          }
+        ]
+      },
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a change to the parcel\u0027s access rows raises nothing and lands at the next entry",
+      "note": "662 reads the parcel\u0027s rows fresh at every call, so removing the row that admitted the experience raises nothing and leaves the grant standing until the next entry ends it.",
+      "cause": "lists",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 8,
+            "expires": 0
+          }
+        ]
+      },
+      "lists_after": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": {
+        "events": [],
+        "revoked": [],
+        "detach": [],
+        "land_requests": 0,
+        "cleared": [
+          {
+            "group": "a1000000-0000-4000-8000-000000000001",
+            "item": "b2000000-0000-4000-8000-000000000001",
+            "granter": "11111111-1111-4111-8111-111111111111",
+            "mask": 408628,
+            "experience": "66666666-6666-4666-8666-666666666666"
+          }
+        ]
+      },
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "a change to the parcel\u0027s access rows that admits raises nothing and leaves the grant",
+      "note": "The same position from the other side: adding a row whose \u0060AgentID\u0060 carries \u0060Rows.First\u0060 and whose flags equal 8 raises nothing, asks the land channel nothing and clears nothing, and the entry that follows then leaves the grant standing because 666\u0027s intersection now holds it. The write is read at the entry and not at the write.",
+      "cause": "lists",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 8,
+            "expires": 0
+          }
+        ]
+      },
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 1,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [
+          {
+            "agent": "66666666-6666-4666-8666-666666666666",
+            "flags": 8,
+            "expires": 0
+          }
+        ],
+        "land_requests": 0
+      },
+      "quiet": {
+        "events": [],
+        "revoked": [],
+        "detach": [],
+        "land_requests": 0,
+        "cleared": [
+          {
+            "group": "a1000000-0000-4000-8000-000000000001",
+            "item": "b2000000-0000-4000-8000-000000000001",
+            "granter": "11111111-1111-4111-8111-111111111111",
+            "mask": 408628,
+            "experience": "66666666-6666-4666-8666-666666666666"
+          }
+        ]
+      },
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [],
+      "revoked": [],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    },
+    {
+      "label": "both script modules receive the post",
+      "note": "710-716 iterates \u0060m_ScriptModules\u0060, which 105 fills from \u0060RequestModuleInterfaces\u003CIScriptModule\u003E()\u0060, and posts to every module in it. The row registers two and records the post per module \u2014 same item, same agent, same reason \u2014 so the loop is witnessed rather than assumed. \u0060RegisterModuleInterface\u003CM\u003E\u0060 407-421 returns early once the list holds one, so the second module is appended to the scene\u0027s own list by reflection; the row records what the public path kept and what the module took.",
+      "cause": "parcel",
+      "agent": "11111111-1111-4111-8111-111111111111",
+      "presence": {
+        "placed": true,
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "position": [
+          128,
+          128,
+          22.5
+        ]
+      },
+      "lists": {
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": []
+      },
+      "lists_after": null,
+      "cache_writes": [
+        {
+          "kind": "fill",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "permissions": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        }
+      ],
+      "cache_after": {
+        "11111111-1111-4111-8111-111111111111": {
+          "66666666-6666-4666-8666-666666666666": true
+        }
+      },
+      "script_modules": 2,
+      "script_modules_from_registration": 1,
+      "groups": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "owner": "11111111-1111-4111-8111-111111111111",
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "local_id": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "mask": 408628,
+          "attachment": false,
+          "attached_experience": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "at_drive": {
+        "cache": {
+          "11111111-1111-4111-8111-111111111111": {
+            "66666666-6666-4666-8666-666666666666": true
+          }
+        },
+        "estate_allowed": [],
+        "estate_key": [],
+        "estate_blocked": [],
+        "parcel_access": [],
+        "land_requests": 0
+      },
+      "quiet": null,
+      "drives": [
+        {
+          "kind": "parcel",
+          "local_land_id": 1,
+          "region_id": "c3000000-0000-4000-8000-000000000001",
+          "returned": null,
+          "service_calls": []
+        }
+      ],
+      "events": [
+        {
+          "module": 0,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        },
+        {
+          "module": 1,
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "name": "experience_permissions_denied",
+          "agent": "11111111-1111-4111-8111-111111111111",
+          "reason": 17,
+          "reason_type": "Int32"
+        }
+      ],
+      "revoked": [
+        {
+          "part": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "11111111-1111-4111-8111-111111111111",
+          "experience": "66666666-6666-4666-8666-666666666666",
+          "revoked_mask": 408628,
+          "reason": 17
+        }
+      ],
+      "cleared": [
+        {
+          "group": "a1000000-0000-4000-8000-000000000001",
+          "item": "b2000000-0000-4000-8000-000000000001",
+          "granter": "00000000-0000-0000-0000-000000000000",
+          "mask": 0,
+          "experience": "66666666-6666-4666-8666-666666666666"
+        }
+      ],
+      "detach": [],
+      "land_channel": {
+        "present": true,
+        "local_land_id": 1,
+        "requests": [
+          [
+            128,
+            128,
+            22.5
+          ]
+        ]
+      },
+      "threw": false,
+      "threw_type": null
+    }
+  ]
+}
