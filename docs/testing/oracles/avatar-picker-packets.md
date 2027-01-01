@@ -318,11 +318,19 @@ over XML-RPC to another grid's agent service, behind the bad-URL gate at
 `HGUserManagementModule.cs` 128, which `a-url-already-marked-bad-is-not-asked-again`
 witnesses by starting the stub and recording zero calls. Every id, name and address
 is invented by `PickerCases.cs` and names nobody: the viewer is the nil-ish id
-`botprofile` uses, the query and user ids are counter-filled placeholders in three
-distinct blocks and `search` adds three more of its own, `88888888-…` for seeded
-cache entries, `55555555-…` for the UUID the stub answers with and `44444444-…` for
-the region scope the lookups are posted under, and the endpoint
-is the RFC 5737 documentation address `192.0.2.7:54616`.
+`botprofile` uses, the query and user ids are counter-filled placeholders in two
+distinct blocks and `search` adds four more of its own, `88888888-…` for seeded
+cache entries, `77777777-…` for the account rows the stub answers with,
+`55555555-…` for the UUID the stub answers a `get_uuid` call with and `44444444-…`
+for the region scope the lookups are posted under, and the endpoint is the RFC 5737
+documentation address `192.0.2.7:54616`. `Placeholder` mints a digit from 2 to 9 and
+no other, so three ids in the file are not its: the viewer above, the nil
+`00000000-0000-0000-0000-000000000000` that stands for an entry no cache holds, and
+`11111111-1111-0000-0000-000100bba000`, the pin's own `Constants.m_MrOpenSimID`
+(Constants.cs 84-85). The `Initialise` rows carry the last because `Initialise`
+1344-1354 calls `AddSystemUser` twice (1346-1347) and one of the two it adds is
+`Mr Opensim`. `$.synthetic_values` in the file carries a shorter version of this
+sentence with no count, and still says every id is invented.
 
 Four readers hold it, and none restates a row.
 `recording()` in `crates/ferroan-client/src/circuit_avatar_picker.rs` 476
