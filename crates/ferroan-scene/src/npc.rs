@@ -1134,12 +1134,21 @@ pub struct NpcAvatarProfile {
 /// The instant is UTC because the pin formats `UtcNow`, and no zone conversion
 /// runs on either side.
 ///
+/// Q921's second caller is `Constants.m_MrOpenSimBorn.ToString()`
+/// (`Constants.cs` 86, read at `UserProfileModule.cs` 1640), the same
+/// no-format `ToString()` on a `DateTime` and so the same pattern: `1/1/2007
+/// 12:00:00 AM` at 1167609600000 milliseconds, the fixed system person's birth
+/// text. The account's own birth field is **not** this rendering — 138-139 passes
+/// the explicit `"M/d/yyyy"` format and `CultureInfo.InvariantCulture`, which
+/// carries no time and no designator — and `crates/ferroan-region/src/avatar_properties.rs`
+/// renders that one beside it.
+///
 /// An instant outside the range chrono's `Date` holds answers the epoch's text
 /// rather than panicking: [`NpcRecord::born_ms`] is written from
 /// `SystemTime::now()` and so never is one, but a record a store hands back is
 /// outside input and AGENTS.md section 6 asks for a refusal and not an
 /// `unwrap`.
-pub(crate) fn born_text(born_ms: i64) -> String {
+pub fn born_text(born_ms: i64) -> String {
     let mut instant = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(born_ms);
     if instant.is_none() {
         instant = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(0);

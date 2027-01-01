@@ -1211,9 +1211,9 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 /// Which of the three framed readers the sniff picks, or `None` for the body
 /// that names no header at all and falls through to LitJson.
 ///
-/// `OSDParser.Deserialize` compares the first 15 bytes ordinally and
-/// case-sensitively against its header constants, and the three arms are its own
-/// branches in its own order. The binary header is matched **spaced**: the
+/// `OSDParser.Deserialize` compares the first 15 bytes case-sensitively
+/// against its header constants, and the three arms are its own branches in
+/// its own order. The binary header is matched **spaced**: the
 /// pin's serializer writes the unspaced `<?llsd/binary?>`, which names no arm
 /// and falls through to LitJson, where it throws — a row
 /// [`the_sniff_picks_the_parser_like_the_pin`] records and Q919's third finding
@@ -1245,10 +1245,11 @@ fn sniff(body: &[u8]) -> Option<Framed> {
 /// The fourth arm is not one decision and belongs to each cap rather than to
 /// this module: [`parse_body`]'s callers answer 400 for it and their fixtures
 /// record that refusal (docs/found/Q616.md, docs/found/Q669.md), while the build
-/// window's three cost caps read it through the port of
+/// window's three cost caps and the saved-item offer read it through the port of
 /// `OSDParser.DeserializeJson` and answer what the pin answers (Q919's third
-/// finding, [`crate::object_costs::deserialize_body`]). That caller asks a
-/// framed body of [`parse_body`] and an unframed one of its own JSON arm, so a
+/// finding and Q880's first ground,
+/// [`crate::object_costs::deserialize_body`]). Those callers ask a
+/// framed body of [`parse_body`] and an unframed one of their own JSON arm, so a
 /// body that sniffs to XML and then fails to parse is the 400 and never reaches
 /// the JSON arm — the pin's own order, its XML reader's catch answering an undef
 /// rather than throwing and an undef cast to `OSDMap` throwing into `Handle`'s
@@ -1257,8 +1258,8 @@ pub(crate) fn sniffs_framed(body: &[u8]) -> bool {
     sniff(body).is_some()
 }
 
-/// The pin's body sniff: the first 15 bytes, compared ordinally
-/// (case-sensitively), pick the parser — `OSDParser.Deserialize`'s header
+/// The pin's body sniff: the first 15 bytes, compared
+/// case-sensitively, pick the parser — `OSDParser.Deserialize`'s header
 /// constants and branches — through [`sniff`]. Anything else is the JSON
 /// fallback, which the pin parses with LitJson and these caps do not: those
 /// bodies answer 400 here (docs/found/Q616.md). A body shorter than the header
@@ -2458,7 +2459,7 @@ mod tests {
         );
 
         // The notation and binary headers, spaced exactly as the pin's sniff
-        // compares them ordinally. The notation framing without the newline
+        // compares them. The notation framing without the newline
         // is the pin's own serializer's (fixtures/region-write's
         // "sniff-header notation-framed" line: `<? llsd/notation ?>{'a':`),
         // and both forms parse as the pin's sniff parses them.

@@ -19,12 +19,23 @@
 //! This module names the five flags the appearance and media writes raise. The
 //! six an earlier row already raised keep the private constant beside their own
 //! raiser — moving those would churn files this row does not own, and
-//! `CHANGED_OWNER` is declared twice on purpose, once per raiser. The list below
-//! carries all fifteen with both halves so the two are read as one vocabulary:
+//! `CHANGED_OWNER` is declared once per raiser on purpose. `INVENTORY` is
+//! declared twice since Q897, and its second copy is a module constant rather
+//! than an associated one: two associated constants of one inherent `impl Scene`
+//! collide however far apart the modules declaring them are. `CHANGED_OWNER`
+//! escapes that because only one of its three declarations is associated. Q897
+//! added the third raiser, `frame/scene_rez_new_script.rs`, so the flag now
+//! stands in three files: `frame/scene_object_owner.rs` and
+//! `frame/scene_rez_new_script.rs` hold it as module constants and
+//! `frame/scene_script_attach.rs` as the associated one. The
+//! list below carries all fifteen with both halves so the two are read as one
+//! vocabulary:
 //!
 //! - `INVENTORY` 1 — `AddInventoryItem`'s not-allowed-drop branch
 //!   (`SceneObjectPartInventory.cs` 1097–1105); the region raises it from
-//!   `frame/scene_inventory_edits.rs` on a removal.
+//!   `frame/scene_inventory_edits.rs` on a removal and from
+//!   `frame/scene_rez_new_script.rs` on Q897's add, the second raiser holding the
+//!   value as a module constant and not an associated one.
 //! - `COLOR` 2 — [`CHANGED_COLOR`], raised with [`CHANGED_TEXTURE`] below.
 //! - `SHAPE` 4 — [`CHANGED_SHAPE`], from `UpdateShape`'s unconditional trigger
 //!   (`SceneObjectPart.cs` 5240).
@@ -37,8 +48,9 @@
 //!   pin's `llAllowInventoryDrop` sets the flag and fires nothing
 //!   (`LSLSystemAPI.cs` 5692–5699), and the region's inventory adds carry no
 //!   allowed-drop decision to read. `docs/found/Q848.md` records the gap.
-//! - `OWNER` 128 — `frame/scene_object_owner.rs` and
-//!   `frame/scene_script_attach.rs`, each beside its own raiser.
+//! - `OWNER` 128 — `frame/scene_object_owner.rs`,
+//!   `frame/scene_script_attach.rs` and `frame/scene_rez_new_script.rs`, each
+//!   beside its own raiser.
 //! - `REGION` 256 and `TELEPORT` 512 — Q236 (P4.1f), from
 //!   `PhloxExecutionScheduler.ArrivalChange` on the crossing channel; neither
 //!   rides `Scene::post_part_changed`.

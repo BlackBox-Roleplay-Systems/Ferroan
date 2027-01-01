@@ -201,6 +201,7 @@ pub(crate) fn copy_item(src: &InventoryItem, dest: &ObjectPart, running: i32) ->
         // (`SceneObjectPartInventory.cs` 548–550).
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     }
 }
 

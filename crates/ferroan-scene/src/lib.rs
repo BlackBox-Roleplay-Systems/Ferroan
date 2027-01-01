@@ -87,6 +87,7 @@
 pub mod animation;
 pub mod appearance_data;
 pub mod arrival;
+pub mod asset_transfer;
 pub mod attachment_save;
 pub mod attachments;
 pub mod avatars;
@@ -111,7 +112,9 @@ pub mod descendents;
 pub mod dialog;
 mod dialog_seats;
 mod dialog_wire;
-mod dotnet_sort;
+// Public since Q762, which made the region's `GroupMemberData` cap this engine's
+// second caller — the revisit trigger D-Q731 names.
+pub mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
@@ -125,6 +128,7 @@ pub mod estate_flag_write;
 pub mod estate_floater;
 mod estate_store;
 pub mod estate_write;
+mod experience_revoke;
 pub mod features;
 pub mod fixed6;
 mod frame;
@@ -198,6 +202,7 @@ mod region_start;
 pub mod remote_data;
 pub mod remote_load;
 mod rez;
+pub mod rez_script;
 mod row_cell;
 mod script_clock;
 pub mod script_compile_target;
@@ -249,7 +254,7 @@ mod xml;
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use appearance_data::{AppearanceDataError, Stored};
 pub use arrival::{IncomingCreate, IncomingCreateOutcome};
-pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
+pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS, PacketCategory};
 pub use buy::{
     AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
     ITEM_NO_TRANSFER, SALE_TYPE_CONTENTS, SALE_TYPE_COPY, SALE_TYPE_NOT, SALE_TYPE_ORIGINAL,
@@ -296,6 +301,9 @@ pub use estate_store::{
     EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, estates_by_owner,
     link_region, load_estate, load_estate_by_id, write_estate,
 };
+pub use experience_revoke::{
+    EXPERIENCE_GRANT_MASK, ExperienceAllowed, XP_ERROR_NOT_PERMITTED, XP_ERROR_NOT_PERMITTED_LAND,
+};
 // The grid identity, re-exported where it now lives: `GridInfo` and its
 // `OSHHTPHost` parse moved down into `ferroan-config` with Q37a2a, because the
 // grid service's hypergrid linker has to reach it and `ferroan-services` sits
@@ -339,9 +347,9 @@ pub use frame::{
     HeightmapInstallRefusal, HopReturn, Leaving, LocalTeleport, MovedAway,
     OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
     OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence, PresenceRead, PresenceRow,
-    SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored,
-    TerrainDecodeJob, TerrainFrame, TerrainSaveJob, ViewerAlert, ViewerLink, landed_z,
-    object_chat_packet,
+    Reservation, RevokeWalk, SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot,
+    TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame, TerrainSaveJob,
+    ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame::{
     BuildGroupCosts, BuildPartPhysics, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList,
