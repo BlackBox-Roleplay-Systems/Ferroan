@@ -117,10 +117,36 @@ where something depends on it, and what depends on the pin's half-built
 appearance is a null dereference — at 266 in the wide copy, at 528 in
 `SetWearable` — and not a value any viewer or server reads.
 
-Nothing calls `pack` or `unpack` from production yet. The column has no producer:
-`crate::bot_persistence::PersistentBotWrite::appearance` is opaque bytes a test
-fills. What this module adds is the form and the bounds, so the door that lands
-writes through one and the read that lands reads with one.
+The store is the codec's caller now, and neither function is in production yet
+(Q899 FIX 4). The write side takes a **cell** and not the column's bytes:
+`bot_persistence::AppearanceCell` is the look beside the `Imported` the row
+carries, because 294–310 and 716–720 pack off the presence and so the store and
+not its caller owns the column's form. `set_persistent` packs with `pack` on the
+insert, `save_all_positions` does the same on the dirty row's UPDATE, both charge
+`region.bot-appearance-bytes` over what the codec wrote and not over the caller's
+look, and both bind those bytes. The charge sits after the capacity test, which a
+refused bot must not pay a pack for, and before the two names, the order the two
+reports were read in while the appearance was still the caller's own.
+
+The read side keeps the column's bytes and not a `Stored`, because
+`load_persistent_bots`' `substr` fetch charges what a file carried — which may be
+the pin's, an OAR's or a seeded file's and not necessarily this codec's — and
+`PersistentBotRecord::stored_appearance` is the door that unpacks one:
+`SpawnBot`'s `Unpack` at 1074–1091, answering `AppearanceDataError` to its caller
+rather than degrading to the constructor appearance, because which of the two a
+caller wants is the spawn row's decision and not the store's. Everything above
+that door is still Q633's deferred row
+([docs/decisions/D-Q633-bot-persistence-wiring-deferred.md](../../../docs/decisions/D-Q633-bot-persistence-wiring-deferred.md)),
+so `set_persistent` has no production caller and the column has no producer
+outside a test. A real stored row is exercised in both directions by
+`a_row_the_store_wrote_restores_the_look_it_packed`, which writes a look carrying
+a non-empty `visualparams` and `te8` and reads the outfit, the two floats, the two
+byte fields and the imported pair back off the row; default-carrying bytes would
+compare equal whether the codec wrote the two keys or dropped them and let
+`unpack`'s absent-key defaults answer, which is FIX 6's own divergence.
+
+What this module adds is the form and the bounds, so the door that lands writes
+through one and the read that lands reads with one.
 
 The form is witnessed rather than asserted. [tools/outfit-oracle](../../../tools/outfit-oracle/README.md)
 runs the pin's own `Pack` and `Unpack` over two outfits that differ in one

@@ -19,10 +19,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use ferroan_scene::AvatarLook;
 use ferroan_scene::bot_persistence::{
-    BotPersistError, BotPersistenceConfig, BotPersistenceStore, DEFAULT_DATABASE_FILE,
-    PersistentBotWrite,
+    AppearanceCell, BotPersistError, BotPersistenceConfig, BotPersistenceStore,
+    DEFAULT_DATABASE_FILE, PersistentBotWrite,
 };
+use ferroan_scene::outfit::{Outfit, wearable_layers};
+use ferroan_services::avatar::DEFAULT_ITEMS;
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
@@ -44,6 +47,32 @@ fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
 }
 
+/// The appearance a write carries: the pin's six default wearable slots and
+/// nothing else. `set_persistent` packs it with `crate::appearance_data::pack`
+/// and charges `region.bot-appearance-bytes` over what the codec wrote, so the
+/// look stays far under 1 MiB and this binary keeps measuring the three caps and
+/// not the appearance bound (Q899 FIX 4).
+fn appearance() -> AppearanceCell {
+    AppearanceCell::new(AvatarLook {
+        first_name: "Bot".to_owned(),
+        last_name: "Resident".to_owned(),
+        title: String::new(),
+        visual_params: Vec::new(),
+        texture: Vec::new(),
+        height: 1.9,
+        hover: 0.0,
+        outfit: Outfit {
+            wearables: wearable_layers(
+                &DEFAULT_ITEMS
+                    .iter()
+                    .map(|item| vec![*item])
+                    .collect::<Vec<_>>(),
+            ),
+            attachments: Vec::new(),
+        },
+    })
+}
+
 /// A write with fixed values, so each walk changes the owner and the parcel and
 /// nothing else. The appearance is small, the names are short and there are no
 /// tags, so none of this crate's own three bounds is anywhere near firing.
@@ -58,7 +87,7 @@ fn write(bot: Uuid, owner: Uuid, parcel: Uuid) -> PersistentBotWrite {
         last_name: "Resident".to_owned(),
         position: Vec3::new(128.0, 256.0, 300.0),
         rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-        appearance: Some(b"<osd/>".to_vec()),
+        appearance: Some(appearance()),
         tags: Vec::new(),
         ttl_seconds: 0,
     }

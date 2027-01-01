@@ -74,11 +74,18 @@
 //! since [`crate::avatars::AvatarLook::texture`] holds the bake bytes and not
 //! the faces they were baked from.
 //!
-//! Nothing here is called from production yet. The column has no producer: the
-//! pin's writer is `BotPersistenceManager`, whose Rust side is
-//! [`crate::bot_persistence`], and
-//! [`crate::bot_persistence::PersistentBotWrite::appearance`] is opaque bytes a
-//! test fills. What this module adds is the form and the bounds, so the door
+//! [`crate::bot_persistence`] is the caller and neither function is in production
+//! yet (Q899 FIX 4). The store packs the look and the [`Imported`] a
+//! [`crate::bot_persistence::AppearanceCell`] carries into the column on the
+//! insert and on the dirty row's UPDATE, charges `region.bot-appearance-bytes`
+//! over what [`pack`] wrote and not over the caller's look, and hands the bytes
+//! back through
+//! [`crate::bot_persistence::PersistentBotRecord::stored_appearance`], which is
+//! `SpawnBot`'s `Unpack` at 1074–1091 and answers the error rather than the
+//! constructor appearance. What is still absent is the frame above it: the
+//! pin's writer is `BotPersistenceManager`, whose Rust side is that store, and
+//! the store has no production caller, so the column has no producer outside a
+//! test. What this module adds is the form and the bounds, so the door
 //! that lands writes through one and the read that lands reads with one, and so
 //! the two halves the row carries are decided here rather than at whichever
 //! caller arrives first.
