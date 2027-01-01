@@ -353,7 +353,6 @@ fn parse_height(text: &str) -> Result<f32, AvatarError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_services::avatar::DEFAULT_ITEMS;
 
     /// The agent the login-read cases fetch for.
     const AGENT: Uuid = Uuid::from_u128(0x5711_0000_0000_4000_8000_0000_0000_0001);
@@ -657,6 +656,15 @@ mod tests {
     /// reach the first four slots and no further. The element names carry the
     /// `XmlConvert.EncodeLocalName` escaping the service's reply is written
     /// with, as `appearance_save.rs`'s `STORED_XML` records.
+    ///
+    /// The two ids each empty layer is filled with are written out here and not
+    /// read from `ferroan_services::avatar::DEFAULT_ITEMS`, the constant the
+    /// fill itself walks: an expectation taken from the table it checks would
+    /// pass on a wrong table and on a default landing in the wrong slot. Both
+    /// are the pin's, recorded independently — `fixtures/outfit/outfits.txt`
+    /// carries them as the `layer 1` and `layer 3` of the `save` case, which
+    /// `fixtures/outfit/README.md` names as two of the four `SetDefaultWearables`
+    /// (`AvatarAppearance.cs` 327–330) defaults this repository never wrote.
     #[tokio::test]
     async fn a_reply_that_wears_rows_answers_the_layers_and_the_defaults_below() {
         let xml = concat!(
@@ -686,8 +694,12 @@ mod tests {
         );
         assert_eq!(
             read.wearables[1],
-            vec![DEFAULT_ITEMS[1]],
-            "a layer the rows leave empty takes the default the method fills"
+            vec![AppearanceItem {
+                item: stored_item("77c41e39-38f9-f75a-024e-585989bfabc9"),
+                asset: stored_item("77c41e39-38f9-f75a-024e-585989bbabbb"),
+            }],
+            "a layer the rows leave empty takes the default the method fills, \
+             and that default is SKIN, the pin's own at the fixture's `layer 1`"
         );
         assert_eq!(
             read.wearables[2],
@@ -698,8 +710,13 @@ mod tests {
         );
         assert_eq!(
             read.wearables[3],
-            vec![DEFAULT_ITEMS[3]],
-            "the fourth slot is the last the defaults reach"
+            vec![AppearanceItem {
+                item: stored_item("cdc31054-eed8-4021-994f-4e0c6e861b50"),
+                asset: stored_item("4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"),
+            }],
+            "the fourth slot is the last the defaults reach, EYES at the \
+             fixture's `layer 3`; the fill walks `DEFAULT_ITEMS[..4]` and \
+             `Unpack`'s constructor fills slot 5 too, which this method does not"
         );
         assert!(
             read.wearables[4..].iter().all(Vec::is_empty),
