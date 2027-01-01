@@ -137,6 +137,32 @@ pub struct Neighbour {
     pub hop_landing_z: f32,
 }
 
+/// A second shirt the grid seeded before the walker logged in (Q937 FIX 3).
+///
+/// Two ids and neither is drawn: the harness chose both, posted the asset under
+/// one and added the item under the other, and checked each answer. The step
+/// that wears it then compares the resolved pair against these two, so the pair
+/// it checks is a pair nothing in the region could have invented by copying the
+/// item the avatar already wears.
+///
+/// The point of the second shirt is the **asset** half. A wearable item whose
+/// asset is a texture would still satisfy the pin's copy:
+/// `AvatarFactoryModule.cs` 966 reads the inventory item and 970 copies its
+/// `AssetID` without looking at the type, so a region can answer the exact pair
+/// it was given while the shirt slot points at an image. The seeded asset is
+/// clothing type 5 and is built from the pin's own `LLWearable` document, so a
+/// region that answers with the asset the account already wore is wrong and the
+/// step says so.
+#[derive(Clone, Copy, Debug)]
+pub struct SeededShirt {
+    /// The inventory item's id, the one `ADDITEM` named and the one the
+    /// region's wearables update must list in the shirt slot.
+    pub item: Uuid,
+    /// The asset id stored on that item, the one `POST /assets` named and the
+    /// one the region's wearables update must resolve it to.
+    pub asset: Uuid,
+}
+
 /// What `live run` knows about the region. Passwords stay out of `Debug`.
 pub struct Harness {
     pub login_uri: String,
@@ -180,7 +206,7 @@ pub struct Harness {
     /// [`enter_prepared`] records each login reply's session; the grid
     /// harness's post-run settle reads the ledger to tell a presence row
     /// this run left behind from one an earlier run or another user left,
-    /// and to recover at most one lost C# region logout per user per run.
+    /// and to recover at most one leftover Presence row per user per run.
     /// A run shares one ledger across every bot run it makes.
     pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
     /// What a scripted-object set's scripts must say, from which object, and
@@ -199,6 +225,12 @@ pub struct Harness {
     /// 589-602, guard `grid.rs` 2090 — runs the witness twice and every other
     /// row once, though the report carries one witness line either way.
     pub scripted_witnesses: Vec<crate::scripted_objects::Expected>,
+    /// The second shirt the grid seeded for a first-hour walk (Q937 FIX 3):
+    /// the inventory item and the asset on it, both ids the run chose. Set by
+    /// `grid.rs`'s `run_bot` from the seed it made before any region started;
+    /// `None` on every other run, and the first-hour walk's clothes step is
+    /// then `Unready` rather than a failure of the region.
+    pub shirt: Option<SeededShirt>,
 }
 
 /// The home region's remote console: its HTTP base, the console user and the
@@ -3451,6 +3483,7 @@ mod tests {
             home_console: None,
             login_sessions: std::sync::Arc::clone(&ledger),
             scripted_witnesses: Vec::new(),
+            shirt: None,
         };
         let error = enter_prepared(
             &crate::login::http_client().unwrap(),
