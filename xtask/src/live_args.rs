@@ -158,6 +158,21 @@ impl Physics {
         self == Self::Jolt
     }
 
+    /// True when the run selected nothing and so inherits the pin's own engine
+    /// (Q954). Only the Linux harness and the tests call it, which is the same
+    /// reason [`Physics::is_jolt`] is gated: its one caller, `start_region_with`,
+    /// is Linux-only.
+    ///
+    /// This is the `Default`, so it is what every harness invocation with no
+    /// `--physics` flag carries, and it is the selection Q924's login evidence
+    /// and this row's two-server course run are about. It is not a fourth engine
+    /// name: [`Physics::parse`] still refuses `ubODE`, because a flag that wrote
+    /// the key would stop being the shipped setting and start being a choice.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn is_shipped(self) -> bool {
+        self == Self::Shipped
+    }
+
     /// The `[Startup]` lines a C# region's ini carries for this selection:
     /// each on its own line, each indented four spaces, the shape both ini
     /// writers already use, and empty for the shipped default so that no key

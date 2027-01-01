@@ -2546,6 +2546,64 @@ pub(crate) fn require_jolt_physics(
     }
 }
 
+/// The two lines that decide whether a start ran the pin's own engine (Q954).
+///
+/// `ODE_MODULE_LINE` is `ODEModule.cs` 89's `m_log.LogInformation("[ubODE] ode
+/// library configuration: {0}", ode_config)`, the last statement before
+/// `m_Enabled = true` at 90. It contains [`ODE_LIBRARY_LINE`], which the Jolt
+/// predicate above refuses and `basic_physics_log_ok` refuses; the module's own
+/// prefix is what ties the line to the module rather than to the substring.
+const ODE_MODULE_LINE: &str = "[ubODE] ode library configuration";
+/// The one refusal `ODEModule.Initialise` logs, at 71, 77 and 82 and again at
+/// the empty-`m_libVersion` path at 86. Each of the four `return`s without
+/// setting `m_Enabled`, so a region that logged it did not start ubODE even if
+/// the service went on to report `INITIALIZATION COMPLETE`.
+const ODE_LIBRARY_REFUSAL: &str = "[ubODE] Native ode library version not supported";
+
+/// A region with no `--physics` flag has started the engine the pin ships with,
+/// ubODE, and has not started Jolt (Q954).
+///
+/// The shipped selection writes no key on either side -
+/// [`Physics::csharp_startup_lines`] and [`Physics::ferroan_startup_lines`] both
+/// answer `""` for `Shipped`, and the harness spawns the region with
+/// `--inidirectory` and no `--inimaster` - so the C# region reads
+/// `physics = ubODE` from the pin's `RegionServerDefaults.ini` 313 and
+/// `ODEModule.Initialise` answers it. The Ferroan side of that sentence has had
+/// a witness since Q924: `expected_pose_owner` maps `Shipped` to the characters
+/// and `require_pose_owner` asks for the line. The C# side had none, so a run
+/// whose claim was "both servers ran the shipped setting" was witnessed on one
+/// of the two, and the other half was an inference from a file neither side read
+/// back.
+///
+/// There is no success line past `ODEModule.cs` 89. `ODEScene` logs nothing at
+/// start - its only Information-level lines are elsewhere in the run - so the
+/// library line is the module's whole witness, and what makes it decisive is the
+/// same scoping [`jolt_log_ok`] names: [`RegionLogWindow`] scopes the text to
+/// this start's appended bytes, so the ubODE library line left by an earlier
+/// default run in the retained file cannot answer for this one, while a whole
+/// folder read could not tell the two apart.
+pub(crate) fn shipped_physics_log_ok(text: &str) -> bool {
+    text.contains(ODE_MODULE_LINE)
+        && !text.contains(ODE_LIBRARY_REFUSAL)
+        && !text.contains(JOLT_ENABLED)
+}
+
+pub(crate) fn require_shipped_physics(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
+    if shipped_physics_log_ok(&text) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the shipped setting did not start ubODE for {region}: this start's log carries no `{ODE_MODULE_LINE}`, or it carries `{ODE_LIBRARY_REFUSAL}` or `{JOLT_ENABLED}`"
+        ))
+    }
+}
+
 /// The two lines a Ferroan region can log at start, naming which owner of the
 /// pose it resolved (Q830). `ferroan-scene`'s `PoseOwner::log_resolved` writes
 /// one of them and nothing else, and only for a frame opened from the region's
@@ -3888,6 +3946,132 @@ mod tests {
             ),
             "the same folder read whole still carries the replaced file's success"
         );
+        dir.assert_removed();
+    }
+
+    /// Q954: the shipped selection's C# half is read off the log, and the window
+    /// is what makes it decisive.
+    ///
+    /// `Physics::Shipped` writes no `[Startup] physics` key on either side, so a
+    /// C# region inherits `physics = ubODE` from the pin's
+    /// `RegionServerDefaults.ini` 313 and `ODEModule.Initialise` logs its library
+    /// line at `ODEModule.cs` 89. The synthetic shapes below are the three
+    /// refusals a looser predicate would pass: the module's own refusal, a start
+    /// that selected Jolt instead, and a log carrying nothing but the ready line.
+    /// The window is driven over a real folder in both directions the way
+    /// [`the_physics_evidence_judges_one_start_not_the_folder`] drives the Jolt
+    /// gate, because the same retained file outlives every start in it: an
+    /// earlier shipped run's line must not answer for a start that selected Jolt,
+    /// a retained Jolt run must not answer for a start that logged no module, and
+    /// this start's own line appended after the snapshot must.
+    #[test]
+    fn the_shipped_selection_is_witnessed_on_the_csharp_side() {
+        /// One entry as `OpenSimLogFileFormatter.cs` 23-28 writes it.
+        fn entry(stamp: &str, level: &str, message: &str) -> String {
+            format!("{stamp} {level:<5} {message}\n")
+        }
+        // `ODEModule.cs` 89's Information line and 71's refusal, in the pin's own
+        // shape. The configuration string carries `ODE_OPENSIM`, which
+        // `ODEModule.cs` 66-71 indexes to find the version substring.
+        let ode = entry(
+            "2026-12-23 04:04:51,004",
+            "INFO",
+            &format!("[ubODE] {ODE_LIBRARY_LINE}: ODE_OPENSIM 0.15"),
+        );
+        let refusal = entry("2026-12-23 04:04:51,004", "ERROR", ODE_LIBRARY_REFUSAL);
+        let jolt = entry("2026-12-23 06:41:04,277", "INFO", JOLT_ENABLED);
+        let ready = "INITIALIZATION COMPLETE FOR home - LOGINS ENABLED\n";
+
+        assert!(
+            shipped_physics_log_ok(&ode),
+            "the module's own library line is the witness for a shipped start"
+        );
+        assert!(
+            !shipped_physics_log_ok(&format!("{ode}{refusal}")),
+            "a start whose module refused its library did not enable it, whatever \
+             else the same start logged"
+        );
+        assert!(
+            !shipped_physics_log_ok(&jolt),
+            "one start selects one module: a Jolt start is not a shipped one"
+        );
+        assert!(
+            !shipped_physics_log_ok(ready),
+            "a region that logged no module made no selection this check can read"
+        );
+        // The shape one start cannot produce and a leaked window can: both
+        // modules' enablement lines in one text. Neither assertion above reaches
+        // it, because each of those two texts is missing the other's line and so
+        // is refused by the first clause alone. The predicate is written against
+        // a text and not against a start, so this is the arm that reddens if
+        // [`RegionLogWindow`] ever stops scoping, and the reason it is here is
+        // that without it the Jolt clause is untested.
+        assert!(
+            !shipped_physics_log_ok(&format!("{ode}{jolt}")),
+            "a text carrying both modules' enablement witnesses neither"
+        );
+        // The control, in the other direction: the two predicates are not each
+        // other's, so a folder that witnesses one does not witness the other.
+        assert!(
+            !basic_physics_log_ok(&ode, "home"),
+            "the ubODE library line is not basicphysics"
+        );
+        assert!(
+            !jolt_log_ok(&ode, "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5"),
+            "the ubODE library line is not a Jolt start either"
+        );
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q954-shipped-window");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+        fs::write(&log, "").unwrap();
+
+        // An earlier shipped run in the same working directory, then the snapshot
+        // a start takes before it spawns.
+        fs::write(&retained, &ode).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+
+        // This start selected Jolt. The earlier run's line is behind the snapshot
+        // and this start's own line is in front of it.
+        fs::write(&log, ready).unwrap();
+        fs::write(&retained, format!("{ode}{jolt}")).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            !shipped_physics_log_ok(&text),
+            "an earlier shipped run's line satisfied a start that selected Jolt: {text}"
+        );
+        assert!(
+            require_shipped_physics(&log, cwd, "home", &window).is_err(),
+            "the entry point passed the same folder the predicate refused"
+        );
+
+        // A retained Jolt run and a start that logged no module of its own.
+        fs::write(&retained, &jolt).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        fs::write(&log, ready).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            !shipped_physics_log_ok(&text),
+            "a retained Jolt start satisfied a start that logged no module: {text}"
+        );
+        assert!(
+            require_shipped_physics(&log, cwd, "home", &window).is_err(),
+            "the entry point passed a start with no witness at all"
+        );
+
+        // The positive: this start's own line, appended after the snapshot.
+        fs::write(&retained, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        fs::write(&log, ready).unwrap();
+        fs::write(&retained, &ode).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            shipped_physics_log_ok(&text),
+            "this start's own library line did not satisfy the gate: {text}"
+        );
+        require_shipped_physics(&log, cwd, "home", &window)
+            .unwrap_or_else(|error| panic!("the gate refused a start it witnesses: {error}"));
         dir.assert_removed();
     }
 

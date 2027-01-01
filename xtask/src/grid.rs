@@ -4806,6 +4806,17 @@ fn start_region_with(
     if spec.physics.is_basic() && !spec.ferroan {
         live::require_basic_physics(&log, cwd, region.name, &window)?;
     }
+    // Q954: the shipped selection's C# half. `Shipped` writes no key on either
+    // side, so the region reads the pin master's `physics = ubODE` and logs the
+    // ubODE module's own library line; the Ferroan region beside it logs the pose
+    // owner its own ini resolved to, which the gate below already asks for. The
+    // arm is `!spec.ferroan` for the same reason the Basic arm above is: the
+    // pose owner is Ferroan's own decision and not a C# one. Before this the C#
+    // half of "both servers ran the shipped setting" was an inference from a
+    // file neither side read back.
+    if spec.physics.is_shipped() && !spec.ferroan {
+        live::require_shipped_physics(&log, cwd, region.name, &window)?;
+    }
     // Q153a: the C# region must have logged the module's load, the physics
     // value and - past the meshing test, which has no success line of its own -
     // the library the harness overlaid. None of the three is a Ferroan line, so
@@ -6137,6 +6148,84 @@ mod tests {
             );
         }
     }
+    /// Q954: the shipped selection's C# witness is asked for by one start, in one
+    /// place, under one condition - and the repository's own answer for a site no
+    /// test can reach is the source-structure witness, in the shape
+    /// [`the_physics_course_is_the_one_start_that_turns_the_record_on`] uses.
+    ///
+    /// `start_region_with` is `#[cfg(target_os = "linux")]`, refuses to run before
+    /// a binary is built and spawns a region process, so the arm that asks
+    /// `live::require_shipped_physics` cannot be executed by a test. What the
+    /// witness below proves is that the source says what this file claims: the
+    /// call exists once, its condition is the selection and not Ferroan's side,
+    /// and it sits between the ready wait's two neighbours - after the Basic arm
+    /// that shares its shape and before the `require_listen` call that ends the
+    /// function. A count over the production half proves the source and not that
+    /// anything runs it; the run that does is the C# leg of Q954's two-server
+    /// course, whose `region.log` carries the ubODE library line the predicate
+    /// reads, and `docs/found/Q954.md` names the control that would fail.
+    ///
+    /// The witness is not gated on Linux although the arm it reads is: it is a
+    /// count over this file's text, so on the two platforms CI also builds it
+    /// guards the same sentence there and costs nothing.
+    #[test]
+    fn the_shipped_selection_asks_the_csharp_region_which_engine_it_started() {
+        let source = include_str!("grid.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let squashed: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+        // The whole arm, condition and call together: a mutation that replaces the
+        // selection with a literal, that drops `!spec.ferroan` and asks a Ferroan
+        // region for a C# module's line, or that drops the call and keeps the
+        // condition, each moves one of the counts below.
+        let arm = "ifspec.physics.is_shipped()&&!spec.ferroan\
+                   {live::require_shipped_physics(&log,cwd,region.name,&window)?;}";
+        assert_eq!(
+            squashed.matches(arm).count(),
+            1,
+            "the shipped selection no longer asks one C# region, under one \
+             condition, for the engine it started"
+        );
+        assert_eq!(
+            squashed.matches("live::require_shipped_physics(").count(),
+            1,
+            "the shipped witness is asked for from more than one start, so an \
+             install on one of them says nothing about the others"
+        );
+        assert_eq!(
+            squashed.matches("is_shipped()").count(),
+            1,
+            "the selection is read somewhere this witness does not look, so a \
+             start may ask a different question than the one below"
+        );
+        // The arm sits inside `start_region_with`, after the Basic arm whose shape
+        // it copies and before the `require_listen` call that ends the function -
+        // which is also after the wait for `INITIALIZATION COMPLETE`, the two wait
+        // calls preceding both. The end anchor is spelled with `region.http_bind`
+        // because a bare `require_listen` also answers for Robust's two starts
+        // further up the file, and the first of those would put this assertion's
+        // second half backwards.
+        let basic = squashed
+            .find("ifspec.physics.is_basic()&&!spec.ferroan")
+            .expect("the Basic arm this witness follows");
+        let shipped = squashed
+            .find("live::require_shipped_physics(")
+            .expect("the shipped call");
+        let listen = squashed
+            .find("live::require_listen(proc.listen_pid,region.http_bind,region.http_port)?;")
+            .expect("the call that ends the function");
+        let function = squashed
+            .find("fnstart_region_with(")
+            .expect("the function the arm is installed in");
+        assert!(
+            function < basic && basic < shipped && shipped < listen,
+            "the shipped witness is no longer inside `start_region_with`, between \
+             the Basic arm and the end of the function, so it is not the start's \
+             own gate"
+        );
+    }
+
     #[test]
     fn generated_listeners_stay_inside_the_port_base() {
         let base = 25_000u16;
