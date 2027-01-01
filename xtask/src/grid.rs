@@ -3119,7 +3119,7 @@ fn run_bot(
     // does is recorded against the principal the comparisons count.
     // `login_capture::verify_login_set_position` (`grid_capture.rs` 246-276) keeps
     // only the `setposition` records whose `UserID` is `live::ESTATE_OWNER` and
-    // `avatars_capture::prove_owner_appearance` (`avatars_capture.rs` 397-402)
+    // `avatars_capture::prove_owner_appearance` (`avatars_capture.rs` 1242-1247)
     // refuses a run whose owner circuits are not the `login_circuits` below
     // predicts; and the owner's stored position is the one the pin moves on every
     // arrival and logout (`ActivityDetector.cs` 90-91 and 120-122 at Pin10), so a
