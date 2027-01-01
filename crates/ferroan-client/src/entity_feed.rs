@@ -27,12 +27,17 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (ProcessEntityUpdates' terse packets, HandleQueueEmpty, HandleHasUpdates,
 //      SendKillObject, SendCoarseLocationUpdate's header, SendAnimations,
-//      SendAlertMessage)
+//      SendAlertMessage, SendTerminateFriend, SendChangeUserRights,
+//      SendAgentOnline, SendAgentOffline)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs
 //     (DequeueOutgoing's empty categories, BeginFireQueueEmpty,
 //      GetCatBytesCanSend)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // CameraConstraint follows LLClientView.cs 6965–6974 at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The four friendship variants follow LLClientView.cs SendTerminateFriend
+// 4167-4174, SendChangeUserRights 13438-13452, SendAgentOnline 3446-3462 and
+// SendAgentOffline 3464-3478 at Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -571,6 +576,39 @@ pub enum AvatarPacket {
     ///
     /// The packet carries no `AgentData`, so there is no session to stamp.
     TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
+    /// `LLClientView.SendTerminateFriend` (Q972, 4167-4174): the (300) that
+    /// ends a friendship, and the one of the four below that carries a session.
+    /// `SendTerminateFriend` stamps the **sending** viewer's own `m_agentId` and
+    /// `SessionId` (4170-4171) and names the other party at `ExBlock.OtherID`
+    /// (4172); this variant is the copy that reached a viewer **other than the
+    /// caller**, so the region wrote `AgentData.AgentID` as that viewer's own id
+    /// and left `SessionID` nil for the circuit to stamp from
+    /// `CircuitExpect.session_id`, the [`AvatarPacket::RegionInfo`] arm's shape.
+    /// The template marks 300 `NotTrusted Unencoded` and the packet class sets
+    /// no header field, so `encode_payload`'s reliable and plain defaults are the
+    /// wire's and the arm needs no override.
+    TerminateFriendship(ferroan_protocol::msgs::TerminateFriendship),
+    /// `LLClientView.SendChangeUserRights` (Q972, 13438-13452): the (321) a
+    /// rights change is announced with, and the one of the four with **no
+    /// session** to stamp — `ChangeUserRights.AgentData` carries only the
+    /// `AgentID`, which 13442 sets to the **requester** on both circuits, so the
+    /// requester's copy and the friend's are byte-identical and both arrive here
+    /// already built. The template marks 321 `Trusted Unencoded`.
+    ChangeUserRights(ferroan_protocol::msgs::ChangeUserRights),
+    /// `LLClientView.SendAgentOnline` (Q972, 3446-3462): the (322)
+    /// `FriendsModule.LocalGrantRights` (1028-1054) raises for the friend when
+    /// the CanSeeOnline bit moved and the new rights set it (1037-1038). This is
+    /// the copy that rides the feed and not the answer: the circuit's own
+    /// `SendAgentOnline` — reached through `SceneReply::PresenceNotifications` —
+    /// builds one from a list of ids, and this one arrives built. The packet
+    /// carries no `AgentData`, so there is no session to stamp, and the template
+    /// marks 322 `Trusted Unencoded`.
+    OnlineNotification(ferroan_protocol::msgs::OnlineNotification),
+    /// `LLClientView.SendAgentOffline` (3464-3478), the (323) beside
+    /// [`AvatarPacket::OnlineNotification`] and for the same reason: 1039-1040
+    /// takes it when the bit moved and the new rights cleared it. The template
+    /// marks 323 `Trusted Unencoded`.
+    OfflineNotification(ferroan_protocol::msgs::OfflineNotification),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

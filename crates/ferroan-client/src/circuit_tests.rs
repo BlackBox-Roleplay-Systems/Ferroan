@@ -1420,6 +1420,17 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::FriendshipOffer(_)
             | SceneCall::FriendshipAccept { .. }
             | SceneCall::FriendshipDecline { .. } => Ok(SceneReply::Missing),
+            // Q972's two friendship doors post onto the same engine as those
+            // three and a test scene holds no friends module, which is the pin's
+            // region before `InitModule` loaded one: `OnNewClient` 352-373 then
+            // subscribed neither 361 nor 362, so
+            // `TerminateFriendshipHandler?.Invoke` (9180) and
+            // `OnGrantUserRights?.Invoke` (12430) are both null and neither the
+            // (300) at 812 nor the (321) at 919 was written. `Missing` is what
+            // `friends.rs` answers past its `registered()` gate.
+            SceneCall::TerminateFriendship { .. } | SceneCall::GrantUserRights { .. } => {
+                Ok(SceneReply::Missing)
+            }
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()
@@ -33039,9 +33050,10 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
     );
 }
 
-/// Q914's three doors on this side of the wire: what the circuit posts for a
-/// real 254 whose dialog is 38, a real 297 and a real 298, and the (322) the
-/// accept's answer becomes.
+/// One line naming the door a friendship post opened, shared by the tests
+/// below: Q914's three (a real 254 whose dialog is 38, a real 297 and a real
+/// 298, and the (322) the accept's answer becomes) and Q972's two (a real 300
+/// and a real 320, and the (300) and (321) their answers become).
 ///
 /// `crates/ferroan-region/tests/friendships.rs` drives the region from the
 /// `SceneCall` down and starts each case from a datagram it builds and decodes
@@ -33051,12 +33063,14 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
 /// seam between them is the `SceneCall` both name.
 ///
 /// The datagrams are built here and not read from a fixture, because no oracle
-/// records these three packets yet — Q914's closing evidence is the part of the
-/// brief this row has not done, and `docs/found/Q914.md` names it. What is
-/// witnessed is therefore the circuit's own read of a packet its own encoder
-/// wrote, which is the half that can be wrong without a fixture: the dialog
-/// comparison, the field the 297 and the 298 arms read, the `Offline != 0`
-/// normalisation and the extractor's three answers.
+/// records these five packets yet — Q914's closing evidence is the part of the
+/// brief that row has not done, and `docs/found/Q914.md` names it; Q972 adds
+/// the same gap for its own two. What is witnessed is therefore the circuit's
+/// own read of a packet its own encoder wrote, which is the half that can be
+/// wrong without a fixture: the dialog comparison, the field the 297 and the
+/// 298 arms read, the `Offline != 0` normalisation, the extractor's three
+/// answers, the `Rights[0]` fields the 320 arm reads and the session
+/// `send_terminate_friend` stamps.
 fn friendship_call_description(call: &SceneCall) -> String {
     match call {
         SceneCall::FriendshipOffer(packet) => format!(
@@ -33071,6 +33085,13 @@ fn friendship_call_description(call: &SceneCall) -> String {
         ),
         SceneCall::FriendshipAccept { friend } => format!("accept {friend}"),
         SceneCall::FriendshipDecline { friend } => format!("decline {friend}"),
+        // Q972's two, whose calls carry the friend and — for the rights — the
+        // value the viewer asked for. Neither carries the asker, because both
+        // handlers read it off the client and not off the packet: 9178 reads only
+        // `ExBlock.OtherID`, and 12431-12432 only the two `Rights[0]` fields, so
+        // `expect.agent_id` is the asker on both arms.
+        SceneCall::TerminateFriendship { friend } => format!("terminate {friend}"),
+        SceneCall::GrantUserRights { friend, rights } => format!("grant {rights} to {friend}"),
         _ => "(a post this case does not answer)".to_string(),
     }
 }
@@ -33299,6 +33320,281 @@ async fn drive_one(
             .clone(),
         io.sent.lock().unwrap().clone(),
     )
+}
+
+/// One datagram, one engine, and one scene that answers every post with `reply`.
+///
+/// `drive_one` above is Q914's and answers one kind of thing, a
+/// `ScenePresenceNotifications`. Q972's two doors answer a packet the caller's
+/// own circuit writes, so this takes the reply and applies whatever the engine
+/// sent back, which is the same arm of the serve loop's `select` doing the same
+/// three things.
+///
+/// The circuit is **not** opened with a real `UseCircuitCode`: the login's own
+/// post would land in the recorder beside the one this reads. `seat_bake`'s two
+/// fields are set by hand instead, and that matters for one
+/// assertion — `send_terminate_friend` stamps `viewer_session` into the (300)
+/// where `LLClientView.SendTerminateFriend` writes `SessionId` (4171), and a
+/// state that was never seated would stamp a nil. The walk in
+/// `crates/ferroan-region/src/main.rs` witnesses the same stamp from a session a
+/// real circuit code seated.
+///
+/// The third element is whether the engine answered at all, and the caller
+/// decides what that should be: `drive_one` asserts it because all three of
+/// Q914's datagrams reach the region, and Q972's third case is the one that must
+/// not.
+async fn drive_one_reply(
+    datagram: Vec<u8>,
+    expect: &CircuitExpect,
+    reply: SceneReply,
+) -> (Vec<String>, Vec<Vec<u8>>, bool) {
+    let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recorder = Arc::clone(&posted);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.viewer_agent = expect.agent_id;
+    state.viewer_session = expect.session_id;
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        recorder
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(friendship_call_description(&call));
+        Ok(reply.clone()).into()
+    });
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut rx) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
+    let inflight = state
+        .async_engine
+        .as_ref()
+        .expect("the worker installed the engine")
+        .presence
+        .clone();
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, expect, &datagram).await;
+    let mut answered = false;
+    for _ in 0..256 {
+        match rx.try_recv() {
+            Ok(AsyncAnswer::Presence(GenericAnswer::TerminateFriend(friend))) => {
+                state
+                    .send_terminate_friend(&expect, friend)
+                    .expect("this circuit's outbox took the (300)");
+                answered = true;
+                break;
+            }
+            Ok(AsyncAnswer::Presence(GenericAnswer::ChangeUserRights { friend, rights })) => {
+                state
+                    .send_change_user_rights(&expect, friend, rights)
+                    .expect("this circuit's outbox took the (321)");
+                answered = true;
+                break;
+            }
+            Ok(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices))) => {
+                state
+                    .apply_generic_answer(notices)
+                    .expect("the presence answer applied");
+                answered = true;
+                break;
+            }
+            // `Empty` until the engine's answer lands, and the loop yields and
+            // tries again. Anything else here is an answer this door does not
+            // write, and the assertion below would not be the one that failed.
+            Ok(other) => panic!("the engine answered {other:?} and this door does not"),
+            Err(_) => {}
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        inflight.load(Ordering::Acquire),
+        0,
+        "the work this packet admitted settled"
+    );
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    (
+        posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone(),
+        io.sent.lock().unwrap().clone(),
+        answered,
+    )
+}
+
+/// The datagrams on the wire that carry one packet id, in the order they were
+/// written. A circuit's outbox holds every kind of packet, so a test that reads
+/// one of its own has to pick it out of the rest.
+fn on_the_wire(sent: &[Vec<u8>], id: ferroan_protocol::MsgId) -> Vec<Vec<u8>> {
+    sent.iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+        .cloned()
+        .collect()
+}
+
+/// Q972's two doors on this side of the wire: a real 300 and a real 320, each
+/// through `State::handle` with the real engine, and the (300) and (321) their
+/// answers become.
+///
+/// The third case is the 320 whose `Rights` block counted zero. The pin indexes
+/// `Rights[0]` with no length check (`LLClientView.cs` 12431-12432), so the
+/// action throws inside the job, `JobEngine.ProcessRequests` (244-252) catches
+/// it and logs "Job … failed, continuing", and nothing is sent; the circuit's
+/// `let Some(rights)` is that catch. The scene is still ready to answer one,
+/// which is the point: the gate is on the wire and not in the region.
+///
+/// Both answers are the caller's own packet and not a presence list, so neither
+/// door can be witnessed by `drive_one` above, and neither packet goes through
+/// `avatar_payloads`, which is the frame's side of the feed — `enqueue_task`
+/// encodes a message directly. That is why `send_terminate_friend` and the
+/// region's `local_terminated` each stamp the session for their own (300)
+/// instead of sharing one arm: the asker's is built here and the friend's is
+/// built by the frame and stamped where it lands.
+#[tokio::test]
+async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
+    use ferroan_protocol::msgs::{
+        ChangeUserRights, GrantUserRights, TerminateFriendship, change_user_rights,
+        grant_user_rights, terminate_friendship,
+    };
+
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let friend = Uuid::parse_str("00000000-0000-4000-8000-000000000914").unwrap();
+    let rights = 3;
+
+    // --- the three packets, each built the way a viewer builds it ---
+    let terminate = TerminateFriendship {
+        agent_data: terminate_friendship::AgentData {
+            agent_id: expect.agent_id,
+            session_id: expect.session_id,
+        },
+        ex_block: terminate_friendship::ExBlock { other_id: friend },
+    };
+    let grant = GrantUserRights {
+        agent_data: grant_user_rights::AgentData {
+            agent_id: expect.agent_id,
+            session_id: expect.session_id,
+        },
+        rights: vec![grant_user_rights::Rights {
+            agent_related: friend,
+            related_rights: rights,
+        }],
+        omitted_trailing_blocks: 0,
+    };
+    // The same packet with the variable block counted zero, which is what a
+    // viewer cannot reach by filling the block in: the count is one byte the
+    // writer takes off the vector's length, so clearing the vector is how the
+    // wire carries it.
+    let mut empty = grant.clone();
+    empty.rights.clear();
+
+    let mut terminate_datagram = Vec::new();
+    build_packet(&terminate, 2, true, false, &[], &mut terminate_datagram).unwrap();
+    let mut grant_datagram = Vec::new();
+    build_packet(&grant, 3, true, false, &[], &mut grant_datagram).unwrap();
+    let mut empty_datagram = Vec::new();
+    build_packet(&empty, 4, true, false, &[], &mut empty_datagram).unwrap();
+
+    // --- the (300) ---
+    let (posted, sent, answered) = drive_one_reply(
+        terminate_datagram,
+        &expect,
+        SceneReply::TerminateFriend(friend),
+    )
+    .await;
+    assert!(answered, "the 300 reached the region and came back");
+    assert_eq!(
+        posted,
+        vec![format!("terminate {friend}")],
+        "the 300 arm posts the friend off `ExBlock.OtherID` and nothing else"
+    );
+    let written = on_the_wire(&sent, TerminateFriendship::ID);
+    assert_eq!(
+        written.len(),
+        1,
+        "one (300) on the wire, from the answer alone: {} datagrams",
+        sent.len()
+    );
+    let decoded = parse_packet(&written[0])
+        .unwrap()
+        .decode::<TerminateFriendship>()
+        .unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, expect.agent_id,
+        "4170 stamps the asker, and it is this circuit's own"
+    );
+    assert_eq!(
+        decoded.agent_data.session_id, expect.session_id,
+        "4171 stamps `viewer_session`, which `seat_bake` took from the circuit code and not the friend's"
+    );
+    assert_eq!(
+        decoded.ex_block.other_id, friend,
+        "4172 names the friend the asker removed"
+    );
+
+    // --- the (321) ---
+    let (posted, sent, answered) = drive_one_reply(
+        grant_datagram,
+        &expect,
+        SceneReply::ChangeUserRights { friend, rights },
+    )
+    .await;
+    assert!(answered, "the 320 reached the region and came back");
+    assert_eq!(
+        posted,
+        vec![format!("grant {rights} to {friend}")],
+        "the 320 arm posts `Rights[0]`'s two fields"
+    );
+    let written = on_the_wire(&sent, ChangeUserRights::ID);
+    assert_eq!(
+        written.len(),
+        1,
+        "one (321) on the wire, from the answer alone: {} datagrams",
+        sent.len()
+    );
+    let decoded = parse_packet(&written[0])
+        .unwrap()
+        .decode::<ChangeUserRights>()
+        .unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, expect.agent_id,
+        "13442 stamps the requester, which on this circuit is the asker and not the friend"
+    );
+    assert_eq!(
+        decoded.rights,
+        vec![change_user_rights::Rights {
+            agent_related: friend,
+            related_rights: rights,
+        }],
+        "13444-13451 builds an array of one and never two, however many blocks the 320 carried"
+    );
+
+    // --- the 320 with no first block ---
+    let (posted, sent, answered) = drive_one_reply(
+        empty_datagram,
+        &expect,
+        SceneReply::ChangeUserRights { friend, rights },
+    )
+    .await;
+    assert!(
+        !answered,
+        "a 320 with no `Rights` block never reaches the region, which is \
+         `JobEngine.ProcessRequests` 244-252 catching the pin's `Rights[0]`: \
+         {posted:?}"
+    );
+    assert!(posted.is_empty(), "and posts no call at all");
+    assert!(
+        on_the_wire(&sent, ChangeUserRights::ID).is_empty(),
+        "and writes no (321), even though the scene was ready to answer one"
+    );
 }
 
 // ---- Q929: the viewer's own gesture toggles ----
