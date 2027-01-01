@@ -31,9 +31,9 @@
 //! callbackID)` at **1775-1778**. That is the same sender the take of Q935
 //! reads, and `first_hour_objects::TAKE_ANSWERS` names the same message number
 //! for it; the two are told apart by the callback, which the take's call passes
-//! as zero (`InventoryAccessModule.CopyBundleToInventory` at `Scene.Inventory.cs`
-//! 635, `SendInventoryItemCreateUpdate(item, 0)`) and these three pass as the
-//! request's own.
+//! as zero (`InventoryAccessModule.CopyBundleToInventory` at
+//! `InventoryAccessModule.cs` 635, `SendInventoryItemCreateUpdate(item, 0)`) and
+//! these three pass as the request's own.
 //!
 //! The three reach it by three roads, all ending at 1775-1778.
 //! `CreateInventoryItem` (305) is raised at

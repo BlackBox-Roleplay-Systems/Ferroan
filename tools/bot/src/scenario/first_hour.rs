@@ -389,8 +389,9 @@ const COPY_NAME: &str = "first hour 967 copy";
 /// Three numbers, all non-zero and all different from each other, and that is the
 /// whole of the requirement. Non-zero because a take's answer to the same message
 /// carries zero -- `CopyBundleToInventory` calls
-/// `SendInventoryItemCreateUpdate(item, 0)` at `Scene.Inventory.cs` 635 -- and a
-/// create step that named zero would read a late take as its own answer. Different
+/// `SendInventoryItemCreateUpdate(item, 0)` at `InventoryAccessModule.cs` 635 --
+/// and a create step that named zero would read a late take as its own answer.
+/// Different
 /// from each other because the walk asks all three in one run and
 /// [`first_hour_inventory::create_read`] tells one create's answer from another's
 /// by this number alone: a block carrying a different one is traffic, and the
@@ -2724,7 +2725,7 @@ async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Numb
             built.walker.note(&packet, built.walker.who);
             // After the read and never before it, for the reason [`slice`] gives.
             note_known(built, &packet);
-            match first_hour_objects::take_read(&packet, who) {
+            match first_hour_objects::take_read(&packet, who, first_hour_objects::TAKE_CALLBACK) {
                 first_hour_objects::TakeRead::Answer(taken) => {
                     heard.answer = Some(name_of(&packet));
                     return Numbered {

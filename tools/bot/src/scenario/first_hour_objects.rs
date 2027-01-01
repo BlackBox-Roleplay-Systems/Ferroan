@@ -124,6 +124,18 @@ const DE_REZ_TAKE: u8 = 4;
 /// does not name is a step whose wait never runs.
 pub(super) static TAKE_ANSWERS: [MsgId; 1] = [UpdateCreateInventoryItem::ID];
 
+/// The callback the take's answer carries: the zero
+/// `CopyBundleToInventory` passes to `SendInventoryItemCreateUpdate`
+/// (`InventoryAccessModule.cs` 635 at Pin10 `7dbaf74dd6`), and the one number of
+/// the four this walk's creates carry that belongs to no step of its own.
+///
+/// A constant, because there is one take and one answer to it. [`take_read`]
+/// takes the number as an argument for the same reason
+/// [`super::first_hour_inventory::create_read`] does: the caller says which
+/// question it asked and the predicate says what came back, so the number lives
+/// beside the walk that asks it and not inside the predicate that reads it.
+pub(super) const TAKE_CALLBACK: u32 = 0;
+
 /// What the region's answer to a take carries: the inventory item it stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Taken {
@@ -153,29 +165,61 @@ pub(super) enum TakeRead {
     Other,
 }
 
-/// Read one packet as the answer to a take asked by `who`.
+/// Read one packet as the answer to a take asked by `who` with `callback`.
 ///
-/// Four questions, in the order the packet can answer them. Whether it carries
-/// the message number at all is the first and not the last, because a zero-length
-/// body decodes to zero-valued fields rather than failing: the packet the walk's
-/// own tests replay against the old message-number-only predicate qualified on
-/// this shape for three steps.
+/// Five questions, in the order the packet can answer them, and the first is the
+/// message number rather than the last one: a zero-length body decodes to
+/// zero-valued fields rather than failing, which is why the empty body below is
+/// [`TakeRead::Other`] and not a wrong answer.
 ///
 /// The agent id is then read as a third thing and not two. A create addressed to
 /// nobody -- a nil agent id, which is what an empty or truncated body decodes to
 /// -- is traffic and stays [`TakeRead::Other`], while one addressed to another
 /// agent is the region answering the walker's take with somebody else's inventory
 /// item and is [`TakeRead::Wrong`]. `SendInventoryItemCreateUpdate` writes the
-/// recipient's own id into `AgentData.AgentID` (`LLClientView.cs` 2878), so a
+/// recipient's own id into `AgentData.AgentID` (`LLClientView.cs` 2876), so a
 /// create on the taker's circuit that names anyone else was written wrong by the
 /// region and not misdelivered.
+///
+/// **The callback is the question this step asked, and a block carrying another
+/// question's number is [`TakeRead::Other`] and not [`TakeRead::Wrong`].** The
+/// pin passes zero on a take -- `CopyBundleToInventory` ends with
+/// `remoteClient.SendInventoryItemCreateUpdate(item, 0)` at
+/// `InventoryAccessModule.cs` 635 -- and the three creates of the walk behind it
+/// each name their own number (901 to 903, `super::first_hour::{NOTE,SCRIPT,COPY}_CALLBACK`).
+/// A create on the taker's circuit carrying one of those numbers is therefore
+/// this walk's own answer to a question it already asked and got, and reading it
+/// as a wrong answer would put this step's FAIL on a packet that is not this
+/// step's.
+///
+/// The hazard runs both ways, and the second way is the finding this argument is
+/// here for: a take whose own answer arrived late would have its 267 read by
+/// `copy-item`, whose predicate matched on the message number and the agent id
+/// alone. That is what a loopback run did -- the only reply on the circuit was a
+/// copy carrying 903, the take recorded a PASS, and the copy's id went to the rez
+/// step behind it as an item the walk had never been given. What the callback
+/// buys is the absence: a region that answers a take with no block carrying *this*
+/// number has not answered it, the wait runs out, and the row records a
+/// [`super::first_hour::Verdict::Missing`] a gaps line can excuse.
+///
+/// **The take reads no more of the block than the number**, and the create reader
+/// beside it reads the approval flag and the folder as well. The two are not the
+/// same question. `SendInventoryItemCreateUpdate` is called only after
+/// `m_Scene.AddInventoryItem(item)` (`InventoryAccessModule.cs` 631 and 635), so a
+/// 267 carrying the take's number on the taker's own circuit already says the item
+/// is stored; and the walk names no destination folder for a take --
+/// `AgentBlock.DestinationID` stays zero and the item goes to Lost and Found by
+/// the catch-all at 829-833, as the module documentation above gives -- so there
+/// is no folder an answer could be checked against. The create steps name a folder
+/// in their request and read it back at `LLClientView.cs` 2889, which is a fact
+/// the chain runs on.
 ///
 /// The item id is the last question and the one the step exists for. A take that
 /// stored nothing has nothing to rez, and a nil id is what
 /// `CreateItemForObject` never produces: it numbers the item with
 /// `UUID.Random()` (`InventoryAccessModule.cs` 877-884) before the block is built
 /// from it.
-pub(super) fn take_read(packet: &IncomingPacket, who: Uuid) -> TakeRead {
+pub(super) fn take_read(packet: &IncomingPacket, who: Uuid, callback: u32) -> TakeRead {
     if packet.id != UpdateCreateInventoryItem::ID {
         return TakeRead::Other;
     }
@@ -191,11 +235,19 @@ pub(super) fn take_read(packet: &IncomingPacket, who: Uuid) -> TakeRead {
             update.agent_data.agent_id, who
         ));
     }
-    let Some(block) = update.inventory_data.first() else {
-        return TakeRead::Wrong("an inventory create for the walker that named no item".into());
+    let Some(block) = update
+        .inventory_data
+        .iter()
+        .find(|block| block.callback_id == callback)
+    else {
+        // Not a wrong answer: another question of this walk's, answered, or a take
+        // the walk has not heard back from yet. See the paragraph above.
+        return TakeRead::Other;
     };
     if block.item_id.is_nil() {
-        return TakeRead::Wrong("an inventory create for the walker that numbered no item".into());
+        return TakeRead::Wrong(format!(
+            "an inventory create for the walker that numbered no item for callback {callback}"
+        ));
     }
     TakeRead::Answer(Taken {
         item: block.item_id,
@@ -254,7 +306,9 @@ pub(super) fn rez_object(agent: Agent, item: Uuid, at: Vec3) -> RezObject {
 
 #[cfg(test)]
 mod tests {
-    use super::{DE_REZ_TAKE, TAKE_ANSWERS, TakeRead, Taken, rez_object, take, take_read};
+    use super::{
+        DE_REZ_TAKE, TAKE_ANSWERS, TAKE_CALLBACK, TakeRead, Taken, rez_object, take, take_read,
+    };
     use crate::session::Agent;
     use ferroan_protocol::msgs::{
         ObjectUpdate, UpdateCreateInventoryItem, update_create_inventory_item,
@@ -313,8 +367,7 @@ mod tests {
     /// The 267 the pin builds for a take, with only the three fields the predicate
     /// reads filled in.
     fn create(who: Uuid, item: Uuid) -> IncomingPacket {
-        // The zero `CopyBundleToInventory` passes at `InventoryAccessModule.cs` 635.
-        create_with(who, item, 0)
+        create_with(who, item, TAKE_CALLBACK)
     }
 
     /// The same 267 with the block carrying `callback` rather than the zero a take
@@ -385,7 +438,7 @@ mod tests {
     #[test]
     fn a_create_for_the_walker_answers() {
         assert_eq!(
-            take_read(&create(AGENT.agent_id, ITEM), AGENT.agent_id),
+            take_read(&create(AGENT.agent_id, ITEM), AGENT.agent_id, TAKE_CALLBACK),
             TakeRead::Answer(Taken { item: ITEM })
         );
     }
@@ -410,7 +463,8 @@ mod tests {
         assert_eq!(
             take_read(
                 &create_with(AGENT.agent_id, ITEM, LATE_CALLBACK),
-                AGENT.agent_id
+                AGENT.agent_id,
+                TAKE_CALLBACK
             ),
             TakeRead::Other
         );
@@ -421,7 +475,11 @@ mod tests {
     #[test]
     fn an_empty_body_is_not_an_answer() {
         assert_eq!(
-            take_read(&empty_body(UpdateCreateInventoryItem::ID), AGENT.agent_id),
+            take_read(
+                &empty_body(UpdateCreateInventoryItem::ID),
+                AGENT.agent_id,
+                TAKE_CALLBACK
+            ),
             TakeRead::Other
         );
     }
@@ -448,7 +506,8 @@ mod tests {
         assert!(matches!(
             take_read(
                 &body_packet(UpdateCreateInventoryItem::ID, body),
-                AGENT.agent_id
+                AGENT.agent_id,
+                TAKE_CALLBACK
             ),
             TakeRead::Wrong(_)
         ));
@@ -459,7 +518,7 @@ mod tests {
     #[test]
     fn a_create_for_another_agent_is_wrong() {
         assert!(matches!(
-            take_read(&create(OTHER, ITEM), AGENT.agent_id),
+            take_read(&create(OTHER, ITEM), AGENT.agent_id, TAKE_CALLBACK),
             TakeRead::Wrong(_)
         ));
     }
@@ -469,21 +528,36 @@ mod tests {
     #[test]
     fn a_create_that_numbers_no_item_is_wrong() {
         assert!(matches!(
-            take_read(&create(AGENT.agent_id, Uuid::nil()), AGENT.agent_id),
+            take_read(
+                &create(AGENT.agent_id, Uuid::nil()),
+                AGENT.agent_id,
+                TAKE_CALLBACK
+            ),
             TakeRead::Wrong(_)
         ));
     }
 
-    /// A create for the walker that names no block at all cannot answer either.
+    /// A create for the walker that names no block at all has not answered the
+    /// take, and the row records a miss and not a failure.
+    ///
+    /// This was a [`TakeRead::Wrong`] while the predicate read the first block
+    /// whatever its number, and it moved with the callback: a block list holding
+    /// no entry for the take's number is the same absence as one holding entries
+    /// and none of them the take's, and both mean the region has not answered
+    /// *this* question. What the walk does with the difference is the reason it
+    /// matters -- a wrong answer is a FAIL saying the region answered and not with
+    /// what was asked for, while an absence is the wait running out into a
+    /// [`super::first_hour::Verdict::Missing`] a gaps line can excuse, which is the
+    /// right language for a door the server never opened.
     #[test]
-    fn a_create_with_no_block_is_wrong() {
+    fn a_create_with_no_block_is_other() {
         let mut message = UpdateCreateInventoryItem::default();
         message.agent_data.agent_id = AGENT.agent_id;
         let packet = packet_of(UpdateCreateInventoryItem::ID, &message);
-        assert!(matches!(
-            take_read(&packet, AGENT.agent_id),
-            TakeRead::Wrong(_)
-        ));
+        assert_eq!(
+            take_read(&packet, AGENT.agent_id, TAKE_CALLBACK),
+            TakeRead::Other
+        );
     }
 
     /// Another message is traffic, however the take step is being read.
@@ -491,7 +565,11 @@ mod tests {
     fn another_message_is_other() {
         let update = ObjectUpdate::default();
         assert_eq!(
-            take_read(&packet_of(ObjectUpdate::ID, &update), AGENT.agent_id),
+            take_read(
+                &packet_of(ObjectUpdate::ID, &update),
+                AGENT.agent_id,
+                TAKE_CALLBACK
+            ),
             TakeRead::Other
         );
     }
@@ -499,9 +577,17 @@ mod tests {
     /// The answer list and the predicate are one fact. A list naming a message the
     /// predicate does not read is a step that can never answer; a predicate
     /// reading a message the list does not name is a step whose wait never runs.
+    ///
+    /// The callback is pinned here as a literal and not as the constant, for the
+    /// reason [`the_take_asks_for_a_take_of_one_object`] asserts `DE_REZ_TAKE`
+    /// beside `4`: zero is the pin's fact at `InventoryAccessModule.cs` 635 and
+    /// [`TAKE_CALLBACK`] is this file's reading of it. A predicate that stopped
+    /// matching on the number would still pass every test above it if the constant
+    /// were allowed to move with the code.
     #[test]
     fn the_answer_list_names_what_the_predicate_reads() {
         assert_eq!(TAKE_ANSWERS, [UpdateCreateInventoryItem::ID]);
+        assert_eq!(TAKE_CALLBACK, 0);
         let packet = create(AGENT.agent_id, ITEM);
         assert!(TAKE_ANSWERS.contains(&packet.id));
     }
