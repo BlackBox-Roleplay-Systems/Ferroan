@@ -7171,6 +7171,66 @@ mod tests {
             .collect()
     }
 
+    /// What [`create_answers`] returns, in the alias and not the tuple because the
+    /// three-tuple is over clippy's `type_complexity` threshold and an `#[allow]`
+    /// beside one function is a lint the rest of the module then pays for.
+    type CreateAnswers = (
+        Vec<(Uuid, Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>)>,
+        Vec<(String, bool)>,
+        Vec<String>,
+    );
+
+    /// What one feed carries after a create ran: the create updates and the
+    /// packets that carried them, the alert modals beside them, and every other
+    /// packet the circuit held. One drain for the three, because
+    /// [`ViewerFeed::take_avatar_packets`] takes the queue rather than peeking at
+    /// it, and the third list is the point: a create that answered with something
+    /// the two reads above do not recognise would otherwise pass as silence.
+    fn create_answers(feed: &ViewerFeed) -> CreateAnswers {
+        let mut updates = Vec::new();
+        let mut alerts = Vec::new();
+        let mut other = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::CreateUpdate(update) => {
+                    updates.push((update.agent_data.agent_id, update));
+                }
+                AvatarPacket::AgentAlertModal(text, modal) => alerts.push((text, modal)),
+                packet => other.push(format!("{packet:?}")),
+            }
+        }
+        (updates, alerts, other)
+    }
+
+    /// Fold one drained feed into a list of `(case, what it carried)` strings.
+    /// [`create_answers`] returns three lists because a create's answers are
+    /// compared field by field; a folder op owes none of them, so
+    /// `every_recorded_folder_op_leaves_the_creator_unanswered` reads it for the
+    /// one thing a failure message wants, which is everything at once beside the
+    /// name of the case whose window it fell in.
+    fn drained_as(what: &str, feed: &ViewerFeed) -> Vec<(String, String)> {
+        let (updates, modals, other) = create_answers(feed);
+        let mut folded: Vec<(String, String)> = Vec::new();
+        folded.extend(updates.into_iter().map(|(agent, update)| {
+            (
+                what.to_owned(),
+                format!("a create update to {agent}: {update:?}"),
+            )
+        }));
+        folded.extend(modals.into_iter().map(|(text, modal)| {
+            (
+                what.to_owned(),
+                format!("an alert modal {text:?} ({modal})"),
+            )
+        }));
+        folded.extend(
+            other
+                .into_iter()
+                .map(|packet| (what.to_owned(), format!("another packet: {packet}"))),
+        );
+        folded
+    }
+
     /// Wait until `entry` has been served `count` times, the way
     /// [`wait_for_entry`] waits for one `MockMove` entry.
     async fn wait_for_served(mock: &MockCreate, entry: &str, count: usize) {
@@ -7182,6 +7242,29 @@ mod tests {
         }
         panic!(
             "the mock never served {entry} {count} times; its timeline is {:?}",
+            mock.timeline()
+        );
+    }
+
+    /// Wait until the timeline has grown by `count` entries past `before`, the way
+    /// [`wait_for_served`] waits for one entry `count` times — and by the length
+    /// rather than by an entry's count for the reason
+    /// `every_recorded_folder_op_leaves_the_creator_unanswered` needs it: that test
+    /// walks all fourteen recorded folder cases through **one** mock, so a count of
+    /// `METHOD=GETFOLDER:00000000-0000-4000-8000-0000000000d2` is the count across
+    /// the whole walk and not of the case being waited on, and the same is true of
+    /// `METHOD=ADDFOLDER` four times over. The length past `before` belongs to one
+    /// case, or to the three purges between them, and the multiset the walk compares
+    /// at the end is what says the whole of it is the fourteen cases' calls.
+    async fn wait_for_new_served(mock: &MockCreate, before: usize, count: usize) {
+        for _ in 0..500 {
+            if mock.timeline().len() >= before + count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!(
+            "the mock never served {count} more calls past {before}; its timeline is {:?}",
             mock.timeline()
         );
     }
@@ -7362,6 +7445,33 @@ mod tests {
         }
     }
 
+    /// The fourteen recorded folder cases, in the fixture's order, named once for
+    /// the two tests that walk them. [`every_recorded_folder_replays`] and
+    /// `every_recorded_folder_op_leaves_the_creator_unanswered` both hand the list
+    /// to [`recorded_edit_cases`], which asserts the union of replayed and not-yet
+    /// against the fixture's whole `folders` array, so a case added to the fixture
+    /// reddens both rather than being walked by one of them and quietly missed by
+    /// the other. The folder array's not-yet list is empty and has to stay so: every
+    /// one of the fourteen has a Ferroan path, which is what Q911's row left
+    /// unproved, and [`recorded_edit_cases`] reserves the not-yet list for a case
+    /// that needs Q941's port.
+    const FOLDER_REPLAYED: &[&str] = &[
+        "create-a-folder",
+        "create-a-folder-of-type-zero",
+        "create-a-folder-the-service-refuses",
+        "create-a-folder-that-throws",
+        "update-a-folder",
+        "update-a-folder-that-is-missing",
+        "update-a-folder-stored-with-type-zero",
+        "update-a-folder-the-service-refuses",
+        "move-a-folder",
+        "move-a-folder-that-is-missing",
+        "move-a-folder-the-service-refuses",
+        "purge-a-folder",
+        "purge-a-folder-the-service-refuses",
+        "purge-a-folder-that-throws",
+    ];
+
     /// Q948 (P5.117): every recorded folder case replayed against the recording's
     /// own facts — what the pinned scene's four handlers
     /// (`Scene.PacketHandlers.cs` 639-735 at Pin10 `7dbaf74dd6`) asked the inventory
@@ -7384,26 +7494,7 @@ mod tests {
     /// comparing six terms against three.
     #[tokio::test]
     async fn every_recorded_folder_replays() {
-        let cases = recorded_edit_cases(
-            "folders",
-            &[
-                "create-a-folder",
-                "create-a-folder-of-type-zero",
-                "create-a-folder-the-service-refuses",
-                "create-a-folder-that-throws",
-                "update-a-folder",
-                "update-a-folder-that-is-missing",
-                "update-a-folder-stored-with-type-zero",
-                "update-a-folder-the-service-refuses",
-                "move-a-folder",
-                "move-a-folder-that-is-missing",
-                "move-a-folder-the-service-refuses",
-                "purge-a-folder",
-                "purge-a-folder-the-service-refuses",
-                "purge-a-folder-that-throws",
-            ],
-            &[],
-        );
+        let cases = recorded_edit_cases("folders", FOLDER_REPLAYED, &[]);
 
         for case in &cases {
             let what = name(case);
@@ -7542,6 +7633,215 @@ mod tests {
         }
     }
 
+    /// Q948 review FIX 3, the folder half: all fourteen recorded folder ops driven
+    /// through the frame's own door — `TerrainFrame::inventory_folder_op`, which is
+    /// the door `Scene.PacketHandlers.cs` 639-735's four handlers raise through
+    /// `SceneCall::InventoryFolder` — over one spawned worker and two seated
+    /// viewers, and the editor's feed read for the silence the pin's four folder
+    /// handlers leave behind.
+    ///
+    /// [`every_recorded_folder_replays`] calls [`perform_folder`] directly, and FIX
+    /// 3 names that as the same wiring it names for the create replay. A folder op
+    /// gets the same treatment here, and what this adds is not the calls — those
+    /// are compared per case against the recording in both — but the three things a
+    /// frame-less worker cannot show:
+    ///
+    /// - the op arrives by the door a viewer's packet arrives by, so the worker, the
+    ///   bound and the delivery are the product's and not the test's;
+    /// - the seated editor's circuit is read, and the pin's four handlers send the
+    ///   creator nothing across all fourteen, so the required answer is silence and
+    ///   silence is what is observed rather than assumed;
+    /// - and the same feed carries a create's 267 a moment later, which is the
+    ///   positive control: an empty feed then means the folder ops posted nothing
+    ///   and not that nothing was ever wired to it.
+    ///
+    /// The silence is structural, and this says so rather than claiming more.
+    /// `inventory_folder_op` takes its place in the bound and enqueues the job
+    /// without stamping a circuit, because none of the four needs a frame read and
+    /// none of the pin's handlers answers the viewer — so a folder job carries no
+    /// circuit for `OpAnswer::sent` to seat an answer on, and the create's job does
+    /// (`admit_inventory_edit` stamps it, Q912 FIX 6). What the replay witnesses is
+    /// that the product holds to that across fourteen cases and one worker, and
+    /// that the feed it is read from is a live one at the moment it reads empty.
+    ///
+    /// One mock and one worker serve all fourteen, which is what makes the drain
+    /// after the create a barrier and not a poll. The inbox is ordered and
+    /// [`super::run`] runs one job at a time, so the case after a given one cannot
+    /// finish until that one has, and the create admitted behind all fourteen is
+    /// answered on the creator's feed only once every folder job has left the
+    /// worker. Each case's own drain therefore closes the window of the case before
+    /// it, and the last drain closes the fourteenth's.
+    ///
+    /// Sharing the mock is what differs from the per-case replay, and three things
+    /// follow. [`wait_for_new_served`] waits on the timeline's length and not on one
+    /// entry's count. The three knobs are reset for every case, because
+    /// `write_status` is a queue whose last entry repeats once it runs out and so
+    /// `create-a-folder-that-throws` would leave every later write throwing, with
+    /// `answer`'s `false` refusing every later write beside it. And a `rowMissing`
+    /// case **removes** its row rather than leaving it absent, because the case
+    /// before it seeded the same id — `…00d2` carries ten of the fourteen and
+    /// `…00d0` the other four.
+    ///
+    /// Order is witnessed per case for the eleven the worker awaits and not for the
+    /// three purges, which `super::run` hands off to tasks of their own behind a
+    /// `FireAndForget`, so a purge's call can land in the window of the case admitted
+    /// after it. The multiset the walk compares at the end covers all fourteen and
+    /// is exact: three waits each consume one call and there are three calls.
+    #[tokio::test]
+    async fn every_recorded_folder_op_leaves_the_creator_unanswered() {
+        let cases = recorded_edit_cases("folders", FOLDER_REPLAYED, &[]);
+        let frame = edit_frame();
+        // The editor is the actor all fourteen cases raise and the creator is the
+        // agent the barrier create belongs to; seating both is
+        // `a_held_purge_does_not_hold_up_another_viewers_create`'s shape. Both feeds
+        // are drained first, because the seats' own packets are `AvatarPacket::Full`
+        // and its neighbours, which `PacketCategory::of` puts in `Task` beside a
+        // create answer, so no category filter can tell them apart and the drain is
+        // what separates them.
+        let editor_feed = seated(&frame, editor()).await;
+        let creator_feed = seated(&frame, creator()).await;
+        editor_feed.take_avatar_packets(usize::MAX);
+        creator_feed.take_avatar_packets(usize::MAX);
+
+        let mock = MockCreate::new();
+        let (client, _assets) = create_service(mock.clone()).await;
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let _worker = super::spawn(Arc::clone(&frame), inbox, client, None, gates());
+
+        // Everything the editor's circuit carried across the walk, each beside the
+        // case whose window it fell in.
+        let mut posted: Vec<(String, String)> = Vec::new();
+        let mut before = 0usize;
+        for case in &cases {
+            let what = name(case);
+            let input = &case["input"];
+            let actor = editor();
+            let folder_id = fixture_uuid(&fixture_text(input, "folderId", &what));
+            let op = fixture_text(input, "op", &what);
+            let want = recorded_folder_calls(case);
+
+            if fixture_flag(input, "rowMissing", &what) {
+                lock(&mock.folders).remove(&folder_id);
+            } else {
+                mock.seed_row(
+                    folder_id,
+                    folder_row(
+                        folder_id,
+                        actor,
+                        fixture_uuid(&fixture_text(input, "rowParentId", &what)),
+                        fixture_number(input, "rowType", &what) as i32,
+                        1,
+                        &fixture_text(input, "rowName", &what),
+                    ),
+                );
+            }
+            *lock(&mock.answer) = !fixture_flag(input, "writeRefused", &what);
+            *lock(&mock.write_status) = if fixture_flag(input, "writeThrows", &what) {
+                vec![503]
+            } else {
+                Vec::new()
+            };
+            *lock(&mock.write_body) = None;
+
+            frame
+                .inventory_folder_op(actor, folder_job_from(case, actor).op)
+                .expect("the folder op is admitted");
+            wait_for_new_served(&mock, before, want.len()).await;
+            let served = mock.timeline();
+            let window = served[before..].to_vec();
+            before = served.len();
+            if op != "purge" {
+                assert_eq!(
+                    window,
+                    want,
+                    "{what}: the door served the pin's {} call(s) in the pin's order",
+                    want.len()
+                );
+            }
+            posted.extend(drained_as(&what, &editor_feed));
+        }
+        let walked = before;
+
+        // The barrier, and the fourteenth case's window closed after it. The
+        // fourteenth is a purge and its write is made on a pool thread, so the
+        // worker leaving it does not mean the purge is spent; what the barrier has to
+        // prove is that every *job* has left `super::run`, and a purge posts nothing
+        // either way.
+        *lock(&mock.answer) = true;
+        *lock(&mock.write_status) = Vec::new();
+        *lock(&mock.write_body) = None;
+        mock.seed(packet_folder(), creator());
+        let barrier = 0x911_0007;
+        frame
+            .inventory_create_item(
+                creator(),
+                CreateItem {
+                    callback_id: barrier,
+                    folder_id: packet_folder(),
+                    transaction_id: Uuid::nil(),
+                    next_owner_mask: 0x82_000,
+                    asset_type: 7,
+                    inv_type: 7,
+                    sub_type: 0,
+                    name: "Q948FolderSilence".to_owned(),
+                    description: "made-by-Q948".to_owned(),
+                    creation_date: 1_700_000_000,
+                },
+            )
+            .expect("the create is admitted");
+
+        let mut seen = Vec::new();
+        for _ in 0..500 {
+            seen.extend(create_updates(&creator_feed));
+            if !seen.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            seen.len(),
+            1,
+            "the creator is told about the barrier create once, which is the proof \
+             every folder job has left the worker; the walk served {} calls and the \
+             timeline is now {:?}",
+            walked,
+            mock.timeline()
+        );
+        assert_eq!(seen[0].0, creator(), "and it is told to the creator");
+        assert_eq!(
+            seen[0].1, barrier,
+            "the packet is the barrier create's and not a folder op's, so the feed \
+             read below is a live one and its silence is the folder ops' silence"
+        );
+
+        let last = name(cases.last().expect("the fixture carries folder cases"));
+        posted.extend(drained_as(&last, &editor_feed));
+
+        // The walk's calls as a multiset against the fourteen cases' recorded calls.
+        // A multiset and not an order because of the three purges' hand-off, which
+        // the per-case comparison above excepts; order is witnessed there for the
+        // eleven the worker awaits, and by [`every_recorded_folder_replays`] for all
+        // fourteen against a mock of their own.
+        let mut served = mock.timeline()[..walked].to_vec();
+        let mut owed: Vec<String> = cases.iter().flat_map(recorded_folder_calls).collect();
+        served.sort_unstable();
+        owed.sort_unstable();
+        assert_eq!(
+            served,
+            owed,
+            "the fourteen folder ops served exactly the {} calls the pin made",
+            owed.len()
+        );
+        assert!(
+            posted.is_empty(),
+            "the editor's circuit carried nothing across the fourteen folder ops and \
+             the create's window, which is the silence the pin's four folder handlers \
+             leave; what it carried was {posted:?}"
+        );
+    }
+
     /// The rig's region and the place it puts its creator, which are the three the
     /// landmark text is formatted over (309-312) and which the recording does not
     /// carry as inputs: `Program.cs`'s `RegionId` and `Position`. A replay supplies
@@ -7646,6 +7946,208 @@ mod tests {
         }
     }
 
+    /// The twenty-six recorded create names both create replays walk, in the
+    /// fixture's own order. Two replays walk this array — the service half and the
+    /// circuit's — and neither may widen quietly: [`recorded_edit_cases`] asserts
+    /// that the replayed names and the listed ones are the fixture's whole
+    /// `creates` array, so a case added to the recording reddens both until it is
+    /// named here or walked.
+    const CREATE_REPLAYED: &[&str] = &[
+        "create-an-object",
+        "create-a-notecard",
+        "create-a-material",
+        "create-clothing-keeps-its-subtype",
+        "create-a-bodypart-keeps-its-subtype",
+        "create-a-landmark",
+        "create-a-landmark-whose-store-answers-with-another-uuid",
+        "create-a-landmark-whose-store-answers-with-nothing",
+        "create-a-settings-item",
+        "create-a-settings-item-with-no-environment-module",
+        "create-a-settings-item-whose-default-asset-is-nil",
+        "create-a-script",
+        "create-a-script-restricted-to-administrators",
+        "create-refused-by-the-create-gate",
+        "create-with-no-presence",
+        "create-in-a-folder-owned-by-another-agent",
+        "create-in-a-missing-folder",
+        "create-in-a-missing-folder-of-an-undefined-type",
+        "create-the-add-is-refused-and-no-folder-is-found",
+        "create-the-add-throws",
+        "create-the-add-is-refused-over-the-wire",
+        "create-the-add-answers-503-over-the-wire",
+        "create-the-add-answers-malformed-xml-over-the-wire",
+        "create-an-animation-set",
+        "create-with-a-transaction-id",
+        "create-with-the-decoders-own-creation-date",
+    ];
+
+    /// The one recorded create name neither replay walks, listed beside the item
+    /// that owes it. Its road is `Scene.AddInventoryItem`'s own folder resolution
+    /// (628-650) and then `ChangePlacement` (674-688) — a `getFolder` for the
+    /// parent (680), `SendRemoveInventoryItems` (681), the two-array
+    /// `SendBulkUpdateInventory` (682) and the alert that names both folders
+    /// (686) — and none of those has a Ferroan path, so the recorded sequence
+    /// cannot be walked until that port lands.
+    ///
+    /// The circuit replay owes it the same listing for a reason of its own and
+    /// not only this one: the alert that case records is the placement notice at
+    /// 686 and not 1781's, so a replay that compares what the creator is told and
+    /// not only what the service was asked would compare an alert the port has no
+    /// path to build.
+    const CREATE_NOT_YET: &[(&str, &str)] = &[(
+        "create-the-first-add-is-refused",
+        "Q941: a first add refused inside a create walks \
+         `Scene.AddInventoryItem`'s own folder resolution (628-650) and then \
+         `ChangePlacement` (674-688) — a `getFolder` for the parent (680), \
+         `SendRemoveInventoryItems` (681), the two-array \
+         `SendBulkUpdateInventory` (682) and the alert that names both folders \
+         (686) — and none of those has a Ferroan path, so the recorded sequence \
+         cannot be walked until that port lands",
+    )];
+
+    /// The one recorded create the circuit replay compares against a reason of its
+    /// own rather than against the recording's reply, because the frame answers the
+    /// environment pair off the shipped module and the rig answered it off a fake.
+    /// Named here and compared inside the loop and not listed beside
+    /// [`CREATE_NOT_YET`], which [`recorded_edit_cases`] reserves for a case that
+    /// needs Q941's port: a reason that names no item reddens there.
+    const CREATE_WITHOUT_AN_ENVIRONMENT_MODULE: &str = "create-a-settings-item";
+
+    /// The inventory service one recorded create case's rig held, seeded the way
+    /// the oracle's rig held it: 173's row — or nothing at all, for a missing
+    /// folder or one belonging to another agent — 177's and 629's fallback
+    /// folders, the add's answer, and the store's for a case that stores one.
+    ///
+    /// The add is the interesting seed. Twenty-four cases take the rig's fake;
+    /// the three that answer over a listener take the status and the bytes the
+    /// pinned connector read, so that 836's check, 838's length gate and 841's
+    /// stream parse are met by the same bytes on both sides.
+    ///
+    /// Neither create replay compares a seed against the recording, and neither
+    /// should: the seed is what makes the run reach the road the case earned, and
+    /// the evidence is on the other side of it — the recording's `addReplies`
+    /// entries against what the mock served in one replay, and the packets the
+    /// circuit carries in the other. The one thing a seed does carry is its own
+    /// witness, the assertion below that a wire case reached the add at all: an
+    /// early exit would leave those entries unwatched and both replays green.
+    fn seeded_create_mock(case: &serde_json::Value, actor: Uuid) -> MockCreate {
+        let what = name(case);
+        let input = &case["input"];
+        let expected = &case["expected"];
+        let mock = MockCreate::new();
+        let folder_id = fixture_uuid(&fixture_text(input, "folderId", &what));
+        // The row 173 reads. A case whose folder is missing seeds nothing, and a
+        // case whose folder belongs to somebody else seeds one under the other
+        // agent, which is 182-184's test and not a missing row.
+        if !fixture_flag(input, "folderMissing", &what) {
+            let owner = if fixture_flag(input, "folderOwnedByOther", &what) {
+                fixture_uuid(CREATE_OTHER)
+            } else {
+                actor
+            };
+            mock.seed_row(
+                folder_id,
+                folder_row(
+                    folder_id,
+                    owner,
+                    Uuid::nil(),
+                    fixture_number(input, "folderType", &what) as i32,
+                    1,
+                    &fixture_text(input, "folderName", &what),
+                ),
+            );
+        }
+        // 177's and 629's fallbacks, which the rig's two fakes answer for every
+        // case and this one answers for none: `NoFallbackFolder` is the road to
+        // 646-648's log and then to 1781's alert.
+        if !fixture_flag(input, "noFallbackFolder", &what) {
+            *lock(&mock.typed) = Some(folder_row(
+                fixture_uuid(EDIT_OBJECT_FOLDER),
+                actor,
+                Uuid::nil(),
+                0,
+                0,
+                "objects",
+            ));
+            *lock(&mock.root) = Some(folder_row(
+                fixture_uuid(EDIT_ROOT_FOLDER),
+                actor,
+                Uuid::nil(),
+                0,
+                0,
+                "root",
+            ));
+        }
+        // Q948 review FIX 2: the reply `AddReply` names, empty for the twenty-four
+        // cases the rig's fake answers. Read once here because three places below
+        // need it — the seed, the `threw` comparison and the entries comparison.
+        let wire = fixture_text(input, "addReply", &what);
+        if fixture_flag(input, "addThrows", &what) {
+            *lock(&mock.write_status) = vec![503];
+        } else if !wire.is_empty() {
+            // The three replies the pinned connector read over the wire, seeded
+            // as the status and the body the oracle's listener answered them with
+            // so that 836's check, 838's length gate and 841's stream parse are
+            // met by the same bytes on both sides. `refused` is the false
+            // `CheckReturn` (131-146) reads out of a `RESULT False`, which is
+            // `result_reply(false)` and not a separate document; `unavailable` is
+            // the status 836 throws on, and it carries no body because nothing
+            // reads one — the throw is at 836 and the gate at 838 is behind it;
+            // `malformed` is the 24 bytes [`MALFORMED_MOVE_REPLY`] names for
+            // Q854's move, posted here at the add and reaching the same
+            // `ScanXmlResponse` throw at `ServerUtils.cs` 477.
+            //
+            // The seed is not the evidence. What the evidence is, is the entry
+            // the recording carries beside it, compared below against what the
+            // mock served and against the case's own kind: a wire reply folded
+            // into a refusal would walk 625's fallback and reach 1781's alert,
+            // and the recording says which of the three it was.
+            match wire.as_str() {
+                "refused" => *lock(&mock.answer) = false,
+                "unavailable" => {
+                    *lock(&mock.write_status) = vec![503];
+                    *lock(&mock.write_body) = Some(String::new());
+                }
+                "malformed" => *lock(&mock.write_body) = Some(MALFORMED_MOVE_REPLY.to_owned()),
+                other => panic!(
+                    "{what}: the recording carries an add reply this map does not \
+                     know: {other}"
+                ),
+            }
+            // A case that answers its add over the wire gets past the create
+            // gate, the folder read and the presence test, so it reaches the
+            // entries comparison below the four early exits and not one of them.
+            // Asserted and not assumed, because an exit taken would leave the
+            // recording's entries unwatched and the replay still green.
+            assert!(
+                recorded_create_calls(case)
+                    .iter()
+                    .any(|call| call == "METHOD=ADDITEM"),
+                "{what}: and the pin reached the add, which is the only road the \
+                 responder is on"
+            );
+        } else if fixture_number(input, "addRefusals", &what) > 0 {
+            // Every add is refused, which is the only road 1779-1785 has: the
+            // first-add-and-fallback case is the one listed above, and it is the
+            // only one whose adds answer differently to each other.
+            *lock(&mock.answer) = false;
+        }
+        let stored = fixture_array(expected, "storedAssets", &what);
+        if let Some(row) = stored.first() {
+            let answer = match fixture_text(&case["input"], "storeAnswer", &what).as_str() {
+                "keep" => AssetAnswer::Echo,
+                "replace" => {
+                    AssetAnswer::Replaced(fixture_uuid(&fixture_text(row, "storedId", &what)))
+                }
+                "empty" => AssetAnswer::Zero,
+                other => {
+                    panic!("{what}: the recording carries an unknown store answer {other}")
+                }
+            };
+            mock.answer_asset_with(answer);
+        }
+        mock
+    }
     /// Q948 (P5.117): every recorded create replayed against the recording's own
     /// facts — what the pinned `BasicInventoryAccessModule.CreateNewInventoryItem`
     /// (`InventoryAccessModule.cs` 162-302 at Pin10 `7dbaf74dd6`) asked the
@@ -7666,47 +8168,7 @@ mod tests {
     /// as [`recorded_edit_cases`] asserts.
     #[tokio::test]
     async fn every_recorded_create_replays() {
-        let cases = recorded_edit_cases(
-            "creates",
-            &[
-                "create-an-object",
-                "create-a-notecard",
-                "create-a-material",
-                "create-clothing-keeps-its-subtype",
-                "create-a-bodypart-keeps-its-subtype",
-                "create-a-landmark",
-                "create-a-landmark-whose-store-answers-with-another-uuid",
-                "create-a-landmark-whose-store-answers-with-nothing",
-                "create-a-settings-item",
-                "create-a-settings-item-with-no-environment-module",
-                "create-a-settings-item-whose-default-asset-is-nil",
-                "create-a-script",
-                "create-a-script-restricted-to-administrators",
-                "create-refused-by-the-create-gate",
-                "create-with-no-presence",
-                "create-in-a-folder-owned-by-another-agent",
-                "create-in-a-missing-folder",
-                "create-in-a-missing-folder-of-an-undefined-type",
-                "create-the-add-is-refused-and-no-folder-is-found",
-                "create-the-add-throws",
-                "create-the-add-is-refused-over-the-wire",
-                "create-the-add-answers-503-over-the-wire",
-                "create-the-add-answers-malformed-xml-over-the-wire",
-                "create-an-animation-set",
-                "create-with-a-transaction-id",
-                "create-with-the-decoders-own-creation-date",
-            ],
-            &[(
-                "create-the-first-add-is-refused",
-                "Q941: a first add refused inside a create walks \
-                     `Scene.AddInventoryItem`'s own folder resolution (628-650) and then \
-                     `ChangePlacement` (674-688) — a `getFolder` for the parent (680), \
-                     `SendRemoveInventoryItems` (681), the two-array \
-                     `SendBulkUpdateInventory` (682) and the alert that names both folders \
-                     (686) — and none of those has a Ferroan path, so the recorded sequence \
-                     cannot be walked until that port lands",
-            )],
-        );
+        let cases = recorded_edit_cases("creates", CREATE_REPLAYED, CREATE_NOT_YET);
 
         for case in &cases {
             let what = name(case);
@@ -7718,118 +8180,10 @@ mod tests {
             let gates = recorded_link_gates(case);
             let synthetic = !fixture_flag(input, "allowCreate", &what);
 
-            let mock = MockCreate::new();
-            let folder_id = fixture_uuid(&fixture_text(input, "folderId", &what));
-            // The row 173 reads. A case whose folder is missing seeds nothing, and a
-            // case whose folder belongs to somebody else seeds one under the other
-            // agent, which is 182-184's test and not a missing row.
-            if !fixture_flag(input, "folderMissing", &what) {
-                let owner = if fixture_flag(input, "folderOwnedByOther", &what) {
-                    fixture_uuid(CREATE_OTHER)
-                } else {
-                    actor
-                };
-                mock.seed_row(
-                    folder_id,
-                    folder_row(
-                        folder_id,
-                        owner,
-                        Uuid::nil(),
-                        fixture_number(input, "folderType", &what) as i32,
-                        1,
-                        &fixture_text(input, "folderName", &what),
-                    ),
-                );
-            }
-            // 177's and 629's fallbacks, which the rig's two fakes answer for every
-            // case and this one answers for none: `NoFallbackFolder` is the road to
-            // 646-648's log and then to 1781's alert.
-            if !fixture_flag(input, "noFallbackFolder", &what) {
-                *lock(&mock.typed) = Some(folder_row(
-                    fixture_uuid(EDIT_OBJECT_FOLDER),
-                    actor,
-                    Uuid::nil(),
-                    0,
-                    0,
-                    "objects",
-                ));
-                *lock(&mock.root) = Some(folder_row(
-                    fixture_uuid(EDIT_ROOT_FOLDER),
-                    actor,
-                    Uuid::nil(),
-                    0,
-                    0,
-                    "root",
-                ));
-            }
-            // Q948 review FIX 2: the reply `AddReply` names, empty for the twenty-four
-            // cases the rig's fake answers. Read once here because three places below
-            // need it — the seed, the `threw` comparison and the entries comparison.
-            let wire = fixture_text(input, "addReply", &what);
-            if fixture_flag(input, "addThrows", &what) {
-                *lock(&mock.write_status) = vec![503];
-            } else if !wire.is_empty() {
-                // The three replies the pinned connector read over the wire, seeded
-                // as the status and the body the oracle's listener answered them with
-                // so that 836's check, 838's length gate and 841's stream parse are
-                // met by the same bytes on both sides. `refused` is the false
-                // `CheckReturn` (131-146) reads out of a `RESULT False`, which is
-                // `result_reply(false)` and not a separate document; `unavailable` is
-                // the status 836 throws on, and it carries no body because nothing
-                // reads one — the throw is at 836 and the gate at 838 is behind it;
-                // `malformed` is the 24 bytes [`MALFORMED_MOVE_REPLY`] names for
-                // Q854's move, posted here at the add and reaching the same
-                // `ScanXmlResponse` throw at `ServerUtils.cs` 477.
-                //
-                // The seed is not the evidence. What the evidence is, is the entry
-                // the recording carries beside it, compared below against what the
-                // mock served and against the case's own kind: a wire reply folded
-                // into a refusal would walk 625's fallback and reach 1781's alert,
-                // and the recording says which of the three it was.
-                match wire.as_str() {
-                    "refused" => *lock(&mock.answer) = false,
-                    "unavailable" => {
-                        *lock(&mock.write_status) = vec![503];
-                        *lock(&mock.write_body) = Some(String::new());
-                    }
-                    "malformed" => *lock(&mock.write_body) = Some(MALFORMED_MOVE_REPLY.to_owned()),
-                    other => panic!(
-                        "{what}: the recording carries an add reply this map does not \
-                         know: {other}"
-                    ),
-                }
-                // A case that answers its add over the wire gets past the create
-                // gate, the folder read and the presence test, so it reaches the
-                // entries comparison below the four early exits and not one of them.
-                // Asserted and not assumed, because an exit taken would leave the
-                // recording's entries unwatched and the replay still green.
-                assert!(
-                    recorded_create_calls(case)
-                        .iter()
-                        .any(|call| call == "METHOD=ADDITEM"),
-                    "{what}: and the pin reached the add, which is the only road the \
-                     responder is on"
-                );
-            } else if fixture_number(input, "addRefusals", &what) > 0 {
-                // Every add is refused, which is the only road 1779-1785 has: the
-                // first-add-and-fallback case is the one listed above, and it is the
-                // only one whose adds answer differently to each other.
-                *lock(&mock.answer) = false;
-            }
+            let mock = seeded_create_mock(case, actor);
+            let folder_id = job.item.folder_id;
             let stored = fixture_array(expected, "storedAssets", &what);
-            if let Some(row) = stored.first() {
-                let answer = match fixture_text(&case["input"], "storeAnswer", &what).as_str() {
-                    "keep" => AssetAnswer::Echo,
-                    "replace" => {
-                        AssetAnswer::Replaced(fixture_uuid(&fixture_text(row, "storedId", &what)))
-                    }
-                    "empty" => AssetAnswer::Zero,
-                    other => {
-                        panic!("{what}: the recording carries an unknown store answer {other}")
-                    }
-                };
-                mock.answer_asset_with(answer);
-            }
+            let wire = fixture_text(input, "addReply", &what);
             let (client, assets) = create_service(mock.clone()).await;
             let frame = edit_frame();
             if facts.present {
@@ -8393,6 +8747,336 @@ mod tests {
                  is the only thing that says so"
             );
         }
+    }
+
+    /// Q948 review FIX 3: every recorded create driven through the circuit its
+    /// packet arrived on, and the reply the creator gets read off that circuit —
+    /// the forwarded callback id among it.
+    ///
+    /// [`every_recorded_create_replays`] drives [`perform_create`] and compares the
+    /// item, the asset and the add. It supplies the gates and their order itself
+    /// and builds the reply payload itself, and it compares the number of recorded
+    /// callback ids against the number of recorded rows — so the id a create
+    /// forwards is counted and never read. Pin10 forwards the packet's own at
+    /// `Scene.Inventory.cs` 1777, `remoteClient.SendInventoryItemCreateUpdate(item,
+    /// callbackID)`, `LLClientView.cs` 2896 carrying it unmasked, and the recording
+    /// says 71 on every row it carries. A worker that stamped the outgoing 267 with
+    /// `0` would still agree on that count, which is the mutation this replay was
+    /// written against.
+    ///
+    /// So this one drives [`create_job`] — the worker's own entry, and the one place
+    /// the circuit is read — over a frame with the creator seated, and reads what
+    /// the feed carries. Two things come of driving the worker rather than its tail:
+    ///
+    /// - the circuit is the job's own, stamped here the way
+    ///   [`Scene::admit_inventory_edit`] stamps it off the viewer attached at that
+    ///   moment, and [`Scene::deliver_op_answer`] seats the packet on **that** feed
+    ///   and not on whichever session holds the agent when the add lands (Q912
+    ///   FIX 6);
+    /// - a case the worker exits early — 170's gate, 173's read, 199's presence test
+    ///   — posts nothing at all, and that silence is read off a circuit that exists
+    ///   and could have carried something rather than inferred from there being
+    ///   nowhere to send.
+    ///
+    /// The packet's block is compared on its callback and its five identity fields
+    /// and not field by field: [`assert_create_update`] has already read the same
+    /// item over the other side of the circuit, and what is new here is the callback
+    /// and the fact that anything arrived at all.
+    ///
+    /// Twenty-four of the twenty-six are compared against the recording's own reply.
+    /// Two stand aside, each inside the loop and each naming its door where it is
+    /// compared: `create-refused-by-the-create-gate` is the synthetic case
+    /// `every_recorded_create_replays` sets aside for the same reason — Ferroan has
+    /// the shipped rule and not the pin's hub handler, so its gate admits an object
+    /// type and the 267 it earns is Ferroan's own — and
+    /// [`CREATE_WITHOUT_AN_ENVIRONMENT_MODULE`] is the case the frame's own facts
+    /// cannot answer. 226-232 reads `IEnvironmentModule.GetDefaultAsset(subType)`
+    /// off the scene, the rig registered a fake that answers the row's own id for
+    /// subType 4, and Ferroan's frame answers off the shipped `EnvironmentModule`,
+    /// whose `get_default_asset` (`crates/ferroan-scene/src/environment_module.rs`
+    /// 658-665) is the pin's three constants and answers the zero UUID for kind 4 —
+    /// and a mapless frame installs no module at all, so the pair is `(false, nil)`
+    /// and 229-231's null return is the road both sides take. The rig's fake is not
+    /// the module. The other two Settings cases record no reply, so a frame with no
+    /// module agrees with the recording on them and the loop walks them as ordinary
+    /// cases rather than listing them.
+    #[tokio::test]
+    async fn every_recorded_create_answers_over_the_circuit() {
+        let cases = recorded_edit_cases("creates", CREATE_REPLAYED, CREATE_NOT_YET);
+        let mut answered = 0usize;
+        let mut refused = 0usize;
+        let mut silent = 0usize;
+        let mut stood_aside = 0usize;
+
+        for case in &cases {
+            let what = name(case);
+            let input = &case["input"];
+            let expected = &case["expected"];
+            let actor = editor();
+            let mut job = create_job_from(case, actor);
+            // Read off the job before it moves, because the worker takes it by
+            // value: 1777 forwards the packet's own callback id and 226-232's
+            // branch is chosen by the subtype, and both are the job's.
+            let callback = job.item.callback_id;
+            let sub_type = job.item.sub_type;
+            let gates = recorded_link_gates(case);
+            let synthetic = !fixture_flag(input, "allowCreate", &what);
+            let folder_id = job.item.folder_id;
+            let stored = fixture_array(expected, "storedAssets", &what);
+            let rows = fixture_array(expected, "createUpdates", &what);
+            let alerts = fixture_array(expected, "agentAlerts", &what);
+            let callbacks: Vec<u32> = fixture_array(expected, "callbackIds", &what)
+                .into_iter()
+                .map(|id| match id.as_u64() {
+                    Some(id) => id as u32,
+                    None => panic!("{what}: a recorded callback id is a number"),
+                })
+                .collect();
+
+            let mock = seeded_create_mock(case, actor);
+            let (client, assets) = create_service(mock.clone()).await;
+            let frame = edit_frame();
+            // The circuit, which is the feed [`Scene::admit_inventory_edit`]
+            // (287-339) reads off `viewers[agent].link.feed` and stamps into the
+            // job. A case whose presence is false seats nobody — 199's
+            // `TryGetScenePresence` has to answer null for the door at 1266 to fire
+            // — and still carries a feed of its own, so that the silence below is
+            // read off a circuit and not from there being none to read.
+            let feed = if fixture_flag(input, "present", &what) {
+                seat(&frame, actor, ferroan_scene::GodController::default()).await
+            } else {
+                frame.new_feed()
+            };
+            // Whatever the seat itself put on the circuit, taken before the job runs,
+            // so that everything read below is the job's own and not the login's.
+            feed.take_avatar_packets(usize::MAX);
+            job.circuit = Some(Arc::clone(&feed));
+
+            create_job(
+                job,
+                &frame,
+                &client,
+                &gates,
+                (!stored.is_empty()).then_some(&assets),
+            )
+            .await;
+            // The barrier. `create_job` posts the 267 and the end of the job on the
+            // frame's one request channel and returns, so the feed is read only once
+            // everything posted before this read has run — which is what [`settled`]
+            // is for a seated viewer. The create's own read is the barrier because
+            // `settled` cannot be: a case with no presence seats nobody, so
+            // `Request::Read`'s `TryGetScenePresence` would answer `None` for it and
+            // the read would not run.
+            frame
+                .inventory_create_facts(actor, sub_type)
+                .expect("a running frame answers the read")
+                .wait()
+                .await
+                .expect("the frame answers the read");
+
+            let (updates, modals, other) = create_answers(&feed);
+            // Which of the three doors the case stopped at, and who says so.
+            // Twenty-four of the twenty-six are owed the recording's own reply; the
+            // two that stand aside are owed what the door leaves — a 267 of the
+            // packet's own id at the create gate, and nothing at the environment
+            // module, where the frame's own facts end the create before 232's read.
+            let aside: Option<&str> = if synthetic {
+                Some("the create gate")
+            } else if what == CREATE_WITHOUT_AN_ENVIRONMENT_MODULE {
+                Some("the environment module")
+            } else {
+                None
+            };
+            // The calls, which bind the case to the road it earned. Without them a
+            // worker that fell out at 170's gate for every case would agree with the
+            // silence below and still pass.
+            match aside {
+                Some("the create gate") => {
+                    assert!(
+                        recorded_create_calls(case).is_empty(),
+                        "{what}: the pin made no call at all, which is what makes this \
+                         case the divergence and not a refusal the two sides share"
+                    );
+                    assert_eq!(
+                        mock.timeline(),
+                        [
+                            format!("METHOD=GETFOLDER:{folder_id}"),
+                            "METHOD=ADDITEM".to_owned(),
+                        ],
+                        "{what}: Ferroan's gate admits an object type where the pin's \
+                         hub handler refused, so the read and the add are what the \
+                         handler would have reached"
+                    );
+                }
+                Some("the environment module") => {
+                    // 173's read is the pin's and the road stops behind it: 229-231's
+                    // null module returns before 232's `GetDefaultAsset`, so the
+                    // `addItem` the recording carries is the one call the frame's own
+                    // facts cannot reach — and the one the reply below owes nothing
+                    // for, for the same reason.
+                    assert_eq!(
+                        mock.timeline(),
+                        [format!("METHOD=GETFOLDER:{folder_id}")],
+                        "{what}: 173's read is spent and 229-231's null module ends the \
+                         create before 232's `GetDefaultAsset`, so the add the recording \
+                         carries is the call the frame's facts cannot reach"
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        mock.timeline(),
+                        recorded_create_calls(case),
+                        "{what}: Ferroan's calls are the pin's, in the order the pin \
+                         made them"
+                    );
+                }
+                // `aside` is built three arms above and cannot carry anything else,
+                // so this is not a fourth door; it is here because a `&str` match is
+                // not exhaustive and a wildcard would pass over a name added to it
+                // without a word.
+                Some(door) => {
+                    panic!("{what}: `aside` carries a door this match does not know: {door}")
+                }
+            }
+            assert!(
+                other.is_empty(),
+                "{what}: and the circuit carried nothing but the create's own answers, \
+                 which were {updates:?} and {modals:?}; it also carried {other:?}"
+            );
+
+            let (owed, owed_alerts): (Vec<u32>, usize) = match aside {
+                Some("the create gate") => (vec![callback], 0),
+                Some("the environment module") => (Vec::new(), 0),
+                _ => (callbacks.clone(), alerts.len()),
+            };
+            if aside.is_some() {
+                stood_aside += 1;
+            } else if !modals.is_empty() {
+                refused += 1;
+            } else if !updates.is_empty() {
+                answered += 1;
+            } else {
+                silent += 1;
+            }
+
+            let sent: Vec<u32> = updates
+                .iter()
+                .map(|(_, update)| match update.inventory_data.first() {
+                    Some(block) => block.callback_id,
+                    None => panic!("{what}: a create update carrying no block"),
+                })
+                .collect();
+            assert_eq!(
+                sent,
+                owed,
+                "{what}: the circuit carries {} and the creator is owed {}{} — each with \
+                 the callback id 1777 forwards off the packet, which is the value a \
+                 worker that stamped the outgoing 267 with `0` would lose and a count \
+                 of replies would not",
+                sent.len(),
+                owed.len(),
+                match aside {
+                    Some(door) => format!(" (owed by {door} standing in for the recording)"),
+                    None => String::new(),
+                },
+            );
+            assert_eq!(
+                modals.len(),
+                owed_alerts,
+                "{what}: and the alert modals on the circuit are the ones the recording \
+                 says the creator got"
+            );
+            for (text, modal) in &modals {
+                assert_eq!(
+                    text,
+                    ferroan_scene::inventory_ops::CREATE_FAILED_ALERT,
+                    "{what}: 1781's alert, which the frame builds from the constant and \
+                     the recording is the only thing that ties the two together"
+                );
+                assert!(
+                    !modal,
+                    "{what}: `SendAlertToUser(remoteClient, message)` (`DialogModule.cs` \
+                     84-87) is the two-argument form, so the modal flag is false"
+                );
+            }
+            // The envelope, which is FIX 6's half of the circuit: the packet went out
+            // addressed to the agent the circuit belongs to and carrying no
+            // transaction id, as 2861-2864's call to the two-argument form leaves it.
+            for (agent, update) in &updates {
+                assert_eq!(
+                    *agent, actor,
+                    "{what}: the 267 is addressed to the circuit's own agent and not to \
+                     whoever holds the id when the add lands"
+                );
+                assert_eq!(
+                    update.agent_data.transaction_id,
+                    Uuid::nil(),
+                    "{what}: and the transaction id stays zero, as 2861-2864 leaves it"
+                );
+                assert_eq!(
+                    update.inventory_data.len(),
+                    1,
+                    "{what}: 1777 sends one block for one item"
+                );
+                assert_eq!(
+                    update.inventory_data[0].item_id.get_version_num(),
+                    4,
+                    "{what}: 1756's UUID.Random() is a version 4"
+                );
+            }
+            // The block's identity against the recording's own row, so that a reply on
+            // the right circuit carrying the wrong item would not pass on the callback
+            // alone. The case that stands aside at the create gate records no row —
+            // the pin made no item — and its one reply is bound by the callback above
+            // and by the version below, which is all a drawn id can be bound by.
+            for ((_, update), row) in updates.iter().zip(&rows) {
+                let block = &update.inventory_data[0];
+                assert_eq!(
+                    block.folder_id,
+                    fixture_uuid(&fixture_text(row, "folder", &what)),
+                    "{what}: the folder the item ended in, which 628-650's fallback may \
+                     have moved off the one the packet asked for"
+                );
+                assert_eq!(
+                    block.owner_id,
+                    fixture_uuid(&fixture_text(row, "owner", &what)),
+                    "{what}: the owner"
+                );
+                assert_eq!(
+                    block.creator_id,
+                    ferroan_scene::omv_uuid(&fixture_text(row, "creatorId", &what)),
+                    "{what}: the creator"
+                );
+                assert_eq!(
+                    block.inv_type,
+                    fixture_number(row, "invType", &what) as i8,
+                    "{what}: the inventory type"
+                );
+                match &row["assetId"] {
+                    serde_json::Value::Null => assert!(
+                        fixture_flag(row, "assetIdDrawn", &what),
+                        "{what}: a null asset id is one the run drew, and the row says so"
+                    ),
+                    _ => assert_eq!(
+                        block.asset_id,
+                        fixture_uuid(&fixture_text(row, "assetId", &what)),
+                        "{what}: the asset, which the store left on it for a landmark"
+                    ),
+                }
+            }
+        }
+
+        // The four roads counted over the whole array rather than per case, so that
+        // the comparisons above cannot pass vacuously. A worker that answered every
+        // create with a 267 would move `answered` to twenty-three and leave the
+        // other three where they are, and this tuple is what says that is wrong.
+        assert_eq!(
+            (answered, refused, silent, stood_aside),
+            (13, 2, 9, 2),
+            "the twenty-six recorded creates divide into thirteen a 267 over the \
+             circuit, two an alert, nine nothing at all and two that stand aside: \
+             {answered} answered, {refused} refused, {silent} silent, {stood_aside} aside"
+        );
     }
 
     /// The rig's agent, which is `Sender` (`tools/give-oracle/Program.cs` 52) and
@@ -9127,9 +9811,13 @@ mod tests {
 
     /// Seat one viewer the way the login flow leaves it, so 1815's
     /// `TryGetScenePresence` answers. The feed it hands back is the one a job
-    /// admitted over this viewer would carry as its circuit, and no replay reads
-    /// it: since Q912 the worker's answers ride `OpAnswer` and the frame seats
-    /// them, so a replay that collects `OpDelivery` values never reaches a feed.
+    /// admitted over this viewer would carry as its circuit. Q912's replays hand
+    /// the same feed back and read nothing from it, and the reason was that the
+    /// worker's answers ride `OpAnswer` and the frame seats them, so a replay
+    /// that collects `OpDelivery` values never reaches a feed. Q948's FIX 3 create
+    /// replay does read it: it is the one replay that drives [`create_job`] rather
+    /// than the tail that call reaches, so the circuit is stamped into the job here
+    /// and not by the admission the seat stands in for.
     /// This is `light_share_push`'s seat, and for the reason its own doc gives the
     /// seat is `Arrive` and not `Pose`.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
