@@ -2430,10 +2430,16 @@ mod tests {
         );
 
         // Nudge up alone: `heldUp` is false, so the gate at 435 does not open and
-        // the block below answers.
+        // the block below answers. The movement and the state are the other
+        // three cases' assertions and they carry the half of the claim the press
+        // alone does not witness: `MOTION_PREJUMPING` is written at one place
+        // only, inside that gate, so `MOTION_ON_SURFACE` on every beat is the
+        // gate staying shut and not merely a press going unreported.
         let mut nudge = Animator::new(AGENT);
         for now in [0, 450, 1501] {
             nudge.update(&ground(CONTROL_NUDGE_UP_POS, now));
+            assert_eq!(nudge.current(), Movement::Stand, "at {now} ms");
+            assert_eq!(nudge.state(), MOTION_ON_SURFACE, "at {now} ms");
             assert_eq!(
                 nudge.take_jump_press(),
                 None,

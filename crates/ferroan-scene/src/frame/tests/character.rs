@@ -6680,10 +6680,14 @@ fn a_nudge_up_is_not_a_held_up_and_never_leaves_the_ground() {
             beat.z
         );
     }
+    // `MOTION_PREJUMPING` is written at one place only, inside the gate at
+    // `animation.rs` 1628, and that gate reads `held_up` — `CONTROL_UP_POS`
+    // alone at 1546, the same expression the pin's `heldUp` tests and the same
+    // one that excludes the nudge. A nudge run therefore cannot be in the
+    // prejump, and the disjunction would have permitted the one state this
+    // test's own claim rules out.
     assert!(
-        beats
-            .iter()
-            .all(|beat| beat.state == MOTION_ON_SURFACE || beat.state == MOTION_PREJUMPING),
+        beats.iter().all(|beat| beat.state == MOTION_ON_SURFACE),
         "a nudge moved the animator off the surface"
     );
 }
@@ -6979,14 +6983,14 @@ fn a_press_reported_under_the_stand_in_owner_launches_on_no_later_post() {
 /// press, is in `docs/found/Q981.md`, and this enum is the routes it names: the
 /// four the review's case asks for — the review's own, the same with a sit on a
 /// prim, one teleport, and the control where the same actor stays standing
-/// across the pause and keeps its press — and the three the self-review found
-/// uncovered, a sit target, the non-finite branch and the child agent, which
-/// runs the two doors as the pair production runs them. The two doors cannot be
-/// separated by any route, because every production caller of one pairs it with
-/// the other, so each has a test of its own at the foot of this file. The
-/// eighth writer, `TeleportOnEject`, needs a rezzed parcel under a freeze, which
-/// `frame/tests/parcel_freeze_eject_replay.rs` drives off a fixture, and no
-/// test here reaches it.
+/// across the pause and keeps its press — and the four the self-review found
+/// uncovered, a sit target, the non-finite branch, the child agent, which runs
+/// the two doors as the pair production runs them, and the eject port's, which
+/// is the eighth writer and the one that needed a rig of its own: a rezzed
+/// parcel and a second presence, the shape `frame/tests/parcel_freeze_eject_
+/// replay.rs` builds off a fixture. The two doors cannot be separated by any
+/// route, because every production caller of one pairs it with the other, so
+/// each has a test of its own at the foot of this file.
 enum Q981Paused {
     /// Nothing at all, which is the control. The same actor stands across the
     /// pause and keeps the press, and that is the pin's answer to the same
@@ -7031,6 +7035,15 @@ enum Q981Paused {
     /// which one dropped the press, so this is the route as production runs it
     /// and the two door tests are what separates them.
     ChildAgent,
+    /// `TeleportOnEject` (1901), the eighth writer and the one route of the
+    /// seven that takes no actor away on Ferroan's side: `ClientOnParcelEjectUser`
+    /// (2596-2628) destroys and rebuilds the actor at the pin, and the port
+    /// keeps the seat and its handle and stands the pair with
+    /// `drop_jump_press` alone, the pose being the actor's read and the
+    /// position write the whole of 1903. The body is therefore still stepping
+    /// when the resume runs, and the clear is the only thing between the press
+    /// and the seat.
+    ParcelEject,
 }
 
 /// One resumed beat: where the worker put the avatar, what it was doing when it
@@ -7297,6 +7310,74 @@ fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>,
                 "and the re-arrival gave it back a stepping body"
             );
         }
+        Q981Paused::ParcelEject => {
+            use crate::parcels::ParcelRect;
+            use std::sync::Arc;
+            // The pin's two presences (2598-2600), one caller owning both
+            // parcels and a resident target on the east one. The gap between
+            // them is no parcel at all, so the exclusion the eject puts on the
+            // parcel the target stands on (2612) has somewhere to send it, and
+            // the move is what witnesses the arm ran past the parcel power.
+            let caller = Uuid::from_u128(0x981_0011);
+            let mut rects = crate::parcels::test_parcel_rects(&[
+                ParcelRect {
+                    min_x: 0,
+                    min_y: 0,
+                    max_x: 64,
+                    max_y: REGION_SIZE[1] as i32,
+                    owner: caller,
+                    group: Uuid::nil(),
+                    group_owned: false,
+                    name: "West".to_owned(),
+                },
+                ParcelRect {
+                    min_x: 128,
+                    min_y: 0,
+                    max_x: REGION_SIZE[0] as i32,
+                    max_y: REGION_SIZE[1] as i32,
+                    owner: caller,
+                    group: Uuid::nil(),
+                    group_owned: false,
+                    name: "East".to_owned(),
+                },
+            ]);
+            // The boxes the march reads. `test_parcel_rects` fills the cell
+            // grid and no parcel's AABB, and
+            // `nearest_point_along_direction`'s clip refuses a parcel whose box
+            // was never computed, so the first run of this arm measured the
+            // march answering null, the walk falling to the ultimate backup at
+            // 6184-6191 and the target's `LastAllowed` — the origin here, the
+            // rig never sets one — landing the eject at `[0, 0, 0]`.
+            rects.update_geometry(None);
+            scene.parcels = Some(Arc::new(rects));
+            // The caller is a presence and nothing more: the arm reads it for
+            // the alert's name and gives it no seat, so it is arrived and then
+            // held the way a login pose is, which keeps the resume's one
+            // placed seat the only thing a post pushes.
+            arrive_in(&mut scene, caller, [32.0, 128.0, ground]);
+            hold_for_arrival(scene.presences.get_mut(&caller).expect("the caller"));
+            let before = scene.presences[&agent].pose.position;
+            scene.apply_parcel_eject(caller, 0, agent, Some(&map));
+            let moved = scene.presences[&agent].pose.position;
+            assert!(
+                (moved[0] - before[0]).abs() > 1.0,
+                "the eject moved the target from {} to {}, past the parcel \
+                 power and the exclusion of the parcel it stands on",
+                before[0],
+                moved[0]
+            );
+            assert!(
+                (moved[2] - before[2]).abs() <= Q910_SETTLE,
+                "and kept the centre it had, {} against {}",
+                moved[2],
+                before[2]
+            );
+            assert!(
+                scene.presences[&agent].body.steps(),
+                "the eject took no actor away on this side, so the body is \
+                 still stepping and the resume has its seat"
+            );
+        }
     }
 
     // The physics comes back and the four legs run again. No viewer update runs
@@ -7311,7 +7392,7 @@ fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>,
     (resumed, ground)
 }
 
-/// The assertion the six dropping routes share: the press the animator made
+/// The assertion the seven dropping routes share: the press the animator made
 /// before the pause reached no seat, and the avatar stayed on the ground it
 /// stood on.
 ///
@@ -7476,9 +7557,15 @@ fn a_press_held_across_a_pause_launches_when_the_physics_comes_back() {
         analytic - slack,
         analytic + 0.001 + f64::from(Q910_SETTLE)
     );
+    // `land` comes out of `resumed[launch..]`'s own `position`, so it is
+    // already inside the run and `land < resumed.len()` witnesses nothing the
+    // derivation does not carry. The claim worth making is the other one: the
+    // flight ended with a beat left after it, so the peak above is the whole
+    // flight and not a run that ran out in the air.
     assert!(
-        land < resumed.len(),
-        "the flight of {rise} m landed inside {} beats",
+        land + 1 < resumed.len(),
+        "the flight of {rise} m landed on beat {land} of {} with a beat left \
+         after it",
         resumed.len()
     );
 }
@@ -7528,6 +7615,27 @@ fn a_press_outlives_a_non_finite_position_across_a_pause() {
 fn a_press_outlives_a_child_agent_and_a_re_arrival_across_a_pause() {
     let (resumed, ground) = q981_across_a_pause(0x981_000D, Q981Paused::ChildAgent);
     q981_assert_no_rise(&resumed, ground, "the child agent and the re-arrival");
+}
+
+/// The eighth writer, and the only route of the seven that takes no actor away
+/// on Ferroan's side. `TeleportOnEject` (1901) destroys and rebuilds the actor
+/// inside `ClientOnParcelEjectUser`, and the port keeps the seat and its handle
+/// and stands the pair with `drop_jump_press` alone: the pose is the actor's
+/// read, so the position write is the whole of 1903 and the body never stops
+/// stepping.
+///
+/// That is what earns the route a test of its own rather than a row in a table.
+/// The other six close `steps()` somewhere between the press and the resume, so
+/// a deleted clear leaves the avatar seated or childed and the rise cannot
+/// happen whatever the press does; here the seat is placed and the body is
+/// stepping at both ends, and the clear at
+/// `frame/scene_parcel_freeze_eject.rs` 329 is the only thing between the press
+/// and the resume's write. The arm's own assertions are what witness the eject
+/// ran at all rather than having been refused at one of the port's four gates.
+#[test]
+fn a_press_outlives_a_parcel_eject_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_0010, Q981Paused::ParcelEject);
+    q981_assert_no_rise(&resumed, ground, "the parcel eject");
 }
 
 /// The two doors, each on its own, which no route test can separate: every
