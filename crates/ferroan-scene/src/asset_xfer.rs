@@ -813,7 +813,12 @@ impl AssetXferUploader {
         self.type_ = item.asset_type;
 
         if self.state == UploadState::Complete {
-            self.held = Some(item);
+            // 361-364 returns before 382-383, so the pin holds nothing on this
+            // path: `CompleteItemUpdate(item)` has the item, sends it and retires
+            // the uploader, and `m_updateItem` is never cleared anywhere in the
+            // file (86-87 are written at 382 and read at 261-263 only). Setting
+            // `held` here would leave an item the pin does not hold, for a reader
+            // that the pin's own retirement removes.
             return Held::Complete;
         }
 
@@ -1355,8 +1360,10 @@ mod tests {
             });
         assert_eq!(held, Held::Complete);
         assert!(
-            uploads.get(TRANSACTION).unwrap().held_item().is_some(),
-            "382-383 still holds it for the worker"
+            uploads.get(TRANSACTION).unwrap().held_item().is_none(),
+            "361-364 returns before 382-383, so the pin sets neither `m_updateItem` nor \
+             `m_updateItemData` on this path: `CompleteItemUpdate` has the item and retires \
+             the uploader, and the comment above this one says the same"
         );
     }
 
