@@ -6128,20 +6128,33 @@ fn q957_the_gap_between_two_arrivals_decides_the_rest() {
         // green. The first gap through the loop is the pair the other five are
         // measured against, which is what makes the headline a claim the test
         // guards rather than one it merely observes.
-        if let Some((one_owner, one_new)) = first_stacked.replace((ap_owner, ap_new)) {
-            assert_eq!(
-                ap_owner, one_owner,
-                "the owner's rest position at a gap of {gap} frames is not the one \
-                 a gap of 1 frame gives, so the stacked pair has one rest position \
-                 per gap and not the two the header, docs/found/Q957.md and entry \
-                 030 state"
-            );
-            assert_eq!(
-                ap_new, one_new,
-                "the newcomer's rest position at a gap of {gap} frames is not the \
-                 one a gap of 1 frame gives, so the stacked pair has one rest \
-                 position per gap and not two"
-            );
+        //
+        // The holder is filled by the `None` arm and never rewritten, because
+        // `Option::replace` stores the value it is handed and hands back the one
+        // it displaced: that compares each gap with its *predecessor* -- gap 3
+        // against gap 2 and so on -- and leaves this comment, both messages below,
+        // entry 030 and the finding's own record all naming a gap 1 the code never
+        // measures against. The chain of predecessors does prove all six equal, so
+        // the assertions were not vacuous; what was wrong is that nothing ran the
+        // comparator the four documents name. The pair is `Copy`, so matching on
+        // the holder takes no borrow and the `None` arm may assign to it.
+        match first_stacked {
+            None => first_stacked = Some((ap_owner, ap_new)),
+            Some((one_owner, one_new)) => {
+                assert_eq!(
+                    ap_owner, one_owner,
+                    "the owner's rest position at a gap of {gap} frames is not the \
+                     one a gap of 1 frame gives, so the stacked pair has one rest \
+                     position per gap and not the two the header, docs/found/Q957.md \
+                     and entry 030 state"
+                );
+                assert_eq!(
+                    ap_new, one_new,
+                    "the newcomer's rest position at a gap of {gap} frames is not \
+                     the one a gap of 1 frame gives, so the stacked pair has one \
+                     rest position per gap and not two"
+                );
+            }
         }
         assert_eq!(
             ap_owner,
