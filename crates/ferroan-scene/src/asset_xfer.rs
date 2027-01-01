@@ -2246,7 +2246,10 @@ mod tests {
             ),
             REQUIRED
         );
-        assert_eq!(crate::objects::omv_uuid_parsed(&format!("  {TEXTURE}  ")), Some(TEXTURE));
+        assert_eq!(
+            crate::objects::omv_uuid_parsed(&format!("  {TEXTURE}  ")),
+            Some(TEXTURE)
+        );
 
         // Braced and `urn:uuid:` are refused by the pin's constructor and by
         // `Uuid::parse_str` alike, and by `omv_uuid_parsed` because it accepts

@@ -257,9 +257,11 @@ fn the_uuid_spellings_are_read_as_the_pins_constructor_reads_them() {
                 );
                 assert_eq!(
                     value,
-                    uuid_text(case["value"]
-                        .as_str()
-                        .unwrap_or_else(|| panic!("{text:?}: the value the constructor produced"))),
+                    uuid_text(
+                        case["value"].as_str().unwrap_or_else(|| panic!(
+                            "{text:?}: the value the constructor produced"
+                        ))
+                    ),
                     "{text:?}: the id the pin's constructor produced"
                 );
                 assert_eq!(
@@ -312,10 +314,13 @@ fn the_uuid_spellings_are_read_as_the_pins_constructor_reads_them() {
         })
         .filter_map(|case| case["text"].as_str())
         .collect();
-    assert_eq!(diverged.len(), 3, "the divergence is three spellings, not all of them");
     assert_eq!(
-        diverged,
-        ctor_took_try_parse_refused,
+        diverged.len(),
+        3,
+        "the divergence is three spellings, not all of them"
+    );
+    assert_eq!(
+        diverged, ctor_took_try_parse_refused,
         "Ferroan follows `UUID.TryParse`'s strictness, so it diverges from the \
          constructor exactly where the pin's own two parsers diverge"
     );
