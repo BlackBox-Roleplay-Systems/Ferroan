@@ -1608,6 +1608,10 @@ struct PresenceRun {
     /// The call's method as [`call_method`] holds it for the line: bounded in
     /// width, and marked when the capture posted more than that.
     method: String,
+    /// The call's identities as the line prints them, and the `settling=` mark
+    /// beside them when the batch holds the settling user (Q974). Taken once at
+    /// the push rather than per call, because every call in a run posted the
+    /// form the run is keyed on and so carries the same mark.
     identities: String,
     /// When the run started and stopped, both relative to the first presence
     /// call the capture holds.
@@ -1653,7 +1657,21 @@ impl PresenceRun {
 /// Ferroan run's `PresenceServerURI` resolves to the private proxy
 /// (`GridCommon.ini.example` 156 against `grid.rs` 354-360). An empty string
 /// means the run bound no presence capture and there is nothing to say.
-pub(super) fn presence_call_readout(directory: &Path) -> String {
+///
+/// `settling` is the user the settle was waiting for, and the one identity the
+/// line marks (Q974). A viewer's online-notification request can name several
+/// users at once (`PresenceModule.cs` 116, 124), the handler passes every id on
+/// (`PresenceServerPostHandler.cs` 218-226) and the service visits each
+/// (`PresenceService.cs` 208), so one `getagents` reads the settling user beside
+/// another. [`call_identities`] prints the first element of such a batch alone,
+/// so two orders that differ only in which side of a logout read the settling
+/// user print one history between them, and the operator cannot tell which side
+/// a read landed on -- which is the whole of what this line exists to say. Every
+/// batch that holds the user at any position therefore carries a `settling=`
+/// mark, and it is the mark and not the printed identities that carries the
+/// difference. `None` is a caller with no user of its own to settle, and the
+/// mark is then never printed.
+pub(super) fn presence_call_readout(directory: &Path, settling: Option<&str>) -> String {
     let Some(path) = presence_capture(directory) else {
         return String::new();
     };
@@ -1742,7 +1760,7 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
             // whether it changed state, and what the line prints is bounded
             // whatever the call posted.
             method: call_method(&fields),
-            identities: call_identities(&fields),
+            identities: call_identities(&fields, settling),
             first: elapsed,
             last: elapsed,
             count: 1,
@@ -1840,18 +1858,32 @@ fn call_method(fields: &FieldMap) -> String {
     }
 }
 
-/// The identities one presence call named, each as an 8-character prefix. A
-/// session id is a credential, so the settle error carries a prefix of it and
-/// no more, as `cleared_line` in `grid_probe.rs` does for a recovered row.
-fn call_identities(fields: &FieldMap) -> String {
+/// The fields of a presence form that name an identity, each with the name the
+/// line prints it under (Q974). `uuids[]` is listed beside `uuids` because a map
+/// built by hand can hold either, though `parse_query` strips the suffix from a
+/// capture's key and so only ever produces the bare one.
+const PRESENCE_IDENTITIES: &[(&str, &str)] = &[
+    ("SessionID", "session"),
+    ("UserID", "user"),
+    ("uuids[]", "user"),
+    ("uuids", "user"),
+    ("RegionID", "region"),
+];
+
+/// The identities one presence call named, each as an 8-character prefix, and
+/// beside them a `settling=` mark when the call's batch holds the settling user
+/// at any position (Q974).
+///
+/// A session id is a credential, so the settle error carries a prefix of it and
+/// no more, as `cleared_line` in `grid_probe.rs` does for a recovered row. The
+/// mark's own prefix is taken to the same eight characters although the settling
+/// user is not outside input -- it is the caller's own principal -- because every
+/// other id in the line is a prefix, and a line whose shape depends on the
+/// arguments its caller passed is not the shape `probe.presence-call-log`
+/// records.
+fn call_identities(fields: &FieldMap, settling: Option<&str>) -> String {
     let mut text = String::new();
-    for (key, name) in [
-        ("SessionID", "session"),
-        ("UserID", "user"),
-        ("uuids[]", "user"),
-        ("uuids", "user"),
-        ("RegionID", "region"),
-    ] {
+    for (key, name) in PRESENCE_IDENTITIES {
         if let Some(value) = call_field(fields, key) {
             text.push_str(&format!(
                 " {name}={}",
@@ -1859,7 +1891,43 @@ fn call_identities(fields: &FieldMap) -> String {
             ));
         }
     }
+    if let Some(settling) = settling.filter(|settling| identities_hold(fields, settling)) {
+        text.push_str(&format!(
+            " settling={}",
+            settling.chars().take(8).collect::<String>()
+        ));
+    }
     text
+}
+
+/// Whether any of [`PRESENCE_IDENTITIES`]' fields holds `value` at any of its
+/// positions, and not only the first (Q974).
+///
+/// [`call_field`] takes the first element of a list, which is right for the
+/// `user=` the line prints and wrong for the question this asks. A batch
+/// `uuids[]=A&uuids[]=B` asks about both users and prints A alone, so a read of
+/// the settling user beside another and a read of that other beside the settling
+/// user print the same `user=` prefix whichever position each is in.
+///
+/// The walk is bounded by the parse that produced the map and not by the
+/// capture: `parse_query` holds at most `MAX_FIELDS` (4096) fields and
+/// `http.list-items` (4096) items in one list, over five fixed keys. The
+/// comparison is case-insensitive because a GUID's text is -- the pin's own
+/// `UUID.ToString()` and a viewer's are not the same case by rule, and a mark
+/// lost to a case is the mark this exists to print. Scanning all five keys rather
+/// than the two that name a user costs nothing, because the settling user's id
+/// is a user id and not a session id or a region id; it also means a `logout`
+/// whose session belongs to the settling user carries no mark, a session id not
+/// being a user id and the ledger that knows which session is whose not being
+/// here.
+fn identities_hold(fields: &FieldMap, value: &str) -> bool {
+    PRESENCE_IDENTITIES
+        .iter()
+        .any(|&(key, _)| match fields.get(key) {
+            Some(Field::Str(text)) => text.eq_ignore_ascii_case(value),
+            Some(Field::List(items)) => items.iter().any(|item| item.eq_ignore_ascii_case(value)),
+            _ => false,
+        })
 }
 
 fn service_exchanges_selected(directory: &Path, root_arrival: bool) -> Result<Value, String> {
@@ -2801,7 +2869,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(
             readout.contains(
                 "presence calls the proxy saw in proxy-robust-private.cap, in the order they arrived: 2 of 4 changed state"
@@ -2862,7 +2930,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(readout.contains("in proxy-presence.cap"), "{readout}");
         assert!(readout.contains("1 of 2 changed state"), "{readout}");
         assert!(readout.contains("+7ms logout"), "{readout}");
@@ -2875,7 +2943,7 @@ mod tests {
     #[test]
     fn a_run_with_no_presence_capture_says_nothing() {
         let dir = ferroan_testkit::TempDir::new("presence-capture-absent");
-        assert_eq!(presence_call_readout(dir.path()), "");
+        assert_eq!(presence_call_readout(dir.path(), None), "");
     }
 
     #[test]
@@ -2898,7 +2966,7 @@ mod tests {
             write_capture(&[presence_request(0, &form)]).unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(readout.contains("no readable presence call"), "{readout}");
         assert!(readout.contains("1 could not be parsed"), "{readout}");
     }
@@ -2932,7 +3000,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         // The whole line and not a fragment of it, because the two halves this is
         // about are a position as much as a phrase: the write comes first, the
         // count above it is the readable calls alone, and the clause is the last
@@ -2971,7 +3039,7 @@ mod tests {
             write_capture(&records).unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(readout.contains("40 of 80 changed state"), "{readout}");
         assert!(readout.contains("48 more past the 32 listed"), "{readout}");
         for index in 0..40u64 {
@@ -3007,7 +3075,7 @@ mod tests {
             write_capture(&records).unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(
             readout.contains(&format!("{}…", "w".repeat(24))),
             "the wide method was not printed to the width and marked: {readout}"
@@ -3048,7 +3116,7 @@ mod tests {
             write_capture(&records).unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(readout.contains("1 of 34 changed state"), "{readout}");
         assert!(readout.contains("2 more past the 32 listed"), "{readout}");
         assert!(
@@ -3082,7 +3150,7 @@ mod tests {
             write_capture(&records).unwrap(),
         )
         .unwrap();
-        let readout = presence_call_readout(dir.path());
+        let readout = presence_call_readout(dir.path(), None);
         assert!(
             readout.contains(&format!(
                 "+0ms..+39900ms getagents user={} ×400",
@@ -3097,6 +3165,197 @@ mod tests {
         assert_eq!(readout.matches("getagents").count(), 1, "{readout}");
         assert!(readout.contains("1 of 401 changed state"), "{readout}");
         assert!(!readout.contains(session), "{readout}");
+    }
+
+    #[test]
+    fn a_batch_that_holds_the_settling_user_is_marked_so_two_orders_are_not_one_line() {
+        // Q974's second finding, which the review compared by hand on exactly
+        // these two captures. A batch is not a shape this side invented: a
+        // viewer's online-notification request hands every id it was given to
+        // `GetAgents` (`PresenceModule.cs` 116, 124), the handler passes the
+        // list on (`PresenceServerPostHandler.cs` 218-226) and the service
+        // visits each id (`PresenceService.cs` 208), and
+        // `fixtures/presence/service.json` records the form at Pin10
+        // `7dbaf74dd6` -- step 23, "requested order and repeats", posts four
+        // terms and the pin answers the ones it has a row for in the order they
+        // were asked, while steps 6 and 7 are the same lookup spelled `uuids=`
+        // and `uuids[]=` and answered `Failure` and `null`, which is the
+        // spelling the list rule lives on (`ServerUtils.cs` 315-337 against
+        // 342). Both reads here are two terms and the first term is the same in
+        // each, and `call_field` prints the first element of the list: the two
+        // orders printed one history between them, so the operator could not
+        // tell which side of the logout read B -- which is the only thing this
+        // line exists to say.
+        let a = "aaaaaaaa-0000-4000-8000-000000000001";
+        let b = "bbbbbbbb-0000-4000-8000-000000000002";
+        let c = "cccccccc-0000-4000-8000-000000000003";
+        // B's session, which is not B's user id, so the `logout` between the two
+        // reads carries no mark and the two orders differ in their reads alone.
+        let session_b = "dddddddd-0000-4000-8000-000000000004";
+        let batch = |first: &str, second: &str| {
+            format!("METHOD=getagents&uuids[]={first}&uuids[]={second}")
+        };
+        let first_dir = ferroan_testkit::TempDir::new("presence-batch-one");
+        std::fs::write(
+            first_dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[
+                presence_request(0, &batch(a, b)),
+                presence_request(10, &format!("METHOD=logout&SessionID={session_b}")),
+                presence_request(20, &batch(a, c)),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let second_dir = ferroan_testkit::TempDir::new("presence-batch-two");
+        std::fs::write(
+            second_dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[
+                presence_request(0, &batch(a, c)),
+                presence_request(10, &format!("METHOD=logout&SessionID={session_b}")),
+                presence_request(20, &batch(a, b)),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        // The reproduction, measured inside the test rather than described: with
+        // no settling user named the two captures print one history, which is
+        // what the review saw and what this test failed on at `b2c9c8a5b8`,
+        // before the mark existed.
+        assert_eq!(
+            presence_call_readout(first_dir.path(), None),
+            presence_call_readout(second_dir.path(), None),
+            "the two orders printed one history with no settling user named"
+        );
+        let one = presence_call_readout(first_dir.path(), Some(b));
+        let two = presence_call_readout(second_dir.path(), Some(b));
+        assert_ne!(one, two, "the two orders still print one history: {one}");
+        // Both whole lines rather than a fragment of either, because the
+        // position of the mark inside the entry is the finding.
+        assert_eq!(
+            one,
+            "presence calls the proxy saw in proxy-robust-private.cap, in the \
+             order they arrived: 1 of 3 changed state — +0ms getagents \
+             user=aaaaaaaa settling=bbbbbbbb; +10ms logout session=dddddddd; \
+             +20ms getagents user=aaaaaaaa",
+            "the read that held B before the logout is the marked one"
+        );
+        assert_eq!(
+            two,
+            "presence calls the proxy saw in proxy-robust-private.cap, in the \
+             order they arrived: 1 of 3 changed state — +0ms getagents \
+             user=aaaaaaaa; +10ms logout session=dddddddd; +20ms getagents \
+             user=aaaaaaaa settling=bbbbbbbb",
+            "the same three calls with the two reads swapped mark the other half"
+        );
+    }
+
+    #[test]
+    fn the_mark_is_on_every_batch_holding_the_settling_user_and_the_line_stays_bounded() {
+        // The scan is a claim of its own and not half of the mark above, and
+        // this is the test that holds it: the settling user is **last** in all
+        // forty batches, so the `user=` the line prints is another user in every
+        // entry and `call_field`'s first element never holds the settling user
+        // at all. A scan that read only the first element would mark nothing
+        // here and the line would say the settle asked about forty strangers.
+        // Forty distinct forms collapse into no run, so the bound is the only
+        // thing keeping the line short, and the mark adds its own width to all
+        // thirty-two entries that survive it.
+        let dir = ferroan_testkit::TempDir::new("presence-batch-mark-bound");
+        let settling = "bbbbbbbb-0000-4000-8000-000000000002";
+        let other = |index: u64| format!("{index:08x}-0000-4000-8000-000000000000");
+        let records: Vec<Record> = (0..40u64)
+            .map(|index| {
+                presence_request(
+                    index * 2,
+                    &format!(
+                        "METHOD=getagents&uuids[]={}&uuids[]={settling}",
+                        other(index)
+                    ),
+                )
+            })
+            .collect();
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&records).unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path(), Some(settling));
+        assert!(readout.contains("0 of 40 changed state"), "{readout}");
+        assert!(readout.contains("8 more past the 32 listed"), "{readout}");
+        // Thirty-two written out rather than read from the constant, for the
+        // reason the method-width test does the same: changing the constant has
+        // to redden this and the limit row together.
+        assert_eq!(
+            readout
+                .matches(&format!("settling={}", &settling[..8]))
+                .count(),
+            32,
+            "every listed entry holds the settling user and carries the mark: \
+             {readout}"
+        );
+        // The printed `user=` is the batch's first element and never the
+        // settling user, which is what makes the mark the whole of the evidence
+        // here and not a restatement of it.
+        assert!(
+            !readout.contains(&format!("user={}", &settling[..8])),
+            "{readout}"
+        );
+        assert!(!readout.contains(settling), "{readout}");
+        assert!(readout.len() < 16 * 1024, "{} bytes", readout.len());
+    }
+
+    #[test]
+    fn the_mark_is_on_the_first_element_and_on_the_bare_spelling_alike() {
+        // `identities_hold` has two arms, and the two tests above leave one arm
+        // and one position untested between them. The bound test puts the
+        // settling user **last** in every batch, so the printed `user=` is
+        // another user and the mark is the only evidence -- which is the point
+        // of it, but it means a scan that read only the first element would pass
+        // nothing here and this test would pass only a scan that reads every
+        // position. And both of them spell the list `uuids[]`, so the
+        // `Field::Str` arm has no witness: one term under the bare `uuids`
+        // spelling is a string and not a list, because the pin's
+        // `ParseQueryString` holds the `[]` spelling as a list (315-337) and a
+        // bare key as its first term alone (342), which is the rule
+        // `ferroan_http`'s `parse_query` follows at
+        // `crates/ferroan-http/src/query.rs` 255-311. Both are marked here, and
+        // the first entry's mark repeats what its `user=` already says -- which
+        // is the redundant case and not a second one, because a batch is marked
+        // on what it holds and not on what the line happened to print.
+        //
+        // The third call is a `getagent`, which names a session and not a user
+        // (`PresenceServerPostHandler.cs` 183-193) and so carries no mark: none
+        // of the five identity keys holds one, and `PRESENCE_IDENTITIES` is
+        // those five.
+        let dir = ferroan_testkit::TempDir::new("presence-batch-first-element");
+        let settling = "bbbbbbbb-0000-4000-8000-000000000002";
+        let other = "aaaaaaaa-0000-4000-8000-000000000001";
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[
+                presence_request(
+                    0,
+                    &format!("METHOD=getagents&uuids[]={settling}&uuids[]={other}"),
+                ),
+                presence_request(10, &format!("METHOD=getagents&uuids={settling}")),
+                presence_request(
+                    20,
+                    "METHOD=getagent&SessionID=dddddddd-0000-4000-8000-000000000004",
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path(), Some(settling));
+        assert_eq!(
+            readout,
+            "presence calls the proxy saw in proxy-robust-private.cap, in the \
+             order they arrived: 0 of 3 changed state — +0ms getagents \
+             user=bbbbbbbb settling=bbbbbbbb; +10ms getagents user=bbbbbbbb \
+             settling=bbbbbbbb; +20ms getagent session=dddddddd",
+            "the first element is marked and the bare spelling is marked, while \
+             a `getagent` names a session and carries no mark"
+        );
     }
 
     fn presence_request(time_ms: u64, form: &str) -> Record {

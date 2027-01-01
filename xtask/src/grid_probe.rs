@@ -754,7 +754,11 @@ async fn settle_services_within(
             Err(error) => {
                 return Err(format!(
                     "{error}; {}",
-                    settle_error(grid_offline, presence_empty, &presence_calls_seen(context))
+                    settle_error(
+                        grid_offline,
+                        presence_empty,
+                        &presence_calls_seen(context, user)
+                    )
                 ));
             }
         };
@@ -766,7 +770,11 @@ async fn settle_services_within(
                 Err(error) => {
                     return Err(format!(
                         "{error}; {}",
-                        settle_error(grid_offline, presence_empty, &presence_calls_seen(context))
+                        settle_error(
+                            grid_offline,
+                            presence_empty,
+                            &presence_calls_seen(context, user)
+                        )
                     ));
                 }
             };
@@ -795,7 +803,7 @@ async fn at_settle_deadline(
     presence_empty: bool,
     context: Option<&SettleContext>,
 ) -> Result<(), String> {
-    let calls = presence_calls_seen(context);
+    let calls = presence_calls_seen(context, user);
     let Some(context) = context.filter(|_| grid_offline && !presence_empty) else {
         return Err(settle_error(grid_offline, presence_empty, &calls));
     };
@@ -1188,9 +1196,14 @@ fn settle_error(grid_offline: bool, presence_empty: bool, calls: &str) -> String
 /// context names a run directory (Q974). An empty string means the run bound no
 /// presence capture; a capture that cannot be read says so in the line rather
 /// than failing the settle a second time.
-fn presence_calls_seen(context: Option<&SettleContext>) -> String {
+///
+/// `user` is the one this settle was waiting for, and the readout marks every
+/// batch that holds it at any position: one `getagents` can read several users
+/// in a single form (`PresenceServerPostHandler.cs` 218-226, `PresenceService.cs`
+/// 208), and the line prints the first of them alone.
+fn presence_calls_seen(context: Option<&SettleContext>, user: &str) -> String {
     match context.and_then(|context| context.directory.as_deref()) {
-        Some(directory) => super::login_capture::presence_call_readout(directory),
+        Some(directory) => super::login_capture::presence_call_readout(directory, Some(user)),
         None => String::new(),
     }
 }
@@ -3722,10 +3735,16 @@ mod tests {
     /// the `SettleContext` field `grid.rs` passes, the capture is the file a
     /// Ferroan run's presence calls land in when the run bound no `--rust login`
     /// proxy, and the settle is the one that failed on 31 December with nothing
-    /// to show but a state.
+    /// to show but a state. The poll is a batch of two with the settling user
+    /// **last**, so the mark in the failure is the only thing that says the batch
+    /// asked about the user being settled -- and so this test, and not the
+    /// readout's, witnesses the settle handing its own user to the readout.
     #[tokio::test]
     async fn a_failed_settle_names_the_presence_calls_the_run_directory_holds() {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0004);
+        // The second user in the poll's batch, and never the one this settle was
+        // waiting for.
+        let other = "eeeeeeee-0000-4000-8000-000000000009";
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
             store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
@@ -3735,7 +3754,27 @@ mod tests {
         // A report, the settle's own poll and a logout, in that order: the shape
         // a leftover row arrives in, and the one the readout has to be readable
         // from. The poll is a read and is listed beside the writes, with the
-        // time it arrived, because a read writes both caches too.
+        // time it arrived, because a read writes both caches too. It is a batch
+        // of two with the settling user **last**, which is the shape a viewer's
+        // online-notification request leaves (`PresenceModule.cs` 116 and 124)
+        // and not the single-term form the settle's own poll posts, so the mark
+        // in the failure is the only thing that says the batch asked about the
+        // user being settled, and this test, and not the readout's, witnesses
+        // the settle handing its own user to the readout. The two marks the
+        // clause carries are two different keys, the report under its `UserID`
+        // and the poll under the `uuids` list, and that key is the one the
+        // refused `login` carries (`PresenceServerPostHandler.cs` 105-127, which
+        // `fixtures/presence/service.json` step 0 records) and not one the
+        // connector posts on a report (`PresenceServicesConnector.cs` 199-210,
+        // which sends a session and a region): the form is richer than the wire
+        // in the way a scan over all five keys rather than over the one a batch
+        // is spelled with exists to cover. The logout carries a session and no
+        // user, which is the form the connector posts for one
+        // (`PresenceServicesConnector.cs` 124-134) and the only key its handler
+        // reads (`PresenceServerPostHandler.cs` 129-143); a `UserID` beside it
+        // would be a form nothing posts, and it would mark the entry through a
+        // key the scan covers and contradict the row's claim that a logout
+        // carries no mark.
         let dir = ferroan_testkit::TempDir::new("settle-presence-calls");
         std::fs::write(
             dir.path().join("proxy-robust-private.cap"),
@@ -3749,15 +3788,12 @@ mod tests {
                 ),
                 presence_call(
                     412,
-                    &format!("METHOD=getagents&uuids[]={}", crate::live::ESTATE_OWNER),
-                ),
-                presence_call(
-                    900,
                     &format!(
-                        "METHOD=logout&SessionID={left}&UserID={}",
+                        "METHOD=getagents&uuids[]={other}&uuids[]={}",
                         crate::live::ESTATE_OWNER
                     ),
                 ),
+                presence_call(900, &format!("METHOD=logout&SessionID={left}")),
             ])
             .unwrap(),
         )
@@ -3793,6 +3829,22 @@ mod tests {
         assert!(error.contains("+0ms report session="), "{error}");
         assert!(error.contains("+900ms logout session="), "{error}");
         assert!(error.contains("+412ms getagents user="), "{error}");
+        // The whole clause rather than the fragments above, because the mark is
+        // the half of it this test exists for: the report is marked under its
+        // own `UserID`, the poll is marked with the settling user last and its
+        // `user=` another user, and the logout between them carries none.
+        let left8 = &left.to_string()[..8];
+        let owner8 = &crate::live::ESTATE_OWNER[..8];
+        assert!(
+            error.contains(&format!(
+                "presence calls the proxy saw in proxy-robust-private.cap, in \
+                 the order they arrived: 2 of 3 changed state — +0ms report \
+                 session={left8} user={owner8} region=00000000 settling=\
+                 {owner8}; +412ms getagents user=eeeeeeee settling={owner8}; \
+                 +900ms logout session={left8}"
+            )),
+            "{error}"
+        );
         // A session id is a credential, so the line carries a prefix of it and
         // no more, even in a failure the harness prints in full.
         assert!(!error.contains(&left.to_string()), "{error}");
