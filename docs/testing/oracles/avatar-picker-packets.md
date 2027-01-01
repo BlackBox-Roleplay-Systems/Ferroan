@@ -250,7 +250,7 @@ circuit and dispatch, the (28) required byte for byte on the socket that asked.
 `crates/ferroan-protocol/src/tests.rs` 307 reads the file off the filesystem rather
 than `include_str!`ing it, and takes the count rule over the twelve rows a Rust
 `String` can hold an input for. `recording()` in
-`crates/ferroan-client/src/name_prefix.rs` 448 is Q953's and reads the
+`crates/ferroan-client/src/name_prefix.rs` 453 is Q953's and reads the
 `search` block rather than the datagram cases: eight of its ten tests take the
 seventeen pairs under `search.culture.pairs`, the 962-entry `ignorable` table or
 `search.cases` out of the fixture, and `the_recorded_cache_pass_replays_over_every_seed_it_decides_alone`
