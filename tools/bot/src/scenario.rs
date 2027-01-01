@@ -28,6 +28,7 @@ mod physics_course;
 mod prim_arrival;
 mod rez_prim;
 mod rez_ray;
+mod script_local_teleport;
 mod script_teleport;
 #[path = "seated_cross.rs"]
 mod seated_cross;
@@ -264,6 +265,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::PhysicsCourse) => physics_course::run(&http, harness).await,
         Some(Bot::TempObjects) => temp_objects::run(&http, harness).await,
         Some(Bot::FirstHour) => first_hour::run(&http, harness).await,
+        Some(Bot::LocalTeleport) => script_local_teleport::run(name, &http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {

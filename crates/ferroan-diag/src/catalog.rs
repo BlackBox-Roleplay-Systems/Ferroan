@@ -2528,6 +2528,18 @@ pub const BOT_FIRST_HOUR_UNTRIED_BYTES: &str = "bot.first-hour-untried-bytes";
 /// [`BOT_FIRST_HOUR_GAPS_BYTES`], the step list is the row bound and no row id
 /// is needed beside it.
 pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
+/// The bytes of one Q893 scripted-local-teleport recording, read back from a run
+/// directory before a single line of it is parsed. Same shape as
+/// [`BOT_FIRST_HOUR_RECORD_BYTES`] and the same reason: the bot writes one leg's
+/// recording on one server and the comparator reads the pair on the other, so it
+/// is outside input to the process that judges it, and the cap runs inside the
+/// read rather than after the whole file is in memory.
+///
+/// As with the first-hour ids there is no row count beside this one: a recording
+/// holds exactly two legs, one per ask, in the order they were asked, and an
+/// unknown, repeated or reordered leg is refused, so the leg list is the row
+/// bound and a count above it could never be reached.
+pub const BOT_LOCAL_TELEPORT_RECORD_BYTES: &str = "bot.local-teleport-record-bytes";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
