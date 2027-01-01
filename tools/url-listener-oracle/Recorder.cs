@@ -95,7 +95,7 @@ internal sealed class Recorder : IDisposable
     /// <c>TimeSpan</c> a caller passes bounds how long a read may take; this
     /// bounds how much it may hold, because a poll loop with a deadline and no
     /// byte limit grows for as long as the peer keeps talking. The longest of the
-    /// thirty-one recorded answers is 625 characters of escaped text, and an escape
+    /// thirty-seven recorded answers is 625 characters of escaped text, and an escape
     /// is never shorter than the byte it stands for, so no answer in the recording
     /// is more than 625 bytes and a megabyte is over a thousand times that: the
     /// bound cannot truncate a case the pin answers. If a
@@ -167,9 +167,9 @@ internal sealed class Recorder : IDisposable
     /// <c>accept</c>, <c>content-length</c> and <c>host</c> into its own
     /// properties and adds nothing to <c>m_headers</c>, so
     /// <c>llGetHTTPHeader</c> answers <c>string.Empty</c> for all three
-    /// (UrlModule.cs 436-451 tries the lower-cased name and falls back to empty);
+    /// (UrlModule.cs 435-451 tries the lower-cased name and falls back to empty);
     /// <c>user-agent</c> falls to the <c>default</c> arm, because its own case sits
-    /// inside the comment block at 393-401, and is stored; and <c>remote_addr</c>
+    /// inside the comment block at 392-403, and is stored; and <c>remote_addr</c>
     /// and <c>remote_port</c> are added by <c>HttpClientContext.OnRequestLine</c>
     /// (185-192) from the endpoint of the peer that connected — the field is named
     /// <c>LocalIPEndPoint</c> and holds the client's, as the constructor's
@@ -181,7 +181,8 @@ internal sealed class Recorder : IDisposable
     ///
     /// <para>
     /// Both lines are bounded, and that is not decoration. The pin caps a chat
-    /// message at 1,024 bytes (LSLSystemAPI.cs 1530-1546, <c>CapChatBytes</c>)
+    /// message at 1,024 bytes (<c>llSay</c>'s <c>CapChatBytes</c>,
+    /// LSLSystemAPI.cs 1541 and 1563-1570)
     /// before the recorder ever sees it, so a line that runs past the cap is
     /// recorded as its first 1,024 bytes and everything after them is gone. The
     /// first version echoed <c>x-path-info</c> whole, and the at-limit URI case
@@ -208,7 +209,7 @@ internal sealed class Recorder : IDisposable
     /// <c>image/png</c> is reachable after all, and recorded — not through that
     /// enum but through <c>osSetContentType</c> (LSLSystemAPI.cs 12681-12686),
     /// which takes the MIME string verbatim and hands it to
-    /// <c>UrlModule.HttpContentType</c> (UrlModule.cs 381-391) with no table
+    /// <c>UrlModule.HttpContentType</c> (UrlModule.cs 378-391) with no table
     /// behind it. The earlier version of this comment concluded from the missing
     /// enum constant that no script could serve an image, which conflated the two
     /// calls; the enum bounds <c>llSetContentType</c> and nothing else.
@@ -220,7 +221,7 @@ internal sealed class Recorder : IDisposable
     /// 96-108), which would refuse it. So the recorder grants the one function in
     /// the <c>[OSSL]</c> section — <c>Allow_osSetContentType = true</c> sets
     /// <c>AllowedControlFlags.ALL</c> and the gate then permits it whatever the
-    /// threat level (OsslGate.cs 138-149 and 214-215) — and adding that section is
+    /// threat level (OsslGate.cs 138-149 and 214) — and adding that section is
     /// what the harness's <c>configure</c> hook is documented for
     /// (SchedulerHarness.cs 52). A content type holding <c>image</c> sends the
     /// answer down the binary arm (PollServiceHttpRequest.cs 160-171), which
@@ -332,7 +333,7 @@ internal sealed class Recorder : IDisposable
                 // own the call is refused and the script stops where the recording
                 // needs it to answer; Allow_<function> = true sets
                 // AllowedControlFlags.ALL and the gate then permits it whatever the
-                // level (OsslGate.cs 138-149 and 214-215). Adding an [OSSL] section
+                // level (OsslGate.cs 138-149 and 214). Adding an [OSSL] section
                 // is what this hook is documented for (SchedulerHarness.cs 52), and
                 // on the Phlox path nothing else reads it: OsslGate.cs 93 is the
                 // only reader, and the engine's own section is the fallback it uses
@@ -590,7 +591,7 @@ internal sealed class Recorder : IDisposable
         // The binary arm, which the integer call cannot reach and the string one
         // can: the script answers the base64 of three bytes and the wire carries
         // those three bytes and a length of three (PollServiceHttpRequest.cs
-        // 160-171, UrlModule.cs 381-391).
+        // 160-171, UrlModule.cs 378-391).
         Record("content-type-binary", "h", Head("GET", a + "/binary"), null, "saw ", Quick);
         Record("status-301", "h", Head("GET", a + "/moved"), null, "saw ", Quick);
         Record("status-500", "h", Head("GET", a + "/boom"), null, "saw ", Quick);
@@ -637,12 +638,14 @@ internal sealed class Recorder : IDisposable
         Record("released", "h", Head("GET", "/lslhttp/" + released + "/"), null, null, Quick);
 
         // The two methods the ordinary dispatcher treats differently once the
-        // address is gone. OPTIONS is answered by the listener itself, with 200 and
-        // the three CORS headers and none of the module's (BaseHttpServer.cs
-        // 622-637, which runs before any handler lookup); a POST is not, and falls
-        // to the same 404 the GET above records. Both are here because the release
-        // case above only ever sent a GET, so neither of the two decisions the
-        // dispatcher makes on an unregistered path was witnessed.
+        // address is gone. OnRequest looks for a poll-service handler first and,
+        // finding none on a released path, hands the request to HandleRequest
+        // (BaseHttpServer.cs 573 and 591), which answers OPTIONS with 200 and the
+        // three CORS headers and none of the module's (622-637); a POST is not
+        // answered there, and falls to the same 404 the GET above records. Both are
+        // here because the release case above only ever sent a GET, so neither of
+        // the two decisions the dispatcher makes on an unregistered path was
+        // witnessed.
         Record("released-options", "h", Head("OPTIONS", "/lslhttp/" + released + "/"), null, null, Quick);
         Record("released-post", "h", WithLength(Head("POST", "/lslhttp/" + released + "/"), 6), Ascii("posted"), null, Quick);
 
