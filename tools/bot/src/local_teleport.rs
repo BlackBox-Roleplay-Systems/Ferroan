@@ -302,12 +302,13 @@ fn read_within(
 /// because a header's value carries commas and a row's carries spaces, and the
 /// one thing neither does is hold a space before its `=`.
 ///
-/// A row holds eleven fields and the answer is the eleventh and the rest of the
-/// line, because the answer is the only field that carries spaces. The four
+/// A row holds thirteen fields and the answer is the thirteenth and the rest of
+/// the line, because the answer is the only field that carries spaces. The four
 /// leading fields must repeat the header's own `case`, `side`, `region` and
 /// `object`; the fifth must be a name of [`LEGS`] and the two names must arrive
-/// in that order, once each; the sixth to eleventh are the three before, the
-/// three after, the packet word and the answer.
+/// in that order, once each; the sixth to eighth are the three before, the ninth
+/// to eleventh the three after, the twelfth the packet word and the thirteenth
+/// the answer.
 ///
 /// `-` stands for a figure the region did not send, and the packet word has to
 /// agree with it: `sent` with `- - -` after it and `none` with three figures
