@@ -6863,3 +6863,102 @@ fn a_press_before_the_create_is_dropped_as_the_pins_null_actor_drops_it() {
         "the press found no character body and the pin's null actor dropped it"
     );
 }
+
+/// Q981's third way, and the one [`work_for`] cannot make on its own: a press
+/// reported under the stand-in owner. `heartbeat_work` is the only caller of
+/// [`work_for`] and it answers default work without reconciling in a stand-in
+/// region, so `work_for`'s own collection loop never runs there and a press would
+/// sit on the presence for as long as the animator holds it -- and the animator
+/// stamps under that owner anyway, because `heartbeat_end` is ungated and
+/// [`Body::steps`] has no pose-owner term. The drop is therefore in
+/// [`heartbeat_work`]'s own arm, and what it drops is the pin's report: the two
+/// no-collision engines give the avatar a `BasicActor` or a `POSCharacter` and
+/// `AvatarJump` is empty in both (`BasicPhysicsActor.cs` 210, `POSCharacter.cs`
+/// 247, identical at both pins) against the one body that latches in
+/// `JoltCharacter.cs` 370-377.
+///
+/// The pose owner is resolved once at region open and never changes, so the
+/// combination -- a seat in the map for a region the character leg does not own --
+/// is one a test or a later row has to build. It is the state the `seats` half of
+/// the reconcile is written for, and the launch this test refuses is real in it:
+/// the seat is placed **before** the report and not by the post after it, which is
+/// the only ordering that reaches the latch, because [`work_for`] collects the
+/// presses before its creates and so the post that creates a seat finds no seat to
+/// write -- the test above.
+#[test]
+fn a_press_reported_under_the_stand_in_owner_launches_on_no_later_post() {
+    let agent = Uuid::from_u128(0x981_0006);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::StandIn;
+    arrive_in(&mut scene, agent, [128.0, 128.0, 26.05]);
+    assert!(
+        !scene.pose_owner.uses_characters(),
+        "the region is the stand-in's, so no post of its own reconciles"
+    );
+    // The seat, placed by a post the stand-in owner would never have posted.
+    let local_id = place(&mut scene, agent, 7);
+    // The ground contact the gate at 435 reads, drained the way the region drains
+    // it.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(
+                local_id,
+                [128.0, 128.0, 26.05],
+                [0.0, 0.0, 0.0],
+                true,
+            )],
+            planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert!(
+        scene.presences[&agent].body.is_colliding(),
+        "the avatar is on the ground, so the gate at 435 can open"
+    );
+
+    // The prejump, which is not a press, and then the delay's end.
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS, 1, CONTROL_UP_POS),
+    );
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS + 455, 2, CONTROL_UP_POS),
+    );
+    assert_eq!(
+        scene.presences[&agent].body.animator().state(),
+        MOTION_JUMPING,
+        "the animator reported a press under an owner with no character leg"
+    );
+
+    // The heartbeat: idle work, and the report taken off the presence with it.
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    let work = heartbeat_work(&physics, &mut scene, None);
+    assert!(
+        work_is_idle(&work),
+        "a stand-in region's post carries no character work"
+    );
+
+    // The first later post that carries the seat. Without the drop above this is
+    // the post that launches, on a report the animator made an unknown number of
+    // heartbeats earlier.
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.movement.len(), 1, "one placed stepping seat is pushed");
+    assert!(
+        !scene.characters[&agent].latched,
+        "the press was dropped where the pin's empty `AvatarJump` drops it, and \
+         never reached the seat"
+    );
+    assert!(
+        !work.movement[0].jump,
+        "and the push carried no latch with it"
+    );
+}

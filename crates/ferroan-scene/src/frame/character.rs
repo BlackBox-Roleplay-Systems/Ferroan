@@ -133,6 +133,11 @@
 //! held key's movement writes between the two cannot cancel the launch and the
 //! latch goes once the avatar has actually left the ground.
 //!
+//! A region the stand-in owns never reaches [`work_for`], so [`heartbeat_work`]'s
+//! own arm takes the press off every presence and drops it: the pin's actor there
+//! is a `BasicActor` or a `POSCharacter` whose `AvatarJump` is empty, and a press
+//! left on the presence would launch on the first later post that placed a seat.
+//!
 //! ## What Q153e added here
 //!
 //! This row left the collision plane at [`super::UNIT_W`] and named Q153e as the
@@ -889,12 +894,35 @@ pub(crate) fn acknowledge(scene: &mut Scene) {
 /// The tuning comes off the worker and not off a second [`ferroan_physics::load`]:
 /// `Physics::start` parses the region's ini and logs its warnings, and a second
 /// parse here would log the same lines twice.
+///
+/// A region the stand-in owns posts no character work and takes the jump presses
+/// with it. [`work_for`] is the only taker of the press the animator reports, so a
+/// region that never reaches it would keep the press on the presence for as long
+/// as the animator holds it — and the animator stamps under this owner too, since
+/// [`super::Body::steps`] has no pose-owner term and `heartbeat_end` is ungated —
+/// and the first post that did place a seat would launch on a report possibly
+/// seconds earlier. The pin drops the press at the report instead: the two
+/// no-collision engines [`super::physics_selection`] names give the avatar a
+/// `BasicActor` or a `POSCharacter`, and `AvatarJump` is empty in both
+/// (`BasicPhysicsActor.cs` 210, `POSCharacter.cs` 247, identical at both pins)
+/// against the one body that latches in `JoltCharacter.cs` 370-377. Taking it off
+/// every presence here and dropping it is that empty call.
+///
+/// The arm is on this post's door, so a heartbeat skipped by physics off leaves
+/// the press on the presence. Nothing launches on it there either way: with no
+/// post running, [`work_for`] runs for no owner and no seat is written or pushed,
+/// and a characters region's actor is the `JoltCharacter` whose `_jumpLatched` the
+/// pin's own `PhysicsEnabled = false` leaves set for the same reason — the flag
+/// stops the scene stepping (`Scene.cs` 99-115) and takes no actor away.
 pub(crate) fn heartbeat_work(
     physics: &Physics,
     scene: &mut Scene,
     map: Option<&Heightmap>,
 ) -> CharacterWork {
     if !scene.pose_owner.uses_characters() {
+        for avatar in scene.presences.values_mut() {
+            let _ = avatar.body.take_jump_press();
+        }
         return CharacterWork::default();
     }
     work_for(physics.avatar_tuning(), scene, map)
@@ -952,13 +980,15 @@ pub(crate) fn work_for(
     //
     // The take is off every presence and the write is only where a seat survived
     // the removes above. A presence with no seat is the pin's null `PhysicsActor`
-    // and the press is dropped as `PhysicsActor?.` drops it, which covers three
-    // of them: a presence whose create this post has not answered yet (the pin
-    // has no window there because it creates the actor at attach), one that sat
-    // or crossed between the report and the post, and the stand-in owner, under
-    // which [`heartbeat_work`] never reaches this function at all — and there the
-    // pin's actor is a `BasicPhysicsActor` or a `POSCharacter`, whose `AvatarJump`
-    // is empty (`BasicPhysicsActor.cs` 210, `POSCharacter.cs` 247).
+    // and the press is dropped as `PhysicsActor?.` drops it, which covers two of
+    // them here: a presence whose create this post has not answered yet (the pin
+    // has no window there because it creates the actor at attach) and one that
+    // sat or crossed between the report and the post. The third is the stand-in
+    // owner, under which [`heartbeat_work`] never reaches this function, so the
+    // drop is not here either: [`heartbeat_work`]'s stand-in arm takes the press
+    // off every presence and drops it, because the pin's actor there is a
+    // `BasicActor` or a `POSCharacter` whose `AvatarJump` is empty
+    // (`BasicPhysicsActor.cs` 210, `POSCharacter.cs` 247).
     //
     // A press a frame's post has already run is collected on the next one. That
     // is the residual [docs/found/Q153c.md](../../../../docs/found/Q153c.md)

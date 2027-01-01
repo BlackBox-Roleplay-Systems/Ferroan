@@ -1287,7 +1287,12 @@ impl Animator {
     /// The frame that collects it is the one that writes the press onto the
     /// presence's character seat, because `ScenePresence.Jump` (`ScenePresence.cs`
     /// 6293-6296) is `PhysicsActor?.AvatarJump(impulseZ)`: a presence with no
-    /// actor drops the press, as the pin's null-conditional does.
+    /// actor drops the press, as the pin's null-conditional does. The animator
+    /// stamps whether or not a region runs the character leg, so under the stand-in
+    /// owner there is no seat to write and the report would sit here until a later
+    /// post happened to find one; `frame::character::heartbeat_work` takes it off
+    /// every presence there and drops it, which is what the pin's `BasicActor` and
+    /// `POSCharacter` do at their empty `AvatarJump`.
     pub fn take_jump_press(&mut self) -> Option<f32> {
         self.jump_press.take()
     }

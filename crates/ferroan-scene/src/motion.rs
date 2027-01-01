@@ -604,7 +604,11 @@ impl Body {
     /// and here the animator has no way back to the presence, so the frame that
     /// owns both collects the report. [`crate::frame::character::work_for`] is
     /// the collector, and a press it finds on a presence with no character seat
-    /// is the pin's null `PhysicsActor` dropping one.
+    /// is the pin's null `PhysicsActor` dropping one. A region the stand-in owns
+    /// never reaches the collector at all, so
+    /// [`crate::frame::character::heartbeat_work`] takes the press off every
+    /// presence there and drops it, which is the pin's `BasicActor.AvatarJump`
+    /// and `POSCharacter.AvatarJump` — both empty — doing the same.
     pub(crate) fn take_jump_press(&mut self) -> Option<f32> {
         self.animator.take_jump_press()
     }
