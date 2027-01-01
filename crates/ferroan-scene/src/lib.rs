@@ -150,6 +150,7 @@ pub mod item_delete;
 mod keyframe;
 pub mod land_console;
 pub mod land_id;
+pub mod land_stat;
 pub mod landmark_asset;
 pub mod light_share;
 mod link;
