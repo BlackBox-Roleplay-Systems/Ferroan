@@ -644,6 +644,91 @@ crash in it, and all three go on to the profile-service path and reach
 sets. What the four owe the wire is the same — nothing — and that is all their
 empty captures establish; the zero id is the one control stopped by the pin's own
 early return (1631-1636).
+```sh
+# What the pinned region posts for the four writes a viewer's packet asks for (Q905).
+dotnet .../ProfilesOracle.dll writes > fixtures/profiles/writes.json
+```
+
+`writes` takes no arguments and writes one object to stdout
+(`WritesCases.cs`). `botprofile` records one read; this records the four writes a
+viewer's packet asks for — `UserProfileModule.NotesUpdate`
+(`UserProfileModule.cs` 1438-1470), `ClassifiedDelete` (828-860), `PickDelete`
+(1352-1383) and `UpdateUserPreferences` (1487-1507) — and for every call it records
+**the outgoing service call and what the viewer got, silence included**: the
+endpoint, the JSON-RPC method, the whole posted body, then the (135) or the (178)
+the pinned `LLClientView` built, or nothing. The post is read off the wire and not
+off the module. Two loopback `BaseHttpServer`s stand in for the grid's two profile
+endpoints — the region's own `[UserProfiles] ProfileServiceURL`, which the local
+branch of `GetUserProfileServerURI` (1918-1934) answers with, and a visitor's home
+`ProfileServerURI` server URL, which the foreign branch answers with through
+`UserManagementModule.GetUserServerURL` (893-959) — and each carries the four method
+names the pin's own connectors register (`UserProfilesConnector.cs` 91-101 and
+`LocalUserProfilesServiceConnector.cs` 137-147). What answers is therefore the pin's
+own route, `BaseHttpServer.cs` 639-701 and the JSON-RPC table at 1426-1495, and a
+recorded post is one the region sent with the `application/json-rpc` 659-668 asks
+for. The endpoint recorded is the pin's server and not a socket this file speaks HTTP
+to; the ports are chosen at run time and so are not recorded. `request_headers`
+records the four names `OSHttpRequest.Headers` (85) carries on each post —
+`content-type` and `opensim-request-id`, which `WebUtil.cs` 632-633 and 649 set, and
+`remote_addr` and `remote_port`, which the listener carries — sorted so the list does
+not depend on the order the listener filled them in, and cut at `MaxHeaderNames`
+(152, 32) with the cut recorded beside it. `Connection`, which `WebUtil.cs` 640-647
+sets on every post, is in neither that collection nor a property any of the four
+handlers reads, so what the client put on the wire for it is not observable from
+here; `content-length` is read off `OSHttpRequest.ContentLength` (60-64) and not off
+it either.
+
+The rows separate on three axes and the file names each. Locality is the pin's own
+and not a stub's: `m_userManagementModule` is a real `UserManagementModule` whose
+cache holds the account service's users, so nineteen rows are a resident, four a
+visitor whose arrival carried a home profile address and four one that carried none —
+which is what 1918-1934's two answers and the empty-URI return each of the four
+handlers has (831, 1355, 1460 and 1497) turn on, and it decides both which endpoint
+the post reaches and whether the handler runs at all. The presence graph makes one
+row a root NPC, its neighbour a child NPC and a third an arrived resident, because
+1445-1450's `FindPresence` question (1957-1964) is the one guard `NotesUpdate` has
+and a child agent answers null from it exactly as no row does. The service's answer
+takes five shapes, and the fifth — a bare reply with neither a `result` nor an
+`error` — is the one this mode exists for: `avatar_notes_update` and
+`user_preferences_update` reach `JsonRpcRequestManager.cs` 65's `ref object`
+overload, which requires a `result` (113-118), while `classified_delete` and
+`picks_delete` reach 142's `ref OSD` overload, which tests only `error` (174-179)
+and otherwise assigns the reply and returns true (182-183). The same bytes are a
+failure to one pair and a success to the other, `rpc_overloads` is the measured row
+that says which is which, and no reading of the module settles it.
+
+Twenty-seven scenarios: nine notes, six classifieds, seven picks, five preferences.
+Twenty post and seven post nothing; `sent` is empty on fourteen, `["alert"]` on
+eight and `["picks_reply"]` on five, and `threw` is null on every row — which
+`Observe` now refuses to let stand rather than merely records, because a handler
+that threw on a scenario asking for no post leaves `posts`, `sent` and `packets`
+empty exactly as the refusal the handler would have answered with does, so the row
+would carry a silence that is not one. The post-count guard beside it had already
+caught the half where the scenario asked for a post. Each carries
+`cache_before` and `cache_after`, which is what makes the classified delete's effect
+on cached picks a measurement rather than a claim —
+`picks-local-success-leaves-the-other-picks` seeds three picks, deletes one and
+records the two survivors with their names and ids. The (135) rows are
+`SendAgentAlertMessage` (`LLClientView.cs` 3232-3244) read back out of the captured
+datagram: its type, its `modal`, its sender and `message_hex`, the bytes
+`StringToBytes256` made of 3241's text terminator included, with `message_text` that
+text decoded — so a non-modal alert carries the leading slash 3237-3238 prepends and
+the one modal row (`Please change classifieds on your home grid`, 836's `true`) does
+not. The (178) rows are `SendAvatarPicksReply` (4374-4409): the reply's own two ids,
+its `data_count`, and its rows in the order the reply carries them.
+
+`module_state` records what the run had to establish by hand, because
+`UserProfileModule.Initialise` (275-315) reaches `MainConsole.Instance.Commands` at
+310-313 and that static field is unset (`MainConsole.cs` 32, 34-38), so it throws at
+301 before 314 sets `Enabled`; the two fields it would have left are set here and
+297-304's canonicalisation is measured under `uri_form`. `id_mask` says how the
+posted `id` is handled — `UUID.Random().ToString()` at 844, 1362, 1464 and 1501,
+replaced by a 36-character placeholder of the same length, with `id_masked` on each
+row saying the replacement matched exactly once. With no clock and no port in the
+file a fresh run is a whole-file compare, and two runs of the committed build are
+byte-identical to each other.
+
+
 
 ```sh
 # What the pinned LLClientView writes for a viewer's (26) (Q920). Build first with

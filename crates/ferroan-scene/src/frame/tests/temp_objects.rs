@@ -10,10 +10,17 @@
 //! [`super::ban_enforcement`]'s frame case does, because the sweep is a leg of
 //! `Scene.Update` and the leg's gate is the thing under test. A hand-made scene
 //! admits its groups through `StoredScene::admit`, which writes the stored layer
-//! and no runtime row, so a box built here carries no deadline of its own: each
-//! case stamps one with [`StoredScene::set_temp_expiry_for_test`], the way time
-//! running out would. The stamp itself — `ResetExpire`'s minute, written on the
-//! bit's 0→1 transition and dropped on its 1→0 — is
+//! and no runtime row. A box built here with the bit already on its part does
+//! carry a deadline of its own — admission seeds every restored temporary part
+//! as already expired, the figure the pin reads off an unstamped `m_expires`
+//! (`SceneObjectPart.cs` 562 at Pin10 `7dbaf74dd6`, deleted at `Scene.cs` 6024)
+//! — so each case that wants a different minute stamps one with
+//! [`StoredScene::set_temp_expiry_for_test`], the way time running out — or
+//! still to run — would. A case that wants the box left alone ages its root
+//! forward;
+//! `a_delinked_child_of_a_startup_linkset_is_deleted_when_its_deadline_is_due`
+//! says why at its own call. The stamp itself — `ResetExpire`'s minute, written
+//! on the bit's 0→1 transition and dropped on its 1→0 — is
 //! [`StoredScene::note_temporary_expiry`]'s, and `stored_scene.rs`'s own tests
 //! witness it; what these witness is the read side, the gate and the sitter.
 //!
@@ -175,6 +182,7 @@ fn arrive(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
                 agent,
                 pose: pose_at(TO_AT),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             scene,
@@ -874,7 +882,21 @@ fn a_delinked_child_of_a_startup_linkset_is_deleted_when_its_deadline_is_due() {
     let feed = arrive(&mut scene, owner);
 
     // Only the child is due. Before the delink it is a member and not a
-    // candidate, and the root holds no deadline, so the pass offers nothing.
+    // candidate, and the root holds a deadline that has not run, so the pass
+    // offers nothing.
+    //
+    // The root's deadline is stood here by hand and not left to admission.
+    // Admission seeds every part a restore brings with the bit on as already
+    // expired — the pin's `RootPart.Expires` at `DateTime.MinValue`, which
+    // `CleanTempObjects` deletes at 6024 — and a restored temporary linkset
+    // with nobody on it therefore leaves whole, root and child together, on
+    // the pin's first pass and long before any delink. This case is about the
+    // child becoming a root and being offered; the restored root's own
+    // deletion is `a_restored_temporary_root_leaves_on_the_first_sweep_a_marked_
+    // one_does_not` in `derez_transfer_ownership_replay.rs`. Giving the root
+    // the minute `ResetExpire` writes (`SceneObjectPart.cs` 2153-2156) keeps
+    // the premise below true and the two cases apart.
+    age_box(&scene, root, crate::persist::TICKS_PER_MINUTE);
     age_box(&scene, child, -crate::persist::TICKS_PER_MINUTE);
     for frames in 0..9 {
         let _ = tick(&mut scene, None, frames);

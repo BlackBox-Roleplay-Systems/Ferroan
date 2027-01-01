@@ -703,7 +703,7 @@ mod tests {
     // against — so the legs live here beside theirs and not in a third module of
     // the same shape.
     use crate::user_preferences::{no_subscriber, user_preferences_request};
-    use ferroan_region::profiles::{PROFILE_CACHE_EXPIRE, ProfileCacheEntry};
+    use ferroan_region::profiles::{PROFILE_CACHE_EXPIRE, ProfileCache, ProfileCacheEntry};
     use ferroan_services::profiles::UserProfilePick;
     use serde_json::{Value, json};
     use std::collections::HashMap;
@@ -739,27 +739,7 @@ mod tests {
     /// records the request body it was sent, so a leg's witness is what went out
     /// and not only that something did.
     async fn stub(reply: &'static str) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>, Server) {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&calls);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("the bind");
-        let addr = listener.local_addr().expect("the address");
-        let handle = tokio::spawn(async move {
-            let app = axum::Router::new().fallback(move |body: String| {
-                let recorded = Arc::clone(&recorded);
-                async move {
-                    recorded.lock().expect("the calls").push(body);
-                    (
-                        axum::http::StatusCode::OK,
-                        [(axum::http::header::CONTENT_TYPE, "application/json")],
-                        reply.to_owned(),
-                    )
-                }
-            });
-            axum::serve(listener, app).await.expect("the serve");
-        });
-        (addr, calls, Server(handle))
+        stub_text(reply.to_owned()).await
     }
 
     /// A connector with the section `Initialise` (275-315) needs, pointing at a
@@ -3265,5 +3245,711 @@ mod tests {
                 "the cut is above the write and not instead of it: 1775's flush ran"
             );
         }
+    }
+
+    /// `fixtures/profiles/writes.json`, Q905's recording: what the pinned
+    /// `UserProfileModule`'s four handlers post for the four writes a viewer's
+    /// packet asks for, and what the viewer is told, over twenty-seven scenarios.
+    /// Read through `include_str!` rather than restated, so the comparison below is
+    /// against the pin's own recorded behaviour and not against a reading of it.
+    fn writes_recording() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/profiles/writes.json"))
+            .expect("fixtures/profiles/writes.json parses")
+    }
+
+    /// [`stub`] over a reply the caller built instead of naming a constant. The
+    /// recording's rows each answer with the reply text their own row recorded, which
+    /// is a string the fixture holds and not a `&'static str` this file has.
+    async fn stub_text(reply: String) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>, Server) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the bind");
+        let addr = listener.local_addr().expect("the address");
+        let handle = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                let reply = reply.clone();
+                async move {
+                    recorded.lock().expect("the calls").push(body);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        reply,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.expect("the serve");
+        });
+        (addr, calls, Server(handle))
+    }
+
+    /// The argument the rows that post nothing were made with, for the six that have
+    /// one. A row with no post cannot carry its own argument in the fixture, so each
+    /// of the six is named here; the twenty that post carry theirs in their own
+    /// recorded body, which is read below and is what checks the rule this table
+    /// follows — the scenario name's prefix is the method. The seventh silent row,
+    /// `preferences-nohome-silent`, is not in the table because 1487's method takes
+    /// no argument at all: `update_user_info` is handed the viewer and the two
+    /// preferences and nothing else, and a row that is not named resolves to no
+    /// argument rather than to a wrong one.
+    const SILENT_ROW_IDS: [(&str, &str); 6] = [
+        // 1442-1443 returns before the model and before 1445's presence question, so
+        // the target is the library owner's — `Constants.cs` 84's string, whose bytes
+        // [`MR_OPEN_SIM`] binds — and no body carries it.
+        (
+            "notes-mrosim-silent",
+            "11111111-1111-0000-0000-000100bba000",
+        ),
+        // 1445-1450's root NPC, `WritesCases.cs` 162's `Npc`. The child row's body
+        // carries the same id, which is what ties the two rows to one presence.
+        (
+            "notes-npc-root-refused",
+            "00000000-0000-0000-0000-0000000000cc",
+        ),
+        // The three the endpoint resolved to nothing for, each with the argument the
+        // posting rows of the same handler carry: `notes-home-success` posts
+        // `Subject`, and both classified rows post `ClassB`.
+        (
+            "notes-nohome-silent",
+            "00000000-0000-0000-0000-0000000000bb",
+        ),
+        (
+            "classified-home-modal-refusal",
+            "00000000-0000-0000-0000-0000000000e2",
+        ),
+        (
+            "classified-nohome-silent",
+            "00000000-0000-0000-0000-0000000000e2",
+        ),
+        (
+            "picks-nohome-silent",
+            "00000000-0000-0000-0000-0000000000d2",
+        ),
+    ];
+
+    /// The one `params` member each method carries its argument in: 1456's
+    /// `TargetId`, 843's `classifiedId`, 1361's `pickId`. The two model writes carry
+    /// three members and one of them is the sender, so reading the first member of
+    /// the map would read the wrong one.
+    fn argument_member(method: &str) -> Option<&'static str> {
+        match method {
+            "avatar_notes_update" => Some("TargetId"),
+            "classified_delete" => Some("classifiedId"),
+            "picks_delete" => Some("pickId"),
+            _ => None,
+        }
+    }
+
+    /// The bytes a recording's `*_hex` field stands for. The fixture writes them with
+    /// `Hex`, so an odd width or a non-digit pair is a broken recording and not a
+    /// Ferroan answer; the panic names the field rather than the index.
+    fn hex_bytes(text: &str) -> Vec<u8> {
+        assert!(
+            text.len().is_multiple_of(2),
+            "a recorded field of odd hex width: {text}"
+        );
+        (0..text.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                    .unwrap_or_else(|error| panic!("recorded hex {text}: {error}"))
+            })
+            .collect()
+    }
+
+    /// Q905's comparison: every one of the recording's twenty-seven rows, driven
+    /// through the handler it names and compared on all three of what the fixture
+    /// holds — the post, what the viewer was told, and what the cache was left
+    /// holding.
+    ///
+    /// The rig is the one the module's own tests build and the ids are the
+    /// recording's, so the posted body is compared **exactly** and not member by
+    /// member against a substitution: a handler that posted another id, another
+    /// member set, the members in another order or another text reddens on the
+    /// equality itself. Each stub answers with the reply text its own row recorded,
+    /// so the effect below is produced by the pin's answer and not by a canned one,
+    /// and the two `JsonRpcRequest` overloads are told apart by the fixture rather
+    /// than by this file: `no-result` is accepted on the two raw-OSD methods and
+    /// refused on the two model ones, which is `rpc_overloads`' own claim.
+    ///
+    /// The alert is compared as the (171) the pin's viewer wrote and not as the bare
+    /// text the handler answers. `SendAgentAlertMessage` (`LLClientView.cs`
+    /// 3237-3238) prepends a slash to a non-modal message that is none of the four it
+    /// exempts, and Ferroan's builder for that call is `entity_feed::agent_alert`
+    /// (`entity_feed.rs` 648-671), downstream of the handler. So the row's text goes
+    /// through that builder and the field's bytes are compared against the recording's
+    /// `message_hex`, which carries the slash, the terminator and the 254-byte cut: a
+    /// handler answering another text, and a builder dropping the slash, both redden
+    /// here, and neither rule is written out a second time in this file.
+    ///
+    /// The two `classifieds` keys are compared as the record of a gap and not as an
+    /// effect: [`ProfileCacheEntry`] holds the list the (42) is built from and the
+    /// pick records behind the (178), and no classified records — `profiles.rs`
+    /// 312-319 says so and names the fields, so 856's `uce.classifieds = null` has
+    /// nothing here to null.
+    #[tokio::test]
+    async fn the_recording_s_rows_are_what_the_module_posts_and_leaves() {
+        let recording = writes_recording();
+        assert_eq!(
+            recording["pin"].as_str().expect("the pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is of the revision REFERENCES.md pins"
+        );
+        let handlers: Vec<&str> = recording["handlers"]
+            .as_array()
+            .expect("the handler list")
+            .iter()
+            .map(|handler| handler.as_str().expect("a handler name"))
+            .collect();
+        assert_eq!(
+            handlers,
+            [
+                "UserProfileModule.NotesUpdate (UserProfileModule.cs 1438-1470)",
+                "UserProfileModule.ClassifiedDelete (UserProfileModule.cs 828-860)",
+                "UserProfileModule.PickDelete (UserProfileModule.cs 1352-1383)",
+                "UserProfileModule.UpdateUserPreferences (UserProfileModule.cs 1487-1507)",
+            ],
+            "the four handlers the row records, in the order the fixture lists them"
+        );
+
+        let scenarios = recording["scenarios"].as_array().expect("the scenarios");
+        assert_eq!(
+            scenarios.len(),
+            27,
+            "twenty-seven scenarios: the four handlers over the two endpoints a visitor \
+             resolves to, the three presences 1445's question answers, and the cache the \
+             two deletes read"
+        );
+
+        // `WritesCases.cs` 158's viewer, so the subject every posting row carries is
+        // the recording's own and the bodies compare exactly.
+        let viewer =
+            Uuid::parse_str("00000000-0000-0000-0000-0000000000aa").expect("the rig's viewer");
+        // `WritesCases.cs` 176's note, which every posting notes row carries. The
+        // comparison below reads the fixture's own value back out of the posted body,
+        // so this is the argument and not the expectation.
+        let note = "a note about a resident";
+
+        for scenario in scenarios {
+            let name = scenario["name"].as_str().expect("a scenario name");
+            // `threw` is the one field the pin's answer can fill without moving a
+            // posted byte. A handler that threw on a scenario that posts nothing leaves
+            // `posts`, `sent` and `packets` empty exactly as the refusal it would have
+            // answered with does, so every comparison below would read the throw as
+            // that silence and pass. The probe refuses to emit such a row
+            // (`WritesCases.Observe`'s own guard); the field is asserted null anyway,
+            // because the file is the record and not the run that made it.
+            let threw = scenario.get("threw").expect("every row carries `threw`");
+            assert!(
+                threw.is_null(),
+                "{name}: the pinned handler threw {threw}, which this test would read as \
+                 the silence the row's empty `posts`, `sent` and `packets` carry"
+            );
+            let prefix = name.split('-').next().expect("a name with a prefix");
+            let method = match prefix {
+                "notes" => "avatar_notes_update",
+                "classified" => "classified_delete",
+                "picks" => "picks_delete",
+                "preferences" => "user_preferences_update",
+                other => panic!("{name} names no handler: {other}"),
+            };
+
+            let posts = scenario["posts"].as_array().expect("the posts");
+            assert!(
+                posts.len() <= 1,
+                "{name}: one write is one post, and the fixture records {} of them",
+                posts.len()
+            );
+            let recorded_post = posts.first();
+            let recorded_body: Option<Value> = recorded_post.map(|post| {
+                serde_json::from_str(post["body"].as_str().expect("a recorded body"))
+                    .expect("the recorded body parses")
+            });
+            if let Some(body) = &recorded_body {
+                assert_eq!(
+                    body["method"].as_str().expect("the recorded method"),
+                    method,
+                    "{name}: the rule the seven silent rows are driven by"
+                );
+            }
+
+            // The argument: the id the row's own body carries, or the one
+            // `SILENT_ROW_IDS` names for a row that posted nothing.
+            let argument = match argument_member(method).zip(recorded_body.as_ref()) {
+                Some((member, body)) => Some(
+                    Uuid::parse_str(
+                        body["params"][member]
+                            .as_str()
+                            .expect("the recorded argument"),
+                    )
+                    .unwrap_or_else(|error| panic!("{name}: {error}")),
+                ),
+                None => SILENT_ROW_IDS
+                    .iter()
+                    .find(|(row, _)| *row == name)
+                    .map(|(_, id)| Uuid::parse_str(id).expect("a named id")),
+            };
+
+            let presence = scenario["presence"].as_str().expect("a presence");
+            let frame = match presence {
+                // 1445's null: the graph holds no row for the target.
+                "absent" => empty_frame(),
+                "npc-root" | "npc-child" => {
+                    let npc = argument.expect("an NPC row names a target");
+                    let frame = npc_frame(npc).await;
+                    if presence == "npc-child" {
+                        // `MakeChildAgent` (`ScenePresence.cs` 1789-1791), the door
+                        // that turns the NPC's root row into the child
+                        // `FindPresence` (1957-1964) answers null from.
+                        frame
+                            .make_child(npc)
+                            .expect("a running frame takes the make-child")
+                            .wait()
+                            .await
+                            .expect("the frame answered");
+                    }
+                    frame
+                }
+                "resident" => {
+                    // An arrival with no viewer circuit behind it, seated the way
+                    // `the_npc_guard_refuses_the_root_npc_and_no_row_beside_it` seats
+                    // one: `PresenceType::default()` is `User`, so `IsNPC` is false.
+                    let seated = argument.expect("a resident row names its target");
+                    let frame = empty_frame();
+                    frame
+                        .arrive(
+                            seated,
+                            ferroan_scene::Presence {
+                                position: [128.0, 128.0, 25.0],
+                                rotation: [0.0, 0.0, 0.0, 1.0],
+                                velocity: [0.0; 3],
+                                control_flags: 0,
+                                draw_distance: 255.0,
+                            },
+                            [1.0, 0.0, 0.0],
+                        )
+                        .expect("a running frame takes the arrival")
+                        .wait()
+                        .await
+                        .expect("the arrival seated");
+                    frame
+                }
+                other => panic!("{name} names no presence: {other}"),
+            };
+
+            // The reply the row's own service answered with, and the two endpoints:
+            // the region's and the visitor's home grid.
+            let reply = recorded_post
+                .and_then(|post| post["reply"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| SUCCESS.to_owned());
+            let (home_addr, home_calls, _home) = stub_text(reply.clone()).await;
+            let (local_addr, local_calls, _local) = stub_text(reply).await;
+
+            let actor = scenario["actor"].as_str().expect("an actor");
+            // 1323-1324: an empty `UserAccountServerURI` is no account service at all
+            // and every sender is local. The two visitor rows are strangers, so both
+            // read the account and get the miss 1327-1328 answers false on.
+            // `Server`'s `Drop` aborts the listener, so the binding has to outlive
+            // the call that reads it and not the block that started it.
+            let mut account_server: Option<Server> = None;
+            let account_url = if actor == "local-resident" {
+                String::new()
+            } else {
+                let (url, _calls, server) = account_stub(ACCOUNT_UNKNOWN).await;
+                account_server = Some(server);
+                url
+            };
+            let seated = if actor == "visitor-with-home-profile-address" {
+                // `LLLoginService.cs` 1109-1110 appends a `/` to every value it
+                // copies onto the circuit, so this is the shape the arrival book
+                // holds and the shape `HostUri::parse` gives the port back from.
+                arrivals(vec![(viewer, format!("http://{home_addr}/"))])
+            } else {
+                no_arrivals()
+            };
+            let services =
+                Services::new(registered(local_addr), account_url, viewer, frame, seated);
+
+            let cache = services.profiles().cache();
+            seed_from_recording(&cache, viewer, &scenario["cache_before"], name);
+
+            let answer = match method {
+                "avatar_notes_update" => avatar_notes_update(
+                    services.clone(),
+                    viewer,
+                    SceneAvatarNotes {
+                        target: argument.expect("a notes row names a target"),
+                        notes: note.to_owned(),
+                    },
+                ),
+                "classified_delete" => {
+                    classified_delete(services.clone(), viewer, argument.expect("an id"))
+                }
+                "picks_delete" => pick_delete(services.clone(), viewer, argument.expect("an id")),
+                "user_preferences_update" => update_user_info(
+                    services.clone(),
+                    viewer,
+                    SceneUserInfo {
+                        im_via_email: true,
+                        visible: true,
+                    },
+                ),
+                _ => unreachable!("the prefix above named one of the four"),
+            };
+            let posted = answer.reply().await.expect("the call was made");
+            // The account read happens inside the call above and nowhere after it,
+            // so its listener goes down here. The two profiles stubs live to the end
+            // of the row because `local_calls` and `home_calls` are read below.
+            drop(account_server);
+
+            // What the viewer was told: `sent` is the fixture's own kind list and
+            // `packets` the datagrams behind it.
+            let sent: Vec<&str> = scenario["sent"]
+                .as_array()
+                .expect("the sent list")
+                .iter()
+                .map(|kind| kind.as_str().expect("a kind"))
+                .collect();
+            let packets = scenario["packets"].as_array().expect("the packets");
+            assert_eq!(
+                sent.len(),
+                packets.len(),
+                "{name}: the kind list and the datagrams are the same count"
+            );
+            match (sent.as_slice(), &posted) {
+                ([], SceneReply::Missing) => {}
+                (["alert"], SceneReply::Alert { message, modal }) => {
+                    let packet = &packets[0];
+                    assert_eq!(
+                        packet["type"].as_str().expect("a type"),
+                        "AgentAlertMessage"
+                    );
+                    // The test's own doc: the handler's bare text through the pin's
+                    // own builder, and the field's bytes against the recording's.
+                    let alert = ferroan_client::agent_alert(viewer, message, *modal);
+                    assert_eq!(
+                        alert.alert_data.message,
+                        hex_bytes(packet["message_hex"].as_str().expect("the recorded field")),
+                        "{name}: the (171) field `StringToBytes256` made of 3241's text"
+                    );
+                    assert_eq!(
+                        packet["modal"].as_bool().expect("the recorded flag"),
+                        *modal,
+                        "{name}: 836's true is the one modal of the four"
+                    );
+                    assert_eq!(
+                        packet["agent_id"].as_str().expect("the recorded sender"),
+                        viewer.to_string(),
+                        "{name}: 3233-3243 sends to the circuit's agent"
+                    );
+                }
+                (["picks_reply"], SceneReply::Picks { target, picks }) => {
+                    let packet = &packets[0];
+                    assert_eq!(packet["type"].as_str().expect("a type"), "AvatarPicksReply");
+                    assert_eq!(
+                        packet["agent_id"].as_str().expect("the recorded sender"),
+                        target.to_string(),
+                        "{name}: 1382's sender is the circuit's agent"
+                    );
+                    assert_eq!(
+                        packet["target_id"].as_str().expect("the recorded target"),
+                        target.to_string(),
+                        "{name}: 1382's target"
+                    );
+                    let recorded_rows: Vec<(String, String)> = packet["data"]
+                        .as_array()
+                        .expect("the recorded rows")
+                        .iter()
+                        .map(|row| {
+                            (
+                                row["pick_id"].as_str().expect("a pick id").to_owned(),
+                                row["pick_name_text"]
+                                    .as_str()
+                                    .expect("a pick name")
+                                    .to_owned(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(
+                        recorded_rows,
+                        picks
+                            .iter()
+                            .map(|(id, text)| (id.to_string(), text.clone()))
+                            .collect::<Vec<(String, String)>>(),
+                        "{name}: 1380's list as 1374-1375 left it, in the order the reply \
+                         carries it"
+                    );
+                }
+                (kinds, other) => panic!(
+                    "{name}: the recording says the viewer was told {kinds:?} and the handler \
+                     answered {other:?}"
+                ),
+            }
+
+            // What went out, and to which of the two endpoints.
+            let local_bodies = recorded_calls(&local_calls);
+            let home_bodies = recorded_calls(&home_calls);
+            match recorded_post.and_then(|post| post["endpoint"].as_str()) {
+                None => assert!(
+                    local_bodies.is_empty() && home_bodies.is_empty(),
+                    "{name}: 1461, 831-832, 1355-1358 and 1497 each return before the post, \
+                     so neither endpoint was reached"
+                ),
+                Some("local") => {
+                    assert!(
+                        home_bodies.is_empty(),
+                        "{name}: 1928-1932's `ProfileServerUri` is the local answer"
+                    );
+                    assert_eq!(local_bodies.len(), 1, "{name}: one write, one post");
+                    assert_body(
+                        &local_bodies[0],
+                        recorded_post.expect("a local row recorded a post"),
+                        name,
+                    );
+                }
+                Some("home") => {
+                    assert!(
+                        local_bodies.is_empty(),
+                        "{name}: 1464, 1362 and 1501 post to what 1922 resolved"
+                    );
+                    assert_eq!(home_bodies.len(), 1, "{name}: one write, one post");
+                    assert_body(
+                        &home_bodies[0],
+                        recorded_post.expect("a home row recorded a post"),
+                        name,
+                    );
+                }
+                Some(other) => panic!("{name} posts to no endpoint named {other}"),
+            }
+
+            // What the cache was left holding.
+            compare_cache(&cache, viewer, &scenario["cache_after"], name);
+        }
+    }
+
+    /// One posted body against the row that recorded it: the same version, the same
+    /// method and **the same `params`**, compared whole. The recorded `id` is the one
+    /// member that cannot match — 844, 1362, 1464 and 1501 each pass
+    /// `UUID.Random().ToString()` and the fixture replaces it with its
+    /// `id_placeholder` — so it is checked to be a UUID and nothing more.
+    fn assert_body(posted: &Value, recorded_post: &Value, name: &str) {
+        let recorded_body: Value =
+            serde_json::from_str(recorded_post["body"].as_str().expect("a recorded body"))
+                .expect("the recorded body parses");
+        assert_eq!(
+            posted["jsonrpc"].as_str().expect("the version"),
+            "2.0",
+            "{name}: the envelope `JsonRPCMethod.cs` 32's handlers answer into"
+        );
+        assert_eq!(
+            posted["method"], recorded_body["method"],
+            "{name}: the connector's own registration"
+        );
+        assert_eq!(
+            posted["params"], recorded_body["params"],
+            "{name}: the members, their order and their values, as the module built them"
+        );
+        let id = posted["id"].as_str().expect("the posted id");
+        assert_eq!(
+            id.len(),
+            36,
+            "{name}: `UUID.Random().ToString()`'s text is the width the fixture's own \
+             mask is the width of"
+        );
+        Uuid::parse_str(id)
+            .unwrap_or_else(|error| panic!("{name}: the posted id {id} is not a UUID: {error}"));
+    }
+
+    /// The bodies a stub recorded, parsed.
+    fn recorded_calls(calls: &Arc<Mutex<Vec<String>>>) -> Vec<Value> {
+        calls
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect()
+    }
+
+    /// [`ProfileCacheEntry`] over what the recording's `cache_before` holds, or no
+    /// entry at all for a row whose viewer held none. The two classified record maps
+    /// the fixture also names have no field here, as the test's own doc says.
+    fn seed_from_recording(
+        cache: &Arc<Mutex<ProfileCache>>,
+        agent: Uuid,
+        before: &Value,
+        name: &str,
+    ) {
+        if !before["present"].as_bool().expect("a present flag") {
+            return;
+        }
+        let pairs = |rows: &Value| -> Vec<(Uuid, String)> {
+            rows.as_array()
+                .unwrap_or_else(|| panic!("{name}: the recording holds no rows here"))
+                .iter()
+                .map(|row| {
+                    (
+                        Uuid::parse_str(row[0].as_str().expect("an id"))
+                            .unwrap_or_else(|error| panic!("{name}: {error}")),
+                        row[1].as_str().expect("a name").to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let entry = ProfileCacheEntry {
+            picks_list: Some(pairs(&before["picks_list"])),
+            picks: Some(
+                before["picks"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: the recording holds no pick records"))
+                    .iter()
+                    .map(|row| {
+                        let pick = UserProfilePick {
+                            pick_id: Uuid::parse_str(row["id"].as_str().expect("an id"))
+                                .expect("a recorded pick id"),
+                            creator_id: Uuid::parse_str(
+                                row["creator"].as_str().expect("a creator"),
+                            )
+                            .expect("a recorded creator"),
+                            name: row["name"].as_str().expect("a name").to_owned(),
+                            top_pick: row["top"].as_bool().expect("a top flag"),
+                            ..UserProfilePick::new()
+                        };
+                        (pick.pick_id, pick)
+                    })
+                    .collect(),
+            ),
+            classifieds_lists: Some(pairs(&before["classifieds_list"])),
+            ..ProfileCacheEntry::default()
+        };
+        let now = Instant::now();
+        locked(cache, |cache| cache.insert(agent, entry, now));
+    }
+
+    /// What the cache holds after the row ran, against the recording's own
+    /// `cache_after`. The three keys [`ProfileCacheEntry`] has are compared whole and
+    /// in order, because the (42) and the (178) are built in the order the entry
+    /// holds them; the two classified record keys are compared as the gap they are.
+    fn compare_cache(cache: &Arc<Mutex<ProfileCache>>, agent: Uuid, after: &Value, name: &str) {
+        let held = locked(cache, |cache| {
+            cache.get(agent, Instant::now()).map(|entry| {
+                (
+                    entry.picks_list.clone(),
+                    entry
+                        .picks
+                        .as_ref()
+                        .map(|picks| {
+                            picks
+                                .iter()
+                                .map(|(id, pick)| (*id, pick.name.clone()))
+                                .collect::<Vec<(Uuid, String)>>()
+                        })
+                        .map(|mut rows| {
+                            // A `HashMap`'s order is not the entry's, and the fixture
+                            // sorts its rows by id, so both sides are sorted here and
+                            // the order claim is made on the two lists above.
+                            rows.sort_by_key(|(id, _)| *id);
+                            rows
+                        }),
+                    entry.classifieds_lists.clone(),
+                )
+            })
+        });
+        if !after["present"].as_bool().expect("a present flag") {
+            assert!(
+                held.is_none(),
+                "{name}: 851-859 and 1374-1375 are the only two places the four writes \
+                 touch the entry, and this row leaves the viewer holding one"
+            );
+            return;
+        }
+        let Some((picks_list, picks, classifieds_list)) = held else {
+            panic!("{name}: the recording reads the entry back and the cache does not hold it");
+        };
+        let rows = |value: &Value, key: &str| -> Vec<(String, String)> {
+            value[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: the recording holds no {key}"))
+                .iter()
+                .map(|row| {
+                    (
+                        row[0].as_str().expect("an id").to_owned(),
+                        row[1].as_str().expect("a name").to_owned(),
+                    )
+                })
+                .collect()
+        };
+        // The pick **records** are rows of four members and not the pairs the two
+        // lists are, so they need their own reader; what is compared is the id and
+        // the name, which is all 1374-1375's removal can move.
+        let records = |value: &Value| -> Vec<(String, String)> {
+            value["picks"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: the recording holds no pick records"))
+                .iter()
+                .map(|row| {
+                    (
+                        row["id"].as_str().expect("an id").to_owned(),
+                        row["name"].as_str().expect("a name").to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let held_rows = |list: &Option<Vec<(Uuid, String)>>| -> Vec<(String, String)> {
+            list.as_ref()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|(id, text)| (id.to_string(), text.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            rows(after, "picks_list"),
+            held_rows(&picks_list),
+            "{name}: 1374-1375's removal, read back in the order the entry holds it"
+        );
+        assert_eq!(
+            after["picks_list_nulled"].as_bool().expect("a flag"),
+            picks_list.is_none(),
+            "{name}: the list nulled and not merely emptied"
+        );
+        assert_eq!(
+            records(after),
+            picks
+                .as_ref()
+                .map(|records| {
+                    records
+                        .iter()
+                        .map(|(id, text)| (id.to_string(), text.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            "{name}: the pick records 1374 removed the deleted id from"
+        );
+        assert_eq!(
+            after["picks_nulled"].as_bool().expect("a flag"),
+            picks.is_none(),
+            "{name}: the records nulled and not merely emptied"
+        );
+        assert_eq!(
+            rows(after, "classifieds_list"),
+            held_rows(&classifieds_list),
+            "{name}: 851-859's flush, read back"
+        );
+        assert_eq!(
+            after["classifieds_list_nulled"].as_bool().expect("a flag"),
+            classifieds_list.is_none(),
+            "{name}: 855's null, which leaves the entry standing with no list"
+        );
+        // The gap, recorded rather than compared: the pin's `uce.classifieds` is a
+        // `Dictionary<UUID, UserClassifiedAdd>` and [`ProfileCacheEntry`] holds no such
+        // field, so there is nothing here for 856's null to reach. The fixture says
+        // what the pin left; `profiles.rs` 312-319 says why this file cannot.
+        assert!(
+            after["classifieds"].is_array() && after["classifieds_nulled"].is_boolean(),
+            "{name}: the recording names both classified record keys"
+        );
     }
 }

@@ -1,4 +1,35 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
+//   Source/OpenSim.Framework/Util.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetModule.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The circuit's groups bridge (Q758, row P5.24a; Q762, row P5.24b): the five
@@ -386,6 +417,34 @@ impl State {
             SceneCall::GroupNotice(request.data.group_notice_id),
             |_| None,
         )
+    }
+
+    /// `HandlerImprovedInstantMessage`'s dialog-32 arm (`LLClientView.cs`
+    /// 9126-9149): the viewer's group notice, which `GroupsModule.OnInstantMessage`'s
+    /// `GroupNotice` arm (427-533) answers. Q942's FIX 1 puts it on this queue:
+    /// the pin registers `ImprovedInstantMessage` async at 8546 on the client's
+    /// one `m_asyncPacketProcess` (555, 786), whose concurrency is 1
+    /// (`JobEngine.cs` 71, 75) and which runs one action to completion before it
+    /// takes the next (246), and the (58) and (60) above are registered on that
+    /// same queue (8691-8692) — so a list request the viewer sends just after a
+    /// notice always reads the group with that notice stored, and the worker is
+    /// where that order lives here. The post counts against [`MAX_GROUP_REQUESTS`]
+    /// like the rest, as the pin's bounded job queue bounds the engine's whole
+    /// load and not one handler's.
+    ///
+    /// The answer is void, as the pin's arm is: the handler returns nothing, the
+    /// alerts 436, 442, 482 and 491 raise and the notice messages 526 send go out
+    /// through the region's frame and not through this circuit's post, and the
+    /// closure maps every result to no [`GroupRequest`] — the part the region's
+    /// driver leaves carries the arm's end so the worker holds the job until the
+    /// work is done, and then drops it here, as [`Self::request_group_notice`]
+    /// drops its own.
+    pub(super) fn request_group_notice_send(
+        &mut self,
+        expect: &CircuitExpect,
+        packet: crate::group_notice_send::Packet,
+    ) -> Result<(), CircuitError> {
+        self.request_group(expect, SceneCall::GroupNoticeSend(packet), |_| None)
     }
 
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the

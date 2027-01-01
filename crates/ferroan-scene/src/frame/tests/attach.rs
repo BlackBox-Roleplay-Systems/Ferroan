@@ -2132,6 +2132,7 @@ fn arrive(scene: &mut Scene) {
             agent: wearer(),
             pose: pose_at([128.0, 128.0, 20.0]),
             look_at: [1.0, 0.0, 0.0],
+            active_group: None,
             reply,
         },
         scene,
