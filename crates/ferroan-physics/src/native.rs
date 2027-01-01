@@ -838,8 +838,8 @@ impl SceneSettings {
         }
     }
 
-    /// Box slots: the table less the one the terrain holds.
-    fn box_slots(&self) -> u32 {
+    /// Box slots: the table less the one the terrain holds. `pub(crate)` for the handle's cap.
+    pub(crate) fn box_slots(&self) -> u32 {
         self.max_bodies.saturating_sub(1)
     }
 }
@@ -4422,9 +4422,9 @@ impl RegionScene {
     /// Refuses a material-setter batch past the scene's box slots before any
     /// setter runs. Every entry of the batch APIs does native work — a
     /// non-physical part's entry runs the `WakeWhatRestsOn` collide query
-    /// (`JoltScene.cs` 3439–3465) — and a batch larger than the table could
-    /// never have all of its entries find their prim, so the scene's own
-    /// capacity is the admission bound. `physics.material-batch`.
+    /// (`JoltScene.cs` 3439–3465). The bound counts slots and the entries count
+    /// parts, and a welded child is an entry without a slot, so they differ.
+    /// `physics.material-batch`.
     pub(crate) fn admit_batch(&self, entries: usize) -> Result<(), NativeError> {
         self.admit_batch_under(ferroan_diag::PHYSICS_MATERIAL_BATCH, entries)
     }
