@@ -1791,6 +1791,37 @@ mod tests {
     /// Robust gave the new account, serial 0, reliable and zero-coded".
     const WEARABLES_CAPTURE: &str = include_str!("../../../../fixtures/bakes/bakes.json");
 
+    /// The two lengths a capture's reply has to carry before the offsets the readers
+    /// below index are safe to read: [`WORN_HEADER`] bytes of fixed part -- the
+    /// agent, the session, the serial and the layer count -- and [`WORN_LAYER`] for
+    /// each layer that count names. They are named here and not left as the literals
+    /// inside the two functions so that the bound a capture is checked against and
+    /// the offset it is read at cannot drift apart.
+    const WORN_HEADER: usize = 37;
+    const WORN_LAYER: usize = 33;
+
+    /// One captured body, checked against `needed` before any offset is indexed.
+    ///
+    /// A capture is another scenario's fixture and `fixtures/bakes/README.md`
+    /// rewrites its item ids per run, so a later capture can be shorter than the
+    /// offsets this module reads. Missing, not hex and short each redden with the key
+    /// that carries them, and none of the three reaches an index that reports itself
+    /// as out of bounds three frames from the file that caused it.
+    fn capture_body(document: &serde_json::Value, key: &str, needed: usize) -> Vec<u8> {
+        let text = document
+            .get(key)
+            .and_then(|entry| entry.get("body"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("the capture carries no {key} body"));
+        let body = unhex(text).unwrap_or_else(|error| panic!("the capture's {key} body: {error}"));
+        assert!(
+            body.len() >= needed,
+            "the capture's {key} body carries {} bytes and this module indexes up to {needed}",
+            body.len()
+        );
+        body
+    }
+
     /// The capture's reply: its body bytes and the agent, session, serial and layers
     /// those bytes name, parsed out of the hex rather than assumed.
     ///
@@ -1798,13 +1829,23 @@ mod tests {
     /// here. The capture is another scenario's fixture, its item ids are rewritten
     /// per run (`fixtures/bakes/README.md`: account creation copies the default
     /// outfit into new inventory items), and a test that pinned six would be
-    /// pinning that run and not the protocol.
+    /// pinning that run and not the protocol. What *is* bounded is the capture's own
+    /// length: [`capture_body`] takes the fixed part, and the assert inside the loop
+    /// takes the rest, so a count byte naming more layers than the body holds
+    /// reddens on the layer it runs out at rather than past the end of it.
     fn captured_worn() -> Captured {
         let document: serde_json::Value = serde_json::from_str(WEARABLES_CAPTURE).unwrap();
-        let body = unhex(document["wearables"]["body"].as_str().unwrap()).unwrap();
-        let layers = (0..usize::from(body[36]))
+        let body = capture_body(&document, "wearables", WORN_HEADER);
+        let count = usize::from(body[36]);
+        let layers = (0..count)
             .map(|index| {
-                let at = 37 + index * 33;
+                let at = WORN_HEADER + index * WORN_LAYER;
+                assert!(
+                    body.len() >= at + WORN_LAYER,
+                    "the capture's reply names {count} worn layers and carries {} bytes, \
+                     which runs out at layer {index}",
+                    body.len()
+                );
                 (
                     body[at + 32],
                     Uuid::from_bytes(body[at..at + 16].try_into().unwrap()),
@@ -1823,10 +1864,12 @@ mod tests {
 
     /// The capture's request: its body bytes and the two ids they carry. The
     /// [`Captured`] shape is borrowed and not meant -- a request has no serial and no
-    /// layers, and both fields are empty here because nothing reads them.
+    /// layers, and both fields are empty here because nothing reads them. Thirty-two
+    /// bytes are indexed, the agent and the session, and [`capture_body`] takes that
+    /// bound on the way in.
     fn captured_request() -> Captured {
         let document: serde_json::Value = serde_json::from_str(WEARABLES_CAPTURE).unwrap();
-        let body = unhex(document["wearables_request"]["body"].as_str().unwrap()).unwrap();
+        let body = capture_body(&document, "wearables_request", 32);
         Captured {
             agent: Uuid::from_bytes(body[0..16].try_into().unwrap()),
             session: Uuid::from_bytes(body[16..32].try_into().unwrap()),
