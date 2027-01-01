@@ -2622,15 +2622,19 @@ fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
         job.attachments,
         Some(vec![
             WornAttachment {
-                point: 1,
-                item: worn_item()
-            },
-            WornAttachment {
                 point: 4,
                 item: stored_row_item(0x00a1)
             },
+            WornAttachment {
+                point: 1,
+                item: worn_item()
+            },
         ]),
-        "and the wear reaches the write as a row of the model, in key order"
+        "and the wear reaches the write as a row of the model, in the order the \
+         keys were first reached: `GetAttachments()` (568-580) walks the \
+         dictionary and not the points, `AppendAttachment` (582-605) adds an \
+         absent key at the end, and the arrival's point-4 row was reached before \
+         the point-1 wear this test posts (Q899 FIX 7)"
     );
 }
 
