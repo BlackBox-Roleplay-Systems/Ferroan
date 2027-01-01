@@ -2631,18 +2631,29 @@ mod tests {
 
     /// The appearance a bot's stored row carries: the pin's six default wearable
     /// slots (`DEFAULT_ITEMS`, `AvatarWearable.cs` 50–55 filled by
-    /// `SetDefaultWearables`, `AvatarAppearance.cs` 327–330) and one attachment
-    /// record, so the column holds a row with both halves of an outfit in it and
-    /// not the three keys `pack` writes for a look with no texture. The look is
-    /// far under [`APPEARANCE_BYTES`] whatever its contents, which is why the
-    /// bound's own test builds a wide one rather than reusing this.
+    /// `SetDefaultWearables`, `AvatarAppearance.cs` 327–330), one attachment
+    /// record and a texture, so the column holds a row with both halves of an
+    /// outfit in it and not the three keys `pack` writes for a look with no
+    /// texture.
+    ///
+    /// The texture is not decoration and the stand-in is not a shortcut. 789–790
+    /// returns before either half is written, and the pin reaches that return
+    /// through the wide copy constructor's `m_texture = null` at 273, refilled at
+    /// 275–277 only when the source carries one — so a null `m_texture` is a live
+    /// leg and not one a real appearance escapes, which is why [`pack`] stands in
+    /// for it with an empty vector rather than by always writing the wide form.
+    /// A look built here carries no texture, so the rig has to name one or the
+    /// six slots and the record above never reach the column and every test that
+    /// compares the column against [`packed`] compares it against three keys.
+    /// The look is far under [`APPEARANCE_BYTES`] whatever its contents, which is
+    /// why the bound's own test builds a wide one rather than reusing this.
     fn cell() -> AppearanceCell {
         AppearanceCell::new(AvatarLook {
             first_name: "Bot".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
             visual_params: Vec::new(),
-            texture: Vec::new(),
+            texture: vec![0xC1; 12],
             height: 1.9,
             hover: 0.0,
             outfit: Outfit {
@@ -3936,6 +3947,18 @@ mod tests {
         assert!(
             want.len() > 64,
             "the cell packs to a row with something in it"
+        );
+        // And it is the wide form and not the three keys 789–790 answers for a
+        // look with no texture. Both halves of the outfit are keys [`pack`]
+        // writes only past that return, so the cell carrying a texture is what
+        // makes this the write half of the pair beside it: without it the
+        // comparison below would hold between a column that carries the six
+        // slots and the record and one that carries neither.
+        let row = String::from_utf8(want.clone()).expect("the row is LLSD XML");
+        assert!(
+            row.contains("<key>te8</key>") && row.contains("<key>attachments</key>"),
+            "the cell packs to the wide form, so the column it is compared \
+             against carries both halves of the outfit"
         );
         let mut row = write(id(1), id(2), id(3));
         row.appearance = Some(cell.clone());
