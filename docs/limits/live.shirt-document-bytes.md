@@ -1,0 +1,5 @@
+# `live.shirt-document-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.shirt-document-bytes` | 64 KiB | `xtask/src/grid.rs` | hard | no | Yes, on the file read rather than the behavior: the seed is the pin's own `Source/OpenSim.Services.InventoryService/AppData/assets/ClothingAssetSet/newshirt.dat`, the `LLWearable` document `ClothingAssetSet.xml`'s `Shirt` section names, which `DefaultAssetLoader` stores as asset `00000000-38f9-1111-024e-222222111110` — the asset the new avatar already wears (`UserAccountService.cs` 931). Q937 reads that file out of the reference checkout at run time instead of committing a copy, so it is outside input like every other read of the pin: the harness changes its name line and one parameter value and posts the result to `/assets`, and the read stops at the bound and refuses past it, naming the id and reporting through `ferroan_diag`. 597 bytes at Pin10, so the bound is more than a hundred times the file and still below the `live.sdk-bytes` bound a `global.json` blob rides under. |
