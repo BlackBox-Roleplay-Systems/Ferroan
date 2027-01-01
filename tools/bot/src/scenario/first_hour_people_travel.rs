@@ -51,10 +51,20 @@
 //!
 //! The other eight steps of the item are not knocked on here, and
 //! [`super::no_builder`] says why for each of them in one sentence cited to the pin.
-//! The short of it is that a step whose reference-side answer is a refusal, a
-//! silence or a door the region's configuration switches off cannot be a row: a
-//! MISSING on the reference side is the one verdict no gaps line excuses, and a wrong
-//! answer is a failure on either side.
+//! They are not one kind of step. Three -- `create-group`, `join-group` and
+//! `leave-group` -- are a door the region's configuration switches off: the group
+//! module is off in the pin's region defaults and this row seeds no parcels, so all
+//! three handlers return before they send anything. The other five the reference
+//! answers, and each is left because the walk has not built the door: a landmark
+//! needs no upload, the estate-owner account may set home, an offer is `StartLure`
+//! and the pin's `LureModule` is on by default, a people search is
+//! `AvatarPickerRequest` which the pin always replies to, and the inventory read a
+//! relogin needs is `fetch_folder` in this crate already. A step the pin refuses and
+//! a step the walk has not built are both still not rows -- a MISSING on the
+//! reference side is the one verdict no gaps line excuses, and a wrong answer is a
+//! failure on either side -- but the five are Q970's work and the three are Q971's,
+//! and only the three are a refusal by the pin. The correction is recorded with its
+//! citations in `docs/found/Q936.md`.
 //!
 //! Nothing here bounds a size of its own. Every packet is decoded by
 //! `ferroan-protocol`, whose reader bounds every block against the body it was
