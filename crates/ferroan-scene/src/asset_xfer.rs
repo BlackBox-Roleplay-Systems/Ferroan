@@ -297,10 +297,14 @@ pub fn is_library_texture(
 ///
 /// The pin starts at `0x7fffffff` (548) and narrows it with the permissions each
 /// referenced texture carries, returning 0 when any of them fails the full mask
-/// at 572. The `AnimationSet` branch (552-567) is not ported: it needs
-/// `AnimationSet.Validate` over the asset's own binary layout and Ferroan has no
-/// `AnimationSet`, so an `AnimationSet` upload takes the no-branch path and
-/// validates nothing, which is what the pin does for every other type.
+/// at 572. The `AnimationSet` branch (552-567) is not ported. It needs the pin's
+/// `AnimationSet.Validate` (`Source/OpenSim/Framework/AnimationSet.cs` 144 and
+/// 167, the two overloads) over the asset's own binary layout, and Ferroan's
+/// `AnimationSet` (`crates/ferroan-scene/src/animation.rs` 840-870) is a
+/// different and smaller port of it — accessors over `Anim` fields, with neither
+/// `Validate` nor `enforceItemPermitions` (59) — so an `AnimationSet` upload
+/// takes the no-branch path here and validates nothing, which is what the pin
+/// does for every type that is neither `AnimationSet`, `Clothing` nor `Bodypart`.
 /// [Q931](../../../docs/found/Q931.md) records that.
 ///
 /// The parse is the pin's and its looseness is kept: lines are split on `\n`
