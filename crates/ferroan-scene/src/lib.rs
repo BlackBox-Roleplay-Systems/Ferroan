@@ -150,6 +150,7 @@ pub mod item_delete;
 mod keyframe;
 pub mod land_console;
 pub mod land_id;
+pub mod land_stat;
 pub mod landmark_asset;
 pub mod light_share;
 mod link;
@@ -365,12 +366,13 @@ pub use oar::{
     OarObjectTail, OarObjectsJob, OarReport, OarSceneSettings, OarSettings, OarSettingsLoad,
     OarSettingsOutcome, OarSource, OarTerrain, ObjectEvent, ObjectLoad, ObjectOptions,
     ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
-    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, SceneObjects, ScenesGroup,
-    SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming,
-    can_archive_object, create_control_file, gather_region_assets, land_data_path, load_oar,
-    load_oar_objects, load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
-    member_plan, object_body, object_filename, object_path, parse_load_oar, parse_save_oar,
-    request_assets, reset_group_ids, save_oar, save_oar_to_file, save_object, terrain_body,
+    SaveOarParse, SaveObject, SaveParcel, SaveRegion, SaveReport, SavedAsset, SceneObjects,
+    ScenesGroup, SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path,
+    asset_naming, can_archive_object, create_control_file, gather_region_assets, land_data_body,
+    land_data_path, load_oar, load_oar_objects, load_oar_settings, load_oar_terrain,
+    load_oar_terrain_baked, load_oar_with, member_plan, object_body, object_filename, object_path,
+    parse_load_oar, parse_save_oar, request_assets, reset_group_ids, save_oar, save_oar_to_file,
+    save_object, settings_body, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{

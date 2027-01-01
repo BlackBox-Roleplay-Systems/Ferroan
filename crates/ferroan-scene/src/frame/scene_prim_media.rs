@@ -1,4 +1,26 @@
-// Copyright (c) 2026 Ferroan contributors
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/Types/LSLList.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt.
+// Modified 2026 by Legion Builds.
+//
+// The Apache License 2.0 text is licenses/Phlox.txt (NOTICE.md), as the pin's
+//   ThirdPartyLicenses/Phlox.txt is.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+// Also cited, under its own notice (BSD-3-Clause (OpenSimulator)):
+//   Source/OpenSim.Region.CoreModules/World/Media/Moap/MoapModule.cs,
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs.
+// Also cited, under its own notice (MPL-2.0):
+//   Source/Phlox.ScriptEngine/SlConst.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.CoreModules/World/Media/Moap/MoapModule.cs
+//   Source/Phlox.ScriptEngine/SlConst.cs
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs
+//   Source/InWorldz.Phlox/Types/LSLList.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q490's six prim media bindings (P4.G10.4): the set, the get and the clear
