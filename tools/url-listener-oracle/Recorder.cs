@@ -42,6 +42,24 @@ internal sealed class Recorder : IDisposable
     private static readonly Vector3 PrimAt = new(12.5f, 40f, 23f);
 
     /// <summary>
+    /// The second prim's fixed key and where it stands. Both are made for the last
+    /// two cases alone, and <see cref="Cases"/> says why.
+    ///
+    /// <para>
+    /// Its key and its name reach the fixture in the answers' own
+    /// <c>X-SecondLife-Object-Key</c> and <c>X-SecondLife-Object-Name</c> headers,
+    /// and its position in <c>X-SecondLife-Local-Position</c>, so a reader can tell
+    /// which of the two objects answered without reading the run's logs: the last
+    /// two cases name this one. That is a fact the recording carries and not only
+    /// the run, which is the point of giving the at-limit upload a prim of its own
+    /// rather than a second script in the first prim's inventory.
+    /// </para>
+    /// </summary>
+    private static readonly UUID LimitSource = new("00000000-0000-0000-0000-000000003333");
+
+    private static readonly Vector3 LimitAt = new(42.5f, 40f, 23f);
+
+    /// <summary>
     /// The bound <c>HttpRequestParser.OnHeader</c> puts on a request body, written
     /// as the pin writes it and not as a number: the check is
     /// <c>m_bodyBytesLeft &gt; 64 * 1024 * 1204</c>, so this many bytes are the
@@ -95,7 +113,7 @@ internal sealed class Recorder : IDisposable
     /// <c>TimeSpan</c> a caller passes bounds how long a read may take; this
     /// bounds how much it may hold, because a poll loop with a deadline and no
     /// byte limit grows for as long as the peer keeps talking. The longest of the
-    /// thirty-seven recorded answers is 625 characters of escaped text, and an escape
+    /// thirty-eight recorded answers is 625 characters of escaped text, and an escape
     /// is never shorter than the byte it stands for, so no answer in the recording
     /// is more than 625 bytes and a megabyte is over a thousand times that: the
     /// bound cannot truncate a case the pin answers. If a
@@ -106,11 +124,21 @@ internal sealed class Recorder : IDisposable
     private const int AnswerBound = 1024 * 1024;
 
     /// <summary>
-    /// One script for the whole recording. It asks for three addresses, keeps
+    /// The script the recording is answered by, and it is rez'd <em>twice</em>: once
+    /// into the prim the constructor makes, and once more into the second prim the
+    /// last two cases are answered from, because the case before those stops the
+    /// first script and a stopped script stays stopped until it is reset
+    /// (<c>PhloxExecutionScheduler.cs</c> 3452-3477). The source is one constant and
+    /// not two so that the lines the second script says are the lines every other
+    /// case records, and the two are read against each other.
+    ///
+    /// <para>
+    /// It asks for three addresses, keeps
     /// them, and answers whatever reaches it — except on the four paths whose
     /// whole point is that it does not answer, that it answers with a status or a
     /// content type of its own choosing, or that it releases an address instead of
     /// answering one.
+    /// </para>
     ///
     /// <para>
     /// The three addresses are learned from the <c>URL_REQUEST_GRANTED</c> events
@@ -310,6 +338,17 @@ internal sealed class Recorder : IDisposable
     /// <summary>The prim the script was rez'd into, kept for a failed run's inventory check.</summary>
     private SceneObjectPart rezPart;
 
+    /// <summary>
+    /// The second prim, the second script and the one plain address that script was
+    /// granted, all three made for the last two cases. <see cref="Cases"/> says why
+    /// they exist and <see cref="RezLimitScript"/> how.
+    /// </summary>
+    private SceneObjectPart limitPart;
+
+    private UUID limitScript;
+
+    private string limitCode = string.Empty;
+
     public Recorder(int httpPort, int httpsPort)
     {
         this.httpPort = httpPort;
@@ -385,7 +424,19 @@ internal sealed class Recorder : IDisposable
                 throw new InvalidOperationException(
                     "the script item " + scriptItem + " is not in the prim's inventory, so the engine has no asset to read its text from");
 
-            CollectGrants();
+            Grants grants = CollectGrants(scriptItem, rezPart);
+            plainA = grants.PlainA;
+            plainB = grants.PlainB;
+            secure = grants.Secure;
+
+            // The second script, and after the first collection rather than beside
+            // it: both ask for their addresses at the same moment, `Said` is one
+            // list for the whole harness, and a grant counted for the wrong script
+            // would put the second script's prim on the front of every earlier
+            // case. The last two cases are answered from it alone, and `Cases` says
+            // why it has to exist.
+            limitScript = RezLimitScript();
+            limitCode = CollectGrants(limitScript, limitPart).PlainA;
         }
         catch
         {
@@ -408,7 +459,8 @@ internal sealed class Recorder : IDisposable
             .Append(" culture=en-US tz=Europe/Berlin bind=127.0.0.1\n");
         text.Append("setup codes plain-a=").Append(plainA)
             .Append(" plain-b=").Append(plainB)
-            .Append(" secure=").Append(secure).Append('\n');
+            .Append(" secure=").Append(secure)
+            .Append(" at-limit=").Append(limitCode).Append('\n');
 
         Cases();
         foreach (Entry entry in entries)
@@ -452,15 +504,32 @@ internal sealed class Recorder : IDisposable
     /// </summary>
     private sealed record Answer(byte[] Bytes, string End, int ClientPort);
 
+    /// <summary>The three addresses one script's three requests were granted.</summary>
+    private sealed record Grants(string PlainA, string PlainB, string Secure);
+
     /// <summary>
-    /// Wait for the three addresses the script asked for, then order them by
+    /// Wait for the three addresses a script asked for, then order them by
     /// value. The order the grants arrive in is the order the script asked, and
     /// the script's source is fixed, so it is the same every run — but ordering
     /// by value means the recording does not depend on that being true, and a
     /// swap would show as a different fixture rather than as a lucky match.
+    ///
+    /// <para>
+    /// What has been said is cleared before the waiting starts, and that is not
+    /// tidiness. <c>Said</c> is one list for the whole harness and
+    /// <c>ClearSaid</c> empties all of it whatever item it is handed
+    /// (<c>SchedulerHarness.cs</c> 653-660), so a second script granted addresses
+    /// while the first was still asking for its own would have its grants counted
+    /// as the first's — and <c>plain-a</c> could name an address the *second*
+    /// script owns, an address whose prim answers every earlier case with that
+    /// prim's key, name and position in the answer's headers. Clearing here, and
+    /// rez'ing the second script only after the first collection has returned, are
+    /// the two halves of one guard.
+    /// </para>
     /// </summary>
-    private void CollectGrants()
+    private Grants CollectGrants(UUID script, SceneObjectPart part)
     {
+        harness.ClearSaid(script);
         var granted = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var until = DateTime.UtcNow + TimeSpan.FromSeconds(180);
@@ -474,16 +543,17 @@ internal sealed class Recorder : IDisposable
 
         if (granted.Count != 3)
             throw new InvalidOperationException(
-                "the script asked for three addresses and was granted " + granted.Count
-                + "; it said [" + string.Join(" | ", harness.Said) + "]; " + WhySilent());
+                "the script " + script + " asked for three addresses and was granted " + granted.Count
+                + "; it said [" + string.Join(" | ", harness.Said) + "]; " + WhySilent(part, script));
 
         var plain = new List<string>();
+        string secureGrant = string.Empty;
         foreach (string url in granted)
         {
             int cut = url.IndexOf("/lslhttps/", StringComparison.Ordinal);
             if (cut >= 0)
             {
-                secure = Code(url, cut + "/lslhttps/".Length);
+                secureGrant = Code(url, cut + "/lslhttps/".Length);
                 continue;
             }
 
@@ -493,17 +563,68 @@ internal sealed class Recorder : IDisposable
             plain.Add(Code(url, cut + "/lslhttp/".Length));
         }
 
-        if (secure.Length == 0 || plain.Count != 2)
+        if (secureGrant.Length == 0 || plain.Count != 2)
             throw new InvalidOperationException(
                 "the three grants were not two plain and one secure: " + string.Join(" | ", granted));
 
         plain.Sort(StringComparer.Ordinal);
-        plainA = plain[0];
-        plainB = plain[1];
+        return new Grants(plain[0], plain[1], secureGrant);
     }
 
     /// <summary>
-    /// Everything a run in which the script said nothing has to answer about why:
+    /// Rez the second script into a prim of its own and return its item. The
+    /// prim, not a second script in the first prim's inventory, because the object
+    /// a URL belongs to is what the pin writes into the answer's
+    /// <c>X-SecondLife-Object-*</c> headers: a second script sharing the first
+    /// prim would answer the last two cases with the first prim's key and name and
+    /// the recording would carry nothing that says which script spoke.
+    ///
+    /// <para>
+    /// The source is <see cref="Script"/> again and not a variant of it, so the
+    /// lines this script says are the lines every other case records. It asks for
+    /// three addresses of its own and only the first plain one is used; the other
+    /// two are granted, said and left, and nothing requests them.
+    /// </para>
+    /// </summary>
+    private UUID RezLimitScript()
+    {
+        var part = new SceneObjectPart(
+            Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = "LimitPrim",
+            UUID = LimitSource,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        if (!harness.Scene.AddNewSceneObject(group, false))
+            throw new InvalidOperationException(
+                "the scene refused the prim the at-limit script would live in (localId " + part.LocalId + ")");
+
+        group.AbsolutePosition = LimitAt;
+        limitPart = part;
+        UUID item = harness.RezScriptInto(part, Script);
+
+        // The same two checks the constructor makes for the first script, for the
+        // same reason and at the same moment: the engine finds the script's prim by
+        // its local id and the asset its text came from in that prim's inventory
+        // (PhloxEngine.cs 798-830), and reports neither when it is missing, so a
+        // load with no item behind it is published as "script item not found" and
+        // the script never runs.
+        if (harness.Scene.GetSceneObjectPart(part.LocalId) is null)
+            throw new InvalidOperationException(
+                "the scene does not know the prim the at-limit script was rez'd into (localId "
+                + part.LocalId + ")");
+
+        if (part.Inventory?.GetInventoryItem(item) is null)
+            throw new InvalidOperationException(
+                "the at-limit script item " + item
+                + " is not in its prim's inventory, so the engine has no asset to read its text from");
+
+        return item;
+    }
+
+    /// <summary>
+    /// Everything a run in which a script said nothing has to answer about why:
     /// whether the two threads that run a script were alive, what the engine and the
     /// loader kept of the item, what the prim's inventory held, and the compile
     /// outcome the loader published for it. The outcome is the one place the engine
@@ -511,23 +632,34 @@ internal sealed class Recorder : IDisposable
     /// oracle reads it (<c>tools/script-oracle/Program.cs</c> 921-939); the queues
     /// and the status the way the harness reports its own two schedulers
     /// (<c>SchedulerHarness.cs</c> 347-352 and 365-382).
+    ///
+    /// <para>
+    /// Both scripts are passed in and not read off the fields, because there are
+    /// two of them and the failure is about one. One clause of the diagnosis is
+    /// about the harness prim whatever is passed: <c>Diagnose</c> reads
+    /// <c>Prim.Inventory</c> for its <c>invItem</c> clause
+    /// (<c>SchedulerHarness.cs</c> 365-382), so it says <c>MISSING</c> for the
+    /// second script even when that script's own prim holds it. The
+    /// <c>inventory item=</c> clause above it is the one that reads the part it was
+    /// given, and the two together are what a reader should weigh.
+    /// </para>
     /// </summary>
-    private string WhySilent()
+    private string WhySilent(SceneObjectPart part, UUID item)
     {
         object master = Private(harness.Engine, "m_MasterScheduler");
         Thread region = master is null ? null : Private(master, "m_Thread") as Thread;
         Thread compile = Private(harness.Loader, "m_CompileThread") as Thread;
-        TaskInventoryItem item = rezPart?.Inventory?.GetInventoryItem(scriptItem);
+        TaskInventoryItem found = part?.Inventory?.GetInventoryItem(item);
 
         var wait = harness.Loader.GetType()
             .GetMethod("WaitForCompileErrors", BindingFlags.NonPublic | BindingFlags.Instance);
-        object outcome = wait?.Invoke(harness.Loader, new object[] { scriptItem, TimeSpan.FromSeconds(3) });
+        object outcome = wait?.Invoke(harness.Loader, new object[] { item, TimeSpan.FromSeconds(3) });
 
         return "region thread=" + (region?.ThreadState.ToString() ?? "none")
             + " compile thread=" + (compile?.ThreadState.ToString() ?? "none")
-            + " inventory item=" + (item is null ? "MISSING" : "present")
-            + "; " + harness.Diagnose(scriptItem)
-            + "; " + harness.StatusOf(scriptItem)
+            + " inventory item=" + (found is null ? "MISSING" : "present")
+            + "; " + harness.Diagnose(item)
+            + "; " + harness.StatusOf(item)
             + "; loader pending=" + Count(harness.Loader, "m_PendingLoads")
             + " compileQueue=" + Count(harness.Loader, "m_CompileQueue")
             + " outstanding=" + Number(harness.Loader, "m_CompilesOutstanding")
@@ -669,30 +801,56 @@ internal sealed class Recorder : IDisposable
         Record("plain-port-secure-path", "h", Head("GET", "/lslhttps/" + secure + "/"), null, null, Quick);
         Record("tls-port-plain-path", "s", Head("GET", a + "/"), null, null, Quick, tls: true);
 
-        // Last, because it may end the script: a body over the VM's ceiling is
-        // accounted into a script that has 131,072 bytes to its name
-        // (MemoryInfo.cs 26, 39-45) and one that runs over is stopped
-        // (PhloxExecutionScheduler.cs 3460-3477), after which nothing in this run
-        // has a script left to answer. It arrives on plain-a, which the release
-        // case leaves alone: an address that was released is answered 404 and
-        // would record that instead of the bound.
+        // The case that stops the first script, and the reason the last two cases
+        // have a second one. A body over the VM's ceiling is accounted into a script
+        // that has 131,072 bytes to its name (MemoryInfo.cs 26, 39-45) and one that
+        // runs over is stopped (PhloxExecutionScheduler.cs 3452-3477), after which
+        // nothing on *that* script has an answer left to give. It arrives on
+        // plain-a, which the release case leaves alone: an address that was released
+        // is answered 404 and would record that instead of the bound.
         byte[] tooBig = new byte[BodyOverScriptMemory];
         Array.Fill(tooBig, (byte)'b');
         Record("body-over-script-memory", "h", WithLength(Head("POST", a + "/"), tooBig.Length), tooBig, null, Long);
 
-        // The at-limit upload, complete, and last of all because it is the largest
-        // thing the run does: 78,905,344 bytes go out on the wire and the pin reads
-        // them whole before the script sees one of them (UrlModule.cs 796-803). The
-        // case above records the same mechanism at the size where the VM's ceiling
-        // bites; this one records the bound the wire actually hits, at the size the
-        // parser allows and not one byte under it. One byte more is refused on the
-        // header alone and the recording carries that 400 (body-one-over-bound), so
-        // what this case has to show is the other side: a complete upload of exactly
-        // the bound is accepted, completed and read, and what comes back is not a
-        // refusal.
+        // The at-limit upload, complete, and the largest thing the run does:
+        // 78,905,344 bytes go out on the wire and the pin reads them whole before the
+        // script sees one of them (UrlModule.cs 796-803). The case above records the
+        // same mechanism at the size where the VM's ceiling bites; this one records
+        // the bound the wire actually hits, at the size the parser allows and not one
+        // byte under it. One byte more is refused on the header alone and the
+        // recording carries that 400 (body-one-over-bound), so what this case has to
+        // show is the other side: a complete upload of exactly the bound is accepted,
+        // completed and read, and what comes back is not a refusal.
+        //
+        // It goes to the second script, and the case above is the reason. That one
+        // stops the first, a stopped script stays stopped until it is reset
+        // (PhloxExecutionScheduler.cs 3457-3461), and the pin posts the decoded body
+        // to whichever script owns the address the request arrived on
+        // (UrlModule.cs 807). Sent to the first, an upload this large would record
+        // the same silence a listener that never posted the body at all records, and
+        // the fixture could not tell the two apart — which is the whole of the
+        // finding this answers. Sent to a script that is running, the silence is a
+        // fact about the body and not about the listener: the script is handed
+        // 78,905,344 bytes, accounts them past its ceiling and is stopped, and says
+        // so. Its own `said` is then the witness that the body arrived, and `ans`
+        // the witness that the pin waited its 25 s for an answer that could not
+        // come.
+        //
+        // The case before the upload is the confirmation that the script is running.
+        // A small request on the same address, and the recorder refuses the recording
+        // when the answer does not come: a second script that never compiled reddens
+        // the run instead of quietly recording the ambiguity this pair exists to
+        // remove. What it records besides is the second object, because the pin
+        // writes the object a URL belongs to into the answer's own
+        // X-SecondLife-Object-Key and -Object-Name and -Local-Position headers, and
+        // those name LimitPrim here and not Prim.
+        Record("at-limit-script-answer", "h", Head("GET", "/lslhttp/" + limitCode + "/"), null, "saw ", Quick);
+
         byte[] atLimit = new byte[BodyBound];
         Array.Fill(atLimit, (byte)'a');
-        Record("body-at-limit-upload", "h", WithLength(Head("POST", a + "/"), atLimit.Length), atLimit, null, Long);
+        Record(
+            "body-at-limit-upload", "h",
+            WithLength(Head("POST", "/lslhttp/" + limitCode + "/"), atLimit.Length), atLimit, null, Long);
     }
 
     /// <summary>
@@ -1191,9 +1349,9 @@ internal sealed class Recorder : IDisposable
     /// <summary>The fixture's own front matter: what it is, and the one rule of its tokens.</summary>
     private const string Header =
         "# The inbound script address listener, recorded over a real socket from the pin's own\n"
-        + "# listener: BaseHttpServer bound to 127.0.0.1 with the pin's UrlModule and a rez'd LSL\n"
-        + "# script beside it. Every answer below is the bytes the listener put on the wire, with\n"
-        + "# the one normalisation named below.\n"
+        + "# listener: BaseHttpServer bound to 127.0.0.1 with the pin's UrlModule and two rez'd\n"
+        + "# LSL scripts beside it, the second made for the last two cases. Every answer below is\n"
+        + "# the bytes the listener put on the wire, with the one normalisation named below.\n"
         + "#\n"
         + "# Regenerate: cargo xtask url-listener generate\n"
         + "# Check:      cargo xtask url-listener verify\n"

@@ -46,11 +46,14 @@ namespace Ferroan.UrlListenerOracle;
 /// </list>
 ///
 /// <para>
-/// Nothing else is replaced. The two fixed UUIDs the recorder rez's its prim
-/// with, the part name, the region name and location, the loopback address and
-/// every byte of an answer are the same on every run and stay exactly as they
+/// Nothing else is replaced. The fixed UUIDs the recorder rez's its two prims
+/// with, the two part names, the region name and location, the loopback address
+/// and every byte of an answer are the same on every run and stay exactly as they
 /// were recorded — which is what makes a one-byte change in an answer a failure
-/// rather than a token.
+/// rather than a token. The second prim's key and name are among them and reach
+/// the last two cases' answers under <c>X-SecondLife-Object-Key</c> and
+/// <c>X-SecondLife-Object-Name</c>, which is the point of their being fixed: the
+/// fixture says which of the two objects answered, and not only the run's logs.
 /// </para>
 ///
 /// <para>
