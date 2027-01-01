@@ -3218,9 +3218,13 @@ static class Program
                 // notecard, because `TaskInventoryItem`'s own constructor sets it
                 // (`TaskInventoryItem.cs` 172-176) whatever the item's type, and
                 // the property's remark (141-145) says it cannot be relied on at
-                // other times. The object arm's save writes `item.AssetID` and
-                // nothing else (Scene.Inventory.cs 852-856), so what the record
-                // carries after it is what the constructor put there before it.
+                // other times. The object arm's save assigns `item.AssetID` on
+                // the row and no other field of it (Scene.Inventory.cs 852-856),
+                // so what the record carries after it is what the constructor put
+                // there before it. 856 is `UpdateInventoryItem` and not an
+                // assignment, so it also steps `m_inventorySerial` and fires
+                // `Changed.INVENTORY` (SceneObjectPartInventory.cs 1439-1441);
+                // neither of those is a field of the row this comment is about.
             }, false);
             return s.ItemId;
         }

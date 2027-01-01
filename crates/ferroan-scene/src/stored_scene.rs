@@ -9227,6 +9227,19 @@ impl StoredScene {
     /// Ferroan recomputes an object's effective permissions per request through
     /// [`crate::ActionPermissions`] and keeps no cached aggregate to invalidate,
     /// as [`Self::set_item_running`] records for the same pin call's neighbour.
+    ///
+    /// The pin's `UpdateInventoryItem` runs three effects inside the branch that
+    /// found the row and this method carries the first: `m_inventorySerial++`
+    /// (1439), stepped below with [`Self::remove_inventory_item`]'s own
+    /// arithmetic. The other two belong to the caller and not to the store,
+    /// because both reach things a stored part holds no copy of:
+    /// `m_part.TriggerScriptChangedEvent(Changed.INVENTORY)` (1440–1441), which
+    /// is [`Scene::post_part_changed`](crate::Scene::post_part_changed) over the
+    /// part's LSL items, and `considerChanged`'s three (1443–1448), whose
+    /// `HasGroupChanged` is the `stamp_changed` below and whose
+    /// `HasInventoryChanged` has no Ferroan field. Both saves post the event
+    /// after a successful write, as the review of 31 December asked and as
+    /// `frame/scene_object_item_save.rs` records for each arm.
     pub(crate) fn set_item_asset(
         &self,
         local_id: u32,
@@ -9250,6 +9263,19 @@ impl StoredScene {
         item.running = running;
         item.flags = flags;
         item.experience_id = experience;
+        // The pin's `m_inventorySerial++` (1439), inside the branch that found
+        // the row and unconditional within it, so a repoint onto the asset the
+        // row already held still steps. The step is the one
+        // [`Self::remove_inventory_item`] takes and the one the pin's
+        // `RemoveInventoryItem` runs at 1490 — the field's own value, 0 when the
+        // store load left it unset, wrapping at the type's maximum as the pin's
+        // unchecked `uint` `++` does — and it is what
+        // [`Self::with_task_inventory_source`] hands
+        // `request_inventory_file` as its `serial`. Without it a part whose
+        // contents a viewer has already asked for answers every later request
+        // from the cached file, because 1543-1547 rebuilds only when the serial
+        // moved, and the file carries the asset id this write replaced.
+        owned.inventory_serial = Some(owned.inventory_serial.unwrap_or(0).wrapping_add(1));
         {
             let mut runtime = self.runtime();
             if let Some(prim) = runtime.parts.get_mut(&local_id) {

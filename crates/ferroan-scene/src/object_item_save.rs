@@ -248,7 +248,9 @@ pub struct ObjectItemCommit {
     pub asset_id: Uuid,
     /// `is_script_running`, the offer's own read (`UpdateItemAsset.cs` 251-252).
     /// The notecard arm ignores it: `CapsUpdateItemAsset`'s object branch
-    /// writes the asset id and nothing else.
+    /// assigns no field of the row beside the asset id (852-856), and 856's
+    /// `UpdateInventoryItem` steps the part's inventory serial and fires
+    /// `Changed.INVENTORY` (1439-1441) without touching it.
     pub running: bool,
     /// `experience`, the offer's own read (253-254). The script arm writes it onto
     /// the row at 947; the notecard arm ignores it.

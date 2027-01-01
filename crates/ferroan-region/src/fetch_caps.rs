@@ -9295,11 +9295,16 @@ mod tests {
                         row.asset_id, expected,
                         "{name}: the asset the save left the row on"
                     );
-                    // 852-856 writes the asset and nothing else, so every other
-                    // field is the row it was seeded with: the name and the
-                    // description the asset was minted from, the two types, the
-                    // flags, and the two the pin's own constructor defaults and
-                    // leaves alone (`TaskInventoryItem.cs` 172-176).
+                    // 852-856 assigns the asset on the row and no other field
+                    // of it, so every other field is the row it was seeded
+                    // with: the name and the description the asset was minted
+                    // from, the two types, the flags, and the two the pin's own
+                    // constructor defaults and leaves alone
+                    // (`TaskInventoryItem.cs` 172-176). 856 is not the whole of
+                    // the write — `UpdateInventoryItem` also steps
+                    // `m_inventorySerial` and fires `Changed.INVENTORY`
+                    // (`SceneObjectPartInventory.cs` 1439-1441) — but neither
+                    // of those is a field of the row this compares.
                     assert_eq!(
                         row.name,
                         recorded["name"].as_str().expect("a row name"),
@@ -9343,12 +9348,13 @@ mod tests {
                     );
                 }
                 // 853-854 stores the document 852 minted from the row's own
-                // words, and the recording now carries it: 856 writes the asset
-                // id and nothing else, so the row above witnesses the repoint and
-                // not the asset. The cases that were refused or minted no uploader
-                // name none, and `stored` counts the store's own POSTs, so this
-                // match is the recording and the run agreeing about how many
-                // documents were stored and, where one was, what it holds.
+                // words, and the recording now carries it: 856 assigns the asset
+                // id on the row and no other field of it, so the row above
+                // witnesses the repoint and not the asset. The cases that were
+                // refused or minted no uploader name none, and `stored` counts
+                // the store's own POSTs, so this match is the recording and the
+                // run agreeing about how many documents were stored and, where
+                // one was, what it holds.
                 match (case.get("stored").filter(|row| !row.is_null()), stored) {
                     (Some(recorded), 1) => {
                         assert_stored_document(name, recorded, &rig.mock.stored_asset());

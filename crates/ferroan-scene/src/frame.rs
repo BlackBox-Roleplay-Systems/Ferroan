@@ -44337,6 +44337,11 @@ mod tests {
     mod oar_parcels_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    // Q896's two effects of 856's `UpdateInventoryItem` that are not fields of the
+    // row: the inventory serial the contents cache is keyed on and the
+    // `Changed.INVENTORY` a listening script hears. Named for what it witnesses and
+    // not with a `_replay` suffix, because no recording drives it.
+    mod object_item_save_effects;
     mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;

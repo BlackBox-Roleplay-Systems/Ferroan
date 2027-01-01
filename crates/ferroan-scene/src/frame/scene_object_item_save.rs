@@ -422,6 +422,24 @@ impl Scene {
             )
             .is_some();
         if written {
+            // 948's `UpdateInventoryItem(item)` is the one-argument overload
+            // too, so it carries the same two effects the notecard arm's does:
+            // the serial step inside [`StoredScene::set_item_asset`] and
+            // `TriggerScriptChangedEvent(Changed.INVENTORY)` (1440-1441), which
+            // is this post. The pin runs it after 927's
+            // `RemoveScriptInstance`, whose `RemoveScriptEvents(itemId)`
+            // (`SceneObjectPartInventory.cs` 787, over `SceneObjectPart.cs`
+            // 3212-3229) has already taken the stopping instance's
+            // subscription; Ferroan's counterpart of that stop is recorded
+            // above and reaches the script thread on the **next** frame
+            // iteration (`frame/run.rs` 603-672), so the walk below still finds
+            // the item and the post may reach an instance the pin has already
+            // unsubscribed. The arm is refused at the region while this row is
+            // open and no case drives it, so the difference is recorded here and
+            // in [docs/found/Q896.md](../../../docs/found/Q896.md) rather than
+            // guarded against: a guard would have to know when the drain ran,
+            // which is the frame's business and not this write's.
+            self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
             ObjectItemSaveAnswer::Saved { stopped: true }
         } else {
             ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoItem)
@@ -453,10 +471,16 @@ impl Scene {
     /// agent arm passes a zero object.
     ///
     /// The write carries the row's own `running`, `flags` and `experience_id`
-    /// unchanged: the branch writes `item.AssetID` and nothing else (852-856),
-    /// where the script arm writes three more words.
+    /// unchanged: the branch assigns no field of the row beside `item.AssetID`
+    /// (852-856), where the script arm writes three more words.
     /// [`StoredScene::set_item_asset`] takes all four because the pin's script arm
     /// mutates one row once, and the notecard arm hands back what it read.
+    /// 856 is not the whole of the write, though: it is
+    /// `sop.Inventory.UpdateInventoryItem(item)`, whose one-argument overload
+    /// passes `fireScriptEvents: true, considerChanged: true`
+    /// (`SceneObjectPartInventory.cs` 1400-1403) and so steps the part's
+    /// inventory serial (1439) and fires `Changed.INVENTORY` (1440-1441) as
+    /// well. The store steps the serial and this method posts the event.
     fn commit_object_notecard(
         &self,
         agent: Uuid,
@@ -506,11 +530,28 @@ impl Scene {
                 row.experience_id,
             )
             .is_some();
-        if written {
-            ObjectItemSaveAnswer::Saved { stopped: false }
-        } else {
-            ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoItem)
+        if !written {
+            return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoItem);
         }
+        // 856's `UpdateInventoryItem(item)` is the one-argument overload, which
+        // passes `fireScriptEvents: true, considerChanged: true`
+        // (`SceneObjectPartInventory.cs` 1400-1403), so the row's write carries
+        // two effects beside the asset id: `m_inventorySerial++` (1439), which
+        // [`StoredScene::set_item_asset`] steps, and
+        // `m_part.TriggerScriptChangedEvent(Changed.INVENTORY)` (1440-1441),
+        // which is this. The post runs after the write and not before, because
+        // the pin's is inside the branch that found the row: a part the store
+        // will not hand a target for steps nothing and posts nothing.
+        //
+        // The event is what a configuration notecard's reader waits for — a
+        // script that reloads itself on `changed(integer c) { if (c &
+        // CHANGED_INVENTORY) llResetScript(); }` hears the save here and not
+        // only at its own start. `considerChanged`'s other two (1443-1448) are
+        // the group's: `HasGroupChanged` is the stamp the write ran and
+        // `HasInventoryChanged` has no Ferroan field, as
+        // [`StoredScene::set_item_asset`]'s doc records.
+        self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
+        ObjectItemSaveAnswer::Saved { stopped: false }
     }
 
     /// Run one of the scene's object gates against one part and one item, through
