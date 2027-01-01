@@ -11,6 +11,7 @@ using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenCaps;
 using OpenSim.Region.CoreModules.Avatar.Inventory.Transfer;
+using OpenSim.Region.CoreModules.Framework.InventoryAccess;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
@@ -879,6 +880,29 @@ static class Program
     /// </summary>
     const string EditParentFolderName = "the root's parent";
 
+    // Q948's ids, as constants and not as the `static readonly UUID`s the runs above
+    // use, because a record's default argument has to be a compile-time constant and
+    // a `UUID` is not one (`NoUuid` above is the same reason). `D0`-`D6` and not
+    // `CB`-`CD`: the run above reserves `C0`-`CC` and the next free run after it
+    // starts at `D0`.
+    const string CreateFolderId = "00000000-0000-4000-8000-0000000000D0";
+    const string CreateParentId = "00000000-0000-4000-8000-0000000000D1";
+    const string CreateStoredId = "00000000-0000-4000-8000-0000000000D2";
+    const string CreateStoredParentId = "00000000-0000-4000-8000-0000000000D3";
+    const string CreateReplacedAssetId = "00000000-0000-4000-8000-0000000000D4";
+    const string CreateEnvironmentAssetId = "00000000-0000-4000-8000-0000000000D5";
+    const string CreateTransactionId = "00000000-0000-4000-8000-0000000000D6";
+
+    /// <summary>
+    /// The creation date a create case carries when it is not testing the decoder's
+    /// own clock. <c>LLClientView.HandleCreateInventoryItem</c> (10411-10427) raises
+    /// the event with <c>Util.UnixTimeSinceEpoch()</c> at 10426 and the module hands
+    /// that value straight to <c>Scene.CreateNewInventoryItem</c>, which stores it in
+    /// the item at 1770, so a case that names its own date witnesses the pass-through
+    /// and a case that leaves this null witnesses the clock.
+    /// </summary>
+    const int CreateFixedDate = 1_600_000_000;
+
     /// <summary>The id a packet's nil fields carry, written out because a record's
     /// default has to be a compile-time constant and a `UUID` is not one.</summary>
     const string NoUuid = "00000000-0000-0000-0000-000000000000";
@@ -1315,6 +1339,363 @@ static class Program
             ScriptCreatorsAreAdminsOnly: true),
     ];
 
+    /// <summary>
+    /// Q948 (P5.117): one create-item request — the eleven arguments
+    /// <c>LLClientView.HandleCreateInventoryItem</c> (10411-10427) raises
+    /// <c>BasicInventoryAccessModule.CreateNewInventoryItem</c> (162-302) with — and
+    /// the answers the rig's fakes give.
+    ///
+    /// <c>CreationDate</c> null stands for the decoder's own
+    /// <c>Util.UnixTimeSinceEpoch()</c> at 10426, which is what a viewer's packet
+    /// reaches the module with; a value stands for a date the case names, and
+    /// witnesses 1769's pass-through into the item instead.
+    ///
+    /// The four folder answers describe the row <c>GetFolder</c> (173) gives: present
+    /// and owned by the caller, missing (so 177's <c>GetFolderForType</c> fallback
+    /// runs when <c>invType</c> is a defined <c>FolderType</c>), or present but owned
+    /// by somebody else (so 182-184's owner test refuses). <c>FolderType</c> is
+    /// recorded so a case can seat a row of any type, including the zero one.
+    ///
+    /// <c>StoreAnswer</c> is what the asset service's <c>Store</c> answers a
+    /// landmark's asset with, spelled as the connector's own outcomes
+    /// (<c>AssetServicesConnector.cs</c> 314-374): <c>keep</c> echoes the drawn id,
+    /// <c>replace</c> answers with another UUID and so rewrites the asset's id at
+    /// 366-373 — which moves <c>FullID</c> as well, because <c>AssetMetadata.ID</c>'s
+    /// setter keeps the two in step — and <c>empty</c> is an empty or zero answer
+    /// (362-364), which is also what the connector's own catch at 353-360 ends in.
+    /// <c>Store</c> never throws out of the connector, so no case makes it.
+    /// </summary>
+    record CreateCase(
+        string Name,
+        sbyte InvType = (sbyte)InventoryType.Object,
+        sbyte Type = (sbyte)AssetType.Object,
+        string ItemName = "A Created Item",
+        string Description = "a description",
+        uint NextOwnerMask = FullPerm,
+        int? CreationDate = CreateFixedDate,
+        string FolderId = CreateFolderId,
+        string TransactionId = NoUuid,
+        uint CallbackId = 71,
+        bool Present = true,
+        bool AllowCreate = true,
+        bool ScriptCreatorsAreAdminsOnly = false,
+        bool FolderMissing = false,
+        bool FolderOwnedByOther = false,
+        short FolderType = (short)FolderType.Object,
+        string FolderName = "the named folder",
+        int AddRefusals = 0,
+        bool NoFallbackFolder = false,
+        bool AddThrows = false,
+        string StoreAnswer = "keep",
+        bool EnvironmentModule = false,
+        string EnvironmentAssetId = CreateEnvironmentAssetId,
+        byte SubType = 0);
+
+    static readonly CreateCase[] Creates =
+    [
+        // The plain road, and the shape every other case is read against: the folder
+        // the packet names is present and owned by the caller, so 173's read answers
+        // and neither 177's fallback nor 182-184's refusal runs; the add is accepted,
+        // so 1777's create-update is the reply and the callback id is the packet's.
+        // The asset id is `UUID.Zero` (291), the two masks the module sets four times
+        // are `AllAndExport` (0x9e000) and the every-one and group masks are the two
+        // zeros at 201-202, and the flags are the zero at 203 because no arm of 224's
+        // switch ran.
+        new("create-an-object"),
+        // 260-269: a notecard's asset id is `Constants.EmptyNotecardID` (78), named at
+        // 264, and not a zero, and the item's asset type is the packet's own.
+        new(
+            "create-a-notecard",
+            (sbyte)InventoryType.Notecard, (sbyte)AssetType.Notecard, "A Blank Page"),
+        // 270-279: a material's asset id is `Constants.DefaultMaterialID` (82), named at
+        // 274. The
+        // arm sets no flags, so a subtype the packet carried is dropped here and not
+        // kept as 228's settings arm keeps it.
+        new(
+            "create-a-material",
+            (sbyte)InventoryType.Material, (sbyte)AssetType.Material, "A Surface",
+            SubType: 3),
+        // 281-284: clothing and bodypart are the two arms that keep the packet's
+        // subtype, at 203's zero and 283's `flags = subType`. This is the clothing
+        // half of that pair; the bodypart half is the next case.
+        new(
+            "create-clothing-keeps-its-subtype",
+            (sbyte)InventoryType.Wearable, (sbyte)AssetType.Clothing, "A Jacket",
+            SubType: 7),
+        new(
+            "create-a-bodypart-keeps-its-subtype",
+            (sbyte)InventoryType.Wearable, (sbyte)AssetType.Bodypart, "A Left Arm",
+            SubType: 9),
+        // 205-223: the landmark branch. `GenerateLandmark` (304-313) formats the
+        // region's own id, the presence's absolute position and its region handle
+        // with the invariant culture, `osUTF8.GetASCIIBytes` turns the text into the
+        // asset's data at 208, and 214-215 store it while 218 reads `asset.FullID`
+        // and `asset.Type` back. The two masks are the landmark's own: the group mask is
+        // `AllAndExport` and the every-one mask is `AllAndExport` without `Modify`
+        // (211-212). `prefix` and `suffix` are both empty at 305-306, so the name and
+        // the description reach the item unchanged.
+        new(
+            "create-a-landmark",
+            (sbyte)InventoryType.Landmark, (sbyte)AssetType.Landmark, "Home"),
+        // The same branch, with the asset service answering the store with another
+        // UUID. `AssetServicesConnector.Store` rewrites the asset's id at 366-373 and
+        // `AssetMetadata.ID`'s setter (`Source/OpenSim.Framework/AssetBase.cs`
+        // 321-330) parses that value into `m_fullid` at 325 as well as into `m_id`, so
+        // 218's `asset.FullID` reads the answer and **not** the id `CreateAsset` drew
+        // at `Scene.Inventory.cs` 1652. This is the case that tells the two apart: the
+        // item's asset id is the fixture's replacement and the stored asset says the
+        // id the item was given is not the one that was drawn.
+        new(
+            "create-a-landmark-whose-store-answers-with-another-uuid",
+            (sbyte)InventoryType.Landmark, (sbyte)AssetType.Landmark, "A Moved Home",
+            StoreAnswer: "replace"),
+        // The same branch with an empty answer, which is 362-364's spelling of a
+        // server that answered nothing and of the connector's own catch at 353-360.
+        // The asset's id is left as `Store`'s first branch set it at 320-338 — the
+        // drawn one — so the item carries the drawn id and the recorded asset says so.
+        // A replay that took the store's answer as the item's asset id would differ
+        // here and in the case above.
+        new(
+            "create-a-landmark-whose-store-answers-with-nothing",
+            (sbyte)InventoryType.Landmark, (sbyte)AssetType.Landmark, "A Nowhere Home",
+            StoreAnswer: "empty"),
+        // 226-246: the settings arm. The flags are the packet's subtype (228) and the
+        // asset id is the environment module's own default (232).
+        new(
+            "create-a-settings-item",
+            (sbyte)InventoryType.Settings, (sbyte)AssetType.Settings, "Water",
+            EnvironmentModule: true, SubType: 4),
+        // 230-231: no environment module is registered, so the arm returns before
+        // reading an asset and before any write. The recording is empty, and so is
+        // the next case's — the two are told apart by the module's presence and not
+        // by anything the viewer was sent.
+        new(
+            "create-a-settings-item-with-no-environment-module",
+            (sbyte)InventoryType.Settings, (sbyte)AssetType.Settings, "Water"),
+        // 233-238: the module answers a zero asset, so 235-237 log and return. No
+        // write, no reply.
+        new(
+            "create-a-settings-item-whose-default-asset-is-nil",
+            (sbyte)InventoryType.Settings, (sbyte)AssetType.Settings, "Water",
+            EnvironmentModule: true, EnvironmentAssetId: NoUuid),
+        // 247-259: a script. `GetDefaultScriptAsset` (`Scene.Inventory.cs` 211-231)
+        // takes the packet's subtype as the compile target and, with no script engine
+        // registered, `AnyEngineAcceptsCompileTarget` (215) is false, so the
+        // target falls back to unspecified and 217's `WithTarget` clears the subtype
+        // byte off the flags: the item's asset id is `Constants.DefaultScriptID` (73)
+        // and its flags are zero although the packet asked for Lua.
+        new(
+            "create-a-script",
+            (sbyte)InventoryType.LSL, (sbyte)AssetType.LSLText, "A Script",
+            SubType: 1),
+        // 170-171: the create gate refused by the shipped rule and not by a handler
+        // this file wrote. `DefaultPermissionsModule` with `allowed_script_creators =
+        // Administrators` and `allow_grid_gods = true` runs `CanCreateUserInventory`
+        // (`PermissionsModule.cs` 2478-2488), whose LSL clause asks whether the
+        // caller is an administrator; the presence is built with no user account, so
+        // its `GodController.UserLevel` is 0 (`ScenePresence.cs` 1208-1218) and the
+        // answer is false. The gate returns at 171, so **173's folder read is never
+        // reached** and the four recorded sequences are empty.
+        new(
+            "create-a-script-restricted-to-administrators",
+            (sbyte)InventoryType.LSL, (sbyte)AssetType.LSLText, "A Script",
+            ScriptCreatorsAreAdminsOnly: true),
+        // 170-171 with the rig's own handler instead of the shipped rule, for the
+        // road a region with no permissions module takes: the hub answers false and
+        // nothing at all happens, not even the read.
+        new(
+            "create-refused-by-the-create-gate",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AllowCreate: false),
+        // 199-302 with no presence: 173's read is spent first and 182-184's tests
+        // pass, then 199's `TryGetScenePresence` fails and 297-301 log. The order is
+        // the evidence — a replay that checked for the presence before reading the
+        // folder would record one call and not two.
+        new(
+            "create-with-no-presence",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            Present: false),
+        // 182-184: the folder is the caller's but belongs to somebody else, so the
+        // method returns. 177's fallback does not run, because the row is not null,
+        // and this is the case that tells the owner test apart from the missing-folder
+        // test below.
+        new(
+            "create-in-a-folder-owned-by-another-agent",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            FolderOwnedByOther: true),
+        // 173-180: the folder is missing and `invType` is a defined `FolderType`, so
+        // 177's `GetFolderForType` runs and answers. The item's own folder is still
+        // the one the packet named — 177's result is used for the owner test and for
+        // nothing else — and `Scene.AddInventoryItem` (614-671) accepts it because
+        // its folder is not nil.
+        new(
+            "create-in-a-missing-folder",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            FolderMissing: true),
+        // 177-180 with an `invType` `FolderType` declares no member of: `Wearable` is
+        // 18 and the enum above stops at 16, so `Enum.IsDefined` is false, the
+        // fallback does not run and 181's null test refuses. Two calls and silence.
+        new(
+            "create-in-a-missing-folder-of-an-undefined-type",
+            (sbyte)InventoryType.Wearable, (sbyte)AssetType.Object, "An Attachment",
+            FolderMissing: true),
+        // 616's first add is refused, so `Scene.AddInventoryItem` walks its fallback:
+        // `AssetType.Object` is 6 and `FolderType` declares 6, so 628's
+        // `Enum.IsDefined` is true and 629's `GetFolderForType` runs and answers;
+        // 652's second add takes the item and 658-662's `ChangePlacement` runs against
+        // the installed presence. The item therefore lands in `ObjectFolder` and not
+        // in the folder the packet named, and 1779-1785's alert is **not** sent: the
+        // add succeeded on the fallback. The three viewer messages are 681's remove,
+        // 682's bulk update and 686's alert, whose text carries 680's parent folder
+        // name. `EditFolderForType` and `EditRootFolder` are the link block's two
+        // fakes and answer as they do there, so the call strings are comparable.
+        new(
+            "create-the-first-add-is-refused",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddRefusals: 1),
+        // 1779-1785: the add is refused *and* the fallback finds no folder, which is
+        // the only road to the dialog module's alert. `NoFallbackFolder` makes the
+        // rig's two folder fakes answer null, so 628's type folder is null, 639's root
+        // folder is null and 646-648 log and return false; 1775's test then fails and
+        // 1781 sends "Failed to create item". Both lookups are still recorded, because
+        // they ran.
+        new(
+            "create-the-add-is-refused-and-no-folder-is-found",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddRefusals: 1, NoFallbackFolder: true),
+        // The pin's connector catches nothing (`XInventoryServicesConnector.cs`
+        // 448-485), so a write that throws escapes 616 and out of 1777's caller. The
+        // throw is the point: `threw` says the run ended at the add and not at the
+        // reply, and `calls` stops where it stopped.
+        new(
+            "create-the-add-throws",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddThrows: true),
+        // 1772-1774: an animation set. `AnimationSet.enforceItemPermitions(item, true)`
+        // (`Source/OpenSim.Framework/AnimationSet.cs` 59-85) takes the base and current
+        // masks down to `createBasePermitions` (39, `All` = 581632, which carries no
+        // export bit), the next-owner mask down to `createNextPermitions` (40,
+        // `Copy | Modify` = 49152) and clears the group and every-one masks. The three
+        // are `&=` and not assignments, so a mask the caller built narrower than those
+        // stays narrower — and this case's next-owner mask is `FullPerm`, wider than
+        // 49152, so the narrowing is visible.
+        new(
+            "create-an-animation-set",
+            (sbyte)CustomInventoryType.AnimationSet, (sbyte)AssetType.Object, "An Outfit"),
+        // 185-197: a non-zero transaction id, and no `AgentTransactionsModule` on the
+        // scene, so 189-190's test is false and the method falls through to 199. The
+        // transaction is carried to the scene method and read by nothing, which is the
+        // fact this case records.
+        new(
+            "create-with-a-transaction-id",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            TransactionId: CreateTransactionId),
+        // 1769's pass-through with the decoder's own clock instead of a date the case
+        // names: `creationDate` is null in the recording and `creationDateIsNow` is
+        // true, which is what 10426's `Util.UnixTimeSinceEpoch()` leaves behind.
+        new(
+            "create-with-the-decoders-own-creation-date",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            CreationDate: null),
+    ];
+
+    /// <summary>
+    /// Q948: one of the viewer's four folder packets, which
+    /// <c>LLClientView</c>'s decoders (10372-10477) raise on the scene's four public
+    /// handlers (<c>Scene.PacketHandlers.cs</c> 639-735). <c>Op</c> names which one.
+    ///
+    /// The three row answers describe what <c>GetFolder</c> gives the update and move
+    /// handlers: a row present and owned by the caller, a row missing (so neither
+    /// handler writes), or a row of type zero — the folder the zero-type case asks
+    /// about, which <c>FolderType</c> spells as its <c>Texture</c> member and which no
+    /// handler reads, so it is carried through the read and the write unchanged.
+    /// </summary>
+    record FolderCase(
+        string Name,
+        string Op,
+        string FolderId = CreateStoredId,
+        string ParentId = CreateStoredParentId,
+        ushort Type = (ushort)FolderType.Object,
+        string Label = "A Renamed Folder",
+        bool RowMissing = false,
+        bool RowOwnedByOther = false,
+        short RowType = (short)FolderType.Object,
+        string RowName = "the stored folder",
+        string RowParentId = CreateParentId,
+        bool WriteRefused = false,
+        bool WriteThrows = false);
+
+    static readonly FolderCase[] Folders =
+    [
+        // 639-649: the create handler builds the row at 642 from the packet's own five
+        // fields — the id, the name, the caller's agent id, the type widened to a
+        // short and the parent — with version 1, and hands it straight to
+        // `AddFolder` at 643. There is no read and no reply: the only answer a refusal gets
+        // is 645's log line.
+        new("create-a-folder", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: (ushort)FolderType.Object, Label: "A New Folder"),
+        // The zero type. `FolderType` declares no member spelled zero — its lowest is
+        // `Texture = 0` — so a packet carrying 0 is a defined type at the pin and the
+        // handler widens it to a short and stores it without comment. The recording
+        // carries the 0 in and the 0 out, which is the whole of what the handler does
+        // with it.
+        new("create-a-folder-of-type-zero", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: 0, Label: "A Zero Folder"),
+        // 643-648: the service refuses, so 645 logs a warning and the handler ends.
+        // No alert reaches the viewer and no second call is made.
+        new("create-a-folder-the-service-refuses", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: (ushort)FolderType.Object, Label: "A Refused Folder", WriteRefused: true),
+        // The connector catches nothing (`XInventoryServicesConnector.cs` 344-358), so
+        // a write that throws escapes 643 and out of the handler. `LLClientView`'s
+        // create-folder decoder does not loop (10372-10380), so there is nothing
+        // behind the throw.
+        new("create-a-folder-that-throws", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: (ushort)FolderType.Object, Label: "A Throwing Folder", WriteThrows: true),
+        // 660-679: the update handler reads the row, overwrites its name, type and
+        // parent in place and hands the same object back to `UpdateFolder`. The
+        // recording carries the row as the write was given it, so the three fields the
+        // packet named are the packet's and the id, the owner and the version are the
+        // stored row's. The packet's parent is not the stored row's, so the write shows
+        // all three changed and not a parent the row already had.
+        new("update-a-folder", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", ParentId: CreateStoredParentId),
+        // 667's null test: no row, so no write at all. The read is the only call.
+        new("update-a-folder-that-is-missing", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", RowMissing: true),
+        // The stored row's own type is zero, which the packet's type replaces at 670.
+        // This is the zero-type folder on the update road: the read carries the 0 and
+        // the write does not, because 668 overwrites it.
+        new("update-a-folder-stored-with-type-zero", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", RowType: 0),
+        // 672-677: the service refuses, so 674 logs an error. The row was still read
+        // and still mutated, and the recording carries the mutated row because the
+        // handler handed it to the write.
+        new("update-a-folder-the-service-refuses", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", WriteRefused: true),
+        // 681-697: the move handler reads the row, sets its parent at 686 and calls
+        // `MoveFolder` at 687. A refusal logs 688's warning; a row that is missing logs
+        // 694's and writes nothing, which is the case below.
+        new("move-a-folder", "move", ParentId: CreateStoredParentId),
+        new("move-a-folder-that-is-missing", "move", ParentId: CreateStoredParentId, RowMissing: true),
+        new("move-a-folder-the-service-refuses", "move", ParentId: CreateStoredParentId, WriteRefused: true),
+        // 703-718 and 720-735: the purge handler hands the work to
+        // `Util.FireAndForget`, whose default is `QueueUserWorkItem` (`Util.cs`
+        // 193-194), so `PurgeFolder` runs on a pool thread and the handler has already
+        // returned. The rig waits for the call and records `purged`, which is whether
+        // it landed at all; the row is built by 722 with the folder's id and the
+        // caller's agent id and nothing else.
+        new("purge-a-folder", "purge"),
+        new("purge-a-folder-the-service-refuses", "purge", WriteRefused: true),
+        // 732-734: `PurgeFolderAsync` catches, so a throw here is a log line and not
+        // an escape. The handler's own 715-717 catch is never reached, because the
+        // work is on another thread by then.
+        new("purge-a-folder-that-throws", "purge", WriteThrows: true),
+    ];
+
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
     static readonly int Now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -1345,6 +1726,14 @@ static class Program
         var updateRows = Updates.Select(input => new { input, expected = ObserveUpdate(input) }).ToArray();
         var copyRows = Copies.Select(input => new { input, expected = ObserveCopy(input) }).ToArray();
         var linkRows = Links.Select(input => new { input, expected = ObserveLink(input) }).ToArray();
+        // Q948: the viewer's own creates and the viewer's own folder packets. Neither
+        // enqueues an element — a create's reply is 1777's
+        // `SendInventoryItemCreateUpdate`, which the rig intercepts at the viewer
+        // boundary, and `Scene.ChangePlacement`'s 682 bulk update goes to the array
+        // overload at 13618, which records a call and nothing else — so these leave
+        // `Crc()` below counting exactly what it counted before Q948.
+        var createRows = Creates.Select(input => new { input, expected = ObserveCreate(input) }).ToArray();
+        var folderRows = Folders.Select(input => new { input, expected = ObserveFolder(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -1391,6 +1780,18 @@ static class Program
                     // Q912: the links. One case per packet, because 426's
                     // `InventoryBlock` is a `Single` and not a variable list.
                     links = linkRows,
+                    // Q948: the viewer's own creates. Each row's `createUpdates` is
+                    // the reply the viewer got and its `callbackIds` the callback id
+                    // the packet carried; `agentAlerts` carries 1781's text when the
+                    // add was refused and no folder was found; `storedAssets` carries
+                    // the landmark's asset as the store left it; and `threw` says the
+                    // run ended at the add and not at the reply.
+                    creates = createRows,
+                    // Q948: the viewer's own folder packets, one case per handler.
+                    // `folders` are the rows the handlers handed to a write, in the
+                    // order they were written, and `purged` says whether the purge's
+                    // pool thread landed at all.
+                    folders = folderRows,
                     // Q854: the inventory events the pinned scene subscribes a
                     // client's, which is what tells the move packet's live
                     // handler from the flags packet's dead one.
@@ -1429,7 +1830,8 @@ static class Program
         }
         Console.WriteLine(
             $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves + {removeRows.Length} removals"
-            + $" + {updateRows.Length} updates + {copyRows.Length} copies + {linkRows.Length} links {args[0]} passed");
+            + $" + {updateRows.Length} updates + {copyRows.Length} copies + {linkRows.Length} links"
+            + $" + {createRows.Length} creates + {folderRows.Length} folders {args[0]} passed");
         return 0;
     }
 
@@ -1450,10 +1852,12 @@ static class Program
         }
         // Q855's `removals` is not among these: it was added before the case-naming
         // branch and a reader comparing a removal reads the path from the `deep
-        // equals` fall-through below. Q912's three are, so a differing update, copy
-        // or link names its own case instead of reporting the whole array.
+        // equals` fall-through below. Q912's three and Q948's two are, so a differing
+        // update, copy, link, create or folder names its own case instead of reporting
+        // the whole array.
         if (path is "fixture.cases" or "fixture.responses" or "fixture.moves"
-            or "fixture.updates" or "fixture.copies" or "fixture.links")
+            or "fixture.updates" or "fixture.copies" or "fixture.links"
+            or "fixture.creates" or "fixture.folders")
         {
             string kind = path switch
             {
@@ -1462,7 +1866,9 @@ static class Program
                 "fixture.moves" => "move case",
                 "fixture.updates" => "update case",
                 "fixture.copies" => "copy case",
-                _ => "link case",
+                "fixture.links" => "link case",
+                "fixture.creates" => "create case",
+                _ => "folder case",
             };
             int index = 0;
             foreach (var row in observed.EnumerateArray())
@@ -1591,6 +1997,17 @@ static class Program
         // Q912: whether a block's write threw, which ends the pin's handler loop at
         // 10485 and leaves the blocks behind it unread.
         public bool Threw;
+
+        // Q948 (P5.117): the assets the create block's landmark road stored, described
+        // after the connector's own rewrite of the asset's id, and the folder rows the
+        // four folder handlers handed to a write, in the order they were written. Its
+        // own list and not `Folders`, whose `InventoryFolderBase` entries the folder
+        // give's walk records and which says nothing about which handler wrote a row.
+        // The counter `CreateCase.AddRefusals` closes over is a local of
+        // `ObserveCreate` and not a field here, because it belongs to one case and not
+        // to the rig.
+        public List<object> StoredAssets { get; } = [];
+        public List<InventoryFolderBase> FolderWrites { get; } = [];
     }
 
     /// <summary>One folder's items and subfolders, in storage order.</summary>
@@ -2349,6 +2766,502 @@ static class Program
         if (throws) throw new InvalidOperationException("the fixture's write failed");
         return true;
     }
+
+    /// <summary>
+    /// Q948 (P5.117): what the pinned
+    /// <c>BasicInventoryAccessModule.CreateNewInventoryItem</c> (162-302) does with
+    /// the eleven arguments <c>LLClientView.HandleCreateInventoryItem</c>
+    /// (10411-10427) raises it with, over a fake inventory service, a fake asset
+    /// service, a fake viewer and — when a case asks for one — a real presence.
+    ///
+    /// The module is the pin's own class, compiled into the oracle by
+    /// <c>GiveOracle.csproj</c>, and it is built the way a region builds it:
+    /// <c>Initialise</c> (76-90) reads the <c>[Modules] InventoryAccessModule</c>
+    /// setting and <c>AddRegion</c> (107-118) stores the scene, registers the module
+    /// interface and subscribes <c>EventManager.OnNewClient</c>. The handler is then
+    /// invoked directly and not through that event, because <c>OnNewClient</c>
+    /// (119-122) is the wiring Q911's row records and what this block records is the
+    /// handler's own order, its masks and its replies.
+    ///
+    /// The eleventh argument is the one place the rig and the decoder differ in
+    /// spelling and not in value: the delegate
+    /// (<c>Source/OpenSim/Framework/IClientAPI.cs</c> 240-242) names it
+    /// <c>everyoneMask</c> while the module's own parameter (165) is
+    /// <c>nextOwnerMask</c>, and 10425 passes the packet's <c>NextOwnerMask</c>. The
+    /// rig passes the case's <c>NextOwnerMask</c>, which is the packet's field.
+    /// </summary>
+    static object ObserveCreate(CreateCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        // 309's `presence.Scene.RegionInfo.RegionID`, which is the region's own id and
+        // not the estate's: a real region sets both, and a landmark text that carried
+        // a zero region id would not tell a replay which of the two 309 reads.
+        info.RegionID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        // The counter `CreateCase.AddRefusals` closes over, in the shape
+        // `ObserveLink`'s `adds` has: `616` and `652` are the two adds one item can
+        // make, so refusing the first and answering the second is what puts the item
+        // in the fallback folder with `658`'s `originalFolder.IsNotZero()` still true.
+        // `>` does not short circuit, so the counter advances on every add and a case
+        // that refuses none leaves it at zero.
+        var adds = 0;
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddItem" => CreateAddItem(rig, (InventoryItemBase)a[0], c, c.AddRefusals > adds++),
+            "GetFolder" => CreateGetFolder(rig, (UUID)a[0], (UUID)a[1], c),
+            "GetFolderForType" => CreateFolderForType(rig, (UUID)a[0], (FolderType)a[1], c),
+            "GetRootFolder" => CreateRootFolder(rig, (UUID)a[0], c),
+            _ => Unexpected(rig, m),
+        });
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        scene.RegisterModuleInterface<IAssetService>(CreateAssets(rig, c));
+        // 1781's alert, for the same reason and the same cost as the link block's.
+        scene.SeedDialogModule(EditDialog(rig));
+        // The presence constructor's own read, `ScenePresence.cs` 1208, which throws
+        // a `NullReferenceException` on a scene with no user account service. The
+        // link block's fake (2245) is the same one answering null, so 1209's test
+        // fails and 1217 builds the presence with no account and a `GodController`
+        // whose `UserLevel` is 0 — which is the ordinary user
+        // `CreateCase.ScriptCreatorsAreAdminsOnly` asks about.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        // 229's read, and the only road to it: the module asks the scene for an
+        // `IEnvironmentModule` and returns at 230-231 when there is none, so a case
+        // that wants the settings arm registers one and a case that wants the null arm
+        // does not. The default asset is a value the case names and not a drawn one,
+        // so 232's result reaches the item as a recorded number.
+        if (c.EnvironmentModule)
+        {
+            scene.RegisterModuleInterface<IEnvironmentModule>(InputProxy.For<IEnvironmentModule>((m, a) => m switch
+            {
+                "GetDefaultAsset" => UUID.Parse(c.EnvironmentAssetId),
+                _ => Unexpected(rig, m),
+            }));
+        }
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        if (!c.AllowCreate && c.ScriptCreatorsAreAdminsOnly)
+        {
+            throw new InvalidOperationException(
+                "a create case cannot ask for the rig's synthetic create-gate refusal and the shipped permissions module at once");
+        }
+
+        if (c.ScriptCreatorsAreAdminsOnly)
+        {
+            // 170-171's gate answered by the pin's own module, configured exactly as
+            // the link block's is and for the reason recorded there: `allowed_script_creators
+            // = Administrators` is the restriction 2483's LSL clause tests, and
+            // `allow_grid_gods = true` is what makes the refusal rest on the *creator*
+            // rather than on a region that recognises no grid god at all.
+            var permissionsConfig = new IniConfigSource();
+            var permissionsSection = permissionsConfig.AddConfig("Permissions");
+            permissionsSection.Set("allowed_script_creators", "Administrators");
+            permissionsSection.Set("allow_grid_gods", "true");
+            var permissionsModule = new DefaultPermissionsModule();
+            permissionsModule.Initialise(permissionsConfig);
+            permissionsModule.AddRegion(scene);
+        }
+
+        if (!c.AllowCreate)
+        {
+            // 170-171's gate with the rig's own handler, for the road a region with no
+            // permissions module takes. The hub walks subscribed handlers and answers
+            // true when none is subscribed (`Scene.Permissions.cs` 1185-1197).
+            scene.Permissions.OnCreateUserInventory += (int _, UUID _) => false;
+        }
+
+        var creator = Client(rig, Sender, "Fixture Creator", "Fixture");
+        if (c.Present) AddPresence(scene, creator);
+
+        var moduleConfig = new IniConfigSource();
+        var moduleSection = moduleConfig.AddConfig("Modules");
+        moduleSection.Set("InventoryAccessModule", "BasicInventoryAccessModule");
+        var module = new BasicInventoryAccessModule();
+        module.Initialise(moduleConfig);
+        module.AddRegion(scene);
+
+        try
+        {
+            module.CreateNewInventoryItem(
+                creator, UUID.Parse(c.TransactionId), UUID.Parse(c.FolderId), c.CallbackId,
+                c.Description, c.ItemName, c.InvType, c.Type, c.SubType, c.NextOwnerMask,
+                c.CreationDate ?? Util.UnixTimeSinceEpoch());
+        }
+        catch (Exception)
+        {
+            // The connector catches nothing (`XInventoryServicesConnector.cs`
+            // 448-485), so a write that throws escapes 616 and out of 1777's caller.
+            rig.Threw = true;
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            createUpdates = rig.CreateUpdates.Select(item => DescribeCreate(item, c)).ToArray(),
+            callbackIds = rig.CallbackIds.ToArray(),
+            storedAssets = rig.StoredAssets.ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q948: <c>InventoryService.AddItem(item)</c>, reached from 1777 through
+    /// <c>Scene.AddInventoryItem</c>'s 616 and 652. A refused add is recorded as the
+    /// call and stored nowhere, for the reason <see cref="EditAddItem"/> records, and
+    /// a throwing one stands for an unreachable service.
+    /// </summary>
+    static bool CreateAddItem(Rig rig, InventoryItemBase item, CreateCase c, bool refuse)
+    {
+        rig.Calls.Add("addItem");
+        if (c.AddThrows) throw new InvalidOperationException("the fixture's write failed");
+        if (refuse) return false;
+        rig.Added.Add(item);
+        return true;
+    }
+
+    /// <summary>
+    /// Q948: the two reads 173 makes and the two 628-650 makes. The first is the
+    /// packet's own folder and answers the row the case seats; a read of any other id
+    /// is <c>Scene.ChangePlacement</c>'s 680 lookup of the fallback folder's parent,
+    /// and it answers the folder <see cref="EditGetFolder"/> answers for the link
+    /// block so the placement alert's text is the same text in both blocks.
+    /// </summary>
+    static InventoryFolderBase CreateGetFolder(Rig rig, UUID principal, UUID id, CreateCase c)
+    {
+        rig.Calls.Add($"getFolder:{id}");
+        if (!id.Equals(UUID.Parse(c.FolderId)))
+            return new InventoryFolderBase(EditParentFolder, EditParentFolderName, principal, UUID.Zero);
+        if (c.FolderMissing) return null;
+        return new InventoryFolderBase(id, c.FolderName, c.FolderOwnedByOther ? Other : principal, c.FolderType, UUID.Zero, 1);
+    }
+
+    /// <summary>
+    /// Q948: 177's <c>GetFolderForType</c> and 629-636's, which the two share because
+    /// both go through the inventory service and the call string carries the type
+    /// either way. <c>NoFallbackFolder</c> answers null to both, which is the only
+    /// road to 646-648's log and then to 1779-1785's alert.
+    /// </summary>
+    static InventoryFolderBase CreateFolderForType(Rig rig, UUID principal, FolderType type, CreateCase c)
+    {
+        rig.Calls.Add($"folderForType:{(int)type}");
+        return c.NoFallbackFolder ? null : new InventoryFolderBase(ObjectFolder, "objects", principal, UUID.Zero);
+    }
+
+    static InventoryFolderBase CreateRootFolder(Rig rig, UUID principal, CreateCase c)
+    {
+        rig.Calls.Add("rootFolder");
+        return c.NoFallbackFolder ? null : new InventoryFolderBase(RootFolder, "root", principal, UUID.Zero);
+    }
+
+    /// <summary>
+    /// Q948: the rig's asset service. The create path reaches it twice — 215's store
+    /// of a landmark's asset and <c>Scene.GetDefaultScriptAsset</c>'s
+    /// (<c>Scene.Inventory.cs</c> 211-231) metadata read and, only when a loaded
+    /// engine takes Lua, its store of the default script. No case registers a script
+    /// engine, so 215's <c>AnyEngineAcceptsCompileTarget</c> is false and the
+    /// metadata read is never reached; the stub is here so that a pin move which
+    /// starts reaching it records a call instead of failing the run.
+    /// </summary>
+    static IAssetService CreateAssets(Rig rig, CreateCase c) => InputProxy.For<IAssetService>((m, a) => m switch
+    {
+        "Store" => CreateStore(rig, (AssetBase)a[0], c),
+        "GetMetadata" => CreateGetMetadata(rig),
+        _ => Unexpected(rig, m),
+    });
+
+    static AssetBase CreateGetMetadata(Rig rig)
+    {
+        rig.Calls.Add("assetGetMetadata");
+        return null;
+    }
+
+    /// <summary>
+    /// Q948: <c>AssetServicesConnector.Store</c> (314-374), which the landmark branch
+    /// calls at 215 and whose answer it throws away. What reaches the item is therefore
+    /// the asset's own state after the store ran, and the fake applies the
+    /// connector's one mutation: an answer that is neither empty nor zero and that
+    /// differs from the asset's string id replaces it at 366-373.
+    ///
+    /// That assignment moves <c>FullID</c> as well as the string id, because
+    /// <c>AssetMetadata.ID</c>'s setter (<c>Source/OpenSim.Framework/AssetBase.cs</c>
+    /// 321-330) parses the value and keeps <c>m_fullid</c> in step with it at 325 —
+    /// and 218 reads <c>asset.FullID</c>. So an asset service that answers a landmark's store
+    /// with another UUID hands the item the answer and not the id
+    /// <c>Scene.CreateAsset</c> drew, and the <c>replace</c> case records that.
+    /// </summary>
+    static string CreateStore(Rig rig, AssetBase asset, CreateCase c)
+    {
+        rig.Calls.Add("assetStore");
+        // Read before the answer is applied: `Scene.CreateAsset` (1650-1657) drew it
+        // with `UUID.Random()` and the four-argument `AssetBase` constructor
+        // (106-124) put it in `FullID`, so this is the id the item would have carried
+        // had the store left the asset alone.
+        UUID drawn = asset.FullID;
+        string answer = c.StoreAnswer switch
+        {
+            "keep" => asset.ID,
+            "replace" => CreateReplacedAssetId,
+            "empty" => string.Empty,
+            _ => throw new InvalidOperationException(
+                $"the fixture's store answer {c.StoreAnswer} is not keep, replace or empty"),
+        };
+        if (!string.IsNullOrEmpty(answer) && answer != UUID.ZeroString && answer != asset.ID)
+            asset.ID = answer;
+        rig.StoredAssets.Add(DescribeAsset(asset, drawn));
+        return answer;
+    }
+
+    /// <summary>
+    /// One asset the rig's store was asked to keep, after the connector's own rewrite.
+    /// <c>Scene.CreateAsset</c> (1650-1657) draws <c>UUID.Random()</c>, so the drawn id
+    /// does not survive a second run as a value: the recording carries the fact that it
+    /// was a fresh version 4, whether the store's answer moved the asset off it, and —
+    /// when it did — the answer in place of the drawn one.
+    /// </summary>
+    static object DescribeAsset(AssetBase asset, UUID drawn)
+    {
+        bool kept = asset.FullID.Equals(drawn);
+        return new
+        {
+            name = asset.Name,
+            description = asset.Description,
+            assetType = asset.Type,
+            creatorId = asset.CreatorID,
+            dataLength = asset.Data?.Length ?? 0,
+            dataText = asset.Data is null ? null : Encoding.UTF8.GetString(asset.Data),
+            fullIdGenerated = drawn.Guid.Version == 4,
+            fullIdIsTheDrawnOne = kept,
+            storedId = kept ? "«drawn»" : asset.ID,
+        };
+    }
+
+    /// <summary>
+    /// One item <c>Scene.CreateNewInventoryItem</c>'s private core (1745-1786) built,
+    /// for a create case's reply. It carries the fields <see cref="DescribeNew"/>
+    /// carries for a copy or a link and one of its own: 1769 stores the creation date
+    /// the module was given, so a case that named its date records the value and a
+    /// case that left it null records the fact that the decoder's own
+    /// <c>Util.UnixTimeSinceEpoch()</c> (10426) reached it. Neither a raw run-time
+    /// value nor the absence of one survives a second run, so exactly one of the two
+    /// is present in every row.
+    /// </summary>
+    static object DescribeCreate(InventoryItemBase item, CreateCase c)
+    {
+        string assetId = CreateAssetIdValue(item.AssetID);
+        return new
+        {
+            idGenerated = item.ID.Guid.Version == 4,
+            assetId,
+            assetIdDrawn = assetId is null,
+            folder = item.Folder.ToString(),
+            owner = item.Owner.ToString(),
+            name = item.Name,
+            description = item.Description,
+            assetType = item.AssetType,
+            invType = item.InvType,
+            creatorId = item.CreatorId,
+            creatorData = item.CreatorData,
+            currentPermissions = item.CurrentPermissions,
+            basePermissions = item.BasePermissions,
+            nextPermissions = item.NextPermissions,
+            everyOnePermissions = item.EveryOnePermissions,
+            groupPermissions = item.GroupPermissions,
+            flags = item.Flags,
+            groupId = item.GroupID.ToString(),
+            groupOwned = item.GroupOwned,
+            saleType = (int)item.SaleType,
+            salePrice = item.SalePrice,
+            creationDate = c.CreationDate,
+            creationDateIsNow = c.CreationDate is null,
+            experienceId = item.ExperienceID.ToString(),
+        };
+    }
+
+    /// <summary>
+    /// The asset ids a create case's item carries as a value and not as a drawn one:
+    /// the zero every road but the landmark's passes (291), the three the module's own
+    /// arms name (264's <c>Constants.EmptyNotecardID</c>, 274's
+    /// <c>Constants.DefaultMaterialID</c> and <c>Scene.GetDefaultScriptAsset</c>'s
+    /// <c>Constants.DefaultScriptID</c>), the environment module's answer (232) and the
+    /// id an asset service's store answered a landmark with, which
+    /// <c>AssetMetadata.ID</c>'s setter (321-330) carries into <c>FullID</c> and so
+    /// into 218's argument. Two of the three constants are themselves version 4
+    /// (<c>Source/OpenSim.Framework/Constants.cs</c> 73 and 78), and so is every id in
+    /// this fixture's <c>D0</c>-<c>D6</c> run, so the test is membership and not the
+    /// version nibble <see cref="DescribeNew"/> uses for an item's own id.
+    /// </summary>
+    static string CreateAssetIdValue(UUID id) =>
+        id.IsZero()
+        || id == Constants.EmptyNotecardID
+        || id == Constants.DefaultMaterialID
+        || id == Constants.DefaultScriptID
+        || id.Equals(UUID.Parse(CreateEnvironmentAssetId))
+        || id.Equals(UUID.Parse(CreateReplacedAssetId))
+            ? id.ToString()
+            : null;
+
+    /// <summary>
+    /// Q948: what the pinned scene's four folder handlers
+    /// (<c>Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs</c>
+    /// 639-735) do with the arguments <c>LLClientView</c>'s decoders (10372-10477)
+    /// raise them with, over a fake inventory service and a fake viewer.
+    ///
+    /// The purge handler (703-718) hands its work to <c>Util.FireAndForget</c>, whose
+    /// default is <c>QueueUserWorkItem</c> (<c>Source/OpenSim.Framework/Util.cs</c>
+    /// 193-194), so <c>PurgeFolder</c> runs on a pool thread and the handler has
+    /// already returned by the time the rig could read the calls. The rig waits for
+    /// the call rather than recording an empty list, and the row's
+    /// <c>purged</c> says whether it landed at all — a wait that timed out would
+    /// record an empty list and pass a replay that never purges, which is the one
+    /// failure this block cannot afford.
+    /// </summary>
+    static object ObserveFolder(FolderCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        // The rows the fake holds, so that a handler which mutates the row it read
+        // (669-671, 686) hands the write the same object and the recording carries
+        // the row as it stood after the mutation.
+        var rows = new Dictionary<UUID, InventoryFolderBase>();
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddFolder" => FolderWrite(rig, "addFolder", (InventoryFolderBase)a[0], c),
+            "GetFolder" => FolderGetFolder(rig, (UUID)a[0], (UUID)a[1], c, rows),
+            "UpdateFolder" => FolderWrite(rig, "updateFolder", (InventoryFolderBase)a[0], c),
+            "MoveFolder" => FolderWrite(rig, "moveFolder", (InventoryFolderBase)a[0], c),
+            "PurgeFolder" => FolderWrite(rig, "purgeFolder", (InventoryFolderBase)a[0], c),
+            _ => Unexpected(rig, m),
+        });
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        scene.SeedDialogModule(EditDialog(rig));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        var owner = Client(rig, Sender, "Fixture Folder", "Fixture");
+        var folderId = UUID.Parse(c.FolderId);
+        var parentId = UUID.Parse(c.ParentId);
+        try
+        {
+            switch (c.Op)
+            {
+                case "create":
+                    scene.HandleCreateInventoryFolder(owner, folderId, c.Type, c.Label, parentId);
+                    break;
+                case "update":
+                    scene.HandleUpdateInventoryFolder(owner, folderId, c.Type, c.Label, parentId);
+                    break;
+                case "move":
+                    scene.HandleMoveInventoryFolder(owner, folderId, parentId);
+                    break;
+                case "purge":
+                    scene.HandlePurgeInventoryDescendents(owner, folderId);
+                    WaitFor(rig, "purgeFolder");
+                    break;
+                default:
+                    throw new InvalidOperationException($"the fixture's folder operation {c.Op} is not create, update, move or purge");
+            }
+        }
+        catch (Exception)
+        {
+            // 643's `AddFolder`, 672's `UpdateFolder` and 687's `MoveFolder` all sit
+            // behind a connector that catches nothing
+            // (`XInventoryServicesConnector.cs` 344-412), so a throw escapes the
+            // handler. `PurgeFolderAsync` (720-735) catches, so a purge case that
+            // throws is recorded by its own row and not by `threw`.
+            rig.Threw = true;
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            purged = rig.Calls.Contains("purgeFolder"),
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            folders = rig.FolderWrites.Select(DescribeFolderWrite).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q948: 666's and 683's reads. A missing row answers null, which is what makes
+    /// both handlers write nothing; an owned-by-another row is not a road either of
+    /// the two takes, because neither reads the owner, and the case that asks for one
+    /// records the row as it was read.
+    /// </summary>
+    static InventoryFolderBase FolderGetFolder(
+        Rig rig, UUID principal, UUID id, FolderCase c, Dictionary<UUID, InventoryFolderBase> rows)
+    {
+        rig.Calls.Add($"getFolder:{id}");
+        if (c.RowMissing) return null;
+        if (!rows.TryGetValue(id, out var row))
+        {
+            row = new InventoryFolderBase(
+                id, c.RowName, c.RowOwnedByOther ? Other : principal, c.RowType, UUID.Parse(c.RowParentId), 1);
+            rows[id] = row;
+        }
+        return row;
+    }
+
+    /// <summary>
+    /// Q948: the four writes the handlers make. The row is recorded as it was handed
+    /// over, which for the update and the move is after 669-671's and 686's
+    /// in-place mutation and for the create and the purge is the row the handler
+    /// built (642, 722). A refusal answers false, which is all three handlers test,
+    /// and a throw escapes them.
+    /// </summary>
+    static bool FolderWrite(Rig rig, string call, InventoryFolderBase folder, FolderCase c)
+    {
+        rig.Calls.Add(call);
+        rig.FolderWrites.Add(folder);
+        if (c.WriteThrows) throw new InvalidOperationException("the fixture's write failed");
+        return !c.WriteRefused;
+    }
+
+    /// <summary>
+    /// Wait up to five seconds for a call the pin handed to <c>Util.FireAndForget</c>.
+    /// The wait is bounded so that a hang fails the run instead of hanging it, and
+    /// <c>purged</c> reports what happened rather than assuming it.
+    /// </summary>
+    static void WaitFor(Rig rig, string call)
+    {
+        for (int i = 0; i < 500 && !rig.Calls.Contains(call); i++)
+            Thread.Sleep(10);
+    }
+
+    /// <summary>
+    /// One folder row a handler handed to a write, under the names the Rust replay
+    /// use. This is not <see cref="DescribeFolder"/>, which is Q626's walk block and
+    /// carries no owner: 641 builds a created row with the caller's agent id and 663
+    /// and 696 read a stored row whose owner neither handler tests, so the owner is
+    /// a field of this block's own and the two describers stay apart. <c>Type</c> is a
+    /// short and <c>Version</c> a ushort at the pin and both are recorded as integers,
+    /// as Q626's are.
+    /// </summary>
+    static object DescribeFolderWrite(InventoryFolderBase folder) => new
+    {
+        id = folder.ID.ToString(),
+        name = folder.Name,
+        owner = folder.Owner.ToString(),
+        type = (int)folder.Type,
+        parent = folder.ParentID.ToString(),
+        version = (int)folder.Version,
+    };
 
     /// <summary>
     /// Q912: <c>InventoryService.AddItem(item)</c> (616, 652). A row that is

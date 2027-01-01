@@ -27,6 +27,9 @@
     <Error
       Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs"
       Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs')" />
+    <Error
+      Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs"
+      Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs')" />
   </Target>
 
   <ItemGroup>
@@ -58,6 +61,14 @@
          `IPermissionsModule`, `IUserAccountService`, Nini's `IConfigSource` — comes
          from the projects above, so no new ProjectReference is needed. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs" Link="PermissionsModule.cs" />
+    <!-- Q948: the module a create-item case runs. `BasicInventoryAccessModule`
+         is the pin's own class and `CreateNewInventoryItem` (162-302) is the
+         handler Q911 ported; every type it reads — `Scene`, `IClientAPI`,
+         `InventoryFolderBase`, `AssetBase`, `Constants`, `ScriptCompileTargets`,
+         `CustomInventoryType`, `IEnvironmentModule`, `IAssetService`,
+         `IAgentAssetTransactions`, Nini's `IConfigSource` — comes from the
+         projects above, so no new ProjectReference is needed. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs" Link="InventoryAccessModule.cs" />
     <PackageReference Include="nini-core" Version="0.9.2.16" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />

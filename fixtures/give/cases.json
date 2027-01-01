@@ -10787,6 +10787,1915 @@
       }
     }
   ],
+  "creates": [
+    {
+      "input": {
+        "name": "create-an-object",
+        "invType": 6,
+        "type": 6,
+        "itemName": "A Created Item",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Created Item",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-notecard",
+        "invType": 7,
+        "type": 7,
+        "itemName": "A Blank Page",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "4b6a777d-7bcd-4fc4-b06f-929b21e32925",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Blank Page",
+            "description": "a description",
+            "assetType": 7,
+            "invType": 7,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-material",
+        "invType": 26,
+        "type": 57,
+        "itemName": "A Surface",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 3
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "968cbad0-4dad-d64e-71b5-72bf13ad051a",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Surface",
+            "description": "a description",
+            "assetType": 57,
+            "invType": 26,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-clothing-keeps-its-subtype",
+        "invType": 18,
+        "type": 5,
+        "itemName": "A Jacket",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 7
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Jacket",
+            "description": "a description",
+            "assetType": 5,
+            "invType": 18,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 7,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-bodypart-keeps-its-subtype",
+        "invType": 18,
+        "type": 13,
+        "itemName": "A Left Arm",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 9
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Left Arm",
+            "description": "a description",
+            "assetType": 13,
+            "invType": 18,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 9,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-landmark",
+        "invType": 3,
+        "type": 3,
+        "itemName": "Home",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "assetStore",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": null,
+            "assetIdDrawn": true,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Home",
+            "description": "a description",
+            "assetType": 3,
+            "invType": 3,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 630784,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": [
+          {
+            "name": "Home",
+            "description": "a description",
+            "assetType": 3,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "dataLength": 103,
+            "dataText": "Landmark version 2\nregion_id 00000000-0000-4000-8000-000000000060\nlocal_pos 120 130 25\nregion_handle 0\n",
+            "fullIdGenerated": true,
+            "fullIdIsTheDrawnOne": true,
+            "storedId": "\u00ABdrawn\u00BB"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-landmark-whose-store-answers-with-another-uuid",
+        "invType": 3,
+        "type": 3,
+        "itemName": "A Moved Home",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "replace",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "assetStore",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000d4",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Moved Home",
+            "description": "a description",
+            "assetType": 3,
+            "invType": 3,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 630784,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": [
+          {
+            "name": "A Moved Home",
+            "description": "a description",
+            "assetType": 3,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "dataLength": 103,
+            "dataText": "Landmark version 2\nregion_id 00000000-0000-4000-8000-000000000060\nlocal_pos 120 130 25\nregion_handle 0\n",
+            "fullIdGenerated": true,
+            "fullIdIsTheDrawnOne": false,
+            "storedId": "00000000-0000-4000-8000-0000000000d4"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-landmark-whose-store-answers-with-nothing",
+        "invType": 3,
+        "type": 3,
+        "itemName": "A Nowhere Home",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "empty",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "assetStore",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": null,
+            "assetIdDrawn": true,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Nowhere Home",
+            "description": "a description",
+            "assetType": 3,
+            "invType": 3,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 630784,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": [
+          {
+            "name": "A Nowhere Home",
+            "description": "a description",
+            "assetType": 3,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "dataLength": 103,
+            "dataText": "Landmark version 2\nregion_id 00000000-0000-4000-8000-000000000060\nlocal_pos 120 130 25\nregion_handle 0\n",
+            "fullIdGenerated": true,
+            "fullIdIsTheDrawnOne": true,
+            "storedId": "\u00ABdrawn\u00BB"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-settings-item",
+        "invType": 25,
+        "type": 56,
+        "itemName": "Water",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": true,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 4
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000d5",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Water",
+            "description": "a description",
+            "assetType": 56,
+            "invType": 25,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 4,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-settings-item-with-no-environment-module",
+        "invType": 25,
+        "type": 56,
+        "itemName": "Water",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-settings-item-whose-default-asset-is-nil",
+        "invType": 25,
+        "type": 56,
+        "itemName": "Water",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": true,
+        "environmentAssetId": "00000000-0000-0000-0000-000000000000",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-script",
+        "invType": 10,
+        "type": 10,
+        "itemName": "A Script",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 1
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "2074003b-8d5f-40e5-8b20-581c1c50aedb",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Script",
+            "description": "a description",
+            "assetType": 10,
+            "invType": 10,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-script-restricted-to-administrators",
+        "invType": 10,
+        "type": 10,
+        "itemName": "A Script",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": true,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-refused-by-the-create-gate",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": false,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-with-no-presence",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": false,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-in-a-folder-owned-by-another-agent",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": true,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-in-a-missing-folder",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": true,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "folderForType:6",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "An Object",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-in-a-missing-folder-of-an-undefined-type",
+        "invType": 18,
+        "type": 6,
+        "itemName": "An Attachment",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": true,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-the-first-add-is-refused",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 1,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "folderForType:6",
+          "addItem",
+          "getFolder:00000000-0000-0000-0000-000000000000",
+          "removeInventoryItems",
+          "bulkUpdateArrays",
+          "agentAlert",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [
+          "The item was placed in folder objects under the root\u0027s parent"
+        ],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-000000000010",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "An Object",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-the-add-is-refused-and-no-folder-is-found",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 1,
+        "noFallbackFolder": true,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "folderForType:6",
+          "rootFolder",
+          "agentAlert"
+        ],
+        "threw": false,
+        "agentAlerts": [
+          "Failed to create item"
+        ],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-the-add-throws",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": true,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem"
+        ],
+        "threw": true,
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-an-animation-set",
+        "invType": 96,
+        "type": 6,
+        "itemName": "An Outfit",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "An Outfit",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 96,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 581632,
+            "basePermissions": 581632,
+            "nextPermissions": 49152,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-with-a-transaction-id",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": 1600000000,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-4000-8000-0000000000D6",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "An Object",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": 1600000000,
+            "creationDateIsNow": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    },
+    {
+      "input": {
+        "name": "create-with-the-decoders-own-creation-date",
+        "invType": 6,
+        "type": 6,
+        "itemName": "An Object",
+        "description": "a description",
+        "nextOwnerMask": 647168,
+        "creationDate": null,
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "callbackId": 71,
+        "present": true,
+        "allowCreate": true,
+        "scriptCreatorsAreAdminsOnly": false,
+        "folderMissing": false,
+        "folderOwnedByOther": false,
+        "folderType": 6,
+        "folderName": "the named folder",
+        "addRefusals": 0,
+        "noFallbackFolder": false,
+        "addThrows": false,
+        "storeAnswer": "keep",
+        "environmentModule": false,
+        "environmentAssetId": "00000000-0000-4000-8000-0000000000D5",
+        "subType": 0
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d0",
+          "addItem",
+          "createUpdate"
+        ],
+        "threw": false,
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "assetIdDrawn": false,
+            "folder": "00000000-0000-4000-8000-0000000000d0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "An Object",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDate": null,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          71
+        ],
+        "storedAssets": []
+      }
+    }
+  ],
+  "folders": [
+    {
+      "input": {
+        "name": "create-a-folder",
+        "op": "create",
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "parentId": "00000000-0000-4000-8000-0000000000D1",
+        "type": 6,
+        "label": "A New Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "addFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d0",
+            "name": "A New Folder",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000d1",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-folder-of-type-zero",
+        "op": "create",
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "parentId": "00000000-0000-4000-8000-0000000000D1",
+        "type": 0,
+        "label": "A Zero Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "addFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d0",
+            "name": "A Zero Folder",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 0,
+            "parent": "00000000-0000-4000-8000-0000000000d1",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-folder-the-service-refuses",
+        "op": "create",
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "parentId": "00000000-0000-4000-8000-0000000000D1",
+        "type": 6,
+        "label": "A Refused Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": true,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "addFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d0",
+            "name": "A Refused Folder",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000d1",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "create-a-folder-that-throws",
+        "op": "create",
+        "folderId": "00000000-0000-4000-8000-0000000000D0",
+        "parentId": "00000000-0000-4000-8000-0000000000D1",
+        "type": 6,
+        "label": "A Throwing Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": true
+      },
+      "expected": {
+        "calls": [
+          "addFolder"
+        ],
+        "threw": true,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d0",
+            "name": "A Throwing Folder",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000d1",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "update-a-folder",
+        "op": "update",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 3,
+        "label": "Renamed",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2",
+          "updateFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "Renamed",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 3,
+            "parent": "00000000-0000-4000-8000-0000000000d3",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "update-a-folder-that-is-missing",
+        "op": "update",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 3,
+        "label": "Renamed",
+        "rowMissing": true,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-a-folder-stored-with-type-zero",
+        "op": "update",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 3,
+        "label": "Renamed",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 0,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2",
+          "updateFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "Renamed",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 3,
+            "parent": "00000000-0000-4000-8000-0000000000d3",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "update-a-folder-the-service-refuses",
+        "op": "update",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 3,
+        "label": "Renamed",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": true,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2",
+          "updateFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "Renamed",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 3,
+            "parent": "00000000-0000-4000-8000-0000000000d3",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "move-a-folder",
+        "op": "move",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 6,
+        "label": "A Renamed Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2",
+          "moveFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "the stored folder",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000d3",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "move-a-folder-that-is-missing",
+        "op": "move",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 6,
+        "label": "A Renamed Folder",
+        "rowMissing": true,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "move-a-folder-the-service-refuses",
+        "op": "move",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 6,
+        "label": "A Renamed Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": true,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder:00000000-0000-4000-8000-0000000000d2",
+          "moveFolder"
+        ],
+        "threw": false,
+        "purged": false,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "the stored folder",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000d3",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "purge-a-folder",
+        "op": "purge",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 6,
+        "label": "A Renamed Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "purgeFolder"
+        ],
+        "threw": false,
+        "purged": true,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 0,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "purge-a-folder-the-service-refuses",
+        "op": "purge",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 6,
+        "label": "A Renamed Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": true,
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "purgeFolder"
+        ],
+        "threw": false,
+        "purged": true,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 0,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "purge-a-folder-that-throws",
+        "op": "purge",
+        "folderId": "00000000-0000-4000-8000-0000000000D2",
+        "parentId": "00000000-0000-4000-8000-0000000000D3",
+        "type": 6,
+        "label": "A Renamed Folder",
+        "rowMissing": false,
+        "rowOwnedByOther": false,
+        "rowType": 6,
+        "rowName": "the stored folder",
+        "rowParentId": "00000000-0000-4000-8000-0000000000D1",
+        "writeRefused": false,
+        "writeThrows": true
+      },
+      "expected": {
+        "calls": [
+          "purgeFolder"
+        ],
+        "threw": false,
+        "purged": true,
+        "agentAlerts": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000d2",
+            "name": "",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "type": 0,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 0
+          }
+        ]
+      }
+    }
+  ],
   "inventorySubscriptions": [
     "OnCopyInventoryItem",
     "OnCreateNewInventoryFolder",
