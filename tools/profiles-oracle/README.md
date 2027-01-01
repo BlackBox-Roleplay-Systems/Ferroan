@@ -830,21 +830,27 @@ the fixture is compared whole and cannot carry a moving address, and a host that
 holds one of them fails the run naming the constant to change.
 
 As with `botprofile`, `verify` is not a mode: the recording carries no database and
-no server, so a fresh run is compared against the committed file as a whole. Five
-runs of the command above all produced 331368 bytes, and the committed file is one
-of them, with SHA-256
-`c5855d5015121d59ceb674b7fb30db5133e5c83d833f3afe4dcc7cd62cba03fb`. The compare
+no server, so a fresh run is compared against the committed file as a whole. Thirty
+runs of the command above all produced 362651 bytes, all thirty exited 0 and wrote
+nothing to stderr, and all thirty are the committed file once the four stamp names
+are masked — 6029 compared fields, 91 masked, none differing in any of them — against
+a file whose SHA-256 is
+`ce0d087fcbc504520119bfe50a5ce73277469429d11a55676114ea27733c4e33`. The compare
 masks four field names and nothing else — `stamp_ms`, `stamp_after_add`,
 `stamp_written` and `now_ms` — because each is a deadline on a cache's own clock.
-How many of them actually move was measured rather than assumed: over thirty runs
-at this pin, three sets of ten and forty-five pairs each, one path in the whole
-file differed, `cases[21]/cache_after/1/stamp_ms`, so the mask is wider than the
-one path needs and holds on a slower host. `search`'s own `stamps` and
+How many of them actually move was measured rather than assumed: over those thirty
+runs at this pin **one path in the whole file moved**, `cases[21]/cache_after/1/stamp_ms`,
+it moved in all thirty, and it moved inside a band of 28 ms — 3600034 to 3600062 —
+with the committed file's own 3600038 inside the band, so the mask is wider than the
+one path needs and holds on a slower host. The committed file is therefore not
+byte-identical to any of these thirty, and that one figure is the only thing that
+differs. `search`'s own `stamps` and
 `request_bodies` prose says which and why, and the Rust side reads ids and
 booleans and not those figures.
 
-**Two of those five runs were made under a different locale environment than the
-other three, and the file came out the same.** A fixture compared whole cannot
+**Eleven of those thirty runs were made under `LANG=en_US.utf8` and nineteen with no
+locale variable set at all, and the file came out the same either way.** A fixture
+compared whole cannot
 carry a field the host decides, so `CultureRow` now writes only values the pin
 decides: `culture`, `default_thread_current` and `lcid`, which
 `Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()` install, and the

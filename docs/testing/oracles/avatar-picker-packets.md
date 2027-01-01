@@ -31,12 +31,17 @@ drain is shared. `PickerCases` builds every object it needs with
 `RuntimeHelpers.GetUninitializedObject` and reflection, as the other modes do,
 because `LLClientView`'s constructor wants a scene, a circuit code and a socket.
 It needs no database, no server and no stdin. It does read a clock and bind three
-ports — see `search` below — and five consecutive runs all produced 331368 bytes,
+ports — see `search` below — and thirty consecutive runs all produced 362651
+bytes, all thirty exited 0 with an empty stderr, and all thirty are the committed
+file once the compare masks four field names and nothing else: 6029 compared fields,
+91 masked, none differing in any of them.
 SHA-256
-`c5855d5015121d59ceb674b7fb30db5133e5c83d833f3afe4dcc7cd62cba03fb`, the compare
-masking four field names and nothing else, of which only one path in the whole
-file moved over thirty runs. Two of those five were run under `LANG=en_US.utf8`
-and three without a locale variable, and the file came out the same; the one
+`ce0d087fcbc504520119bfe50a5ce73277469429d11a55676114ea27733c4e33`. Of the four
+masked names one path in the whole file actually moved over those thirty runs,
+`search.cases[21].cache_after[1].stamp_ms`, in all thirty of them and inside a band
+of 28 ms — 3600034 to 3600062 — with the committed file's own 3600038 inside the
+band. Eleven of the thirty were run under `LANG=en_US.utf8` and nineteen without a
+locale variable, and the file came out the same; the one
 field in it that names the machine is the top-level `runtime`.
 
 The pin's split rule is its own and is the reason a Ferroan round trip proves
@@ -110,7 +115,7 @@ and a citation has to say which one it means.
 
 Q953 added one top-level key to the same run, `search`, and it is the other half of
 the door: where the sixteen cases above hand `SendAvatarPickerReply` a list the
-oracle builds, `search` runs the code that decides the list. Twenty-seven cases
+oracle builds, `search` runs the code that decides the list. Thirty cases
 give `UserManagementModule.HandleAvatarPickerRequest` (240-247) an account service
 and a name cache and record the lookup `GetUserData(query, 500, 1)` (276-323) makes
 and the reply or the silence it produces, in three passes — the account service at
@@ -130,17 +135,28 @@ follow, measured with the pin's own two culture setters installed rather than
 assumed: `Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()`
 (`Culture.cs` 99-107), applied by `ProcessSetupService.Apply` (31-35), both options
 defaulting true at `ProcessSetupOptions.cs` 18-19, giving `en-US` and lcid 1033.
-Eleven pairs carry the name in both Unicode spellings, the
+Seventeen pairs carry the name and the query, the
 lower-cased form of each side under both `ToLower` and `ToLowerInvariant`, and the
 pin's own expression at 317 against six comparisons. The rule they settle: the
 pin's expression agrees with `CurrentCulture`, `CurrentCultureIgnoreCase`,
-`InvariantCulture` and `InvariantCultureIgnoreCase` on all eleven and disagrees
-with `Ordinal` and `OrdinalIgnoreCase` on exactly the two spellings of one accented
-letter; it does not treat an accented letter as its base letter, does not expand ß
-or Æ, and an empty query matches everything. One row, `a-dotted-capital-I-under-a-plain-i`,
-is decided by the lower-casing and not by the comparison — en-US maps U+0130 to a
-single U+0069 where `char::to_lowercase` follows Unicode's full mapping and gives
-U+0069 U+0307 — and it is recorded as a divergence a Rust port inherits.
+`InvariantCulture` and `InvariantCultureIgnoreCase` on all seventeen and disagrees
+with `Ordinal` and `OrdinalIgnoreCase` on five — the two spellings of one accented
+letter and the three a U+200C join control separates; it does not treat an accented
+letter as its base letter, does not expand ß
+or Æ, and an empty query matches everything. Three rows,
+`a-dotted-capital-I-under-a-plain-i`, `a-dotted-capital-I-pek` and
+`a-dotted-capital-I-in-the-middle-of-a-name`, are decided by the lower-casing and
+not by the comparison — en-US maps U+0130 to a single U+0069 where
+`char::to_lowercase` follows Unicode's full mapping and gives U+0069 U+0307 — and
+`lower_is_invariant` is false on those three and on no other. That was recorded here
+as a divergence a Rust port inherits and it is not one any more: the row gained an
+`ignorable` element beside `pairs`, asking every code point in U+0000..U+10FFFF
+whether `("Qa" + c + "Zb").ToLower()` begins with `"QaZb".ToLower()` under the same
+culture, and the 962 code points in 88 ranges it found are the strip the rule
+carries. The case table is a second whole-range measurement and is not in the
+fixture: 21 code points out of 1,112,064 where the two runtimes' lower-case maps
+differ, recorded in `CASE_DELTA` in
+`crates/ferroan-client/src/name_prefix.rs`.
 
 **No field of `search.culture` is host-derived, and that is now measured rather
 than assumed.** The fixture is compared whole against a fresh run with four field
@@ -164,7 +180,7 @@ that does change the picture, and it changes it completely: the pin's own
 `TypeInitializationException` before it records anything, which is the same
 dependency seen from the other end. What is left in the row is the three values
 the pin's setters install — `culture`, `default_thread_current` and `lcid` — the
-two literal sentences beside them, and `pairs`, whose eleven answers follow from
+two literal sentences beside them, and `pairs` and `ignorable`, whose answers follow from
 `en-US` and not from the host. The one field in the whole file that names the
 machine is the top-level `runtime`, which the README already states and which no
 mask covers; it is a statement of what produced the file and not an input to any
@@ -219,18 +235,23 @@ of an empty loop; the two flush offsets against the recording's own figures;
 `name-array-256-count-wraps` as a cut and not a match; `name-wider-than-the-buffer`
 as a refusal and not a match; and the fourteen `name_arrays` between them, ten
 matched, two cut and two witness-only, the three counts required to add up to the
-fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 5552
+fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 6436
 does the same on the route side: a real (26) over a real socket through the real
 circuit and dispatch, the (28) required byte for byte on the socket that asked.
 `the_name_array_count_is_the_one_the_pinned_encoder_allocated_for` in
 `crates/ferroan-protocol/src/tests.rs` 307 reads the file off the filesystem rather
 than `include_str!`ing it, and takes the count rule over the twelve rows a Rust
 `String` can hold an input for. `recording()` in
-`crates/ferroan-client/src/name_prefix.rs` 157 is Q953's and reads the
-`search` block rather than the datagram cases: it takes the eleven pairs under
-`search.culture.pairs` and thirteen of the twenty-seven cases under `search.cases`
-out of the fixture and replays the cache pass at 309-319 over each one's own seeds,
-asserting the rows the pin answered and not a list any of them restates.
+`crates/ferroan-client/src/name_prefix.rs` 448 is Q953's and reads the
+`search` block rather than the datagram cases: eight of its ten tests take the
+seventeen pairs under `search.culture.pairs`, the 962-entry `ignorable` table or
+`search.cases` out of the fixture, and `the_recorded_cache_pass_replays_over_every_seed_it_decides_alone`
+replays the cache pass at 309-319 over fifteen of the thirty cases' own seeds,
+asserting the rows the pin answered and not a list any of them restates, with the
+other fifteen named in a second list the test holds against the recording in both
+directions. `a_26_replays_the_recorded_search_cases_through_the_regions_own_dispatch`
+in `crates/ferroan-region/src/main.rs` reads the same block on the route side and
+drives nineteen of the thirty through a real region.
 
 What those settle is the (28)'s bytes, the name field's width under
 [`client.avatar-picker-name-bytes`](../../limits/client.avatar-picker-name-bytes.md)
