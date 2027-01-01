@@ -11,7 +11,7 @@ with the messages the caller sends and the work the caller posts, so the whole
 upload is testable without a region. The module's own `//!` header carries the
 pin's line ranges, the two differences from the terrain machine that are the
 pin's own — no packet ordering, and the confirm outside every branch — and the
-three bounds Ferroan adds where the pin has none.
+four bounds Ferroan adds where the pin has none.
 
 **No production door reaches it.** The receiving half of Q931 — the (333) decode
 arm in `crates/ferroan-client/src/circuit.rs`, the `SceneCall` and `Inbound`
@@ -28,22 +28,41 @@ is encoded in `crates/ferroan-client/src/entity_feed.rs` and routed on the
 which is where the pin writes it (`LLClientView.cs` 6044) and so a row no
 classifier had to record as a deviation.
 
-Its witnesses are `src/asset_xfer.rs`'s own seventeen tests,
+Its witnesses are `src/asset_xfer.rs`'s own twenty-one tests,
 `tests/asset_upload_fixture.rs`, which replays
 `fixtures/xfer-upload/asset-upload.json` — eight cases recorded at the pin by
 `tools/xfer-upload-oracle`, field by field, datagram by datagram and state by
-state — and `a_fed_asset_upload_complete_is_the_captured_datagram` in
+state, and the document's `uuid_spellings` block beside them — and
+`a_fed_asset_upload_complete_is_the_captured_datagram` in
 `crates/ferroan-client/src/circuit_tests.rs`, which compares the outbound
-datagram against the recording's own bytes. The three bounds are
+datagram against the recording's own bytes. The four bounds are
 [`asset-xfer.upload-bytes`](../../../docs/limits/asset-xfer.upload-bytes.md)
 (6,000,000 bytes, taken from the parity route's `viewer_bakes.rs` 58 and not
 invented), [`asset-xfer.open`](../../../docs/limits/asset-xfer.open.md) (32
-uploads per agent) and
+uploads per agent),
 [`asset-xfer.idle-ms`](../../../docs/limits/asset-xfer.idle-ms.md)
 (120,000 ms, the terrain route's `TerrainUploadIdle` reused on this route so the
-two age the same way). Each reports through `ferroan_diag` on the `scene` route.
+two age the same way) and
+[`asset-xfer.old-textures`](../../../docs/limits/asset-xfer.old-textures.md)
+(256 pairs one old asset's text contributes to the wearable's permission check,
+fifteen times the pin's own `AvatarWearable.MAX_WEARABLES`). Each reports through
+`ferroan_diag` on the `scene` route.
 
-One divergence is the item's and is recorded rather than closed. The pin salts
+The wearable fork's two deviations from the pin were closed here and are no longer
+divergences. 598's `continue` jumps over the `textures--` at 627, so a line that
+passes as a default id, as the zero id or as the old asset's own leaves the count
+where it was; this module decremented there and so accepted wearables the pin
+refuses. And 685's `result[id] = tx` replaces whatever a repeated index already
+held, so 596 compares the *last* pair an old text read at an index, where a scan of
+the pairs would answer "any pair at this index". `validate_assets` now builds the
+pin's dictionary as a `HashMap<i32, Uuid>` — last wins — which is also what makes
+each line O(1) rather than a scan of the whole collection, the quadratic
+`asset-xfer.old-textures` bounds. `a_line_that_passes_without_asking_does_not_spend_the_count`
+holds the first and `the_old_textures_are_matched_at_the_index_the_last_pair_held`
+the second.
+
+Two divergences are the item's and are recorded rather than closed. The first is
+the salt. The pin salts
 the derived asset id with the viewer's **secure** session
 (`LLClientView.cs` 533 sets `m_secureSessionId` from
 `sessionInfo.LoginInfo.SecureSession`, a different value from the `m_sessionId`
@@ -57,3 +76,19 @@ wire changes, but the id itself differs from one a C# region beside this one
 would derive for the same transaction, which on a mixed grid is a cache-key
 disagreement and not a broken save. The fix when it comes is one field on
 `CircuitExpect` set at the region's admission.
+
+The second is the uuid field. 592 and 683 read it with `new UUID(parts[1])`,
+OpenMetaverse's constructor and not `UUID.TryParse`, and the two do not take the
+same text: the constructor trims ASCII spaces and then takes the first 36
+characters when they are dashed and the first 32 when they are compact hex,
+over-length fields included. Ferroan reads it through `objects::omv_uuid_parsed`,
+the port of `TryParse` that four other routes across `ferroan-region` and
+`ferroan-scene` need and that accepts only a field of exactly 32 or 36 characters,
+so the two disagree on three of the twenty-one spellings the oracle measures — a
+trailing tab and the two over-length fields — and Ferroan skips the line where the
+pin reads it. The measurement is the document's `uuid_spellings` block and
+`the_uuid_spellings_are_read_as_the_pins_constructor_reads_them` compares the port
+against it, taking the disagreement set from the block rather than writing it down
+twice. Closing the divergence means a parse that truncates, which would widen what
+the other four call sites accept; a viewer does not send an over-length field, so
+the decision stands and the test says which spellings it rests on.

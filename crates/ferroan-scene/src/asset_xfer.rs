@@ -57,9 +57,13 @@
 //! What Ferroan adds is the bounds the pin does not have: a ceiling on the
 //! bytes one upload assembles ([`MAX_UPLOAD_BYTES`], `asset-xfer.upload-bytes`),
 //! a ceiling on the uploads one circuit may hold open
-//! ([`MAX_OPEN_UPLOADS`], `asset-xfer.open`) and an idle lifetime
-//! ([`IDLE_MS`], `asset-xfer.idle-ms`). Each reports through
+//! ([`MAX_OPEN_UPLOADS`], `asset-xfer.open`), an idle lifetime
+//! ([`IDLE_MS`], `asset-xfer.idle-ms`) and a ceiling on how many textures one
+//! old asset's text contributes to the wearable's permission check
+//! ([`MAX_OLD_TEXTURES`], `asset-xfer.old-textures`). Each reports through
 //! [`ferroan_diag`] rather than growing a buffer or a map without end.
+
+use std::collections::HashMap;
 
 use ferroan_diag::{self, Kind};
 use uuid::Uuid;
@@ -119,6 +123,33 @@ pub const MAX_OPEN_UPLOADS: usize = 32;
 /// figure so the two routes age the same way; `scene_terrain_upload.rs`'s
 /// `TERRAIN_UPLOAD_IDLE_MS` is Ferroan's name for it and not the pin's.
 pub const IDLE_MS: i64 = 2 * 60 * 1000;
+
+/// The largest number of `(index, texture)` pairs one old asset's text
+/// contributes (`asset-xfer.old-textures`, Q931).
+///
+/// The pin counts nothing. `ExtractTexturesFromOldData` (660-696) writes one
+/// `result[id] = tx` entry per well-formed line of `m_oldData` (103) into a
+/// `Dictionary<int, UUID>`, and `m_oldData` is whatever the asset service
+/// answered for the item's current asset (`AgentAssetsTransactions.cs`
+/// 200-202), so how many pairs there are is the stored asset's size and not the
+/// upload's. [`validate_assets`] then consults that whole dictionary for every
+/// texture line of the *new* asset (596), which makes the wearable branch
+/// quadratic in the two texts together: the shortest line that yields a pair is
+/// 35 bytes — `0 `, a 32-character compact uuid and the newline — so a 6 MB
+/// text, the figure [`MAX_UPLOAD_BYTES`] puts on an upload and nothing bounds on
+/// an old asset's, yields 171,428 pairs, each scanned against every line.
+/// [`extract_textures_from_old_data`] parses the old text to the end as the pin
+/// does, retains the first this many pairs and reports the total it found.
+///
+/// 256 is fifteen times `AvatarWearable.MAX_WEARABLES`, the pin's own ceiling on
+/// the textures one wearable names (`Source/OpenSim.Framework/AvatarWearable.cs`
+/// 75, `MAX_WEARABLES_PV7` 16 at 72, `LEGACY_VERSION_MAX_WEARABLES` 15 at 68),
+/// so no edit an editor saves reaches it. The margin is set where a false
+/// refusal is dearer than a larger bound: the pairs are consulted only at the
+/// index they were read at (596), so a pair past the cap has its texture asked
+/// of the inventory service instead of allowed, and one the agent does not hold
+/// is `return 0` at 620 — a refusal that costs the resident their save.
+pub const MAX_OLD_TEXTURES: usize = 256;
 
 /// The ten ids `defaultIDs` (40-54) holds: the viewer's own default texture and
 /// the five OpenSim library textures a wearable may name without the uploader
@@ -357,12 +388,29 @@ pub fn is_library_texture(
 /// its ninth byte (585-586), and any other line while the count is positive is
 /// split on whitespace and read as an index and a uuid (590-593). A line that
 /// does not parse is skipped, not fatal — the pin's `catch` at 630-633 — and so
-/// is a uuid field OpenMetaverse's own constructor refuses. 593's `new
-/// UUID(parts[1])` is not the standard library's parser, so the field goes
-/// through [`crate::objects::omv_uuid_parsed`], the pin's `UUID.TryParse`: dashed
-/// or compact hex with ASCII space padding, and a tab, braces or a `urn:uuid:`
-/// none of those. `Uuid::parse_str` would have taken the last three and refused
-/// the padding, which is a wire text read differently than the pin reads it.
+/// is a uuid field OpenMetaverse's own constructor refuses.
+///
+/// 593's read is `new UUID(parts[1])` — the **constructor**, and not
+/// `UUID.TryParse`, which is what [`crate::objects::omv_uuid_parsed`] ports and
+/// what the script-key and teleport routes this crate's other uuid fields go
+/// through. The two do not accept the same text. Measured against the pinned
+/// assembly at Pin10 over twenty-one spellings, recorded in
+/// `fixtures/xfer-upload/asset-upload.json`'s `uuid_spellings` block and read by
+/// `tests/asset_upload_fixture.rs` rather than transcribed: the constructor trims
+/// ASCII spaces and then takes the first 36 characters when they are dashed and
+/// the first 32 when they are compact hex, **over-length fields included**, while
+/// `TryParse` refuses every over-length field. Ferroan reads the field through
+/// `omv_uuid_parsed`, which trims spaces and accepts only a field of exactly 32
+/// or 36 characters, so the two agree on the dashed, compact, uppercase,
+/// space-padded, braced, `urn:uuid:`, non-hex, empty and zero spellings and
+/// disagree on the two over-length ones the constructor truncates: Ferroan skips
+/// the line as 630-633 would and the pin reads its first 36 or 32 characters.
+/// The divergence is recorded in [Q931](../../../docs/found/Q931.md) and not
+/// closed, because the helper is shared with four other routes that need
+/// `TryParse`'s strictness, and because this field arrives from
+/// `line.split_whitespace()`, which cannot carry the padding the two differ on in
+/// any case — only an over-length field reaches it, and a viewer does not send
+/// one.
 ///
 /// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
 /// asset's textures come from [`extract_textures_from_old_data`] and are allowed
@@ -387,6 +435,16 @@ pub fn validate_assets(
     let content = String::from_utf8_lossy(data);
     let mut ret_perms = FULL;
     let mut textures: i32 = 0;
+
+    // 577 and 596: the old asset's textures, keyed by the index they were read
+    // at. The pin's `Dictionary<int, UUID>` holds one entry per index and
+    // `result[id] = tx` (685) replaces whatever a repeated index already held,
+    // so the *last* pair an old text read at an index is the one 596 compares
+    // against and an earlier one at that index is not. A scan of the pairs per
+    // line would answer "does any pair at this index match" instead, and would
+    // be quadratic in the two texts together (`MAX_OLD_TEXTURES`); the map makes
+    // each line O(1) whatever the cap is.
+    let allowed: HashMap<i32, Uuid> = old_textures.iter().copied().collect();
 
     for line in content.split('\n') {
         // 585-586: `textures N`, the count taken from the ninth byte on.
@@ -414,14 +472,19 @@ pub fn validate_assets(
         };
 
         // 595-599: the viewer's defaults, a zero id, and a texture the old asset
-        // already carried at this index all pass without asking.
+        // already carried at this index all pass without asking. 598's
+        // `continue` jumps over the `textures--` at 627, so a line that passes
+        // here leaves the count where it was and every line after it is still
+        // read against the count the `textures` line set. The pin's own comment
+        // at 576 gives the reason — "on current requiriment of full rigths
+        // assume old assets where accepted" — and the consequence is the pin's
+        // too: a `textures 1` over a default texture and then a texture the agent
+        // does not hold is read at 602 and answered `return 0` at 620, because
+        // nothing decremented the count to stop it being read.
         if DEFAULT_IDS.contains(&texture)
             || texture.is_nil()
-            || old_textures
-                .iter()
-                .any(|(old, id)| *old == index && *id == texture)
+            || allowed.get(&index) == Some(&texture)
         {
-            textures -= 1;
             continue;
         }
 
@@ -461,12 +524,23 @@ pub fn validate_assets(
 /// already carried, as `(index, uuid)` pairs in the order the old text names
 /// them. The same loose parse as [`validate_assets`], and the same rule: a line
 /// that does not parse is skipped.
+///
+/// The pin's own collection is a `Dictionary<int, UUID>` and holds one entry per
+/// index, last read wins (685); [`validate_assets`] keys these pairs the same
+/// way. The order is kept here because the fixture replay reads its first pair
+/// from it.
+///
+/// The one figure the pin has no bound on and Ferroan puts one on is how many
+/// pairs a text contributes: [`MAX_OLD_TEXTURES`] and `asset-xfer.old-textures`.
+/// The parse still runs to the end of the text, so the reported observed value is
+/// the number the text really held and not the first line past the bound.
 pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid)> {
     let Some(old_data) = old_data else {
         return Vec::new();
     };
     let content = String::from_utf8_lossy(old_data);
-    let mut result = Vec::new();
+    let mut result: Vec<(i32, Uuid)> = Vec::new();
+    let mut found: u64 = 0;
     let mut textures: i32 = 0;
     for line in content.split('\n') {
         if let Some(rest) = line.strip_prefix("textures ") {
@@ -493,8 +567,23 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
         let Some(texture) = crate::objects::omv_uuid_parsed(texture_text) else {
             continue;
         };
-        result.push((index, texture));
+        found += 1;
+        // [`MAX_OLD_TEXTURES`]: the parse runs to the end of the text so the
+        // figure reported is the one this text really held and not the first line
+        // past the bound; only what is retained stops.
+        if result.len() < MAX_OLD_TEXTURES {
+            result.push((index, texture));
+        }
         textures -= 1;
+    }
+    if found > MAX_OLD_TEXTURES as u64 {
+        ferroan_diag::drop_bound(
+            ferroan_diag::ASSET_XFER_OLD_TEXTURES,
+            Kind::Hard,
+            MAX_OLD_TEXTURES as u64,
+            found,
+            ROUTE,
+        );
     }
     result
 }
@@ -1850,6 +1939,374 @@ mod tests {
             uploads.get(TRANSACTION).unwrap().old_textures(),
             vec![(0, TEXTURE), (1, OTHER)]
         );
+    }
+
+    /// 598's `continue` jumps over 627's `textures--`, so a line that passes as a
+    /// default, a zero id or the old asset's leaves the count where it was and
+    /// every line after it is still read against the count the `textures` line
+    /// set. The pin's own reason is its comment at 576 — "on current requiriment
+    /// of full rigths assume old assets where accepted" — and the consequence is
+    /// the pin's too.
+    #[test]
+    fn a_line_that_passes_without_asking_does_not_spend_the_count() {
+        const REQUIRED: u32 = 0x0000_0017;
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+        let holds = |agent: Uuid, texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Ok(if agent == AGENT && texture == TEXTURE {
+                REQUIRED
+            } else {
+                0
+            })
+        };
+
+        // 595 then 602: a default texture and a zero id both pass at 598 without
+        // decrementing, so the count is still 1 when the next line is read and the
+        // texture the agent does not hold is refused at 620. A port that decremented
+        // at 598 would have run the count out, skipped this line whole and answered
+        // the full mask — a wearable the pin refuses, accepted.
+        for first in [
+            format!("0 {}", DEFAULT_IDS[3]),
+            "0 00000000-0000-0000-0000-000000000000".to_owned(),
+        ] {
+            let text = format!("textures 1\n{first}\n1 {OTHER}\n");
+            assert_eq!(
+                validate_assets(
+                    asset_types::CLOTHING,
+                    text.as_bytes(),
+                    &[],
+                    Uuid::nil(),
+                    AGENT,
+                    REQUIRED,
+                    &nothing
+                ),
+                0,
+                "{text:?}"
+            );
+        }
+
+        // 596 the same: a texture the old asset carried at index 0 passes at 598
+        // and leaves the count at 1, so index 1 is still read and still refused.
+        let text = format!("textures 1\n0 {TEXTURE}\n1 {OTHER}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                text.as_bytes(),
+                &[(0, TEXTURE)],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0
+        );
+
+        // 627 is the other end of the same count, and the text with a lookup that
+        // holds the second texture shows it: 624 narrows the total, 627 spends the
+        // count and the loop ends. Drop 627's decrement and this answers 0 instead,
+        // because the second line would be read once more against a count that
+        // never ran out — which is what the two cases above measure from the other
+        // side.
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                text.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &holds
+            ),
+            REQUIRED
+        );
+    }
+
+    /// 596's `allowed.ContainsKey(id) && allowed[id] == tx` reads a
+    /// `Dictionary<int, UUID>`, and 685's `result[id] = tx` replaces whatever a
+    /// repeated index already held — so the **last** pair an old text read at an
+    /// index is the one a new line is compared against, and an earlier pair at
+    /// that index is not. Ferroan keys the pairs the same way, which also makes
+    /// each line O(1) rather than a scan of the whole collection per line.
+    #[test]
+    fn the_old_textures_are_matched_at_the_index_the_last_pair_held() {
+        const REQUIRED: u32 = 0x0000_0017;
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+
+        // An old asset that names two textures at one index. 685's dictionary
+        // keeps the second; both pairs are read, in the order the text names them.
+        let old = format!("textures 2\n0 {OTHER}\n0 {TEXTURE}\n");
+        let pairs = extract_textures_from_old_data(Some(old.as_bytes()));
+        assert_eq!(pairs, vec![(0, OTHER), (0, TEXTURE)]);
+
+        // 596 with the pair the dictionary kept: the new text's texture is the old
+        // asset's at that index, so it passes without asking.
+        let kept = format!("textures 1\n0 {TEXTURE}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                kept.as_bytes(),
+                &pairs,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff
+        );
+
+        // 596 with the pair 685 replaced: the index matches and the uuid does not,
+        // so 602 asks, the agent holds nothing and 620 refuses. A port that
+        // compared the collection rather than the entry at the index would let
+        // this one pass and accept a wearable the pin refuses.
+        let replaced = format!("textures 1\n0 {OTHER}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                replaced.as_bytes(),
+                &pairs,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0
+        );
+
+        // And the index still has to be the one the pair was read at: the texture
+        // the dictionary kept at another index is not the old asset's there.
+        let other_index = format!("textures 1\n1 {TEXTURE}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                other_index.as_bytes(),
+                &pairs,
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0
+        );
+    }
+
+    /// [`MAX_OLD_TEXTURES`] and `asset-xfer.old-textures`: an old asset's text is
+    /// parsed to its end and only what is retained stops, so the figure the bound
+    /// reports is the number the text really held and not the first line past it.
+    ///
+    /// The pin counts nothing. `ExtractTexturesFromOldData` (660-696) writes one
+    /// entry per well-formed line into a `Dictionary<int, UUID>` and
+    /// `ValidateAssets` consults the whole dictionary for every line of the new
+    /// text (596), which is quadratic in the two texts together: 35 bytes is the
+    /// shortest line that yields a pair — `0 `, a 32-character compact uuid and
+    /// the newline — so a 6 MB text, the figure [`MAX_UPLOAD_BYTES`] puts on an
+    /// upload and nothing bounds on an old asset's, yields 171,428 pairs, each
+    /// scanned against every line of the other.
+    ///
+    /// The boundary is measured at both ends, because the figure is fifteen times
+    /// `AvatarWearable.MAX_WEARABLES` and not a measurement of anything: at the
+    /// cap nothing is dropped and nothing is reported, and one pair past it the
+    /// first 256 are retained whole and the readout carries 300.
+    #[test]
+    fn the_old_textures_past_the_cap_are_dropped_and_the_total_is_reported() {
+        use crate::parcels::{limit_hits, limits_lock};
+        let _guard = limits_lock();
+        let reported = || limit_hits(ferroan_diag::ASSET_XFER_OLD_TEXTURES, "drop");
+
+        // The compact spelling, witnessed rather than trusted: the same id as
+        // `TEXTURE` with the hyphens out, and 35 bytes as a line.
+        let compact = "abcdefabcdefabcdefabcdefabcdefab";
+        assert_eq!(compact.len(), 32);
+        assert_eq!(Uuid::parse_str(compact).unwrap(), TEXTURE);
+        assert_eq!(
+            format!("0 {compact}\n").len(),
+            35,
+            "the shortest line a pair can occupy, which is the figure the bound's arithmetic uses"
+        );
+
+        let before = reported();
+
+        // One text of 300 well-formed pair lines, and the same text cut to the
+        // cap. Both name the count first, so neither runs out of it.
+        let mut whole = String::from("textures 300\n");
+        for index in 0..300_u32 {
+            whole.push_str(&format!("{index} {compact}\n"));
+        }
+        let at_cap: String = whole
+            .lines()
+            .take(MAX_OLD_TEXTURES + 1)
+            .map(|line| format!("{line}\n"))
+            .collect();
+
+        // Exactly at the cap: retained whole, in the order the text names them,
+        // and silent.
+        let pairs = extract_textures_from_old_data(Some(at_cap.as_bytes()));
+        assert_eq!(pairs.len(), MAX_OLD_TEXTURES);
+        assert_eq!(pairs.first(), Some(&(0, TEXTURE)));
+        assert_eq!(
+            pairs.last(),
+            Some(&((MAX_OLD_TEXTURES as i32) - 1, TEXTURE))
+        );
+        assert_eq!(reported(), before, "a text at the cap reports nothing");
+
+        // One past it: the same 256 pairs retained, and the readout carrying the
+        // total the text really held rather than the bound that stopped it — which
+        // is what the parse running to the end of the text is for.
+        let pairs = extract_textures_from_old_data(Some(whole.as_bytes()));
+        assert_eq!(pairs.len(), MAX_OLD_TEXTURES, "the cap holds");
+        assert_eq!(pairs.first(), Some(&(0, TEXTURE)));
+        assert_eq!(
+            reported(),
+            before + 1,
+            "the bound reports once for the text and not once per line past it"
+        );
+        let readout = ferroan_diag::render();
+        assert!(
+            readout.contains(&format!(
+                "limit {} hard drop configured={} observed=300 route={ROUTE}",
+                ferroan_diag::ASSET_XFER_OLD_TEXTURES,
+                MAX_OLD_TEXTURES
+            )),
+            "the readout carries the total the text held: {:?}",
+            readout
+                .lines()
+                .filter(|line| line.contains(ferroan_diag::ASSET_XFER_OLD_TEXTURES))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The uuid field 593 and 683 both read, spelling for spelling, through the
+    /// two functions that consume it. Both take the field from a whitespace
+    /// split, so what reaches the parse is the field's own characters and not the
+    /// padding around them. The accepted and refused sets are the recording's —
+    /// `fixtures/xfer-upload/asset-upload.json`'s `uuid_spellings`, twenty-one
+    /// spellings run through `new UUID(parts[1])` against the pinned assembly —
+    /// and `tests/asset_upload_fixture.rs` compares all twenty-one against
+    /// [`crate::objects::omv_uuid_parsed`] directly; these are the same spellings
+    /// run through the machine, so a refusal is witnessed as a line 630-633 skips
+    /// and not only as a `None`.
+    #[test]
+    fn a_uuid_field_is_read_by_both_texts_the_same_way() {
+        const REQUIRED: u32 = 0x0000_0017;
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+        let holds = |agent: Uuid, texture: Uuid| -> Result<u32, PermissionsUnavailable> {
+            Ok(if agent == AGENT && texture == TEXTURE {
+                REQUIRED
+            } else {
+                0
+            })
+        };
+
+        // The compact spelling and both dashed cases are the pin's and read as the
+        // same id, so a wearable naming one in either form is one wearable.
+        let compact = "abcdefabcdefabcdefabcdefabcdefab";
+        assert_eq!(Uuid::parse_str(compact).unwrap(), TEXTURE);
+        for field in [
+            compact.to_owned(),
+            TEXTURE.to_string(),
+            TEXTURE.to_string().to_uppercase(),
+        ] {
+            let text = format!("textures 1\n0 {field}\n");
+            assert_eq!(
+                validate_assets(
+                    asset_types::CLOTHING,
+                    text.as_bytes(),
+                    &[],
+                    Uuid::nil(),
+                    AGENT,
+                    REQUIRED,
+                    &holds
+                ),
+                REQUIRED,
+                "{field}"
+            );
+            assert_eq!(
+                extract_textures_from_old_data(Some(text.as_bytes())),
+                vec![(0, TEXTURE)],
+                "{field}"
+            );
+        }
+
+        // The padding `omv_uuid_parsed` trims never reaches either function: both
+        // take the field from a whitespace split, which strips it first, so a
+        // padded field and an unpadded one are the same line here. The helper
+        // itself does take the padding, which is what the recording's
+        // space-padded rows witness.
+        let padded = format!("textures 1\n0   {TEXTURE}  \n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                padded.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &holds
+            ),
+            REQUIRED
+        );
+        assert_eq!(crate::objects::omv_uuid_parsed(&format!("  {TEXTURE}  ")), Some(TEXTURE));
+
+        // Braced and `urn:uuid:` are refused by the pin's constructor and by
+        // `Uuid::parse_str` alike, and by `omv_uuid_parsed` because it accepts
+        // only a field of exactly 32 or 36 characters. A refusal here is a line
+        // 630-633 skips: the count is not spent, so a text whose only texture line
+        // is one of these reads nothing and answers the full mask — the same
+        // answer a default texture gets and for the opposite reason.
+        for field in [
+            format!("{{{TEXTURE}}}"),
+            format!("urn:uuid:{TEXTURE}"),
+            format!("urn:UUID:{TEXTURE}"),
+        ] {
+            assert!(crate::objects::omv_uuid_parsed(&field).is_none(), "{field}");
+            let text = format!("textures 1\n0 {field}\n");
+            assert_eq!(
+                validate_assets(
+                    asset_types::CLOTHING,
+                    text.as_bytes(),
+                    &[],
+                    Uuid::nil(),
+                    AGENT,
+                    REQUIRED,
+                    &nothing
+                ),
+                0x7fff_ffff,
+                "{field}: nothing is asked, because nothing parsed"
+            );
+            assert!(
+                extract_textures_from_old_data(Some(text.as_bytes())).is_empty(),
+                "{field}"
+            );
+        }
+
+        // The one recorded divergence, and these two are Ferroan's answer today
+        // and not the pin's. The constructor trims spaces and then takes the first
+        // 36 characters when they are dashed and the first 32 when they are compact
+        // hex, **over-length fields included**, so the pin reads both of these and
+        // 630-633 does not skip them; `omv_uuid_parsed` accepts only a field of
+        // exactly 32 or 36 characters and refuses both, so Ferroan skips the line.
+        // [Q931](../../../docs/found/Q931.md) records the decision: the helper is
+        // shared with four other routes that need `UUID.TryParse`'s strictness,
+        // and a viewer does not send an over-length field. Revisiting it reddens
+        // these two assertions, which is what they are for.
+        for field in [format!("{TEXTURE}x"), format!("{compact}x")] {
+            assert!(crate::objects::omv_uuid_parsed(&field).is_none(), "{field}");
+            let text = format!("textures 1\n0 {field}\n");
+            assert_eq!(
+                validate_assets(
+                    asset_types::CLOTHING,
+                    text.as_bytes(),
+                    &[],
+                    Uuid::nil(),
+                    AGENT,
+                    REQUIRED,
+                    &nothing
+                ),
+                0x7fff_ffff,
+                "{field}: Ferroan skips the line the pin reads"
+            );
+        }
     }
 
     /// `RequestUpdateInventoryItem` 341-389's three outcomes.

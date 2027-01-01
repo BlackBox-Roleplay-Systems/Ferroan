@@ -4120,6 +4120,33 @@ pub const ASSET_XFER_OPEN: &str = "asset-xfer.open";
 /// 1793 and applied at 1830-1837 — reused so the two routes age the same way.
 pub const ASSET_XFER_IDLE_MS: &str = "asset-xfer.idle-ms";
 
+/// The largest number of `(index, texture)` pairs one old asset's text
+/// contributes (`asset-xfer.old-textures`, Q931). `ExtractTexturesFromOldData`
+/// (`AssetXferUploader.cs` 660-696 at Pin10 `7dbaf74dd6`) walks every line of
+/// `m_oldData` (103) — the bytes of the asset the inventory item pointed at
+/// before the update, fetched at `AgentAssetsTransactions.cs` 200-202 — and
+/// writes one entry per well-formed line into a `Dictionary<int, UUID>` with no
+/// ceiling, so how many there are comes from the asset service and not from the
+/// upload. `ValidateAssets` then consults that whole collection for every
+/// texture line of the *new* asset (596), which is quadratic in the two texts
+/// together. The shortest line that yields a pair is 35 bytes — `0 `, a
+/// 32-character compact uuid and the newline — so a 6 MB text, the figure
+/// `asset-xfer.upload-bytes` puts on an upload and nothing at all bounds on an
+/// old asset's, yields 171,428 pairs, each scanned against every line. Ferroan
+/// retains the first 256 pairs and reports the total under this id.
+///
+/// The figure is the pin's own wearable model and not a measurement of it. One
+/// avatar wearable names one texture per worn item and
+/// `AvatarWearable.MAX_WEARABLES` is 17 (`Source/OpenSim.Framework/AvatarWearable.cs`
+/// 75, with `MAX_WEARABLES_PV7` 16 at 72 and `LEGACY_VERSION_MAX_WEARABLES` 15
+/// at 68), so 256 is fifteen times the most a wearable's own text can name and
+/// no edit an editor saves reaches it. The margin is Ferroan's and is set where
+/// a false refusal is dearer than a larger bound: the pairs are consulted only
+/// at the index they were read at (596), so a pair past the cap would have its
+/// texture asked of the inventory service instead of allowed, and an old asset
+/// the agent does not hold is a refusal that costs the resident their save.
+pub const ASSET_XFER_OLD_TEXTURES: &str = "asset-xfer.old-textures";
+
 /// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
 /// pair (`script.memory-status-bytes`, Q545). The pin's
 /// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
