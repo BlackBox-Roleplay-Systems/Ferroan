@@ -11,7 +11,7 @@ is recorded in `literals.json` beside it. An `offline` body is the query string
 `OfflineIMDataUtils.GridInstantMessage`, so its escaping is the pin's and not a
 restatement of it, and the replay reads its table off the `off-encode` case.
 
-The six kinds are not one stance, and the split is the point. `wire` and
+The seven kinds are not one stance, and the split is the point. `wire` and
 `route` are recorded from a model of the pin, because the outbound send reaches
 `PresenceService`, `GridService` and `Util.FireAndForget`'s real background
 threads and a fixture cannot supply any of them; routing follows
@@ -19,19 +19,50 @@ threads and a fixture cannot supply any of them; routing follows
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with scenes, presence and the
 XML-RPC transport supplied by the case, and privilege uses `IPAddress.IsLoopback`
 and `MapToIPv4`, the same normalization as `ControlPlaneAccess.NormalizeAddress`.
-`inbound`, `deliver`, `send` and `offline` are recorded from the pin's own
-assemblies, and in those four nothing is a description of the pin: the pin's code
-runs.
+`inbound`, `deliver`, `send`, `offline` and `offer` are recorded from the pin's
+own assemblies, and in those five nothing is a description of the pin: the pin's
+code runs.
 
-`inbound` and `deliver` were the first two, and they answer Q868's finding 7. The
-recorder builds `OpenSim.Region.CoreModules`
+`inbound` and `deliver` were the first two, and they answer Q868's finding 7;
+`offline` came with Q869's addon, `send` with Q944's grid send and `offer` with
+Q907's offers. The recorder builds `OpenSim.Region.CoreModules`
 at that revision and drives `MessageTransferModule.processXMLRPCGridInstantMessage`
 213-434 over bare `Scene`s holding seated presences, subscribes
-`InstantMessageModule` to each scene's event manager the way `RegionLoaded`
-76-97 does, and puts a recording `IClientAPI` on every seated root, so a
-`SendInstantMessage` that reaches 168 or 177 is heard. Nothing here overrides
-`SendInstantMessage`: wrapping it would put a test double between the pin's own
-subscription and the pin's own delivery, which is the chain `filter` witnesses.
+`InstantMessageModule`, `InventoryTransferModule` and `LureModule` to each scene's
+event manager the way each one's own `RegionLoaded` does, and puts a recording
+`IClientAPI` on every seated root, so a `SendInstantMessage` that reaches 168 or
+177 is heard. Nothing here overrides `SendInstantMessage`: wrapping it would put a
+test double between the pin's own subscription and the pin's own delivery, which
+is the chain `filter` witnesses.
+
+Q907 added the last two subscriptions, seven `deliver` cases and the eleven
+`offer` ones. The four answers `del-answer-accepted` and its siblings are what
+`InventoryTransferModule` 507-512 posts unchanged, and `del-invite-teleport`,
+`del-invite-god` and `del-invite-lure` are what `LureModule` 203-213 forwards for
+dialogs 22, 25 and 26.
+
+An offer is not a `deliver` case. Its line carries a read, what the read answered,
+the count of bulk updates and the order the client saw them in, because
+`InventoryTransferModule` 429-471 and 472-506 read the recipient's own copy first
+and what that read answers decides both whether the bulk update goes and whether
+the message goes at all: 447-448 and 459-460 return before 469 for `InventoryOffered`
+while 485-486 and 493-495 skip the update and fall through to 504 for
+`TaskInventoryOffered`. A case may therefore carry an `inventory` block, a sibling
+of `fields` and not a member of it, because `MessageTransferModule` 241-251 copies
+every member of the hashtable into the message and a nested object there is not a
+field the pin could have read. Its `node` names the row the fixture's inventory
+service answers and its absence answers nothing, which is the null the pin's four
+branches turn on. The node's own id deliberately differs from the id the bucket or
+the session names on the dialog-4 cases, so that the rewrite at 465-467 is visible
+in the bytes; only its length reaches the line, where `off-folder`'s seventeen and
+`off-task-folder`'s one are the two rewrites 465-467 and 499-502 make.
+
+One behaviour of the pin is still no case here, and for the reason the replay's
+rest is: every line has to be recomputable from the port, so a case the port has no
+code for puts a disagreement in the digest that reads like an agreement. A
+`[Messaging]` module gate moves `filter` alone, and the rule that reads it lives in
+the region's config and is driven by its own tests. The row each still-unbuilt
+subscriber belongs to is named in [docs/found/Q907.md](../../docs/found/Q907.md).
 
 `offline` (Q869) is recorded from the pin's own assemblies too and is the only
 kind that runs the addon. `FixtureTransfer` subclasses `MessageTransferModule`
@@ -63,67 +94,47 @@ The one case that reaches the grid branch then runs deterministically to
 `HandleUndeliverableMessage` 186-205 instead of throwing a null reference into the
 catch at 475-478, and that branch's own outcome is recorded nowhere.
 
-`send` is the third and the one Q944's closing evidence asked for: the request
-bytes of the pinned C#. Q944 replaced the modelled outbound transport with a real
-one, so the fixture now records what the real one writes. The recorder builds the
-hashtable with `ConvertGridInstantMessageToXMLRPC` 678-707, adds 562's
-`region_handle`, and hands it to `doIMSending` 610-647 with a `GridRegion` whose
-`ServerURI` names an `HttpListener` on the loopback interface — the setter at
-`IGridService.cs` 162-178 is what appends the `/` — so 618's
-`WebUtil.GetNewGlobalHttpClient(10000)` and 619's `GridReq.Send` are the pin's
-own and a fixture hears what a far region would have heard. Neither method is
-overridden. The one thing the fixture repeats is 558-563, because
-`SendGridInstantMessageViaXMLRPCAsync` 489 is private and needs a presence
-service and a grid service to reach; the reply is written by `Nwc.XmlRpc`'s own
-`XmlRpcResponse` and read by its own deserializer, so a reply the pin would
-refuse cannot be mistaken for one it accepted.
-
-What goes into the digest is not the body. `XmlRpcRequest` enumerates a
-`Hashtable`, and .NET randomizes string hashes per process, so two runs of the
-same recorder over the same cases write the same seventeen members in two
-different orders: one run began `send-agent`'s struct with `from_group` and the
-next began it with `region_handle`. A hash over the raw bytes would be a
-different number on every regeneration and would witness nothing but the process
-that wrote it. The canonical line therefore carries the method name, the body's
-length and every member as `name/type/text` sorted by member name, and the raw
-body goes into `literals.json` beside it as evidence and not as a key — which is
-also why that file's `send` rows change order between regenerations while
-`digest.json` does not. The type in the table is the element's own name as it
-came off the wire and not a CLR type name, because the element name is what is
-being compared: 562's boxed `int` becomes `<i4>0</i4>` and an empty message
-becomes `<string />`, and a table of `System.Int32` would agree with a serializer
-that wrote `<int>` and `<string></string>` instead and so would never say.
-
-The Rust side parses `request_body`'s output the same way and compares the two
-sorted tables, so the comparison is order-insensitive on purpose; pretending
-otherwise would be a fixture that passes by luck. It also compares the two bodies
-with their `<member>` elements put into name order, and on every recorded case
-they are the same bytes in the same spelling — the same declaration, the same
-`<i4>`, the same `<string />`, the same `&amp;`, `&lt;` and `&gt;`, the same
-UTF-8 for a name carrying `é` and a message carrying `中` — and differ only in
-the order of the members. They are therefore not byte-identical, and cannot be
-made so, because the order is the one thing .NET will not hold still. The lengths
-are equal on every case and are compared.
-
-Three controls run before any case and stop the run on failure. One says the
+Six controls run before any case and stop the run on failure. One says the
 pinned dispatch, the pinned subscription and the recording client all ran; the
 second says the subscription's switch at 146-156 refused a dialog the raise loop
 402-411 still raised on; the third says the pin's serializer reached the
 loopback listener, that the reply came back readable, and that the body it wrote
-carries seventeen members with `region_handle` the one `<i4>` among them. They
-are not decoration. The handler's catch-all at 425-429 answers
-`{"success":"FALSE"}` for a wiring failure exactly as it answers a refusal,
-`EventManager` 2136-2140 swallows a delegate that throws, and `doIMSending`'s
-catch at 637-640 turns a client that never got as far as the wire into the same
-plain `false`, so a harness that proved nothing would still write a digest that
-reads like a record. A control failure means the harness broke, not that the pin
-refused.
+carries seventeen members with `region_handle` the one `<i4>` among them; two
+say Q907's modules are subscribed and reach that client, dialog 5 through
+`InventoryTransferModule` 507-512 and dialog 22 through `LureModule` 203-213, so
+that a digest whose new cases all read `filter=none` cannot be mistaken for a
+harness that never wired either; and the sixth asks for
+`read=folder copy=yes updates=1 order=update,message` on a dialog-9 case, which is
+the only thing that says the `IInventoryService` proxy is registered and the
+recording client has a `SendBulkUpdateInventory` arm. That last failure is silent
+where the other five are not: `Scene.InventoryService` 636-650 throws when nothing
+is registered and the client proxy would throw at 451, 461, 486 or 495, and both
+throws leave through `EventManager` 2136-2140's per-delegate catch, so a harness
+missing either would record a refusal the pin never made. They are not decoration.
+The handler's catch-all at 425-429 answers `{"success":"FALSE"}` for a wiring
+failure exactly as it answers a refusal, `EventManager` 2136-2140 swallows a
+delegate that throws, and `doIMSending`'s catch at 637-640 turns a client that
+never got as far as the wire into the same plain `false`, so a harness that proved
+nothing would still write a digest that reads like a record. A control failure
+means the harness broke, not that the pin refused.
 
 Regenerate from the repository root. `FERROAN_REF` names the directory holding
 the reference checkouts; `RequireFerroanRef` in the project file errors when the
-four files behind the recorded kinds are missing from it —
-`MessageTransferModule.cs`, `InstantMessageModule.cs`, `OfflineIMRegionModule.cs`
-and `Library/xmlrpc.dll`.
+six files behind the recorded kinds are missing from it —
+`MessageTransferModule.cs`, `InstantMessageModule.cs`, `InventoryTransferModule.cs`,
+`LureModule.cs`, `OfflineIMRegionModule.cs` and `Library/xmlrpc.dll`. It has to
+be a real path and not one that runs through a symlink. `Program.cs` 38's
+`OpenSim.Framework.Servers.HttpServer` is a project of its own in the pin, not a
+namespace of `OpenSim.Framework`, and the oracle reaches it only transitively,
+through the relative `../../Source/OpenSim.Framework.Servers.HttpServer/...`
+references at `OpenSim.Region.Framework.csproj` 22 and
+`OpenSim.Region.CoreModules.csproj` 25. A `FerroanRef` under a symlink gives the
+two different project identities for the same tree, the transitive one is not
+passed to the compiler, and the build stops with
+`Program.cs(38,25): error CS0234: The type or namespace name 'Servers' does not
+exist in the namespace 'OpenSim.Framework'`. Measured both ways on one checkout:
+through a symlink, 1 error and exit 1; with the resolved path, 0 errors and
+exit 0. Resolve it first — `readlink -f` — and pass that.
 
 The run measures the pin it labels the digest with rather than asserting it.
 `ReferenceCheck` in `Program.cs` binds three things — the assembly's `FerroanRef`
@@ -171,8 +182,15 @@ beside the digest. The Rust replay reads the same variable, so two digests that
 differ can be diffed line by line instead of guessed at from two hashes.
 
 `position_bits` `1325400064` is the float made from `uint` `4294967295`.
-The oracle takes the seven `InstantMessageDialog`
-bytes it writes into the digest from the pin's own enum and not from the case
-file: the five the addon's filter at 208-215 admits, in the order it tests them,
-the sixth the V1 core module's filter at 228-233 adds, and
-`GodLikeRequestTeleport` 25, which the `deliver` cases carry.
+The oracle takes the thirteen `InstantMessageDialog` bytes it writes into the
+digest from the pin's own enum and not from the case file: the five the addon's
+filter at 208-215 admits, in the order it tests them, the sixth the V1 core
+module's filter at 228-233 adds, `GodLikeRequestTeleport` 25, which the `deliver`
+cases carry, and the six after those that Q907's two modules read — the four
+answers `InventoryTransferModule` 507-512 posts unchanged and the two invitations
+`LureModule` 203-213 forwards beyond that teleport. The enum is declared in the
+OpenMetaverse assembly and not anywhere in the pin's `Source/`, so a dialog number
+typed by hand into a case or into an assertion would be a guess the digest could
+not check. `InventoryOffered` is 4 and `TaskInventoryOffered` is 9, and
+`digest.json`'s `dialogs` string carries all thirteen; the eleven `offer` cases
+reach those two and nothing else.

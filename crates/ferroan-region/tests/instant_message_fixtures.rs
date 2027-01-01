@@ -2,19 +2,20 @@
 
 //! Digest and literal lines from `tools/instant-message-oracle` on .NET 10.0.14.
 //!
-//! Six kinds, and two stances — with the second stance now holding four of them.
-//! `wire` and `route` are recorded from a model of the pin, because the outbound
-//! send reaches services a fixture cannot supply. `inbound`, `deliver`, `send`
-//! and `offline` are recorded from the pin's own assemblies: the recorder runs
-//! `processXMLRPCGridInstantMessage`, subscribes the pin's text module to the
-//! scene event manager the way `RegionLoaded` does, and puts a recording client
-//! on every seated root; for `send` it runs `ConvertGridInstantMessageToXMLRPC`
+//! Seven kinds, and two stances — with the second stance now holding five of
+//! them. `wire` and `route` are recorded from a model of the pin, because the
+//! outbound send reaches services a fixture cannot supply. `inbound`, `deliver`,
+//! `send`, `offline` and `offer` are recorded from the pin's own assemblies: the
+//! recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's three
+//! instant-message modules — text, inventory transfer and lure — to the scene
+//! event manager the way each one's `RegionLoaded` does, and puts a recording
+//! client on every seated root; for `send` it runs `ConvertGridInstantMessageToXMLRPC`
 //! and `doIMSending` unoverridden against a loopback listener, so the bytes below
 //! are compared against bytes the pin's own serializer wrote and not against a
 //! description of them; and for `offline` it runs the pin's third arm through
 //! `HandleUndeliverableMessage` with `OfflineIMRegionModule` subscribed to it and
-//! a loopback store standing in for the grid's. This file recomputes all six from
-//! the port and compares, so the stances are held to one standard and the
+//! a loopback store standing in for the grid's. This file recomputes all seven
+//! from the port and compares, so the stances are held to one standard and the
 //! recorded ones are a check on the modelled ones rather than a restatement of
 //! them.
 
@@ -31,12 +32,14 @@ use std::time::Duration;
 use base64::Engine;
 use ferroan_config::Config;
 use ferroan_llsd::xml;
+use ferroan_region::grid_arms::{ANSWERS, INVITATIONS};
 use ferroan_region::grid_send::request_body;
 use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
     RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
 };
 use ferroan_region::instant_message_door::finds_a_client;
+use ferroan_region::offer_drive::{Plan, Target, plan_grid_offer};
 use ferroan_region::offline_message::{
     DIALOG_MESSAGE_FROM_AGENT, OFFLINE_MODULE, OfflineMessages, Store,
 };
@@ -540,17 +543,44 @@ fn inbound_line(case: &Value) -> String {
     )
 }
 
+/// Whether one of the three subscriptions the pin holds at the point the loop
+/// raises would have taken `dialog`.
+///
+/// The first is [`on_incoming`]'s switch, and the other two are the dialog sets
+/// [`ANSWERS`] and [`INVITATIONS`] name, each of which is the set its own
+/// `OnGridInstantMessage` returns on. The three are disjoint, so no order of
+/// asking them changes the answer and the pin's event carries no order to
+/// observe.
+///
+/// The fourth arm, `grid_arms::OFFERS`, is deliberately not here. It takes the
+/// two offers and then hands them to a worker, so whether the recipient hears
+/// anything is what the read answered and not the claim; `offer_line` records
+/// that, and `filter` on an offer is what the order it built left. No `deliver`
+/// case carries dialog 4 or 9, so the omission moves no line.
+fn takes(incoming: &Incoming, dialog: u8) -> bool {
+    incoming.passed || ANSWERS.contains(&dialog) || INVITATIONS.contains(&dialog)
+}
+
 /// One deliver case, read back from the port.
 ///
 /// `filter` means something different on the two sides of this comparison, and
 /// the fixture is where the difference is settled. The recorder sets it from a
 /// recording `IClientAPI` that `MessageTransferModule.SendInstantMessage` 168 or
 /// 177 handed the packet to, so it witnesses the whole local delivery chain. The
-/// port does not deliver, so it sets it from the subscription's switch and the
-/// loop's raise count, which is the chain's first two links. On all eleven
-/// recorded cases the two agree, and that agreement is the claim; a mute, or a
-/// presence the chain cannot reach, would read `none` on both sides for a reason
-/// the port does not model.
+/// port does not deliver, so [`takes`] sets it from the subscriptions and the
+/// loop's raise count, which are the chain's first two links. On every recorded
+/// case the two agree, and that agreement is the claim; a mute, or a presence
+/// the chain cannot reach, would read `none` on both sides for a reason the port
+/// does not model.
+///
+/// An offer — dialog 4 or 9 — is not a `deliver` case and has its own kind,
+/// because its line carries a read, an update and an order and this one carries
+/// none of the three. What stays here is the seven dialogs the two subscriptions
+/// post, and one behaviour of the pin that is still no case: a `[Messaging]`
+/// module gate moves `filter` and nothing else, and answering one here would mean
+/// restating a rule that lives in the region's `config.rs` and that its own tests
+/// already drive. `docs/found/Q907.md` names it and the rows the unbuilt
+/// subscribers belong to.
 ///
 /// `unhandled` counts the event 412-422 raises, which the pin raises only when
 /// nothing raised, so it and `raise` cannot both be non-zero on one line.
@@ -579,7 +609,7 @@ fn deliver_line(case: &Value) -> String {
         } else {
             0
         },
-        if raised && incoming.passed {
+        if raised && takes(&incoming, report.dialog) {
             "pass"
         } else {
             "none"
@@ -938,6 +968,126 @@ fn notice_line(notice: &OutboundMessage) -> String {
     )
 }
 
+/// One offer case, read back from the port.
+///
+/// An offer is not a delivery a subscription makes and `filter` can report on its
+/// own. `InventoryTransferModule` 429-471 and 472-506 read the recipient's own
+/// copy first, and what that read answers decides both whether the bulk update
+/// goes and whether the message goes at all: 447-448 and 459-460 return before
+/// 469 for `InventoryOffered`, while 485-486 and 493-495 skip the update and fall
+/// through to 504 for `TaskInventoryOffered`. So the line carries the read and its
+/// answer, the count of bulk updates and the order the client saw them in, and
+/// `filter` is what that order leaves rather than a subscription's opinion.
+///
+/// The decision is the port's own [`plan_grid_offer`] and not a second copy of it:
+/// it returns at 431, 436 and 474 before any service call, names the node 445,
+/// 457, 483 or 491 reads, and carries the bucket 465-467 or 499-502 leaves the
+/// message holding. What it cannot know is whether the recipient had a copy, so
+/// the case says. An `inventory` block names the row the fixture's inventory
+/// service answers and its absence answers nothing, which is the same null the
+/// pin's four branches turn on. The block is a sibling of `fields` and not a
+/// member of it, because `MessageTransferModule` 241-251 copies every member of
+/// the hashtable into the message and a nested object there is not a field the
+/// pin could have read.
+///
+/// `bucket` is the length the message carries once the case has run. For both
+/// dialogs that is the length the pin sent, because 465-467 and 499-502 mutate
+/// `im.binaryBucket` in place before 469 and 504; for every return path it is the
+/// length the wire carried, because nothing rewrote it. The one byte 499-502 cuts
+/// a seventeen-byte bucket to is the reason `off-task-folder` and `off-folder`
+/// carry the same seventeen bytes and record seventeen and one.
+///
+/// A case the raise loop never raised on is not one the arm sees either: 412-422
+/// raises the unhandled event and 424's switch is never reached, so the plan is
+/// `NotMine`, nothing is read and nothing is sent, while `dialog` and the rest of
+/// the line still describe the message the handler parsed.
+fn offer_line(case: &Value) -> String {
+    let transfer = transfer_of(case);
+    let (report, mut message) = transfer
+        .accept_message(&inbound_of(case), caller_of(case).as_ref())
+        .unwrap();
+    let raised = report.raises() > 0;
+    let incoming = subscription(raised, &mut message);
+    let parsed = report.stop == InboundStop::Done;
+    let stamp = if !parsed {
+        "-".to_owned()
+    } else if incoming.stamped {
+        "filled".to_owned()
+    } else {
+        incoming.timestamp.to_string()
+    };
+    let shown = |value: String| if parsed { value } else { "-".to_owned() };
+
+    let plan = if parsed && raised {
+        plan_grid_offer(report.dialog, &message.binary_bucket, message.im_session_id)
+    } else {
+        Plan::NotMine
+    };
+    let copied = case
+        .get("inventory")
+        .and_then(|inventory| inventory.get("node"))
+        .and_then(Value::as_str)
+        .is_some_and(|node| !node.is_empty());
+    let (read, posted, updates, bucket) = match &plan {
+        Plan::NotMine | Plan::Return => ("-".to_owned(), false, 0, message.binary_bucket.len()),
+        Plan::Read {
+            target,
+            bucket: delivered,
+            posts_without_a_copy,
+        } => {
+            let posted = copied || *posts_without_a_copy;
+            (
+                match target {
+                    Target::Folder(_) => "folder".to_owned(),
+                    Target::Item(_) => "item".to_owned(),
+                },
+                posted,
+                usize::from(copied),
+                if posted {
+                    delivered.len()
+                } else {
+                    message.binary_bucket.len()
+                },
+            )
+        }
+    };
+    let order = if !posted {
+        "none".to_owned()
+    } else if updates > 0 {
+        "update,message".to_owned()
+    } else {
+        "message".to_owned()
+    };
+    let copy = if read == "-" {
+        "-".to_owned()
+    } else if copied {
+        "yes".to_owned()
+    } else {
+        "no".to_owned()
+    };
+    format!(
+        "OFF {id} success={} raise={} unhandled={} filter={} dialog={} offline={} stamp={} to={} read={} copy={} updates={} order={} bucket={}",
+        if report.success { "TRUE" } else { "FALSE" },
+        report.raises(),
+        if report.delivery == Delivery::Unhandled {
+            1
+        } else {
+            0
+        },
+        if posted { "pass" } else { "none" },
+        shown(report.dialog.to_string()),
+        shown(report.offline.to_string()),
+        stamp,
+        shown(report.to_agent_id.to_string()),
+        read,
+        copy,
+        updates,
+        order,
+        shown(bucket.to_string()),
+        id = case["id"].as_str().unwrap(),
+    )
+}
+
 fn line_of(case: &Value) -> String {
     match case["kind"].as_str().unwrap() {
         "wire" => wire_line(case),
@@ -946,6 +1096,7 @@ fn line_of(case: &Value) -> String {
         "inbound" => inbound_line(case),
         "deliver" => deliver_line(case),
         "offline" => offline_line(case),
+        "offer" => offer_line(case),
         other => panic!("kind {other}"),
     }
 }
@@ -967,13 +1118,19 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
     );
     assert_eq!(digest_file["culture"], "en-US");
-    // The dialog bytes the three filtering kinds depend on, in the order the
-    // recorder names them: `OfflineIMRegionModule.UndeliveredMessage` 208-215's
-    // five, the V1 core module's sixth (`OfflineMessageModule.cs` 228-233) and the
-    // teleport one the `deliver` cases carry. The fixture's own bytes are base64,
-    // so without this a case naming the wrong byte for `GroupNotice` would record a
-    // `posted=0` that reads like the pin refusing it.
-    assert_eq!(digest_file["dialogs"], "19,0,32,3,4,9,25");
+    // The dialog bytes the recorder reads off the pinned enum, in the order it
+    // names them. The first seven are the ones the three filtering kinds depend on
+    // — `OfflineIMRegionModule.UndeliveredMessage` 208-215's five, the V1 core
+    // module's sixth (`OfflineMessageModule.cs` 228-233) and the teleport the
+    // `deliver` cases carry — and the six after are Q907's: the four answers
+    // `InventoryTransferModule` 507-512 posts unchanged and the two invitations
+    // `LureModule` 203-213 forwards beyond that teleport. The fixture's own bytes
+    // are base64 and the enum is declared in the OpenMetaverse assembly and not
+    // anywhere in the pin's `Source/`, so a dialog number typed by hand into a case
+    // or into this assertion would be a guess the digest could not check, and a
+    // case naming the wrong byte for `GroupNotice` would record a `posted=0` that
+    // reads like the pin refusing it.
+    assert_eq!(digest_file["dialogs"], "19,0,32,3,4,9,25,5,6,10,11,22,26");
     assert_eq!(digest_file["cases"], cases.len());
     let mut canonical = String::new();
     for case in &cases {
@@ -1002,7 +1159,9 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         .collect();
     assert_eq!(
         kinds,
-        BTreeSet::from(["wire", "route", "send", "inbound", "deliver", "offline",]),
+        BTreeSet::from([
+            "wire", "route", "send", "inbound", "deliver", "offline", "offer"
+        ]),
         "the recorder's kinds changed"
     );
     for kind in &kinds {
@@ -1014,14 +1173,14 @@ fn instant_messages_match_dotnet_digest_and_literals() {
             "no literal case records the {kind} kind"
         );
     }
-    // The four kinds the recorder runs from the pin's assemblies carry every
+    // The five kinds the recorder runs from the pin's assemblies carry every
     // case: their lines are the observations, so a reader comparing the port
     // against the pin has to be able to see all of them and not a selection.
     // `route` and `wire` are the transcribed ones and the sample carries eight
     // and two.
     for case in &cases {
         let kind = case["kind"].as_str().unwrap();
-        if !matches!(kind, "inbound" | "deliver" | "send" | "offline") {
+        if !matches!(kind, "inbound" | "deliver" | "send" | "offline" | "offer") {
             continue;
         }
         let id = case["id"].as_str().unwrap();

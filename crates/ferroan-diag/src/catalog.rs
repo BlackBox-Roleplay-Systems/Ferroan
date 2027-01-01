@@ -3045,6 +3045,30 @@ pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
 /// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
 /// is the sending region's only signal that the text arrived.
 pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
+/// Inventory offers one grid instant message handler has admitted and its
+/// inventory worker has not answered yet, one job each (`im.grid-offer-jobs`,
+/// Q907). `InventoryTransferModule.OnGridInstantMessage` 429-471 and 472-506 run
+/// the recipient's copy read, the bulk update and the delivery to completion on
+/// the caller's own thread — `scene.InventoryService.GetFolder` at 445 or 483 and
+/// `GetItem` at 457 or 491 are HTTP calls into the inventory service — so the pin
+/// has no queue and bounds nothing, and a slow service holds the sending region's
+/// request for as long as the read takes. Ferroan does no I/O on the frame thread
+/// (D39) and the dispatch point runs on the HTTP task, which may not block, so the
+/// read belongs to a region-side worker and the queue in front of it is this
+/// bound. Sixteen is the depth `region.response-jobs`, `region.inventory-op-jobs`
+/// and `region.notecard-fetch-jobs` give the other inventory workers and for the
+/// same reason. One job is one offer and not one read: a folder offer's walk of
+/// the folder's contents is one job, bounded by the same `iar.walk-folders` and
+/// `iar.walk-items` ceilings the IAR push of the same walk (`LLClientView.cs`
+/// 2726-2776) reports, because it is the same walk. The worker is one long-lived
+/// task and takes jobs in order, so two offers to one recipient keep the order
+/// the grid sent them in. A full queue refuses the offer before any service call:
+/// the message is answered `FALSE` with a warning naming the dialog and the
+/// sending region is told to look the recipient up again, which is the answer
+/// `im.grid-inflight` gives a request its own bound turned away. The pin has no
+/// queue-full condition to answer that with, and 425-429's catch gives a request
+/// it could not finish the same `FALSE`.
+pub const IM_GRID_OFFER_JOBS: &str = "im.grid-offer-jobs";
 /// Grid instant messages one region's outbound send route holds at once
 /// (`im.grid-send-queue`, Q944). Ferroan's bound; the pin bounds nothing here.
 /// `MessageTransferModule.SendGridInstantMessageViaXMLRPC` 455-463 hands every

@@ -54,13 +54,14 @@
 //! the text subscriber, and [`TextSubscriber`] below is the subscription whose
 //! body is `OnInstantMessage` 141-190 — the five-dialog switch at 146-156 and
 //! both edits with it — so the filter lives in the subscription and not in the
-//! handler. `InventoryTransferModule.cs` 78 subscribes the inventory offer from
-//! another region (413-513, `InventoryOffered` and `TaskInventoryOffered`) and
-//! `LureModule.cs` 203 the remote teleport invitation (`RequestTeleport`,
-//! `GodLikeRequestTeleport`, `RequestLure`); both are Q907's, neither is built,
-//! and no dialog the text subscriber passes is one either of them takes, so an
-//! incoming message no built subscription took leaves one warning line carrying
-//! its dialog number (`crate::grid_instant_message`).
+//! handler. `InventoryTransferModule.cs` 78 and `LureModule.cs` 69-70 subscribe
+//! the other two this tree builds, and [`crate::grid_arms`] is the pair: Q907
+//! ported the inventory arm's four answer dialogs (507-512) and the lure arm's
+//! three invitations (203-213), and left the arm's two offer cases (429-506) to
+//! the row `docs/found/Q907.md` names. No dialog the text subscriber passes is
+//! one either of them takes, so an incoming message no built subscription took
+//! leaves one warning line carrying its dialog number
+//! (`crate::grid_instant_message`).
 //! `GroupsMessagingModule.cs` 170 and `CallingCardModule.cs` 71 subscribe in
 //! optional modules this tree does not load, and `OnUnhandledInstantMessage`
 //! 411 — the raise 412-422 makes when no scene held a recipient — has no
@@ -128,6 +129,25 @@ pub enum Outcome {
     /// reply and not the raise, and `grid_instant_message` turns it into
     /// `FALSE` (Q868's finding 6).
     Undelivered,
+    /// The subscription took the message and its delivery is not this raise's to
+    /// answer (Q907). Two shapes reach it and both are the pin's own. The first is
+    /// an offer the arm handed to a region-side worker: `InventoryTransferModule`
+    /// 445, 457, 483 and 491 read the recipient's copy through the inventory
+    /// service, which is I/O the frame thread does none of and which
+    /// [`Subscriber::receive`] may not wait for, so the read, the bulk update and
+    /// the post all happen after this raise has answered, under
+    /// `im.grid-offer-jobs`. The second is one of the pin's own silent returns
+    /// inside that read — 431's short bucket, 436's link, 447-448's null folder
+    /// and 459-460's null item — where the case took the message and posted
+    /// nothing at all, and will post nothing later.
+    ///
+    /// What the two have in common is that the raise is over and the reply is
+    /// already written: 402-411 set `successful` from the presence search and 409
+    /// answers from it, so the pin tells the sending region `TRUE` whatever the
+    /// arm decided, and [`Triggered::owed`] is what keeps
+    /// [`crate::grid_instant_message`]'s `FALSE` branch — which exists for a
+    /// message the region accepted and dropped — from firing on either.
+    Owed,
     /// The subscription's own filter refused this message and edited nothing.
     Refused,
 }
@@ -163,7 +183,13 @@ pub trait Subscriber: Send + Sync + 'static {
     /// ruling 2). A subscription that posts takes it out of the slot and gives
     /// the frame its ownership; one that refuses leaves it where it is, so the
     /// subscription behind it can still use it and the handler's own bound holds
-    /// the message rather than the raise. A slot that no subscription takes is
+    /// the message rather than the raise. One that answers [`Outcome::Owed`]
+    /// takes it out as well and hands it to whatever owes the delivery — in
+    /// Q907's case a worker's queue, which carries it through the service read
+    /// and the bulk update and gives it to the frame with the post — and a
+    /// subscription that owes nothing, one of `InventoryTransferModule`
+    /// 429-471's silent returns, takes it out and drops it, which is the same
+    /// freeing the raise would have done. A slot that no subscription takes is
     /// dropped when the raise ends, which frees it: the round trip it stood for
     /// is over.
     ///
@@ -204,6 +230,14 @@ pub struct Triggered {
     /// not with the presence search's answer; false with `taken` false is the
     /// Q907 case and the presence answer stands.
     pub delivered: bool,
+    /// Whether any subscription took the message and left its delivery to
+    /// something after this raise (`Outcome::Owed`, Q907): an offer a region-side
+    /// worker owes the recipient, or one of `InventoryTransferModule` 429-471's
+    /// own silent returns. True with `taken` true is not a failure and not a
+    /// delivery, and the handler's `FALSE` branch has to read it as neither, or
+    /// the pin's `TRUE` at 409 would be answered with a `FALSE` for every offer
+    /// the grid sent.
+    pub owed: bool,
 }
 
 /// The region's subscriptions to an incoming instant message, built once at
@@ -248,15 +282,19 @@ impl Dispatch {
     /// subscription behind it that also would post finds the slot gone and
     /// answers [`Outcome::Undelivered`].
     ///
-    /// Two subscriptions are built today. `Handler::new` builds the text one,
-    /// which posts through the slot, and the group notice one Q942's first finding
-    /// mounts while the connector is registered, whose delivery rides Q754's
-    /// `Delivery` seam and the region's delivery budget and **not** this message's
-    /// slot: 745's root read and 524's are the same read and neither carries a
-    /// slot, so `im.grid-inflight` counts the presence question and not the group
-    /// arm's own read. The two Q907 subscriptions that would post through the slot
-    /// are the inventory offer and the remote teleport invitation, which is where
-    /// a second bound belongs.
+    /// Four subscriptions are built today. `Handler::new` builds the text one,
+    /// the inventory arm's answers and the lure arm's invitations, all three
+    /// through [`deliver_untouched`] and the slot with them, and the group notice
+    /// one Q942's first finding mounts while the connector is registered, whose
+    /// delivery rides Q754's `Delivery` seam and the region's delivery budget and
+    /// **not** this message's slot: 745's root read and 524's are the same read
+    /// and neither carries a slot, so `im.grid-inflight` counts the presence
+    /// question and not the group arm's own read. The inventory arm's two offers
+    /// hand theirs to a region-side worker instead, which is where
+    /// `im.grid-offer-jobs` belongs and not here: one offer holds one
+    /// `im.grid-inflight` slot from the presence read to the frame's application
+    /// of it, straddling the service read and the bulk update, and the queue in
+    /// front of the worker is bounded on its own.
     ///
     /// The raise is awaited and runs on the handler's own task, one subscription
     /// after another in the order it was subscribed, so a subscription that holds
@@ -268,6 +306,7 @@ impl Dispatch {
     ) -> Triggered {
         let mut taken = false;
         let mut delivered = false;
+        let mut owed = false;
         for subscriber in &self.subscribers {
             match subscriber.receive(message, &mut slot).await {
                 Outcome::Taken => {
@@ -275,6 +314,10 @@ impl Dispatch {
                     delivered = true;
                 }
                 Outcome::Undelivered => taken = true,
+                Outcome::Owed => {
+                    taken = true;
+                    owed = true;
+                }
                 Outcome::Refused => {}
             }
         }
@@ -282,6 +325,7 @@ impl Dispatch {
             invoked: self.subscribers.len(),
             taken,
             delivered,
+            owed,
         }
     }
 }
@@ -524,6 +568,75 @@ fn deliver(
     Outcome::Taken
 }
 
+/// One grid inventory offer's delivery, with the bulk update 451 or 461 owes it
+/// ahead of it (Q907).
+///
+/// This is [`deliver`] over a message the arm rewrote, posted through
+/// [`TerrainFrame::offer_delivered`] rather than
+/// [`TerrainFrame::send_instant_message_inbound`] so that the update and the
+/// offer are one request applied in that order on the frame thread: the pin
+/// writes 451's or 461's `SendBulkUpdateInventory` to the recipient's own client
+/// and then 469's or 504's `SendInstantMessage(im)` to the same client, and a
+/// viewer that heard the offer before the copy arrived would be told of an item
+/// it cannot see. `update` is `None` when the read answered nothing the pin would
+/// send, which is `TaskInventoryOffered`'s null branch at 485-486 and 493-495:
+/// the bulk update is skipped and 504 still posts.
+///
+/// The reply is the presence search's either way. `message` is the arm's copy,
+/// bucket and all, and 402-411 and 409 give `TRUE` whatever the arm decided, so
+/// an `Err` here is the same `FALSE` [`deliver`] answers for — the frame refused
+/// the post and dropped it, `permit` went with it, and the sending region is told
+/// to look the recipient up again.
+pub(crate) fn deliver_offer(
+    frame: &Arc<TerrainFrame>,
+    message: &GridInstantMessage,
+    update: Option<ferroan_scene::inventory_transfer::OfferUpdate>,
+    permit: Option<FramePermit>,
+) -> Outcome {
+    let Some(permit) = permit else {
+        tracing::warn!(
+            target: TARGET,
+            "An inventory offer to {} was not posted: the message carried no slot at the frame",
+            message.to_agent_id
+        );
+        return Outcome::Undelivered;
+    };
+    let outbound = outbound(message);
+    if let Err(error) = frame.offer_delivered(
+        message.to_agent_id,
+        update,
+        Box::new(viewer_message(&outbound)),
+        Some(permit),
+    ) {
+        tracing::warn!(
+            target: TARGET,
+            "An inventory offer to {} was not posted to the frame: {error}",
+            message.to_agent_id
+        );
+        return Outcome::Undelivered;
+    }
+    Outcome::Taken
+}
+
+/// [`deliver`] over a message no subscription edited, which is what both
+/// subscriptions in [`crate::grid_arms`] hand it. `InventoryTransferModule`
+/// 507-512 posts `im` as it arrived and `LureModule` 203-213 forwards `msg`
+/// unchanged, so neither edit `InstantMessageModule.OnInstantMessage` makes —
+/// `im.offline = 0` at 158-159 and the timestamp fill at 162-163 — runs on them.
+/// The text subscription is not skipped for them: where its gate is on, its
+/// `receive` calls [`on_incoming`] on every message it is given and the switch
+/// at 146-156 answers `passed=false` for these dialogs, returning at 155 before
+/// either edit; where the gate is folded off, there is no subscription and no
+/// call. The two values the packet carries are therefore the two the wire bound,
+/// and a zero timestamp reaches the viewer as a zero.
+pub(crate) fn deliver_untouched(
+    frame: &Arc<TerrainFrame>,
+    message: &GridInstantMessage,
+    permit: Option<FramePermit>,
+) -> Outcome {
+    deliver(frame, message, message.offline, message.timestamp, permit)
+}
+
 /// `(uint)Util.UnixTimeSinceEpoch()` (`InstantMessageModule.cs` 163), the C#
 /// `uint` truncation of the seconds since the epoch. A clock before 1970 answers
 /// 0, which the pin's own fill would then overwrite on the next message.
@@ -614,6 +727,7 @@ mod tests {
                 invoked: 0,
                 taken: false,
                 delivered: false,
+                owed: false,
             }
         );
         assert_eq!(
@@ -666,10 +780,36 @@ mod tests {
                     invoked: 1,
                     taken,
                     delivered,
+                    owed: false,
                 },
                 "{outcome:?}"
             );
         }
+    }
+
+    /// Q907's third answer at the raise. An offer the arm handed to a region-side
+    /// worker, and one of `InventoryTransferModule` 429-471's own silent returns,
+    /// both took the message and neither posted: `taken` is true, `delivered` is
+    /// false and `owed` is what says the second of those is not a failure. The
+    /// pair the handler reads is therefore `(true, false, true)` and not the
+    /// `(true, false, false)` above, and the difference is the whole of the pin's
+    /// `TRUE` at `MessageTransferModule.cs` 409 surviving the port.
+    #[tokio::test]
+    async fn a_subscription_that_owes_its_delivery_is_reported_owed_and_not_delivered() {
+        let only = Recorder::new(Outcome::Owed);
+        let mut dispatch = Dispatch::new();
+        dispatch.subscribe(Arc::new(only.clone()));
+        let triggered = dispatch.trigger(&mut message(0, 0, 0), None).await;
+        assert_eq!(
+            triggered,
+            Triggered {
+                invoked: 1,
+                taken: true,
+                delivered: false,
+                owed: true,
+            }
+        );
+        assert_eq!(only.seen().len(), 1, "the subscription ran once");
     }
 
     /// The slot is the message's one place at the frame and it travels inside the
@@ -781,6 +921,7 @@ mod tests {
                 invoked: 1,
                 taken: false,
                 delivered: false,
+                owed: false,
             }
         );
         assert_eq!(only.seen(), vec![(33, 0)], "the message reached it whole");

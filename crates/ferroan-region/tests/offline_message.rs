@@ -1202,14 +1202,26 @@ async fn start_script(frame: &Arc<TerrainFrame>, source: &str) {
     );
 }
 
-/// Wait until a presence service has taken `count` requests, and say whether it
-/// did. True at the deadline is not a failure on its own: the caller decides which
-/// of its two answers waits for a lookup that may never come.
+/// Wait until a presence service has taken `count` requests **and read a body
+/// out of each**, and say whether it did. True at the deadline is not a failure on
+/// its own: the caller decides which of its two answers waits for a lookup that
+/// may never come.
+///
+/// The body is waited for and not only the count, because [`listen`] takes a
+/// request when it accepts the stream and records what it read afterwards, so a
+/// caller that waits on the count alone can read [`PresenceProbe::bodies`] in the
+/// window between the two and find an empty list. The window is real and the
+/// loaded-host order is the common one: the serving thread is descheduled inside
+/// `request_body`, the waiting task wakes on the count first, and an assertion on
+/// the first body then reads `None` and fails naming a cause — the sender rather
+/// than the recipient — the run never had. Q907's gate lost `cargo xtask check`
+/// to exactly that, at a tip whose own code the merge had not touched.
 async fn wait_for_lookups(presence: &PresenceProbe, count: usize, deadline: Instant) -> bool {
-    while Instant::now() < deadline && presence.calls() < count {
+    let settled = || presence.calls() >= count && presence.bodies().len() >= count;
+    while Instant::now() < deadline && !settled() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    presence.calls() >= count
+    settled()
 }
 
 /// One recorded case, read out of `cases.json`.
@@ -1421,12 +1433,15 @@ async fn only_a_confirmed_undeliverable_recipient_is_stored() {
         wait_for_lookups(&presence, 1, Instant::now() + Duration::from_secs(30)).await,
         "the arm never asked the presence service about the recipient"
     );
+    let asked = presence.bodies();
     assert!(
-        presence
-            .bodies()
+        asked
             .first()
             .is_some_and(|body| body.contains(&ABSENT.to_string())),
-        "the lookup asked about the recipient at 519 and not about the sender"
+        "the lookup asked about the recipient at 519 and not about the sender; \
+         the service had taken {} requests and read {} bodies out of them",
+        presence.calls(),
+        asked.len()
     );
     assert_eq!(
         store.posts(),
