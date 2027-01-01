@@ -148,7 +148,13 @@ pub(crate) fn split_owner_name(name: &str) -> (String, String) {
 /// The engine's text crossed to the .NET string the pin holds: Q364's rule
 /// (`strict_utf8_text` — the lone-surrogate form becomes U+FFFD, matching
 /// .NET's UTF-8 decoder), then read as text. The dialog family's text
-/// arguments and button labels all cross this way.
+/// arguments and button labels all cross this way, and so does every other
+/// text argument the pin compares or stores as a string: the parcel-media and
+/// SIP media arguments, the prim parameters' list text, Q364's text-box
+/// message and URL caps, and — Q450f's — the inventory name `llRezObject` and
+/// `llRezAtRoot` look up, which is compared ordinally against a stored
+/// `TaskInventoryItem.Name` and so cannot be read lossily without losing a
+/// code point the engine had already split.
 pub(crate) fn strict_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&strict_utf8_text(bytes)).into_owned()
 }

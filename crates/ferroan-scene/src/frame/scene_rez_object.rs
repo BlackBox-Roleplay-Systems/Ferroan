@@ -183,17 +183,32 @@ fn outcome(result: ScriptRezAnswer) -> LaneOutcome {
 }
 
 /// The text argument at `index`, read the way the pin's `ConvToString` reads
-/// it (`SyscallShim.cs` 53-58): the engine's own bytes as a string, lossy where
-/// they are not UTF-8. The item name is compared ordinally against
-/// `TaskInventoryItem.Name` by `FindInventoryItem` (19519-19527), and a
-/// replacement character matches no stored name, so a lossy read refuses where
-/// the pin's own decode would have found nothing rather than finding the
-/// wrong item. A missing or wrongly typed argument faults the session: the
-/// declared signature fixes it, so one that is not there is the wiring's bug
-/// and not the script's.
+/// it (`SyscallShim.cs` 53-58, whose first arm is `if (o is string s) return
+/// s;`): the engine's own bytes as the .NET string the pin holds, which for a
+/// name the script *built* means the units it was built from rejoined and not
+/// replaced. An LSL string is bytes, a code point outside the BMP reaches the
+/// engine as two UTF-16 units, and each unit is handed on in its three-byte
+/// surrogate form (`executor.cpp` 811-813), so `box` and U+1F600 arrive as
+/// nine bytes where the pin's string holds seven. `Op_Concat`
+/// (`Source/InWorldz.Phlox/VM/Interpreter.Actions.cs` 1756) rejoins what `+=`
+/// accumulated and `FindInventoryItem` (19519-19527, the comparison at 19524)
+/// compares the rejoined name against `TaskInventoryItem.Name` ordinally, so a
+/// bare lossy read misses an item the prim holds: `ED` is a three-byte lead
+/// only with a second byte in `80..=9F`, so each of those six bytes is its own
+/// invalid part and answers a replacement character of its own — six for the
+/// pair. [`strict_text`](crate::dialog::strict_text) is the pin's rule — the
+/// pair rejoined into the pin's own four bytes, a lone unit answered with
+/// U+FFFD as .NET's decoder answers it, every other byte through — and what
+/// is left lossy matches no stored name either, so the read can still only
+/// refuse where the pin's would have found nothing rather than finding the
+/// wrong item. It never grows (three bytes to three for a lone unit, six to
+/// four for a joined pair), so `ITEM_NAME_BYTES` still bounds what arrives at
+/// `script_rez.rs` 598 and no limit row moves. A missing or wrongly typed
+/// argument faults the session: the declared signature fixes it, so one that
+/// is not there is the wiring's bug and not the script's.
 fn text_arg(args: &[LaneArg], name: &str, index: usize) -> Result<String, LaneFault> {
     match args.get(index) {
-        Some(LaneArg::String(text)) => Ok(String::from_utf8_lossy(text).into_owned()),
+        Some(LaneArg::String(text)) => Ok(strict_text(text)),
         _ => Err(LaneFault {
             message: format!("{name} arrived without its text"),
         }),
