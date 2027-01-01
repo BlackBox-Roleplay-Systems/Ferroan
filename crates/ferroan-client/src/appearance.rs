@@ -144,16 +144,30 @@ pub struct StoredAppearance {
     /// half (`IAvatarService.cs` 397–413), in the order the reply's keys read:
     /// each key whose suffix parses contributes its clear row (`item: None`,
     /// 406) and then one row per id that parses within the value (410–411).
-    /// Q571e carries them to the presence the arrival builds.
-    pub attachments: Vec<ferroan_scene::attachments::StoredAttachment>,
-    /// The wearable layers the same method reads off the reply
-    /// (`IAvatarService.cs` 280–441), one layer per wearable type in the type's
-    /// own order: the thirteen legacy slots through `AvatarWearable.Wear`, then
-    /// the `Wearable <type>:<index>` rows sorted by (type, index) and added,
-    /// then the four defaults it fills where a layer is still empty (Q899). The
-    /// empty list is the pin's null and a failed read, not a resident who wears
-    /// nothing — that answer carries the four default layers.
-    pub wearables: Vec<Vec<ferroan_scene::outfit::AppearanceItem>>,
+    /// Q571e carries them to the presence the arrival builds; the look above
+    /// carries none, as at the pin where the two lists are separate
+    /// (`ScenePresence.cs` 300).
+    ///
+    /// The `Option` is Q571g's third answer and its `None` is not an empty list:
+    /// the read failed, so the rows were never read, and the resident's stored
+    /// ones must stand rather than be replaced by a list nobody saw
+    /// (`AvatarService.SetAvatar` deletes every row the written appearance does
+    /// not carry, `AvatarService.cs` 112 at Pin10 `7dbaf74dd6`). An empty vector
+    /// is the other thing — the service replied and the reply carries no rows.
+    /// [`Default`] answers `None`, the state a read that never came back leaves
+    /// this struct in; a reply that answered with no rows carries `Some(vec![])`.
+    pub attachments: Option<Vec<ferroan_scene::attachments::StoredAttachment>>,
+    /// The `Wearable <type>:<index>` rows the same method reads into the
+    /// appearance's wearable half (`IAvatarService.cs` 274–429): one row per
+    /// key, ordered by type and then index, added to the layer its type names
+    /// and growing the set for a type past its length. Read through the avatar
+    /// service's own reader (`ferroan_region::avatar::parse_wearables`) because
+    /// the ordering is .NET's unstable sort and a tie is reachable.
+    ///
+    /// Q917 posts these to the frame between the viewer's attach and its
+    /// arrival, as the outfit every later `AgentIsNowWearing` folds into; the
+    /// look above still carries none, and `AvatarWire`'s comment above holds.
+    pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
 }
 
 impl AvatarWire {

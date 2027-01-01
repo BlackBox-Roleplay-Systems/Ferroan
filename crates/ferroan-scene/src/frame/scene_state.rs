@@ -157,6 +157,31 @@ pub(super) struct Scene {
     /// over the resident's stored rows.
     pub(super) pending_attachments:
         HashMap<Uuid, Option<Vec<crate::attachments::StoredAttachment>>>,
+    /// The outfit each attached viewer is wearing, as
+    /// `ScenePresence.Appearance.Wearables` holds it (Q917): the stored rows
+    /// the region posts between its attach and its arrival, folded with every
+    /// later `AgentIsNowWearing` the viewer sends. The pin keeps it on the
+    /// presence's appearance beside the look; Ferroan's look is a shared
+    /// `Arc<AvatarLook>` that `set_appearance` replaces whole and that carries
+    /// no wearable rows, so the outfit has its own entry per agent, taken with
+    /// the viewer and the presence on a departure exactly as
+    /// [`Self::pending_attachments`] is — with one exception, Q917 finding 6: a
+    /// departure that left a row write queued or in flight holds its entry until
+    /// the save worker settles that job, because the pin stores the row inside
+    /// its own close and this frame thread acknowledges the removal at once (D6).
+    /// Those are the jobs `region.appearance-saves` bounds at 64.
+    ///
+    /// It is an [`OutfitWindow`](crate::outfit_window::OutfitWindow) rather than
+    /// a `HashMap` of its own because the wearables reply is sent by the
+    /// circuit's serve task and that task never sees this `Scene`
+    /// (Q917 FIX 1): the window is the one map both threads reach, so the
+    /// circuit's reply and this thread's save queue read the same rows. One
+    /// entry per attached agent, and each entry the stored rows `avatar.rows`
+    /// bounds at 4,096 slots folded with the viewer's own lists, so no bound of
+    /// its own — a slot is a `u8` and a layer holds five items, but the stored
+    /// width the fold copies through is wider than the packet's reach
+    /// (`now_wearing::merge_now_wearing`, Q917 FIX 5).
+    pub(super) now_wearing: crate::outfit_window::OutfitWindow,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,
@@ -1560,6 +1585,12 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// How many of each agent's row writes are queued or in flight (Q917 FIX 6),
+    /// raised by [`Self::queue_save`] and lowered by the region's save worker.
+    /// The region's login reads wait on it through
+    /// [`TerrainFrame::pending_writes`](crate::TerrainFrame::pending_writes),
+    /// which hands out the same count the frame thread raises.
+    pub(super) pending_writes: crate::pending_writes::PendingWrites,
     /// Inventory item deletes bound for the region's delete worker (Q571d):
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
     /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`
@@ -1898,15 +1929,42 @@ pub(super) struct AttachCopyWait {
     pub(super) drop_asked: bool,
 }
 
+/// One deferred task-inventory operation of a seated circuit's queue (Q938).
+/// The pin's per-circuit `JobEngine` is one engine per view (`LLClientView.cs`
+/// 555) and every one of the four task-inventory handlers is registered on it
+/// (8610-8613), so a drag out (288), a delete (287), a request (289) and an
+/// update (286) of the same viewer share one serialized queue and one buffer.
+/// Ferroan gives the frame thread that serialization for every packet and gives
+/// the queue below to the two handlers whose work leaves the frame for the
+/// region's inventory worker, and the two of them share it: a delete deferred
+/// behind a drag re-runs against the row as the drag's completion left it, and a
+/// drag deferred behind a delete likewise. `Remove` therefore carries no folder —
+/// the pin reads the destination at `Scene.Inventory.cs` 1916 and not off the
+/// packet, which carries only `LocalID` and `ItemID`.
+pub(super) enum TaskWait {
+    /// A `MoveTaskInventory` (288, Q915): the part's local id, the row's item id
+    /// and the folder `AgentData.FolderID` named. Re-runs
+    /// [`Scene::apply_move_task_inventory`].
+    Move {
+        local_id: u32,
+        item_id: Uuid,
+        folder: Uuid,
+    },
+    /// A `RemoveTaskInventory` (287, Q938): the part's local id and the row's
+    /// item id. Re-runs [`Scene::apply_remove_task_inventory`].
+    Remove { local_id: u32, item_id: Uuid },
+}
+
 /// One seated circuit's deferred task moves while an earlier move of theirs is
-/// still out (Q915). The pin's per-circuit `JobEngine` (`JobEngine.cs` 75,
-/// concurrency one) runs one `MoveTaskInventory` handler to 2069's removal before
-/// the next queued packet's handler looks the row up at 2098, so a second drag out
-/// of the same prim cannot build a second item from a row the first has not yet
-/// taken. Ferroan posts the job to the region's worker and the removal lands on a
-/// later frame turn, so the second drag is held in `pending` and re-run, in arrival
-/// order, when the first's completion drains it — the re-run finding the row gone
-/// and answering 2098-2106's silence, as the pin's serialized handler would.
+/// still out (Q915, and Q938's deletes beside them). The pin's per-circuit
+/// `JobEngine` (`JobEngine.cs` 75, concurrency one) runs one `MoveTaskInventory`
+/// handler to 2069's removal before the next queued packet's handler looks the row
+/// up at 2098, so a second drag out of the same prim cannot build a second item
+/// from a row the first has not yet taken. Ferroan posts the job to the region's
+/// worker and the removal lands on a later frame turn, so the second drag is held
+/// in `pending` and re-run, in arrival order, when the first's completion drains
+/// it — the re-run finding the row gone and answering 2098-2106's silence, as the
+/// pin's serialized handler would.
 ///
 /// The entry is the queue of **one** circuit generation, and not of the agent
 /// across its circuits (Q915's design, points 2 and 3): one agent holds at most one
@@ -1934,16 +1992,20 @@ pub(super) struct TaskMoveWait {
     /// it. Set only when the job's post actually landed: a post the channel refuses
     /// leaves no move out, so the next drag admits.
     pub(super) in_flight: bool,
-    /// The drags this circuit deferred while `in_flight`, in arrival order, each the
-    /// part's local id, the row's item id and the folder the packet named. They
-    /// re-run `apply_move_task_inventory` — under this entry's own generation, which
-    /// the drain passes back — when the completion drains. No drag carries a
-    /// circuit of its own: the whole queue belongs to one, so a seat change drops
-    /// them all at once and a re-run cannot be attributed to a circuit other than
-    /// the one that asked for it. Bounded by `TASK_MOVE_QUEUED`; a drag past the
-    /// bound is refused and reported (`region.task-move-queued`), as the pin's queue
-    /// is the circuit's own packet buffer and not a Ferroan one.
-    pub(super) pending: VecDeque<(u32, Uuid, Uuid)>,
+    /// The operations this circuit deferred while `in_flight`, in arrival order,
+    /// each a [`TaskWait`] naming the part's local id, the row's item id and — for
+    /// a drag — the folder the packet named. They re-run their own handler, under
+    /// this entry's own generation which the drain passes back, when the completion
+    /// drains. No operation carries a circuit of its own: the whole queue belongs
+    /// to one, so a seat change drops them all at once and a re-run cannot be
+    /// attributed to a circuit other than the one that asked for it. Bounded by
+    /// `TASK_MOVE_QUEUED`; an operation past the bound is refused and reported
+    /// (`region.task-move-queued`), as the pin's queue is the circuit's own packet
+    /// buffer and not a Ferroan one. The bound counts the queue and not the two
+    /// handlers' worth of it: the pin's buffer holds packets of every kind and
+    /// Ferroan's holds only the two that leave the frame, which is the narrower of
+    /// the two and the one a viewer can reach.
+    pub(super) pending: VecDeque<TaskWait>,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.
@@ -2399,5 +2461,41 @@ impl FrameBridge {
             return;
         }
         let _ = reply_rx.recv();
+    }
+}
+
+impl Scene {
+    /// The frame thread's half of the departure retention (Q917 finding 6): mark
+    /// the entry with the count the hand-over raised, or take it with the viewer,
+    /// and take it again if the worker's tail settled in the gap.
+    ///
+    /// `in_flight` is the count read *before* the mark, because the read and the
+    /// mark are two locks and the worker's tail is the mirror image of this — it
+    /// lowers the count, reads it back, and only then calls `settled`. A last
+    /// settle landing between the two therefore finds no mark to take, and the
+    /// mark lands on an entry whose count has already reached zero: nothing will
+    /// ever call `settled` for that agent again, so the entry stands retained with
+    /// no write in flight until that agent logs in again and `seed` replaces it.
+    /// That is an entry the retention's own bound does not cover —
+    /// `region.appearance-saves` holds 64 jobs and the invariant is one retained
+    /// entry per queued job — so the count is read a second time once the mark is
+    /// on, and an entry whose write has already settled goes here. One whose
+    /// settle is still to come is left for `settled` to take.
+    ///
+    /// The count is a parameter and not read here because the two locks are never
+    /// apart from outside `answer`, and the interleaving this closes has to be
+    /// driven.
+    ///
+    /// The method is defined here and not beside `answer`, its only caller, for
+    /// the two reasons this file's own header gives for the split: both fields it
+    /// reads are `Scene`'s and declared here, and `frame.rs` is cited by line from
+    /// entries and guides across the tree, where an item inserted above those
+    /// lines moves every one of them. Appending to the end of this file moves
+    /// none.
+    pub(super) fn take_or_hold_departed_outfit(&self, agent: Uuid, in_flight: bool) {
+        self.now_wearing.depart(agent, in_flight);
+        if in_flight && self.pending_writes.queued(agent) == 0 {
+            self.now_wearing.depart(agent, false);
+        }
     }
 }

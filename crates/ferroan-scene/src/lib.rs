@@ -166,11 +166,13 @@ pub mod money;
 mod motion;
 pub mod name_requests;
 pub mod notecard;
+pub mod now_wearing;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
 mod object_change;
+pub mod object_item_save;
 // Q757's own module: the `ObjectOwner` packet's gate, its two plans and the
 // wire-CRC step counts, beside `object_permissions`' action gate and
 // `parcels::ownership`' deed gate as the same rule asks.
@@ -182,14 +184,21 @@ mod objects;
 // appearance carries beside the four fields the viewer packets read, and the
 // record type the presence's live attachment model keeps.
 pub mod outfit;
+pub mod outfit_window;
 pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
+pub mod pending_writes;
 mod persist;
 mod persist_mysql;
 mod persist_pgsql;
+// Q941's own module: `Scene.ChangePlacement`'s three viewer messages, which
+// `Scene.AddInventoryItem`'s fallback buys when it moves an item off a folder
+// the packet named. Its notice type rides `inventory_ops::OpDelivery`, so the
+// module is public and the enum's variant is not wider than the type it holds.
+pub mod placement;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
