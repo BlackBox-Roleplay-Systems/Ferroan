@@ -1330,7 +1330,7 @@ fn enforce_flags(
     // reached. Answering that with the scripted refusal instead would leave the
     // user told to add `--physics basicphysics` and then refused for having done
     // so. Each message names one thing, and the registration table's own
-    // documented invocation (`register.rs` 465) is the form this check answers.
+    // documented invocation (`register.rs` 468) is the form this check answers.
     //
     // Placing it at the foot is also what keeps it reachable: `Policy::Pin8` does
     // not return early the way the four arms above do, so a row carrying the
@@ -2012,7 +2012,7 @@ mod tests {
     /// from a hand-kept list of scenario names: the flag off grid mode, the two
     /// runners with no bot session to wait in, and the handoff runner, whose
     /// store a set would add a part to before the run could refuse it. The last
-    /// is swept in the invocation `register.rs` 465 documents and not in the bare
+    /// is swept in the invocation `register.rs` 468 documents and not in the bare
     /// form the other three are swept in, because both handoff rows are
     /// `Policy::Pin8` and the bare form is refused by the Pin8 arm before the
     /// handoff is reached - a sweep of the bare form would pass without ever
@@ -2902,7 +2902,7 @@ mod tests {
         // The list above is hand-kept, which is how it fell behind: the product
         // is only as wide as the list, so a row registered after it was written
         // is swept by nothing and says nothing. Tie it to the table
-        // `tools/bot/src/register_rows.snap` renders (`register.rs` 1232-1245),
+        // `tools/bot/src/register_rows.snap` renders (`register.rs` 1356-1369),
         // in both directions - every registered name is swept, and every swept
         // name is either registered or the deliberate unknown-name sentinel -
         // so a missing row and a stale entry both fail here.
