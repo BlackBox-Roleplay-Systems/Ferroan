@@ -1741,14 +1741,24 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // no level.
         let god_level = staff.god_level(expect.agent_id).await;
         let god = staff.god_controller(expect.agent_id, god_level);
-        // Q899: the two halves of `AvatarAppearance` the `getavatar` read
-        // answers beside the look's four fields.
+        // Q899 FIX 1: the two halves of `AvatarAppearance` the look carries,
+        // and they are the two the presence is seeded with above and not the
+        // read alone. The pin has one appearance and not two: the login packs
+        // it, `Scene.cs` 3436 seats it and `ScenePresence.cs` 1239 assigns it,
+        // so the presence the viewer sits in and the look a bot is cloned from
+        // that presence hold the same records. Reading only the service row
+        // here left the two apart whenever that row answered nothing — an
+        // empty avatar-service URI, a failed `getavatar` or a read still
+        // behind the previous session's write — and the admitted appearance
+        // the circuit carried was spent on the bake and the baseline and never
+        // on the look. `login_outfit` and `login_attachments` are the one
+        // answer both halves now take.
         let outfit = ferroan_scene::Outfit {
-            wearables: stored.wearables.clone(),
-            attachments: stored_attachments
-                .as_deref()
-                .map(ferroan_scene::worn_attachments)
-                .unwrap_or_default(),
+            wearables: stored_wearables.clone(),
+            attachments: ferroan_region::avatar::login_attachments(
+                stored_attachments.as_deref(),
+                agent.appearance.as_ref(),
+            ),
         };
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {

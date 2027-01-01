@@ -168,6 +168,65 @@ pub fn login_outfit(
         .collect()
 }
 
+/// The attachment records the arriving look carries — [`login_outfit`]'s
+/// attachment half, and for the same reason (Q899 FIX 1).
+///
+/// The pin has one source and not two. `MakeAgent`
+/// (`LLLoginService.cs` 1070-1073) packs the appearance the login fetched,
+/// `Scene.cs` 3436 hands that packed appearance to
+/// `CreateAndAddChildScenePresence`, `ScenePresence.cs` 1239 assigns it to the
+/// presence, and `Unpack` appends every element of the `attachments` array
+/// (1049-1062) through `AppendAttachment` (582-605) in the array's own order.
+/// Ferroan reads the same records a second time, as the stored `_ap_` rows, and
+/// the two answers have to agree or the look a bot is cloned from an owner and
+/// the presence that owner sits in wear different objects.
+///
+/// The rows are the first chance and the admitted appearance the second, for
+/// the reason [`login_outfit`] gives: this region's read is the one that can
+/// fail, and a login the service answered nothing for still has the appearance
+/// its circuit carried. A read that answered *and carried no rows* is not an
+/// answer either, so the admitted appearance stands in for it as it does for
+/// the layers, and an admission that carried none leaves the empty vector —
+/// which is what `new AvatarAppearance()` holds, its parameterless constructor
+/// building an empty dictionary (190) and filling no attachment.
+///
+/// The admitted records are projected through `AppendAttachment` and not
+/// through the `_ap_` row's clear rule, because that is the routine the pin's
+/// own reader calls: `Unpack` appends each element with the point as written
+/// and no `0x80` strip (1055), so a point the array carries with the bit set
+/// stays set here, and a second element naming an item the same point already
+/// holds is dropped (596-600) exactly as it is there. `None` is the stale leg
+/// and the failed read alike — Q917 FIX 6 replaces the rows with it when a
+/// write was still in flight — and both fall through to the admission, which
+/// is this session's own and not the session before it's.
+pub fn login_attachments(
+    stored: Option<&[StoredAttachment]>,
+    admitted: Option<&crate::simulation_client::Appearance>,
+) -> Vec<ferroan_scene::AttachmentRecord> {
+    let rows: &[StoredAttachment] = stored.unwrap_or(&[]);
+    if !rows.is_empty() {
+        return ferroan_scene::worn_attachments(rows);
+    }
+    let Some(appearance) = admitted else {
+        return Vec::new();
+    };
+    let mut records: Vec<ferroan_scene::AttachmentRecord> = Vec::new();
+    for attachment in &appearance.attachments {
+        let held = records
+            .iter()
+            .any(|record| record.point == attachment.point && record.item == attachment.item);
+        if held {
+            continue;
+        }
+        records.push(ferroan_scene::AttachmentRecord {
+            point: attachment.point,
+            item: attachment.item,
+            asset: attachment.asset,
+        });
+    }
+    records
+}
+
 async fn fetch(uri: &str, agent_id: Uuid) -> Result<StoredAppearance, AvatarError> {
     let endpoint = format!("{}/avatar", uri.trim_end_matches('/'));
     let mut fields = service_fields("getavatar");
@@ -528,6 +587,123 @@ mod tests {
             login_outfit(&[], None).len(),
             15,
             "the constructor's list is the fifteen slots `AvatarWearable.DefaultWearables` builds (226-232), as the captured read holds"
+        );
+    }
+
+    /// Q899 FIX 1's attachment half, the same three chances in the same order
+    /// [`the_login_outfit_takes_the_stored_row_then_the_admission`] gives the
+    /// layers: the row's own records when the read answered, the admitted
+    /// appearance's when it did not, and the empty vector the pin's
+    /// parameterless constructor leaves its dictionary with (190) when neither
+    /// did.
+    ///
+    /// `None` is the failed read and Q917 FIX 6's stale leg alike, and both
+    /// take the admission: the rows the stale leg drops belong to the session
+    /// before it, and the appearance the circuit carried is this session's own.
+    #[test]
+    fn the_login_attachments_take_the_stored_rows_then_the_admission() {
+        let rows = vec![
+            StoredAttachment {
+                point: 6,
+                item: None,
+            },
+            StoredAttachment {
+                point: 6,
+                item: Some(stored_item("33333333-3333-3333-3333-333333333333")),
+            },
+        ];
+        let admitted = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": [{
+                "point": 4,
+                "item": "11111111-1111-1111-1111-111111111111",
+                "asset": "22222222-2222-2222-2222-222222222222"
+            }]
+        }));
+        let admitted_record = ferroan_scene::AttachmentRecord {
+            point: 4,
+            item: stored_item("11111111-1111-1111-1111-111111111111"),
+            asset: stored_item("22222222-2222-2222-2222-222222222222"),
+        };
+
+        assert_eq!(
+            login_attachments(Some(&rows), Some(&admitted)),
+            ferroan_scene::worn_attachments(&rows),
+            "the rows the service answered win, and they go through the row \
+             reader's own clear rule (645-646) and not the admission's append"
+        );
+        assert_eq!(
+            login_attachments(Some(&[]), Some(&admitted)),
+            vec![admitted_record],
+            "a read that carried no rows is no answer, so the admission stands in for it"
+        );
+        assert_eq!(
+            login_attachments(None, Some(&admitted)),
+            vec![admitted_record],
+            "the failed read and the stale leg alike fall through to the admission"
+        );
+        assert_eq!(
+            login_attachments(None, None),
+            Vec::new(),
+            "neither answered: `new AvatarAppearance()` holds an empty dictionary"
+        );
+        assert_eq!(
+            login_attachments(Some(&[]), None),
+            Vec::new(),
+            "an empty row read and no admission carry nothing between them"
+        );
+    }
+
+    /// The admitted records are projected through `AppendAttachment` (582-605)
+    /// and not through the row reader's clear rule, because that is the routine
+    /// the pin's own reader calls for a packed appearance: `Unpack` appends each
+    /// element with the point as written and no `0x80` strip (1055), a second
+    /// element naming an item the same point already holds is dropped (596-600),
+    /// and the same item at another point is a second record. A missing `item`
+    /// or `asset` reads `UUID.Zero` (74-80) and is *not* dropped, which is the
+    /// one place this projection differs from `AvatarWearable.Add`'s.
+    #[test]
+    fn the_admitted_attachments_keep_the_pins_append_rule() {
+        let admitted = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": [
+                {"point": 4, "item": "11111111-1111-1111-1111-111111111111",
+                 "asset": "aaaaaaaa-0000-4000-8000-000000000001"},
+                {"point": 4, "item": "11111111-1111-1111-1111-111111111111",
+                 "asset": "bbbbbbbb-0000-4000-8000-000000000001"},
+                {"point": 6, "item": "11111111-1111-1111-1111-111111111111",
+                 "asset": "cccccccc-0000-4000-8000-000000000001"},
+                {"point": 132, "item": "33333333-3333-3333-3333-333333333333"},
+                {"item": "44444444-4444-4444-4444-444444444444",
+                 "asset": "dddddddd-0000-4000-8000-000000000001"}
+            ]
+        }));
+        assert_eq!(
+            login_attachments(None, Some(&admitted)),
+            vec![
+                ferroan_scene::AttachmentRecord {
+                    point: 4,
+                    item: stored_item("11111111-1111-1111-1111-111111111111"),
+                    asset: stored_item("aaaaaaaa-0000-4000-8000-000000000001"),
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: 6,
+                    item: stored_item("11111111-1111-1111-1111-111111111111"),
+                    asset: stored_item("cccccccc-0000-4000-8000-000000000001"),
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: 132,
+                    item: stored_item("33333333-3333-3333-3333-333333333333"),
+                    asset: Uuid::nil(),
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: 0,
+                    item: stored_item("44444444-4444-4444-4444-444444444444"),
+                    asset: stored_item("dddddddd-0000-4000-8000-000000000001"),
+                },
+            ],
+            "the repeated item at point 4 is dropped and its first asset kept, \
+             point 132 keeps the bit the row reader's strip would have taken, \
+             and the element with no point or no asset reads zero for it as \
+             `AvatarAttachment.Unpack` does (70-80)"
         );
     }
 

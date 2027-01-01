@@ -23177,8 +23177,27 @@ mod tests {
         }
 
         async fn admit(&self, replacement: bool, same_session: bool) -> CircuitExpect {
+            self.admit_carrying(replacement, same_session, &[]).await
+        }
+
+        /// [`admit`] with the create post's `packed_appearance` carrying
+        /// attachment records the login fixture does not (Q899 FIX 1).
+        ///
+        /// `fixtures/region-login/create-agent.request.json`'s own `attachments`
+        /// is an empty array, so a walk through [`admit`] admits an appearance
+        /// with none to fall back on and the attachment half of the fix is
+        /// unobservable there — the look's records come back empty whichever
+        /// branch ran. The patch touches that one field and nothing else.
+        async fn admit_carrying(
+            &self,
+            replacement: bool,
+            same_session: bool,
+            attachments: &[(i32, Uuid, Uuid)],
+        ) -> CircuitExpect {
             let started = self.started.count.load(Ordering::Acquire);
-            let expect = self.submit_login(replacement, same_session).await;
+            let expect = self
+                .submit_login(replacement, same_session, attachments)
+                .await;
             tokio::time::timeout(Duration::from_secs(2), async {
                 while self.started.count.load(Ordering::Acquire) == started {
                     tokio::task::yield_now().await;
@@ -23189,7 +23208,12 @@ mod tests {
             expect
         }
 
-        async fn submit_login(&self, replacement: bool, same_session: bool) -> CircuitExpect {
+        async fn submit_login(
+            &self,
+            replacement: bool,
+            same_session: bool,
+            attachments: &[(i32, Uuid, Uuid)],
+        ) -> CircuitExpect {
             let mut body: Value = serde_json::from_str(include_str!(
                 "../../../fixtures/region-login/create-agent.request.json"
             ))
@@ -23200,6 +23224,18 @@ mod tests {
                 if !same_session {
                     body["session_id"] = json!(Uuid::from_u128(11).to_string());
                 }
+            }
+            if !attachments.is_empty() {
+                body["packed_appearance"]["attachments"] = json!(
+                    attachments
+                        .iter()
+                        .map(|(point, item, asset)| json!({
+                            "point": point,
+                            "item": item.to_string(),
+                            "asset": asset.to_string(),
+                        }))
+                        .collect::<Vec<_>>()
+                );
             }
             let session_id = body["session_id"].as_str().unwrap().to_owned();
             let agent_id = body["agent_id"].as_str().unwrap().to_owned();
@@ -23844,7 +23880,7 @@ mod tests {
 
         let (release, hold) = oneshot::channel();
         *harness.hold_next_logout.lock().unwrap() = Some(hold);
-        let next = harness.submit_login(true, false).await;
+        let next = harness.submit_login(true, false, &[]).await;
         tokio::time::timeout(Duration::from_secs(2), async {
             while harness.count("logout") == 0 {
                 tokio::task::yield_now().await;
@@ -25206,6 +25242,245 @@ mod tests {
         assert!(
             held.get(5).is_none_or(|layer| layer.items().is_empty()),
             "the zero row cleared slot 5"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q899 FIX 1. A login the avatar service answered nothing for seats an
+    /// owner whose **look** wears the outfit its admission carried, and not only
+    /// a presence whose baseline does.
+    ///
+    /// The two were apart. `serve_agent` seeded the presence from
+    /// `avatar::login_outfit`, which takes the admitted appearance when the row
+    /// answered nothing, and built `AvatarLook.outfit` from the row alone — so
+    /// the viewer sat in one outfit and a bot cloned from that owner wore
+    /// another, `CreateBotIn` 507–514 reading the owner's appearance and
+    /// Ferroan's `root_look` reading the link's. The pin has one appearance and
+    /// not two: `Scene.cs` 3436 seats the circuit's, `ScenePresence.cs` 1239
+    /// assigns it, and the look a clone reads is that same appearance.
+    ///
+    /// The witness is the look itself, read back through
+    /// [`TerrainFrame::presence_look`] after the arrival, and the expectation is
+    /// the captured login body's own `packed_appearance` and not this region's
+    /// answer. The stub answers a reply with no `result` element, which is
+    /// `AvatarServicesConnector.GetAvatar` 116–137's null leg, so the row is
+    /// empty and the admission is the only source either half has. The
+    /// attachment records go in through [`Harness::admit_carrying`] because the
+    /// captured login's own `attachments` is an empty array, which would leave
+    /// the look's records empty whichever branch ran.
+    #[tokio::test]
+    async fn a_failed_login_read_seats_an_owner_who_wears_the_admitted_outfit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            "<ServerResponse></ServerResponse>",
+        )
+        .await;
+        let hat = (
+            4,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        );
+        // The same item at another point, which `AppendAttachment` (596–600)
+        // keeps because its duplicate test is inside one key's list.
+        let other_point = (
+            6,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000913").unwrap(),
+        );
+        let first = harness
+            .admit_carrying(false, false, &[hat, other_point])
+            .await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+
+        // The layers: every slot the admission carried, every id in it, in the
+        // admission's own order.
+        let admitted = admitted_outfit();
+        assert_eq!(
+            look.outfit.wearables.len(),
+            admitted.len(),
+            "the look holds a layer for every slot the admission carried, and \
+             not the empty vector a row that answered nothing leaves"
+        );
+        for (slot, want) in admitted.iter().enumerate() {
+            let got: Vec<Uuid> = look.outfit.wearables[slot]
+                .items()
+                .iter()
+                .map(|worn| worn.item)
+                .collect();
+            assert_eq!(got, *want, "slot {slot} of the look's outfit");
+        }
+        // The finding's own item, named rather than left to the walk above.
+        let shirt = Uuid::parse_str("00000000-0000-4000-8000-000000000014").unwrap();
+        assert!(
+            look.outfit
+                .wearables
+                .get(4)
+                .is_some_and(|layer| layer.items().iter().any(|worn| worn.item == shirt)),
+            "slot 4 is the shirt the review found missing from the seated owner"
+        );
+
+        // The attachment half, which the same read left empty: the admission's
+        // two records, in array order, each carrying its asset.
+        assert_eq!(
+            look.outfit.attachments,
+            vec![
+                ferroan_scene::AttachmentRecord {
+                    point: hat.0,
+                    item: hat.1,
+                    asset: hat.2,
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: other_point.0,
+                    item: other_point.1,
+                    asset: other_point.2,
+                },
+            ],
+            "the look wears the attachment records the admission carried, \
+             projected through `AppendAttachment` (582–605) as the pin's own \
+             `Unpack` projects them (1049–1062)"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q899 FIX 1 on the **stale** service reply, which is the other leg the
+    /// review asked to be covered and the one where the two halves part company
+    /// on purpose.
+    ///
+    /// A login that waited out `WAIT_BOUND` with a write still queued takes
+    /// Q917 FIX 6's leg: the rows it read may be the session before it's, so
+    /// `stored_attachments` becomes `None` and the presence keeps what it has
+    /// while the next save leaves the resident's stored records alone. The look
+    /// now falls through to the admission for those records rather than
+    /// answering the empty vector, which is the same choice [`login_outfit`]
+    /// makes for the layers when the row answers nothing — and a different one
+    /// from the layers' here, where the row wins because the stale leg re-read
+    /// it and the lay-over did not find an entry.
+    ///
+    /// So the look's layers are the row's and not the admission's, and its
+    /// attachment records are the admission's and not the row's. Both are
+    /// asserted, because either half alone would pass on a look built from the
+    /// other half. The row is `fixtures/avatar/appearance.json`'s recorded
+    /// "empty and extended slots" read, which carries the two `_ap_` keys at
+    /// point 5 the capture `connector.json` does not, and is the one
+    /// `the_arrivals_look_carries_the_outfit_the_avatar_service_answered`
+    /// already compares against the pin's own reader.
+    ///
+    /// The count is raised by hand for the reason
+    /// `a_login_that_waited_out_the_bound_seeds_its_baseline_unreadable` gives:
+    /// the wait ends in time in every other walk in this file, so the stale leg
+    /// and the second read are what this raises.
+    #[tokio::test]
+    async fn a_stale_login_seats_an_owner_whose_look_takes_the_rows_layers_and_the_admitted_attachments()
+     {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("empty and extended slots"))
+            .expect("the recorded read this case answers");
+
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        // The agent the fixture's own login carries, read before the admission
+        // because the wait is the first thing `serve_agent` reaches.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        let agent: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent id is a uuid");
+        frame.pending_writes().begin(agent);
+
+        let hat = (
+            4,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        );
+        let first = harness.admit_carrying(false, false, &[hat]).await;
+        assert_eq!(
+            first.agent_id, agent,
+            "the admission used another agent than the one the count was raised for"
+        );
+
+        // No socket and no `held` poll: the look is a frame request, and the
+        // bound is `WAIT_BOUND`'s five seconds plus a margin rather than
+        // `scene_until`'s three, because the wait runs inside the arrival this
+        // reads after it.
+        let look = scene_until_within(
+            &frame,
+            |f| f.presence_look(agent).unwrap(),
+            Option::is_some,
+            Duration::from_secs(20),
+        )
+        .await
+        .expect("the crossed login seated a viewer whose look the frame reads");
+
+        // The layers are the row's: twenty-one slots against the admission's
+        // fifteen, and slot 4 carrying none of the admission's ids.
+        let layers = read["appearance"]["wearables"]
+            .as_array()
+            .expect("the recorded wearables");
+        assert_eq!(
+            look.outfit.wearables.len(),
+            layers.len(),
+            "the stale leg re-read the row and kept it, so the look holds the \
+             width the row produced and not the admission's"
+        );
+        let admitted = admitted_outfit();
+        assert_ne!(
+            look.outfit.wearables.len(),
+            admitted.len(),
+            "the recorded read and the captured login differ in width, or this \
+             case cannot tell the two sources apart"
+        );
+
+        // The records are the admission's and not the row's, which carry a
+        // record at point 5 and none at 4 or 6.
+        assert_eq!(
+            look.outfit.attachments,
+            vec![ferroan_scene::AttachmentRecord {
+                point: hat.0,
+                item: hat.1,
+                asset: hat.2,
+            }],
+            "Q917 FIX 6 dropped the row's attachment records on a stale login, \
+             so the look takes the admission's instead of answering nothing"
         );
         harness.finish().await.unwrap();
     }
@@ -30748,7 +31023,7 @@ mod tests {
         assert_eq!(harness.started.count.load(Ordering::Acquire), 1);
 
         let third = {
-            let login = harness.submit_login(true, false);
+            let login = harness.submit_login(true, false, &[]);
             tokio::pin!(login);
             tokio::select! {
                 _ = &mut login => panic!("the replacement login finished while the root logout was held"),
