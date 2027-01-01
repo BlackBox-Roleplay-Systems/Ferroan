@@ -2093,7 +2093,7 @@ fn stored_row(point: i32, tail: u128) -> crate::attachments::StoredAttachment {
 
 /// The scene the region's call order leaves before it posts: a viewer attached
 /// for the wearer and no presence, because `frame.attach`
-/// (`crates/ferroan-region/src/circuit_dispatch.rs` 523) registers the viewer
+/// (`crates/ferroan-region/src/circuit_dispatch.rs` 524) registers the viewer
 /// and the arrival the circuit raises inside `serve_login` builds the presence.
 fn pre_arrival_scene() -> Scene {
     let mut scene = object_scene(vec![], attach_interest());
@@ -2197,7 +2197,7 @@ fn an_arrival_drains_the_rows_the_region_posted() {
 }
 
 /// An arrival for an agent nobody posted wears nothing, which is the shape a
-/// refused post leaves: `circuit_dispatch.rs` 536 warns and moves on, and the
+/// refused post leaves: `circuit_dispatch.rs` 537 warns and moves on, and the
 /// arriving presence keeps the constructor's empty attachment half.
 #[test]
 fn an_arrival_with_no_posted_rows_wears_nothing() {
