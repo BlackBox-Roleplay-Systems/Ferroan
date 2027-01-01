@@ -414,11 +414,12 @@ pub fn is_library_texture(
 /// disagree on the two over-length ones the constructor truncates: Ferroan skips
 /// the line as 630-633 would and the pin reads its first 36 or 32 characters.
 /// The divergence is recorded in [Q931](../../../docs/found/Q931.md) and not
-/// closed, because the helper is shared with four other routes that need
-/// `TryParse`'s strictness, and because this field arrives from
-/// `line.split_whitespace()`, which cannot carry the padding the two differ on in
-/// any case — only an over-length field reaches it, and a viewer does not send
-/// one.
+/// closed, because the helper is shared: `ferroan-scene`, `ferroan-region` and
+/// `ferroan-services` read wire and database uuid text through it, and a parse
+/// that truncates would widen what every one of those readers accepts. The
+/// divergence is narrow too: this field arrives from `line.split_whitespace()`,
+/// which cannot carry the padding the two differ on in any case — only an
+/// over-length field reaches it, and a viewer does not send one.
 ///
 /// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
 /// asset's textures come from [`extract_textures_from_old_data`] and are allowed
@@ -2301,9 +2302,10 @@ mod tests {
         // 630-633 does not skip them; `omv_uuid_parsed` accepts only a field of
         // exactly 32 or 36 characters and refuses both, so Ferroan skips the line.
         // [Q931](../../../docs/found/Q931.md) records the decision: the helper is
-        // shared with four other routes that need `UUID.TryParse`'s strictness,
-        // and a viewer does not send an over-length field. Revisiting it reddens
-        // these two assertions, which is what they are for.
+        // shared by three crates that read wire and database uuid text through it,
+        // a truncating parse would widen what all of them accept, and no viewer
+        // sends an over-length field. Revisiting it reddens these two assertions,
+        // which is what they are for.
         for field in [format!("{TEXTURE}x"), format!("{compact}x")] {
             assert!(crate::objects::omv_uuid_parsed(&field).is_none(), "{field}");
             let text = format!("textures 1\n0 {field}\n");

@@ -85,13 +85,13 @@ OpenMetaverse's constructor and not `UUID.TryParse`, and the two do not take the
 same text: the constructor trims ASCII spaces and then takes the first 36
 characters when they are dashed and the first 32 when they are compact hex,
 over-length fields included. Ferroan reads it through `objects::omv_uuid_parsed`,
-the port of `TryParse` that four other routes across `ferroan-region` and
-`ferroan-scene` need and that accepts only a field of exactly 32 or 36 characters,
-so the two disagree on three of the twenty-one spellings the oracle measures — a
-trailing tab and the two over-length fields — and Ferroan skips the line where the
-pin reads it. The measurement is the document's `uuid_spellings` block and
+the port of `TryParse` that `ferroan-scene`, `ferroan-region` and `ferroan-services`
+read wire and database uuid text through, and that accepts only a field of exactly
+32 or 36 characters, so the two disagree on three of the twenty-one spellings the
+oracle measures — a trailing tab and the two over-length fields — and Ferroan skips
+the line where the pin reads it. The measurement is the document's `uuid_spellings` block and
 `the_uuid_spellings_are_read_as_the_pins_constructor_reads_them` compares the port
 against it, taking the disagreement set from the block rather than writing it down
 twice. Closing the divergence means a parse that truncates, which would widen what
-the other four call sites accept; a viewer does not send an over-length field, so
-the decision stands and the test says which spellings it rests on.
+every other reader of the helper accepts; a viewer does not send an over-length
+field, so the decision stands and the test says which spellings it rests on.
