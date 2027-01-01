@@ -1191,6 +1191,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // profile service for. `Missing` stands for the region's own answer, which
             // `avatar_properties.rs` gives past its `subscribed()` gate.
             SceneCall::AvatarPropertiesUpdate(_) => Ok(SceneReply::Missing),
+            // Q927: the (175) `AvatarInterestsUpdate`, which a test scene has no
+            // profile service for. `Missing` stands for the region's own answer, which
+            // `avatar_properties.rs` gives past its `subscribed()` gate.
+            SceneCall::AvatarInterestsUpdate(_) => Ok(SceneReply::Missing),
             // Q921: the (43) `ClassifiedInfoRequest`, which a test scene has no
             // profile service for. `Missing` stands for the region's own answer, which
             // `classified_info.rs` gives past its `subscribed()` gate.
@@ -1368,17 +1372,22 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
-            // The four groups-module requests (Q758) and the two group notice
-            // requests (Q767). This scene records poses and holds no group row,
-            // so it answers the way the region's own bridge answers with the
-            // groups module off: no record, no reply.
+            // The four groups-module requests (Q758), the two group notice
+            // requests (Q767), the two group role reads (Q763) and the invite
+            // with its two dialogs (Q760). This scene records poses and holds no
+            // group row, so it answers the way the region's own bridge answers
+            // with the groups module off: no record, no reply.
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
             | SceneCall::GroupMembers(_)
+            | SceneCall::GroupRoleData(_)
+            | SceneCall::GroupRoleMembers(_)
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_)
             | SceneCall::GroupNoticesList(_)
-            | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
+            | SceneCall::GroupNotice(_)
+            | SceneCall::InviteGroup { .. }
+            | SceneCall::GroupInviteResponse { .. } => Ok(SceneReply::Missing),
             // Q860's (261) generic messages are answered by the profiles module
             // and not by a scene, so this stub answers them the way the region's
             // own bridge answers with the connector unregistered. Q861's four
@@ -1457,6 +1466,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // the pin's `ProcessViewerEffect` (`Scene.PacketHandlers.cs`
             // 493-529) returns void, so a post of it reads as `Applied`.
             SceneCall::ViewerEffect(_) => Ok(SceneReply::Applied),
+            // Q864's `ObjectDuplicateOnRay` is one post and no answer, as
+            // `HandleObjectDuplicateOnRay` (`LLClientView.cs` 10079-10098)
+            // returns void and the stub holds no objects for the frame to copy.
+            SceneCall::ObjectDuplicateOnRay { .. } => Ok(SceneReply::Applied),
         };
         result.into()
     })
@@ -1756,6 +1769,112 @@ async fn agent_data_update_requests_past_the_bound_are_dropped() {
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert!(state.pending_task.is_empty());
+}
+
+/// The (349) past `client.group-invites` (Q760, row P5.26). The pin's handler
+/// walks the packet's block list with a `foreach` (`LLClientView.cs` 12253) that
+/// bounds nothing and runs `GroupsModule.InviteGroup` (1408-1456) once per entry,
+/// each of which is a group read, an invite store and an instant message, all of
+/// it inside the one job the handler is registered as at 8700 on an engine whose
+/// concurrency is 1, so an unbounded list is an unbounded fan-out from one
+/// datagram. Ferroan refuses the whole request with this readout rather than
+/// honouring a prefix of it, and the same packet one block shorter is posted
+/// whole with every block in its own order, so the readout is the cap and not a
+/// refusal of the packet.
+#[tokio::test(start_paused = true)]
+async fn invite_group_requests_past_the_bound_are_refused_whole() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    // The post is witnessed on the queue itself and not through a worker: no
+    // worker is armed here, `request_group` reads the scene's presence and then
+    // sends, and the job stays in the channel for this test to take. Arming the
+    // real worker would make the second half a race against a task under a
+    // paused clock, and the two halves' whole point is a count either side of
+    // one cap.
+    state.login_scene = Some(Arc::new(|_agent, _call| {
+        let result: crate::circuit::SceneResult = Ok(SceneReply::Applied);
+        result.into()
+    }));
+    let (jobs, mut queued) = mpsc::channel(MAX_GROUP_REQUESTS);
+    state.group_requests = Some(GroupRequests {
+        jobs,
+        inflight: Arc::new(AtomicUsize::new(0)),
+    });
+    let mut request = InviteGroupRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.group_data.group_id = Uuid::from_u128(0x0a);
+    request.invite_data = (0..=u128::try_from(MAX_GROUP_INVITES).expect("the cap fits a u128"))
+        .map(
+            |index| ferroan_protocol::msgs::invite_group_request::InviteData {
+                invitee_id: Uuid::from_u128(index + 1),
+                role_id: Uuid::nil(),
+            },
+        )
+        .collect();
+    let before = limit_hits(ferroan_diag::CLIENT_GROUP_INVITES, "refuse");
+    handle_packet(
+        &mut state,
+        &FakeIo::default(),
+        &expect,
+        &wire(&request, 2, &[]),
+    )
+    .await;
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_GROUP_INVITES, "refuse") - before,
+        1,
+        "the refused (349) left no readout"
+    );
+    assert!(
+        matches!(queued.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "the request past the cap posted a prefix of its own block list"
+    );
+    assert!(state.pending_task.is_empty());
+
+    request.invite_data.truncate(MAX_GROUP_INVITES);
+    handle_packet(
+        &mut state,
+        &FakeIo::default(),
+        &expect,
+        &wire(&request, 3, &[]),
+    )
+    .await;
+    let job = queued
+        .try_recv()
+        .expect("the (349) one block shorter than the refused packet posted nothing");
+    assert_eq!(
+        job.agent, expect.agent_id,
+        "the job rides the agent the pin's action captures rather than the worker"
+    );
+    let SceneCall::InviteGroup {
+        group: posted_group,
+        invitees,
+    } = job.call
+    else {
+        panic!("the (349) one block shorter posted something that is not an invite");
+    };
+    assert_eq!(
+        posted_group, request.group_data.group_id,
+        "the post carries the packet's own group and not one the circuit holds"
+    );
+    assert_eq!(
+        invitees
+            .iter()
+            .map(|invitee| invitee.agent)
+            .collect::<Vec<_>>(),
+        request
+            .invite_data
+            .iter()
+            .map(|block| block.invitee_id)
+            .collect::<Vec<_>>(),
+        "the post carries the packet's own block order, whole and not a prefix"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_GROUP_INVITES, "refuse") - before,
+        1,
+        "the (349) at the cap reported a second refusal"
+    );
 }
 
 /// A `login_scene` that records every post and answers applied. Both wear
@@ -6742,6 +6861,87 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     }
 }
 
+/// The pin library's own datagram for `ObjectDuplicateOnRay`
+/// (`fixtures/oracle/packet/ObjectDuplicateOnRay.bin`, reliable and not
+/// zerocoded, flags 64): the fill UUID for the agent, the session, the group
+/// and the ray target, both vectors `1 2 3`, all four booleans true, the
+/// duplicate flags and the one local id `0x01020304`. The post carries the
+/// group, the flags, the two vectors, the target and both copy flags and every
+/// id; `BypassRaycast` and `RayEndIsIntersection` are on the wire and not in
+/// the post, because `doObjectDuplicateOnRay` takes both as arguments and
+/// reads neither (`Scene.cs` 3900–3902 at Pin10 `7dbaf74dd6`). The template's
+/// `IdCheck` is agent at 0 and session at 16, so the fill in both blocks is
+/// what lets the arm run at all.
+///
+/// The two identical vectors are the generator's fill, not a ray: a zero
+/// direction meets no face, so this witnesses the decode and the post and
+/// says nothing about where a copy lands. Q864's fixture family
+/// (`fixtures/link/`) carries that.
+#[tokio::test]
+async fn the_pinned_object_duplicate_on_ray_datagram_posts_the_ray() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectDuplicateOnRay.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            SceneCall::ObjectDuplicateOnRay {
+                group_id,
+                flags,
+                ray_start,
+                ray_end,
+                ray_target,
+                copy_centers,
+                copy_rotates,
+                local_ids,
+            },
+        ] => {
+            assert_eq!(*group_id, fill);
+            assert_eq!(*flags, 0x0102_0304);
+            assert_eq!(*ray_start, [1.0, 2.0, 3.0]);
+            assert_eq!(*ray_end, [1.0, 2.0, 3.0]);
+            assert_eq!(*ray_target, fill);
+            assert!(*copy_centers);
+            assert!(*copy_rotates);
+            assert_eq!(local_ids.as_slice(), [0x0102_0304]);
+        }
+        other => panic!("expected the ray duplicate, got {other:?}"),
+    }
+}
+
 /// Q757's owner packet: the header's `OwnerID` and `GroupID` and every
 /// `ObjectData.ObjectLocalID` forward in packet order with the duplicates
 /// kept, because the pin's `Scene.ObjectOwner` (`Scene.Inventory.cs`
@@ -8953,6 +9153,389 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
     assert_eq!(replies[0].member_data[0].online_status, b"Online\0");
 }
 
+/// The (371)'s join, in the same shape as the (366)'s above: one datagram's four
+/// cells reach `SceneCall::GroupRoleData` with the packet's own group and not its
+/// request id, the answer rides back on `GroupRequest::RoleData` with the request
+/// id beside it, and the serve loop's arm hands both to
+/// [`State::send_group_role_data`], which makes **one** (372) however many roles
+/// the list carries.
+///
+/// There is no block size on this door and the test says so with a list of thirty,
+/// more than the (367)'s block of 25: `RoleCount = titles.Count` (12003) and one
+/// `OutPacket` at 12021 outside the `foreach` at 12006. The bytes of that packet
+/// are the recording's own, witnessed by
+/// `every_recorded_role_case_leaves_as_the_pins_datagram`; what is witnessed here
+/// is the join between the two halves.
+#[tokio::test(start_paused = true)]
+async fn a_group_role_data_request_reaches_the_bridge_with_its_own_group() {
+    use ferroan_protocol::msgs::{GroupRoleDataReply, GroupRoleDataRequest};
+
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+
+    let mut request = GroupRoleDataRequest::default();
+    request.agent_data.agent_id = DISTINCT_AGENT;
+    request.agent_data.session_id = DISTINCT_SESSION;
+    request.group_data.group_id = group;
+    request.group_data.request_id = request_id;
+    let bytes = wire(&request, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = four_cell_body_uuids(&packet.body, 64);
+    assert_eq!(
+        ids[0], expect.agent_id,
+        "the AgentID cell is the circuit's own agent"
+    );
+    assert_eq!(
+        ids[1], expect.session_id,
+        "the SessionID cell is the circuit's own session"
+    );
+    assert_eq!(ids[2], group, "the third cell is the GroupData GroupID");
+    assert_eq!(
+        ids[3], request_id,
+        "the fourth cell is the GroupData RequestID"
+    );
+    assert!(
+        ids.windows(2).all(|pair| pair[0] != pair[1])
+            && ids[0] != ids[2]
+            && ids[1] != ids[3]
+            && ids[0] != ids[3],
+        "the four UUID cells differ"
+    );
+
+    // Thirty rows and not forty, and every one of them short: the packet this
+    // list makes has to stay under the MTU the pin's own split rule measures
+    // (`packet.Length + 20 <= 1400`), because a message over it leaves as several
+    // datagrams and the claim here is that the **handler** cut nothing. The
+    // recording's `thirty-roles` case is the same shape for the same reason, and
+    // its bytes are compared against the pin's there.
+    let roles: Vec<SceneGroupRole> = (0..30_u32)
+        .map(|index| SceneGroupRole {
+            role_id: Uuid::from_u128(0x200 + u128::from(index)),
+            name: format!("Role{index}"),
+            // Every other row carries no title, which 12013 substitutes an empty
+            // array for and the empty text reaches the same bytes.
+            title: if index % 2 == 0 {
+                "Member".to_string()
+            } else {
+                String::new()
+            },
+            // One row carries a description of its own, so 12014's own width is
+            // witnessed here too and not only in the recording; the rest are
+            // empty to keep the packet inside one datagram.
+            description: if index == 29 {
+                format!("description {index}")
+            } else {
+                String::new()
+            },
+            powers: 0x10 + u64::from(index),
+            members: index as i32,
+        })
+        .collect();
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let rows = Arc::new(roles.clone());
+    // The stub records what it was asked for and refuses anything else rather
+    // than panicking, for the reason the (366)'s stub gives: `request_group`
+    // posts the job to the one queue and the worker runs it, so a panic lands on
+    // that worker and not here, and the worker holds the only sender of the
+    // channel this test reads — it goes with the task, the receiver ends and the
+    // `recv` below answers `None` rather than waiting. Recording leaves every
+    // assertion below this test's own thread, and the wait is bounded.
+    let posted_group = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&posted_group);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        let SceneCall::GroupRoleData(answered) = call else {
+            let refused: crate::circuit::SceneResult = Err(crate::circuit::SceneRefused);
+            return refused.into();
+        };
+        *seen.lock().unwrap() = Some(answered);
+        let result: crate::circuit::SceneResult = Ok(SceneReply::GroupRoles((*rows).clone()));
+        result.into()
+    }));
+    let scene = state
+        .login_scene
+        .clone()
+        .expect("the stub installed above is the scene the worker asks");
+    let (engine, mut rx) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    let answer = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+        .await
+        .expect("the bridge answered on the channel the serve loop reads")
+        .expect("the channel closed with no answer on it");
+    assert_eq!(
+        *posted_group.lock().unwrap(),
+        Some(group),
+        "the post is the packet's own group, not its request id"
+    );
+    let GroupRequest::RoleData {
+        group: answered_group,
+        request_id: echoed,
+        roles: answered,
+    } = answer
+    else {
+        panic!("the bridge answered with another group request: {answer:?}");
+    };
+    assert_eq!(
+        answered_group, group,
+        "the answer carries the packet's group"
+    );
+    assert_eq!(
+        echoed, request_id,
+        "the answer carries the packet's request id, not its group"
+    );
+    assert_eq!(
+        answered, roles,
+        "the answer carries the rows the scene gave"
+    );
+
+    state
+        .send_group_role_data(&expect, answered_group, echoed, answered)
+        .unwrap();
+    assert_eq!(
+        state.pending_task.len(),
+        1,
+        "thirty roles leave as one 372, because 12021 is outside the loop and there is no block size"
+    );
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    let replies: Vec<GroupRoleDataReply> = io
+        .sent
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .iter()
+        .map(|bytes| parse_packet(bytes).unwrap())
+        .filter(|packet| packet.id == GroupRoleDataReply::ID)
+        .map(|packet| packet.decode::<GroupRoleDataReply>().unwrap())
+        .collect();
+    assert_eq!(
+        replies.len(),
+        1,
+        "the one packet went out as one 372 and nothing else joined it"
+    );
+    let reply = &replies[0];
+    assert_eq!(
+        reply.agent_data.agent_id, expect.agent_id,
+        "the 372 names the requester"
+    );
+    assert_eq!(reply.group_data.group_id, group, "the 372 echoes the group");
+    assert_eq!(
+        reply.group_data.request_id, request_id,
+        "the 372 echoes the request id"
+    );
+    assert_eq!(
+        reply.group_data.role_count, 30,
+        "RoleCount is the whole list's length (12003)"
+    );
+    assert_eq!(reply.role_data.len(), 30, "one block per role (12004)");
+    assert_eq!(
+        reply.role_data[0].role_id,
+        Uuid::from_u128(0x200),
+        "the first block starts at the first role"
+    );
+    assert_eq!(
+        reply.role_data[0].name, b"Role0\0",
+        "the name is the row's own"
+    );
+    assert_eq!(
+        reply.role_data[0].title, b"Member\0",
+        "an even row carries its title"
+    );
+    assert_eq!(
+        reply.role_data[1].title, b"",
+        "an odd row's absent title is the empty array, as 12013 builds it"
+    );
+    assert_eq!(
+        reply.role_data[29].description, b"description 29\0",
+        "the description is the row's own, through `Util.StringToBytes1024`"
+    );
+    assert_eq!(
+        reply.role_data[0].description, b"",
+        "an empty description reaches the empty array, as 12014 builds it"
+    );
+    assert_eq!(
+        reply.role_data[29].powers,
+        0x10 + 29,
+        "the powers are the row's own, at the packet's U64 width"
+    );
+    assert_eq!(
+        reply.role_data[29].members, 29,
+        "the member count is the row's own, through `(uint)d.Members` (12016)"
+    );
+}
+
+/// The (373)'s join, and the one block size these two doors have: thirty-five
+/// pairs leave as a block of 32 and a block of 3 (12039-12040), and **both** carry
+/// `TotalPairs` as the whole list's length read once at 12034 (12049). The rows
+/// join the (367)'s in `held_members` rather than the task outbox directly, so the
+/// test also witnesses that a list this size is admitted whole on the call and not
+/// held — the hold is for a list crossing the 1,024-datagram outbox, and
+/// `every_recorded_role_case_leaves_as_the_pins_datagram` witnesses the bytes.
+#[tokio::test(start_paused = true)]
+async fn a_group_role_members_request_reaches_the_bridge_and_cuts_at_32() {
+    use ferroan_protocol::msgs::{GroupRoleMembersReply, GroupRoleMembersRequest};
+
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+
+    let mut request = GroupRoleMembersRequest::default();
+    request.agent_data.agent_id = DISTINCT_AGENT;
+    request.agent_data.session_id = DISTINCT_SESSION;
+    request.group_data.group_id = group;
+    request.group_data.request_id = request_id;
+    let bytes = wire(&request, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = four_cell_body_uuids(&packet.body, 64);
+    assert_eq!(ids[2], group, "the third cell is the GroupData GroupID");
+    assert_eq!(
+        ids[3], request_id,
+        "the fourth cell is the GroupData RequestID"
+    );
+
+    let pairs: Vec<SceneGroupRoleMember> = (0..35_u32)
+        .map(|index| SceneGroupRoleMember {
+            // Five role ids across thirty-five pairs, so the seam at 32 crosses a
+            // change of role and not only of member.
+            role_id: Uuid::from_u128(0x300 + u128::from(index % 5)),
+            member_id: Uuid::from_u128(0x400 + u128::from(index)),
+        })
+        .collect();
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let rows = Arc::new(pairs.clone());
+    // The stub's shape is the (371)'s and the (366)'s for the same reason:
+    // `request_group` posts to the one queue, a panic lands on the worker and
+    // not here, and the worker holds the only sender of the channel this test
+    // reads.
+    let posted_group = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&posted_group);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        let SceneCall::GroupRoleMembers(answered) = call else {
+            let refused: crate::circuit::SceneResult = Err(crate::circuit::SceneRefused);
+            return refused.into();
+        };
+        *seen.lock().unwrap() = Some(answered);
+        let result: crate::circuit::SceneResult = Ok(SceneReply::GroupRoleMembers((*rows).clone()));
+        result.into()
+    }));
+    let scene = state
+        .login_scene
+        .clone()
+        .expect("the stub installed above is the scene the worker asks");
+    let (engine, mut rx) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    let answer = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+        .await
+        .expect("the bridge answered on the channel the serve loop reads")
+        .expect("the channel closed with no answer on it");
+    assert_eq!(
+        *posted_group.lock().unwrap(),
+        Some(group),
+        "the post is the packet's own group, not its request id"
+    );
+    let GroupRequest::RoleMembers {
+        group: answered_group,
+        request_id: echoed,
+        pairs: answered,
+    } = answer
+    else {
+        panic!("the bridge answered with another group request: {answer:?}");
+    };
+    assert_eq!(
+        answered, pairs,
+        "the answer carries the rows the scene gave"
+    );
+
+    state
+        .send_group_role_members(&expect, answered_group, echoed, answered)
+        .unwrap();
+    assert!(
+        state.held_members.is_empty(),
+        "thirty-five pairs fit the outbox and join no hold"
+    );
+    assert_eq!(
+        state.pending_task.len(),
+        2,
+        "thirty-five pairs leave as a block of 32 and a block of 3 (12039-12040)"
+    );
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    let replies: Vec<GroupRoleMembersReply> = io
+        .sent
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .iter()
+        .map(|bytes| parse_packet(bytes).unwrap())
+        .filter(|packet| packet.id == GroupRoleMembersReply::ID)
+        .map(|packet| packet.decode::<GroupRoleMembersReply>().unwrap())
+        .collect();
+    assert_eq!(
+        replies.len(),
+        2,
+        "the two blocks went out and nothing joined them"
+    );
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id, "block {index}");
+        assert_eq!(
+            reply.agent_data.group_id, group,
+            "block {index} echoes the group"
+        );
+        assert_eq!(
+            reply.agent_data.request_id, request_id,
+            "block {index} echoes the request id"
+        );
+        assert_eq!(
+            reply.agent_data.total_pairs, 35,
+            "block {index}: TotalPairs is the whole list, not the block (12049)"
+        );
+        let want = if index == 0 { 32 } else { 3 };
+        assert_eq!(
+            reply.member_data.len(),
+            want,
+            "block {index} holds its own cut"
+        );
+    }
+    assert_eq!(
+        replies[0].member_data[0].role_id,
+        Uuid::from_u128(0x300),
+        "the first block starts at the first pair's role"
+    );
+    assert_eq!(
+        replies[0].member_data[31].member_id,
+        Uuid::from_u128(0x400 + 31),
+        "the first block ends at the thirty-second pair"
+    );
+    assert_eq!(
+        replies[1].member_data[0].role_id,
+        Uuid::from_u128(0x302),
+        "the second block starts at pair thirty-two, whose role is the third of the \
+         five — so the seam crosses a change of role and not only of member, which \
+         is what `PairCrowd`'s `index % 5` is for"
+    );
+    assert_eq!(
+        replies[1].member_data[2].member_id,
+        Uuid::from_u128(0x400 + 34),
+        "the second block ends at the thirty-fifth pair"
+    );
+}
+
 /// The lock the two `udp.group-member-hold` tests below take. Its counters are
 /// process-wide and not per-test — `limit_hits` reads the registry
 /// `ferroan-diag` publishes — and each test writes both an action, so the three
@@ -9100,6 +9683,339 @@ async fn a_large_member_list_loses_no_block_to_the_task_outbox() {
         last.member_data.last().map(|row| row.agent_id),
         Some(member_at(rows - 1)),
         "the last block does not end at the last member"
+    );
+}
+
+/// The same claim for the (373), which is a different bound of the two the row
+/// closes on and a different block size: `LLClientView.HandleGroupRoleMembersRequest`
+/// reads `mappings.Count` once (12034), writes it into every packet's
+/// `AgentData.TotalPairs` (12049) and walks the whole list with
+/// `while (mappings.Count > 0)` (12036), cutting **32** pairs to a packet
+/// (12039-12040) and not the (367)'s 25.
+///
+/// The list is 40,001 pairs and not 30,000 because the outbox's 1,024 datagrams
+/// are worth 32,768 pairs at this block size: 30,000 pairs would fit inside the
+/// outbox whole and the tail would never wait, so the test would pass without
+/// ever reaching the hold. At 40,001 the circuit commits to 1,251 blocks, 1,024
+/// of them queue and 7,233 pairs — 227 blocks, the last of them carrying the one
+/// pair 32 does not divide out — wait in [`State::held_members`] under
+/// `udp.group-role-member-hold`.
+///
+/// A pair is two uuids and 32 bytes, so a full block leaves as the 1,087-byte
+/// datagram the recording measures and the splitter's 1,200-byte packing never
+/// cuts it; what stops the tail is `udp.task-outbox`'s 1,024 queued datagrams and not
+/// `udp.unacked`'s 256, the circuit being idle here exactly as it is in
+/// `a_large_member_list_loses_no_block_to_the_task_outbox`.
+#[tokio::test]
+async fn a_large_role_member_list_loses_no_block_to_the_task_outbox() {
+    use ferroan_protocol::msgs::GroupRoleMembersReply;
+
+    let _counters = HOLD_COUNTS.lock().await;
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    let rows = 40_001_usize;
+    let pair_at = |index: usize| {
+        (
+            Uuid::from_u128(0x20_0000 + u128::from((index % 5) as u32)),
+            Uuid::from_u128(0x30_0000 + u128::from(index as u32)),
+        )
+    };
+    let pairs: Vec<SceneGroupRoleMember> = (0..rows)
+        .map(|index| {
+            let (role_id, member_id) = pair_at(index);
+            SceneGroupRoleMember { role_id, member_id }
+        })
+        .collect();
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let reported = limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "delay");
+    state
+        .send_group_role_members(&expect, group, request_id, pairs)
+        .unwrap();
+
+    let blocks = rows.div_ceil(GROUP_ROLE_MEMBERS_BLOCK);
+    assert_eq!(blocks, 1_251, "the list is not the size this documents");
+    assert_eq!(
+        state.pending_task.len(),
+        MAX_TASK_OUTBOX,
+        "the outbox did not take every datagram it has room for"
+    );
+    let held = state
+        .held_members
+        .iter()
+        .map(|hold| hold.rows.len())
+        .sum::<usize>();
+    assert_eq!(
+        held,
+        rows - MAX_TASK_OUTBOX * GROUP_ROLE_MEMBERS_BLOCK,
+        "the tail is held and not dropped"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "delay"),
+        reported + 1,
+        "a tail that waits leaves a readout under its own id and not the (367)'s"
+    );
+
+    let reply = |state: &State, at: usize| -> GroupRoleMembersReply {
+        let payload = &state.pending_task[at];
+        let raw = super::wire(payload, 0, payload.reliable, false);
+        parse_packet(&raw)
+            .expect("the send path's own framing")
+            .decode::<GroupRoleMembersReply>()
+            .expect("the block decodes")
+    };
+    let head = reply(&state, 0);
+    assert_eq!(
+        head.agent_data.total_pairs, rows as u32,
+        "the head advertises the whole list and not its own cut"
+    );
+    assert_eq!(
+        head.member_data.first().map(|row| row.member_id),
+        Some(pair_at(0).1),
+        "the head starts at the first pair"
+    );
+    assert_eq!(
+        head.member_data.len(),
+        GROUP_ROLE_MEMBERS_BLOCK,
+        "the head is not the (373)'s own block size"
+    );
+
+    let mut delivered = state.pending_task.len();
+    loop {
+        state.pending_task.clear();
+        state.take_member_blocks();
+        delivered += state.pending_task.len();
+        if state.held_members.is_empty() || state.pending_task.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        state.held_members.is_empty(),
+        "the tail is still held once the outbox has emptied twice over"
+    );
+    assert_eq!(
+        delivered, blocks,
+        "the blocks this circuit committed to are not the blocks the list cuts to"
+    );
+    let last = reply(&state, state.pending_task.len() - 1);
+    assert_eq!(
+        last.agent_data.total_pairs, rows as u32,
+        "the block that left last still advertises the whole list"
+    );
+    assert_eq!(
+        last.member_data.last().map(|row| row.member_id),
+        Some(pair_at(rows - 1).1),
+        "the last block does not end at the last pair"
+    );
+    // The order the pairs left in is the order the handler wrote them, and the
+    // head and the tail above are its two ends; the middle is the recording's
+    // claim, which `every_recorded_role_case_leaves_as_the_pins_datagram` reads
+    // off the pin's own bytes case by case and not off a list this large.
+    assert_eq!(
+        last.member_data.len(),
+        rows - (blocks - 1) * GROUP_ROLE_MEMBERS_BLOCK,
+        "the last block carries the remainder and not a full one"
+    );
+}
+
+/// The (372)'s swallow, and the claim that makes it worth a test and not only a
+/// paragraph in the crate's README: a role list past the splitter's budget costs
+/// the reply and nothing else. `send_group_role_data` returns `Ok(())` for a
+/// message the packing refuses, queues no datagram, and leaves the readout under
+/// `udp.split-datagrams` — the shape `send_group_notices` gives the (59) and
+/// `a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit`
+/// drives end to end over a real circuit and a real socket. Turning the
+/// `if let Err` into `?` sends that error to the serve loop's `?` and ends
+/// service over one group's role list, and no other test in the item sees the
+/// difference: the recording's twenty-five cases are all far inside the budget.
+///
+/// The list is sized from the packing's own answer and not from a count typed to
+/// fit it, as the (59)'s test does. A role row carrying three maximum-width
+/// strings is 796 bytes — 16 for the `RoleID`, and one length byte with 255
+/// bytes each for `Name`, `Title` and `Description`, `string_to_bytes(…, 255)`
+/// and `Writer::var1` both cutting at the byte the length byte carries, which is
+/// the divergence [TB481](../../../docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md)
+/// records — and against the 63 fixed bytes of the header, the message number,
+/// the two 16-byte ids, `RoleCount` and one count byte a second block does not
+/// fit the 1,200-byte packing, so one role takes one datagram and 257 roles need
+/// 257 against a budget of 256. `BIG` is well past that; the probe is what says
+/// so, and not this comment.
+#[tokio::test]
+async fn a_role_list_past_the_split_budget_costs_the_reply_and_not_the_caller() {
+    use ferroan_protocol::msgs::{GroupRoleDataReply, group_role_data_reply};
+
+    let _counters = HOLD_COUNTS.lock().await;
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    const BIG: usize = 600;
+
+    let roles = |count: usize| -> Vec<SceneGroupRole> {
+        (0..count)
+            .map(|index| SceneGroupRole {
+                role_id: Uuid::from_u128(0x20_0000 + u128::from(index as u32)),
+                name: "n".repeat(254),
+                title: "t".repeat(254),
+                // Past `var1`'s 255 on purpose: the description is the one field
+                // whose width the pin's own helper does not reach, so the block
+                // this test builds is the widest the wire can hold.
+                description: "d".repeat(1000),
+                powers: 33554440,
+                members: index as i32,
+            })
+            .collect()
+    };
+
+    let mut probe = GroupRoleDataReply::default();
+    probe.agent_data.agent_id = expect.agent_id;
+    probe.group_data.group_id = group;
+    probe.group_data.request_id = request_id;
+    probe.group_data.role_count = BIG as i32;
+    for role in roles(BIG) {
+        probe.role_data.push(group_role_data_reply::RoleData {
+            role_id: role.role_id,
+            name: ferroan_protocol::string_to_bytes(&role.name, 255),
+            title: ferroan_protocol::string_to_bytes(&role.title, 255),
+            description: ferroan_protocol::string_to_bytes(&role.description, 1024),
+            powers: role.powers,
+            members: role.members as u32,
+        });
+    }
+    assert!(
+        matches!(
+            probe.split_datagrams(),
+            Err(ferroan_protocol::split::SplitError::TooManyDatagrams { max })
+                if max == ferroan_protocol::split::MAX_DATAGRAMS
+        ),
+        "the {BIG}-role list is past the whole window, and the packing refuses \
+         it at the budget rather than answering a 257th datagram"
+    );
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let before = limit_hits(UDP_SPLIT_DATAGRAMS, "refuse");
+    state
+        .send_group_role_data(&expect, group, request_id, roles(BIG))
+        .unwrap();
+    assert!(
+        state.pending_task.is_empty(),
+        "a refused (372) queues no datagram, so no part of it can go out"
+    );
+    // A lower bound and not an exact count, as the splitter's own two tests
+    // give it: `udp.split-datagrams` is a counter of the whole test process, and
+    // `a_reply_past_the_whole_window_is_refused_by_the_splitter_and_the_batch_goes_on`
+    // and `a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit`
+    // both raise it from other test threads and neither takes `HOLD_COUNTS`. An
+    // exact `before + 1` was measured red on 19 of 60 runs of the three together
+    // at this commit, every one this assertion and every one reading `left: 2`,
+    // with the production code untouched; the two neighbours' `>` is what keeps
+    // a third party's refusal out of this test's verdict. What the finding is
+    // about is still caught here: the `unwrap()` on the send reddens if the door
+    // returns the refusal to the serve loop, and the empty outbox reddens if a
+    // refused (372) queues a datagram.
+    assert!(
+        limit_hits(UDP_SPLIT_DATAGRAMS, "refuse") > before,
+        "the refused reply reported udp.split-datagrams, and the door swallowed \
+         the refusal rather than returning it"
+    );
+}
+
+/// The (373)'s own bound and its own readout: the refusal branch of
+/// `send_group_role_members`, which is the only code that reports
+/// `udp.group-role-member-hold` under `refuse` and which nothing else in the
+/// item drives. `a_large_role_member_list_loses_no_block_to_the_task_outbox`
+/// drives the `delay` readout and the resume; this drives the refusal, the way
+/// Q762's `a_second_member_list_past_the_hold_is_refused_with_a_readout` does
+/// for the (367).
+///
+/// The three lists are built at the boundary and not past it, as the sibling's
+/// are, because the bound is the sum across the lists a circuit holds at once
+/// and not a count on one: the first is a lone list and is admitted whatever its
+/// length, the second lands the sum exactly on `MAX_MEMBER_HELD_ROWS` and is
+/// admitted — the bound is `<=` and not `<` — and the third row is the one
+/// refused. The outbox is filled first so neither list pays to encode the 1,024
+/// blocks this test is not about.
+///
+/// What makes this the (373)'s and not the (367)'s is the last assertion. The
+/// queue is shared and `HeldMembers` carries both row kinds, while the refusal
+/// id is chosen by the caller and not by what is already held: reporting
+/// `udp.group-member-hold` here, or dropping the refusal and pushing the list
+/// anyway, leaves the (367)'s own test green and this one red.
+#[tokio::test]
+async fn a_second_role_member_list_past_the_hold_is_refused_with_a_readout() {
+    let _counters = HOLD_COUNTS.lock().await;
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    let pairs = |count: usize| -> Vec<SceneGroupRoleMember> {
+        (0..count)
+            .map(|index| SceneGroupRoleMember {
+                role_id: Uuid::from_u128(0x20_0000 + u128::from((index % 5) as u32)),
+                member_id: Uuid::from_u128(0x30_0000 + u128::from(index as u32)),
+            })
+            .collect()
+    };
+    let held = |state: &State| {
+        state
+            .held_members
+            .iter()
+            .map(|hold| hold.rows.len())
+            .sum::<usize>()
+    };
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    while state.pending_task.len() < MAX_TASK_OUTBOX {
+        state.pending_task.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+
+    let refused = limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "refuse");
+    let sibling = limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse");
+    state
+        .send_group_role_members(&expect, group, request_id, pairs(30_000))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        30_000,
+        "a lone list is admitted whole, whatever its length"
+    );
+    state
+        .send_group_role_members(&expect, group, request_id, pairs(70_000))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        MAX_MEMBER_HELD_ROWS,
+        "the second list landed the sum exactly on the bound"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "refuse"),
+        refused,
+        "the boundary was refused; the bound is `<=` and not `<`"
+    );
+
+    state
+        .send_group_role_members(&expect, group, request_id, pairs(1))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        MAX_MEMBER_HELD_ROWS,
+        "the list one row past the bound joined the hold anyway"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_ROLE_MEMBER_HOLD, "refuse"),
+        refused + 1,
+        "the refusal left no readout under the door's own id"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse"),
+        sibling,
+        "the shared queue reported the (367)'s id for the (373)'s refusal"
     );
 }
 

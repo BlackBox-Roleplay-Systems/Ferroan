@@ -26,21 +26,16 @@
 # door on both sides; the whole determination, with the run's own log witnesses,
 # is in `docs/found/Q922.md`.
 #
-# `instant-message` is the other row and the opposite case: the reference region
-# answers it and Ferroan does not, so it is a Ferroan-only result and not an
-# exception to anything above. The walker sends `MessageFromAgent`, dialog 0, to
-# the second viewer, which is the pin's first accepted case at
-# `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`, wired at
-# 110-113), and the module hands it to `m_TransferModule.SendInstantMessage`
-# (165-189) -- which is what the reference leg recorded, on the *recipient's*
-# circuit, since the walk waits on both. Ferroan relays nothing: the circuit posts
-# only the inventory offer, Q665's four dialogs and Q753's group-chat four
-# (`crates/ferroan-client/src/circuit.rs`, `ImprovedInstantMessage::ID`) and every
-# other dialog falls through as the pin's own `switch` falls through for dialogs no
-# module claims. The item that closes it is P6.52, the viewer IM module, a row of
-# `docs/plans/PHASE6-VOICE-SEARCH-IM.md` 372; phase 6 has no TASKS.md row and no
-# Qid yet, so the column names the plan row rather than inventing an issue. It is
-# not Q847, which is the region's door for a script's `llInstantMessage` and a
-# different packet path, and not Q369, which is that call's binding.
-instant-message	P6.52	Ferroan has no viewer instant-message relay: dialog 0 reaches no module, so nothing is sent to the recipient and neither circuit is answered, while the reference region relays it through InstantMessageModule.OnInstantMessage 141-190 and the reference leg answered on the recipient's circuit
+# `instant-message` and `make-friendship` were rows here and are not any more.
+# Both began to pass on the merged tree, and the merge of `origin/main` at
+# `379e9663a3` is what brought that tree in: #1215 carries Q914's friends work,
+# which `make-friendship` answers through
+# `crates/ferroan-client/src/circuit.rs` 7206's arm for `AcceptFriendship` (297)
+# and the region's accept, and Q943's private-message relay, which
+# `instant-message` answers through `crates/ferroan-region/src/private_message.rs`
+# 36 -- the file that names P6.52 of the phase 6 plan, the row the `instant-message`
+# line used to name as its closer, as P5.119. A listed step that begins to pass
+# fails the compare, so a line the run witnesses cannot stay; the run and both
+# determinations are in `docs/found/Q936.md`.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
+end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from

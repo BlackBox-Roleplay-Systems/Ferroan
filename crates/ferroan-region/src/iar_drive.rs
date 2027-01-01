@@ -56,6 +56,22 @@
 //! the service the load wrote to, and a read that fails stops the push the
 //! way the pin's escaping exception stops its loop: the nodes after it go
 //! out with the next load, not half-way.
+//!
+//! A folder's *contents* read is a different read from a node's, and it has two
+//! answers the walk tells apart. `XInventoryServicesConnector.GetFolderContent`
+//! 201–237 answers null at 215–216 and at 215–216 only, when `CheckReturn` is
+//! false, and catches a timeout, a connection failure, an HTTP error status or an
+//! unparseable reply at 231–234 to return the collection 203–208 built, which for
+//! a read that never parsed is the empty one. The plural read this drive goes
+//! through, `GetMultipleFoldersContent` 239–326, has the same two faces at
+//! 248–249 and 320–323. So a **refused** read stops the walk under
+//! `FetchTreeError::Refused` and a **failed** one gives that folder an empty
+//! collection and goes on: 2730 has already added the folder's block by the time
+//! 2738 reads its contents, so the push carries the folder with nothing in it and
+//! the walk continues into the folders that collection named before the read
+//! failed. Q907's review asked for that split in `crate::offer_drive`, and it is
+//! made here rather than per caller because at the pin the two walks are the one
+//! code at 2726–2776 and a failed read there drops nothing either.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -71,10 +87,15 @@ use ferroan_scene::iar::{
 };
 use uuid::Uuid;
 
-use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient, InventoryError};
+use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient};
 
 /// The caller name the limit readout shows for one queued event.
 const CALLER: &str = "iar-bulk-update";
+
+/// The route the two walk ceilings report under, which is the drive's own name and not
+/// the caller's: `iar.walk-folders` and `iar.walk-items` are this walk's bounds and
+/// [`crate::offer_drive`] names its own when it runs the same walk for an offer.
+const ROUTE: &str = "iar";
 
 /// `UpdateClientWithLoadedNodes` for one owner: the presence gate, then one
 /// push per loaded node in the load's order.
@@ -186,13 +207,24 @@ async fn push_folder_node(
             return false;
         }
     };
-    let mut tree = match fetch_tree(inventory, agent, node.id, MAX_WALK_FOLDERS, MAX_WALK_ITEMS)
-        .await
+    let mut tree = match fetch_tree(
+        inventory,
+        agent,
+        node.id,
+        MAX_WALK_FOLDERS,
+        MAX_WALK_ITEMS,
+        ROUTE,
+    )
+    .await
     {
         Ok(tree) => tree,
-        Err(FetchTreeError::Service(error)) => {
+        Err(FetchTreeError::Refused) => {
+            // 215-216's `CheckReturn` false is the one null the connector
+            // answers, and the pin's walk dereferences it at 2739 and throws,
+            // so the push fails instead of sending a partial walk. A read that
+            // *failed* is not here: `fetch_tree` walked it empty and went on.
             tracing::warn!(
-                "ferroan-region: the inventory service failed reading the walk of loaded folder {id} of {agent}: {error}",
+                "ferroan-region: the inventory service refused the contents of loaded folder {id} of {agent}; the pin's walk throws and the push stops",
                 id = node.id
             );
             return false;
@@ -235,13 +267,16 @@ async fn push_folder_node(
 /// exactly the folders the walk visits: every subfolder it discovers is one
 /// it fetches. Both counts are bounded — the folder count and the item total
 /// the collected collections name — because the packets the walk builds from
-/// them accumulate in one `Vec` before the frame delivers them.
-async fn fetch_tree(
+/// them accumulate in one `Vec` before the frame delivers them. `route` names the
+/// caller in both ceilings' readouts, because the walk belongs to whoever asked for
+/// it and not to the module that first wrote it.
+pub(crate) async fn fetch_tree(
     inventory: &InventoryClient,
     agent: Uuid,
     root: Uuid,
     max_folders: usize,
     max_items: usize,
+    route: &str,
 ) -> Result<WalkTree, FetchTreeError> {
     let mut contents: HashMap<Uuid, FolderContents> = HashMap::new();
     let mut items = 0usize;
@@ -250,15 +285,37 @@ async fn fetch_tree(
         if contents.contains_key(&folder) {
             continue;
         }
-        let collection = inventory
-            .folders_content(agent, &[folder])
-            .await?
-            .and_then(|collections| collections.into_iter().next().flatten());
-        let Some(collection) = collection else {
-            // The pin's walk dereferences a null collection and throws;
-            // the drive fails the folder's push instead of sending a
-            // partial walk.
-            return Err(FetchTreeError::Service(InventoryError::Reply));
+        // Three answers, and the pin's walk tells them apart at the one line that
+        // reads the collection, `LLClientView.cs` 2738's read and 2739's `contents.Items`.
+        // `GetFolderContent` (`XInventoryServicesConnector.cs` 201-237) answers
+        // null at 215-216 and at 215-216 only — when `CheckReturn` is false. A
+        // timeout, a connection failure, an HTTP error status or an unparseable
+        // reply is caught at 231-234 and 236 returns the collection 203-208 built,
+        // which for a read that never parsed is the empty one. So a refusal throws
+        // and every other answer leaves the folder with nothing in it: the folder
+        // block 2730 already added is still sent and the walk still goes on to the
+        // folders the collection named before the read failed.
+        //
+        // `GetMultipleFoldersContent` (239-326) is the call this reads through, and
+        // it has the same two faces: null only at 248-249's `CheckReturn`, and a
+        // `catch` at 320-323 whose 325 returns the array 241 built — all nulls when
+        // the request itself raised. A null *slot* is that array's answer for a
+        // folder the reply named nothing about, which the singular read answers as
+        // an empty collection too, so all three of those become one empty
+        // collection here and only `Ok(None)` ends the walk.
+        let collection = match inventory.folders_content(agent, &[folder]).await {
+            Ok(None) => return Err(FetchTreeError::Refused),
+            Ok(Some(collections)) => collections
+                .into_iter()
+                .next()
+                .flatten()
+                .unwrap_or_else(|| empty_collection(folder, agent)),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the inventory service failed reading the contents of folder {folder} of {agent}: {error}; the connector caught it and answered the empty collection 203-208 built, so the folder is walked empty and the walk goes on"
+                );
+                empty_collection(folder, agent)
+            }
         };
         pending.extend(collection.folders.iter().map(|sub| sub.id));
         let mapped = folder_contents(&collection);
@@ -274,7 +331,7 @@ async fn fetch_tree(
                 Kind::Hard,
                 max_folders as u64,
                 contents.len() as u64,
-                "iar",
+                route,
             );
             return Err(FetchTreeError::TooManyFolders);
         }
@@ -290,7 +347,7 @@ async fn fetch_tree(
                 Kind::Hard,
                 max_items as u64,
                 items as u64,
-                "iar",
+                route,
             );
             return Err(FetchTreeError::TooManyItems);
         }
@@ -302,34 +359,50 @@ async fn fetch_tree(
 /// `iar.load-folders`, the most folders a single IAR load can place, so a
 /// walk of a legitimately loaded tree never reaches it. One row in
 /// `docs/LIMITS.md` (`iar.walk-folders`).
-const MAX_WALK_FOLDERS: usize = 65_536;
+pub(crate) const MAX_WALK_FOLDERS: usize = 65_536;
 
 /// The largest item count one walk collects: the same value as
 /// `iar.load-items`, the most items a single IAR load can place, so a walk
 /// of a legitimately loaded tree never reaches it. One row in
 /// `docs/LIMITS.md` (`iar.walk-items`).
-const MAX_WALK_ITEMS: usize = 65_536;
+pub(crate) const MAX_WALK_ITEMS: usize = 65_536;
 
 /// Why a walk's collection fetch stopped.
+///
+/// A service that *failed* a read is not one of these. `GetFolderContent`
+/// (`XInventoryServicesConnector.cs` 201-237) catches what a timeout, a connection
+/// failure, an error status or an unparseable reply raises at 231-234 and answers
+/// the empty collection 236 returns, so the walk reads that collection and goes on;
+/// only the refusal below ends it. [`give_drive`](crate::give_drive) draws the same
+/// line at the same two answers for the give's own walk.
 #[derive(Debug)]
-enum FetchTreeError {
-    /// The service failed the read.
-    Service(InventoryError),
+pub(crate) enum FetchTreeError {
+    /// `CheckReturn` was false (215-216), the only null `GetFolderContent` answers
+    /// and the one the pin's walk dereferences at `LLClientView.cs` 2739 and throws
+    /// on. The caller posts nothing, for either offer dialog.
+    Refused,
     /// The service named more folders than the ceiling allows.
     TooManyFolders,
     /// The collected collections named more items than the ceiling allows.
     TooManyItems,
 }
 
-impl From<InventoryError> for FetchTreeError {
-    fn from(error: InventoryError) -> Self {
-        FetchTreeError::Service(error)
+/// The collection the pin's connector answers when the read raised and its
+/// `catch` at 231-234 ran: the one 203-208 built before the request, with the
+/// principal it was built for and nothing in it.
+fn empty_collection(folder: Uuid, owner: Uuid) -> Collection {
+    Collection {
+        folder_id: folder,
+        owner_id: owner,
+        version: -1,
+        folders: Vec::new(),
+        items: Vec::new(),
     }
 }
 
 /// The fetched collections behind the walk's synchronous read.
 #[derive(Debug)]
-struct WalkTree {
+pub(crate) struct WalkTree {
     contents: HashMap<Uuid, FolderContents>,
 }
 
@@ -367,7 +440,7 @@ fn folder_contents(collection: &Collection) -> FolderContents {
 /// `InventoryItemBase` to the fields both bulk-update paths read — the same
 /// mapping the create-update reply makes: the creator text parsed as the
 /// uuid and zero when it does not parse, and the `(sbyte)` casts.
-fn push_item(item: &InvItem) -> PushItem {
+pub(crate) fn push_item(item: &InvItem) -> PushItem {
     PushItem {
         item_id: item.id,
         asset_id: item.asset_id,
@@ -394,7 +467,7 @@ fn push_item(item: &InvItem) -> PushItem {
 
 /// `InventoryFolderBase` to the fields the folder block reads, with the
 /// `(sbyte)` cast the pin's block makes.
-fn push_folder(folder: &InvFolder) -> PushFolder {
+pub(crate) fn push_folder(folder: &InvFolder) -> PushFolder {
     PushFolder {
         id: folder.id,
         parent: folder.parent_id,
@@ -1130,6 +1203,79 @@ mod tests {
         );
     }
 
+    /// The refusal, which is the one answer that ends the walk.
+    ///
+    /// `GetFolderContent` (`XInventoryServicesConnector.cs` 201-237) answers null
+    /// at 215-216 and at 215-216 only — when `CheckReturn` is false — and the
+    /// pin's walk dereferences that null at `LLClientView.cs` 2739 and throws, so
+    /// the caller posts nothing. The mock answers a folder it does not serve with
+    /// `RESULT False`, which reads as that refusal.
+    #[tokio::test]
+    async fn a_refused_contents_read_ends_the_walk() {
+        let mock = Arc::new(MockInventory {
+            served: HashMap::new(),
+            loose: None,
+            calls: Mutex::new(Vec::new()),
+            count: AtomicUsize::new(0),
+        });
+        let base = serve_mock(mock).await;
+        let tree = fetch_tree(
+            &client(&base),
+            agent(),
+            root(),
+            MAX_WALK_FOLDERS,
+            MAX_WALK_ITEMS,
+            ROUTE,
+        )
+        .await;
+        assert!(
+            matches!(tree, Err(FetchTreeError::Refused)),
+            "the service's refusal is the pin's null and ends the walk: {tree:?}"
+        );
+    }
+
+    /// A read that *failed* is not the refusal, and this is the pair the
+    /// review's FIX named: both used to fold into one `FetchTreeError::Service`
+    /// and both stopped the push.
+    ///
+    /// The connector catches what `MakeRequest` raised — a timeout, a connection
+    /// failure, an error status, an unparseable reply — at 231-234, and 236
+    /// returns the collection 203-208 built, which for a read that never parsed is
+    /// the empty one. So the folder is collected empty and the walk goes on: the
+    /// pin sends 2730's folder block with no contents instead of throwing. An
+    /// unreachable service is that transport failure, which `InventoryClient`
+    /// answers `InventoryError::Transport` and the connector would have caught.
+    #[tokio::test]
+    async fn a_failed_contents_read_walks_the_folder_empty_and_goes_on() {
+        let inventory = client("http://127.0.0.1:1");
+        let tree = fetch_tree(
+            &inventory,
+            agent(),
+            root(),
+            MAX_WALK_FOLDERS,
+            MAX_WALK_ITEMS,
+            ROUTE,
+        )
+        .await
+        .expect("a failed read is the connector's caught exception and not its null");
+        assert_eq!(
+            tree.contents.len(),
+            1,
+            "the folder is still collected, with the empty collection the pin \
+             answers: {:?}",
+            tree.contents.keys().collect::<Vec<_>>()
+        );
+        let collected = tree
+            .contents
+            .get(&root())
+            .expect("the folder the walk was asked for");
+        assert!(
+            collected.items.is_empty() && collected.folders.is_empty(),
+            "nothing was read, so nothing is in the collection: {:?}",
+            collected
+        );
+    }
+
     /// The collection ceiling: a service naming more folders than the
     /// ceiling allows fails the folder's push instead of fetching without
     /// end. The test injects a small ceiling; the drive's own call passes
@@ -1184,13 +1330,13 @@ mod tests {
         let client = client(&base);
         let root = Uuid::from_u128(0x684_0000);
 
-        let tree = fetch_tree(&client, agent(), root, 2, MAX_WALK_ITEMS).await;
+        let tree = fetch_tree(&client, agent(), root, 2, MAX_WALK_ITEMS, ROUTE).await;
         assert!(
             matches!(tree, Err(FetchTreeError::TooManyFolders)),
             "a chain past the ceiling fails the walk instead of fetching it whole: {tree:?}"
         );
 
-        let tree = fetch_tree(&client, agent(), root, 99, MAX_WALK_ITEMS)
+        let tree = fetch_tree(&client, agent(), root, 99, MAX_WALK_ITEMS, ROUTE)
             .await
             .unwrap();
         assert_eq!(
@@ -1302,7 +1448,7 @@ mod tests {
         let root = Uuid::from_u128(0x686_0000);
 
         let before = count();
-        let tree = fetch_tree(&client, agent(), root, usize::MAX, 2).await;
+        let tree = fetch_tree(&client, agent(), root, usize::MAX, 2, ROUTE).await;
         assert!(
             matches!(tree, Err(FetchTreeError::TooManyItems)),
             "a walk past the item ceiling fails instead of collecting it whole: {tree:?}"
@@ -1313,7 +1459,7 @@ mod tests {
             "the refusal reports `iar.walk-items` once"
         );
 
-        let tree = fetch_tree(&client, agent(), root, usize::MAX, 99)
+        let tree = fetch_tree(&client, agent(), root, usize::MAX, 99, ROUTE)
             .await
             .unwrap();
         assert_eq!(

@@ -84,7 +84,7 @@ pub enum AvatarError {
 ///
 /// Q899's review FIX 1 moved the empty-URI leg onto `None`, and the reason is
 /// the frame's rather than this module's. The leg used to answer `Some(vec![])`
-/// — "the service was asked and said nothing" — and `circuit_dispatch.rs` 1823
+/// — "the service was asked and said nothing" — and `circuit_dispatch.rs` 1903
 /// posted that to the presence it was arriving into, which drained the empty
 /// list into its model and marked the model read. Both owner copy doors then
 /// substituted that empty model for the admitted records the look carried, so a

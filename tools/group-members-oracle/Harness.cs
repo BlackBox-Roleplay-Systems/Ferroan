@@ -106,6 +106,7 @@ sealed class StubGroups : IGroupsModule
 {
     public List<GroupMembersData> Members = [];
     public List<GroupRolesData> Roles = [];
+    public List<GroupRoleMembersData> RoleMembers = [];
     public bool MembersNull = false;
     public bool RolesNull = false;
     public readonly List<string> Calls = [];
@@ -134,6 +135,21 @@ sealed class StubGroups : IGroupsModule
         return RolesNull ? null : Roles;
     }
 
+    /// The third read door, seeded like the other two: (373)'s handler
+    /// (LLClientView.cs 12024-12068) calls nothing but this, cuts what it is
+    /// handed into blocks of 32 (12039-12040) and sends `TotalPairs` as the
+    /// **whole** list's length in every packet (12049). It answers no `null` the
+    /// way `Members` and `Roles` do: 12034 reads `mappings.Count` with no test
+    /// before it, so a null would throw inside the job engine and the case would
+    /// record nothing at all. The pin's own module never answers null here either
+    /// — `GroupsService._GetGroupRoleMembers` (1099-1136) returns a list it built
+    /// — so no case of this row asks for one.
+    public List<GroupRoleMembersData> GroupRoleMembersRequest(IClientAPI remoteClient, UUID groupID)
+    {
+        Calls.Add("GroupRoleMembersRequest:" + groupID);
+        return RoleMembers;
+    }
+
     public List<string> TakeCalls()
     {
         List<string> calls = [.. Calls];
@@ -151,8 +167,6 @@ sealed class StubGroups : IGroupsModule
     public void ActivateGroup(IClientAPI remoteClient, UUID groupID) => Record("ActivateGroup");
     public List<GroupTitlesData> GroupTitlesRequest(IClientAPI remoteClient, UUID groupID)
         => Record<List<GroupTitlesData>>("GroupTitlesRequest");
-    public List<GroupRoleMembersData> GroupRoleMembersRequest(IClientAPI remoteClient, UUID groupID)
-        => Record<List<GroupRoleMembersData>>("GroupRoleMembersRequest");
     public GroupProfileData GroupProfileRequest(IClientAPI remoteClient, UUID groupID)
         => Record<GroupProfileData>("GroupProfileRequest");
     public GroupMembershipData[] GetMembershipData(UUID UserID)

@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! reqwest calls that post a Robust form or an LLSD XML body and read the reply.
+//! reqwest calls that post a Robust form, an LLSD XML body or an XML-RPC
+//! `methodCall` and read the reply.
 //!
 //! Form status follows `Source/OpenSim.Framework/WebUtil.cs`
 //! `SynchronousRestFormsRequester`. At Pin5 both `MakeRequest` and
@@ -205,6 +206,50 @@ pub async fn post_llsd_xml(url: &str, value: &Llsd) -> Result<Llsd, HttpError> {
         .map_err(|error| HttpError::Transport(scrub(&error.to_string())))?;
     let bytes = response_bytes(response).await?;
     Ok(from_xml(&bytes)?)
+}
+
+/// POST one encoded XML-RPC `methodCall` body and answer the reply bytes.
+///
+/// The grid send is the one caller: `MessageTransferModule.doIMSending` (610-647
+/// at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) builds an
+/// `XmlRpcRequest` and hands it to `Send(reginfo.ServerURI,
+/// WebUtil.GetNewGlobalHttpClient(10000))`, so the deadline is the ten seconds
+/// the caller puts in [`FormOptions::timeout`] and not this client's thirty.
+/// The status policy is honoured as everywhere else here, and a caller that
+/// follows `doIMSending` passes [`FormOptions::unchecked`]: the pin never tests
+/// the status, it casts the reply's value to a hashtable inside its `try`, so a
+/// non-2xx body reaches the cast and the cast's failure is its `false`.
+///
+/// The reply is **not** parsed. `doIMSending` reads one member of one hashtable
+/// and every other outcome is the same `false`, so the caller takes the bytes
+/// and [`crate::xmlrpc::parse_response`] decides. The readout for a reply past
+/// `options.max_response_bytes` is this crate's own `http.response-bytes`, the
+/// same id [`post_form_with_client_text`] reports under.
+pub async fn post_xmlrpc(
+    url: &str,
+    body: &[u8],
+    options: FormOptions,
+) -> Result<Vec<u8>, HttpError> {
+    let response = client()?
+        .post(url)
+        .timeout(options.timeout)
+        .header(CONTENT_TYPE, "text/xml")
+        .header(reqwest::header::ACCEPT, "text/xml")
+        .body(body.to_vec())
+        .send()
+        .await
+        .map_err(form_transport)?;
+    if options.status == FormStatusPolicy::Checked && !response.status().is_success() {
+        return Err(HttpError::Status {
+            status: response.status().as_u16(),
+        });
+    }
+    bounded_response_bytes(
+        response,
+        options.max_response_bytes.min(MAX_XML_CHARS),
+        form_transport,
+    )
+    .await
 }
 
 async fn response_bytes(response: reqwest::Response) -> Result<Vec<u8>, HttpError> {

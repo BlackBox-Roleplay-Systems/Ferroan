@@ -985,8 +985,9 @@ mod tests {
     /// while still failing when a merge resolution or an edit drops a
     /// command. Q591d grew the region list from 34 to 53 because its brief
     /// names every command the old job ran: with the carries included, a
-    /// dropped line fails here too instead of riding a merge.
-    const REGION_VERIFY_BASELINE: [&str; 53] = [
+    /// dropped line fails here too instead of riding a merge. Q923 grew it
+    /// from 53 to 54 with the older-materials cap's own oracle.
+    const REGION_VERIFY_BASELINE: [&str; 54] = [
         "cargo xtask sound verify",
         "cargo xtask jolt substeps-verify",
         "cargo xtask jolt config-verify",
@@ -1033,6 +1034,7 @@ mod tests {
         "cargo xtask wind verify",
         "cargo xtask region-write verify",
         "cargo xtask estate-access verify",
+        "cargo xtask materials-cap verify",
         "cargo xtask map-refresh verify",
         "cargo xtask estate-delta verify",
         "cargo xtask sit-oracle verify",

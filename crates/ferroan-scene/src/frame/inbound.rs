@@ -614,6 +614,23 @@ pub(super) enum Inbound {
         flags: u32,
         local_ids: Vec<u32>,
     },
+    /// `ObjectDuplicateOnRay` (91, Q864). One post carries every block;
+    /// `group_id` is the packet's raw group, folded through the membership
+    /// cache here as `IsGroupMember` does in the client (10085–10086). The
+    /// ray's two ends, the target prim's uuid and the packet's two copy flags
+    /// ride it; `BypassRaycast` and `RayEndIsIntersection` do not, because
+    /// `doObjectDuplicateOnRay` reads neither.
+    ObjectDuplicateOnRay {
+        agent: Uuid,
+        group_id: Uuid,
+        flags: u32,
+        ray_start: [f32; 3],
+        ray_end: [f32; 3],
+        ray_target: Uuid,
+        copy_centers: bool,
+        copy_rotates: bool,
+        local_ids: Vec<u32>,
+    },
     /// `ObjectOwner` (Q757): the header's `OwnerID` and `GroupID` and every
     /// `ObjectData.ObjectLocalID`, in packet order with the duplicates kept.
     /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
@@ -1993,6 +2010,27 @@ pub(super) fn apply_inbound_with_physics(
             flags,
             local_ids,
         } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
+        Inbound::ObjectDuplicateOnRay {
+            agent,
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            local_ids,
+        } => scene.duplicate_on_ray(
+            agent,
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            &local_ids,
+        ),
         Inbound::ObjectOwner {
             agent,
             owner_id,

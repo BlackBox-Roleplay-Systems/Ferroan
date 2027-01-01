@@ -97,7 +97,7 @@ fn arrived_rows(shirt: u8) -> Vec<WearableLayers> {
 /// doors used to read only the second half of.
 ///
 /// The window entry is the seed the region posts between the attach and the
-/// arrival (`circuit_dispatch.rs` 1841 over
+/// arrival (`circuit_dispatch.rs` 1921 over
 /// [`TerrainFrame::stored_wearables`]), which is where Q917's fold starts from;
 /// seeding it here is what makes the fold below land on the arrival's rows and
 /// not on nothing.
@@ -354,7 +354,7 @@ fn hat_record() -> AttachmentRecord {
 /// plays: [`Drain::post`] is what `Request::StoredAttachments` carries and
 /// `Request::Arrive` drains, and [`Drain::look`] is the outfit the arriving
 /// viewer's link carries — the two the region computes side by side at
-/// `circuit_dispatch.rs` 1661–1770 from the one `StoredAppearance`.
+/// `circuit_dispatch.rs` 1741–1850 from the one `StoredAppearance`.
 enum Drain {
     /// A read that answered with rows. An empty row set is the different answer
     /// the post's own doc names — read, and nothing worn — and not the failed
@@ -507,7 +507,7 @@ fn shirt_record() -> AttachmentRecord {
 
 /// A read that arrives after the session has already changed the outfit: the
 /// region posts the rows it read and the presence re-arrives, which is the
-/// reconnect and stale-login shape at `circuit_dispatch.rs` 1663's own leg. The
+/// reconnect and stale-login shape at `circuit_dispatch.rs` 1743's own leg. The
 /// re-arrival is the second `Request::Arrive` and **not** another
 /// [`seat_viewer_root`], which opens with a `Request::Pose`.
 ///
