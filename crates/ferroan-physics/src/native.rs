@@ -38239,10 +38239,14 @@ mod tests {
     /// The witness is not a ground body but the pair `supported` and the pose:
     /// every line of the recorded channel holds `ground none`, because a
     /// character standing on another character has no body to name, and a port
-    /// that let the two characters pass through one another would answer the
-    /// terrain's body instead with `supported` clear. The recorded rider falls
-    /// past an uncommanded walker onto that body and comes to rest on it, so the
-    /// two answers are told apart by the recording and not by inference.
+    /// that let the two characters pass through one another would answer a body
+    /// instead — the terrain's, once the rider had fallen to it — with
+    /// `supported` clear. So `none` beside `supported` is what tells the two
+    /// answers apart, and it is told apart by the recording and not by
+    /// inference. A discarded first capture of this channel measured the other
+    /// answer directly: its rider was left uncommanded, fell 2.11 m past a
+    /// walker that walked out from under it and came to rest on the terrain's
+    /// body. That run is not in the tree and this fixture does not witness it.
     fn compare_avatar_rider(
         label: &str,
         index: usize,

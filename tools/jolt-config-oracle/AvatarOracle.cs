@@ -2400,9 +2400,14 @@ static partial class RecordOracle
         /// heartbeat's step. The rider is what stops the actor at the rise, so the
         /// fixture carries its trace and not only its presence: the Rust replay
         /// builds it as a second character and compares every line bit for bit.
-        /// `ground` is the witness for the slide — the rider's own ground body is
-        /// the actor's marker while it stands on the actor's head and the rise's
-        /// once it has come to rest on the rise.</summary>
+        /// `ground` is written from `state.GroundBody` and reads `none` on every
+        /// one of the 132 lines the shipped channel carries: a character standing
+        /// on another character has no ground body to name, so the `supported`
+        /// flag beside it is the whole of the pin's answer that the rider is
+        /// standing at all, and the pose is what witnesses the slide. A port that
+        /// let the two characters pass through one another would answer a body —
+        /// the terrain's, once the rider had fallen to it — and this recording
+        /// answers none.</summary>
         private string RiderLine()
         {
             IPhysicsBackend backend = Backend
