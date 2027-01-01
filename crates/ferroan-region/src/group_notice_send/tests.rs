@@ -4815,3 +4815,117 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     assert!(decliner.alerts.is_empty());
     region.finish().await;
 }
+
+/// `region.group-notice-posts` spent by Q771's two dialogs as well: eight posts in
+/// flight across **all three** dialogs, and the ninth reports the bound and starts
+/// no task whichever dialog it carries.
+///
+/// This is the post itself, which `case_13b_…` and `case_13c_…` do not reach. Those
+/// drive `GroupNoticeAttachment::on_instant_message` directly, the way
+/// [`Region::send`] drives the create path's, and neither takes a place, reports a
+/// bound or answers the parts shape `circuit_dispatch.rs`'s worker drives. The
+/// semaphore, the `drop_bound` readout under Q942's route name, the hold marked with
+/// the post and the driver's one part are all this test's, and the reason they are
+/// one test and not four is that the arm's own behaviour is 13b's and 13c's: a post
+/// answers `Applied` whether the arm found a notice, gave a copy or moved an item,
+/// so what the post carries and what the arm does are two different witnesses and
+/// this takes the first.
+#[tokio::test]
+// As `avatar_picker`'s two gated readers: the hold spans this body's awaits and
+// the lint denies the span.
+#[allow(clippy::await_holding_lock)]
+async fn the_attachment_post_spends_eight_places_and_reports_the_ninth() {
+    // Q958's gate, held for the whole body, for the reason the create path's own
+    // bound test gives: the store both reads below bracket is process-global and
+    // another test in this binary clears it.
+    let _diag = crate::diag_serial::hold();
+    let sender = rig_sender();
+    let region = Region::open(
+        &member(&sender.to_string(), &role_send().to_string(), true),
+        None,
+        Some(Answer::Null),
+    )
+    .await;
+    let feed = region.seat(sender).await;
+    let posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
+    let dialogs = [
+        ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+        ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+    ];
+
+    // The eight places the semaphore holds, taken here and held for the whole test:
+    // a permit the test owns is the same eight the dispatch would own.
+    let mut held = Vec::new();
+    for _ in 0..MAX_NOTICE_POSTS {
+        held.push(
+            posts
+                .clone()
+                .try_acquire_owned()
+                .expect("the first eight places are free"),
+        );
+    }
+    let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop");
+    for dialog in dialogs {
+        let answer = crate::group_notice_attachment::group_notice_attachment_post(
+            &region.attachments(),
+            &posts,
+            sender,
+            dialog_packet(dialog, sender, rig_recipient_folder(), None),
+        );
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "dialog {dialog}: the refusal is the answer 537's and 591's return give, \
+             and the viewer reads none"
+        );
+    }
+    region.barrier(sender).await;
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop") - before,
+        2,
+        "both dialogs reported the bound once each, under Q942's route name and not \
+         one of their own"
+    );
+    assert!(
+        alerts(&feed).is_empty(),
+        "and neither sent the viewer anything: 578's alert is the give's, and a post \
+         with no place ran no give"
+    );
+    assert!(
+        region.stored().await.is_empty(),
+        "and neither stored a notice"
+    );
+
+    // With the places free the same two posts run, which is what tells the refusal
+    // apart from a region that is simply off.
+    drop(held);
+    let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop");
+    for dialog in dialogs {
+        let answer = crate::group_notice_attachment::group_notice_attachment_post(
+            &region.attachments(),
+            &posts,
+            sender,
+            dialog_packet(dialog, sender, rig_recipient_folder(), None),
+        );
+        // Q942's FIX 1 shape, on this row's post: the hold is marked with the post
+        // and the driver is what the circuit's worker runs.
+        let SceneAnswer::Parts(mut driver, mut parts, hold) = answer else {
+            panic!("dialog {dialog}: an accepted post answers the shape the worker drives");
+        };
+        assert!(
+            hold.as_ref().is_some_and(WriteHold::holding),
+            "dialog {dialog}: the hold is marked with the post, so a circuit that goes \
+             away before the driver's first poll still has the arm waited out"
+        );
+        driver.as_mut().await;
+        assert!(
+            matches!(parts.recv().await, Some(Ok(SceneReply::Applied))),
+            "dialog {dialog}: the driver leaves the arm's end as the one part"
+        );
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop") - before,
+        0,
+        "the two posts that got places reported nothing"
+    );
+    region.finish().await;
+}
