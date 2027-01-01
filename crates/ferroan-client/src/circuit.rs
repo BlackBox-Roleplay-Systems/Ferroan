@@ -18181,7 +18181,7 @@ mod tests {
 
     /// Q759 FIX 1's second named case: a write and the read after it.
     ///
-    /// One queue carries all seven group handlers (8680-8688), so a (368) activate
+    /// One queue carries all nine group handlers (8680-8688), so a (368) activate
     /// posted behind a held (370) write is not asked until that write has finished,
     /// and the 387 its answer raises cannot overtake the write the viewer made
     /// first. `GroupsModule.ActivateGroup` (788-799) reads the membership through
