@@ -4133,7 +4133,8 @@ fn second_shirt_document(source: &[u8]) -> Result<Vec<u8>, String> {
 /// The walker's Clothing folder, asked of the inventory service and not
 /// guessed: `GETFOLDERFORTYPE&PRINCIPAL=<walker>&TYPE=5` answers
 /// `EncodeFolder`'s six fields, and the reply is checked for the type and the
-/// name it was asked about before its `ID` is read.
+/// name it was asked about before its `ID` is read. The parse is
+/// [`folder_reply`]'s, so a test can drive its seven refusals without a socket.
 #[cfg(target_os = "linux")]
 fn clothing_folder(
     inventory_uri: Option<&str>,
@@ -4150,30 +4151,59 @@ fn clothing_folder(
             ("TYPE", &FOLDER_CLOTHING.to_string()),
         ]),
     )?;
-    let element = xml_element_of(&reply, "folder").ok_or_else(|| {
+    folder_reply(&reply)
+}
+
+/// One `GETFOLDERFORTYPE` reply parsed into the folder it names, split out of
+/// [`clothing_folder`] for the reason [`seeded_shirt_asset_body`] is split out
+/// of [`seed_second_shirt`]: a test reads the expression the run does and not a
+/// second copy of it beside a socket.
+///
+/// Every interpolation a refusal makes goes through [`clip`]. The reply is
+/// bounded at [`PROVISION_REPLY_BYTES`] on the read, which `clip`'s own doc
+/// calls "a fine bound on an allocation and a poor one on a line of a run log",
+/// and six of the seven refusals here had been carrying the whole of it -- a
+/// service answering a large folder element turned one refusal into a
+/// multi-hundred-kilobyte line and a second copy of the body in memory. The
+/// element's own fields take the same clip for the same reason: a long `<Type>`,
+/// `<Name>` or `<ID>` is as long a token as a long element. The wrong-`<Type>`
+/// and wrong-`<Name>` refusals therefore clip both, and the `<ID>` that is not
+/// uuid text clips the field in place of the element, because it names that field
+/// back and not the element.
+#[cfg(target_os = "linux")]
+fn folder_reply(reply: &str) -> Result<uuid::Uuid, String> {
+    let element = xml_element_of(reply, "folder").ok_or_else(|| {
         format!(
             "the folder reply carries no <folder> element: {}",
-            clip(&reply, 240)
+            clip(reply, 240)
         )
     })?;
     let kind = xml_text_of(element, "Type")
-        .ok_or_else(|| format!("the folder reply carries no Type: {element}"))?;
+        .ok_or_else(|| format!("the folder reply carries no Type: {}", clip(element, 240)))?;
     if kind != FOLDER_CLOTHING.to_string() {
         return Err(format!(
-            "the folder reply is type {kind} and not type {FOLDER_CLOTHING}: {element}"
+            "the folder reply is type {} and not type {FOLDER_CLOTHING}: {}",
+            clip(kind, 240),
+            clip(element, 240)
         ));
     }
     let name = xml_text_of(element, "Name")
-        .ok_or_else(|| format!("the folder reply carries no Name: {element}"))?;
+        .ok_or_else(|| format!("the folder reply carries no Name: {}", clip(element, 240)))?;
     if name != FOLDER_CLOTHING_NAME {
         return Err(format!(
-            "the folder reply is named `{name}` and not `{FOLDER_CLOTHING_NAME}`: {element}"
+            "the folder reply is named `{}` and not `{FOLDER_CLOTHING_NAME}`: {}",
+            clip(name, 240),
+            clip(element, 240)
         ));
     }
     let id = xml_text_of(element, "ID")
-        .ok_or_else(|| format!("the folder reply carries no ID: {element}"))?;
-    uuid::Uuid::parse_str(id)
-        .map_err(|error| format!("the folder reply's ID `{id}` is not uuid text: {error}"))
+        .ok_or_else(|| format!("the folder reply carries no ID: {}", clip(element, 240)))?;
+    uuid::Uuid::parse_str(id).map_err(|error| {
+        format!(
+            "the folder reply's ID `{}` is not uuid text: {error}",
+            clip(id, 240)
+        )
+    })
 }
 
 /// Seed the second shirt the first hour's `change-clothes` step wears: the
@@ -8503,6 +8533,116 @@ mod tests {
                 Some("00000000-9937-1111-024e-222222111199"),
                 "<{element}> is not the id the body was given: the pin reads FullID \
                  from the nested Guid and ID from the flat element"
+            );
+        }
+    }
+
+    /// Q937's fourth self-review, `check 2`, and the one finding on the harness
+    /// side of the wire rather than on it: `clothing_folder` bounded its reply at
+    /// `PROVISION_REPLY_BYTES` on the read and then interpolated the whole
+    /// `<folder>` element into six of the seven refusals it makes, so a service
+    /// answering a large folder element turned one refusal into a
+    /// multi-hundred-kilobyte line of the run log and a second copy of the body
+    /// in memory. `clip`'s own doc states the rule -- the bound "is a fine bound
+    /// on an allocation and a poor one on a line of a run log" -- and the
+    /// no-`<folder>` refusal here and the two in `seed_second_shirt` already went
+    /// through it.
+    ///
+    /// The parse is split out of `clothing_folder` so this test reads the
+    /// expression the run does, and the good reply is driven first so the split
+    /// is witnessed on the success path and not only on the refusals. Every
+    /// refusal is driven with 4096 bytes of filler and asked three things: that
+    /// its own words open the line, that the line carries a 200-byte run of the
+    /// filler -- so a clip landed and the text was not dropped whole -- and that
+    /// it is under 700 characters, which no unclipped refusal can be. The
+    /// seventh case, the `<ID>` that is not uuid text, is the one the review did
+    /// not name and the same shape; it names the field back rather than the
+    /// element, so its clip is on the field.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_folder_reply_refusal_carries_a_clip_and_not_the_whole_element() {
+        let fat = "x".repeat(4096);
+        let folder = "11111111-2222-3333-4444-555555555555";
+        let reply_of = |fields: &str| {
+            format!("<ServerResponse><folder type=\"List\">{fields}</folder></ServerResponse>")
+        };
+
+        let good = reply_of(&format!(
+            "<ID>{folder}</ID>\
+             <ParentID>00000000-0000-0000-0000-000000000000</ParentID>\
+             <Name>{}</Name><Type>5</Type>",
+            FOLDER_CLOTHING_NAME
+        ));
+        assert_eq!(
+            folder_reply(&good).unwrap().to_string(),
+            folder,
+            "the good reply must still answer the folder it names"
+        );
+
+        for (what, reply, prefix) in [
+            (
+                "no <folder> element at all",
+                format!("<ServerResponse><note>{fat}</note></ServerResponse>"),
+                "the folder reply carries no <folder> element: ",
+            ),
+            (
+                "no <Type>",
+                reply_of(&format!(
+                    "<Name>{}</Name><Pad>{fat}</Pad>",
+                    FOLDER_CLOTHING_NAME
+                )),
+                "the folder reply carries no Type: ",
+            ),
+            (
+                "a <Type> that is not Clothing's",
+                reply_of(&format!("<Type>{fat}</Type>")),
+                "the folder reply is type ",
+            ),
+            (
+                "no <Name>",
+                reply_of(&format!("<Type>5</Type><Pad>{fat}</Pad>")),
+                "the folder reply carries no Name: ",
+            ),
+            (
+                "a <Name> that is not Clothing's",
+                reply_of(&format!("<Type>5</Type><Name>{fat}</Name>")),
+                "the folder reply is named `",
+            ),
+            (
+                "no <ID>",
+                reply_of(&format!(
+                    "<Type>5</Type><Name>{}</Name><Pad>{fat}</Pad>",
+                    FOLDER_CLOTHING_NAME
+                )),
+                "the folder reply carries no ID: ",
+            ),
+            (
+                "an <ID> that is not uuid text",
+                reply_of(&format!(
+                    "<Type>5</Type><Name>{}</Name><ID>{fat}</ID>",
+                    FOLDER_CLOTHING_NAME
+                )),
+                "the folder reply's ID `",
+            ),
+        ] {
+            let error = folder_reply(&reply).unwrap_err();
+            let head: String = error.chars().take(60).collect();
+            assert!(
+                error.starts_with(prefix),
+                "{what}: the line opens `{head}` and not `{prefix}`"
+            );
+            assert!(
+                error.contains(&"x".repeat(200)),
+                "{what}: no clipped run of the filler is in the line"
+            );
+            assert!(
+                !error.contains(&fat),
+                "{what}: the line carries the whole 4096-byte element"
+            );
+            assert!(
+                error.chars().count() <= 700,
+                "{what}: the line is {} characters",
+                error.chars().count()
             );
         }
     }
