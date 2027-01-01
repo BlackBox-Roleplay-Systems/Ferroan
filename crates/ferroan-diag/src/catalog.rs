@@ -1294,6 +1294,18 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many entries of one run's presence call log a failed settle's error
+/// lists, in the order the run's proxies saw them (`probe.presence-call-log`,
+/// Q974). An entry is one call, or one run of consecutive calls that posted the
+/// same form, and a dropped call never extends the entry listed before it. The
+/// rest are counted and named as a count and never as text, and the drop is reported
+/// through this id because the bound is the one place the line can lose the call
+/// that explains a leftover row. The pin has no matching cap -- it has no
+/// harness, no settle and no failure text -- so the bound is ours, and it is a
+/// count and a width because the two grow from different places: an unbounded
+/// `getagents` poll runs every 100 ms for the whole 40-second settle window, and
+/// a session id is a credential.
+pub const PROBE_PRESENCE_CALL_LOG: &str = "probe.presence-call-log";
 /// How many of one principal's logged-in sessions a single lost-logout
 /// recovery probes and clears (`grid.recovery-candidates`, Q812). The
 /// invocation's ledger holds one entry per login the bot made, so the bound is
@@ -2581,6 +2593,38 @@ pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
 /// stopping early, because a scan that stopped would report a missing recording
 /// for one it never reached.
 pub const LIVE_FIRST_HOUR_SCAN_ENTRIES: &str = "live.first-hour-scan-entries";
+/// The body of one reply to a provisioning post the live grid harness makes
+/// against Robust or against a Rust service on the private port (Q937):
+/// `/accounts`, `/auth/plain`, `/xinventory` and `/assets` alike, through the
+/// one socket writer and reader the harness keeps. Hard, and charged on the
+/// read itself in 8 KiB chunks, so a service that answers a hundred megabytes
+/// costs the bound plus one chunk and a refusal rather than an allocation of
+/// the whole body. The bound is the same 1 MiB the probe reply and the
+/// fixture readers carry: a provisioning answer is one document, and the
+/// largest one measured is the inventory service's folder reply at a few
+/// hundred bytes.
+pub const LIVE_PROVISION_REPLY_BYTES: &str = "live.provision-reply-bytes";
+/// One read of the pin's `newshirt.dat`, the clothing asset the first-hour
+/// walk seeds a second shirt from (Q937): the harness reads the file out of
+/// the reference checkout at run time, changes its name line and one
+/// parameter value and posts the result, so the file is outside input like
+/// every other read of the pin. Hard and charged on the read, so a truncated
+/// or corrupted clone costs a refusal and not an allocation. 64 KiB is more
+/// than a hundred times the 597-byte file at Pin10 and still below the
+/// `live.sdk-bytes` bound a `global.json` blob rides under.
+pub const LIVE_SHIRT_DOCUMENT_BYTES: &str = "live.shirt-document-bytes";
+/// One read of the pin's `rainbow.j2c`, the JPEG 2000 codestream the first-hour
+/// walk hands to the bot as `Harness.texture` and uploads (Q937): the harness
+/// reads the file out of the reference checkout at run time, so it is outside
+/// input like every other read of the pin. Hard, and charged on the read in
+/// 8 KiB chunks rather than on the file's length after a whole one had been
+/// loaded, which is the shape the harness's evidence reads already take and the
+/// one `hg_pair::read_capped` was generalized for. The bound is the 2 MiB
+/// `texture_bytes` already refused past; the FIX moves its position and not its
+/// value. 1127 bytes at Pin10, so the bound is over a thousand times the file
+/// and the codestream still goes out as one datagram under the 4096 the bot's
+/// circuit charges on send.
+pub const LIVE_TEXTURE_FILE_BYTES: &str = "live.texture-file-bytes";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
