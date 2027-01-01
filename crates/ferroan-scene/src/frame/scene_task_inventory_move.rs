@@ -99,7 +99,7 @@
 use super::*;
 
 use super::scene_permission_facts::PermissionFacts;
-use super::scene_state::TaskMoveWait;
+use super::scene_state::{TaskMoveWait, TaskWait};
 use crate::client_flags::OBJECT_MANIPULATE;
 use crate::inventory_ops::{MoveSlot, MoveTaskItemJob, OpJob};
 use ferroan_diag::REGION_TASK_MOVE_QUEUED;
@@ -200,20 +200,15 @@ impl Scene {
         // starts from an empty queue of its own 16 while the departed circuit's move
         // is still out, and a drag of any other generation never reaches this bound
         // at all — it is refused above.
-        if let Some(wait) = self.task_move_waits.get_mut(&agent)
-            && wait.in_flight
-        {
-            if wait.pending.len() >= TASK_MOVE_QUEUED {
-                refuse(
-                    REGION_TASK_MOVE_QUEUED,
-                    Kind::Hard,
-                    TASK_MOVE_QUEUED as u64,
-                    (wait.pending.len() + 1) as u64,
-                    "task-move-queued",
-                );
-                return;
-            }
-            wait.pending.push_back((local_id, item_id, folder));
+        if !self.admit_task_wait(
+            agent,
+            generation,
+            TaskWait::Move {
+                local_id,
+                item_id,
+                folder,
+            },
+        ) {
             return;
         }
         // 2084-2086: `if (itemId.IsZero()) return;`, whose own comment is "Can't
@@ -459,34 +454,102 @@ impl Scene {
         self.offer_edit(&[Offer::Full(local_id)]);
     }
 
-    /// Give one circuit's deferred task drags their turn, run when the frame
-    /// applies the completion of the move that was in flight (Q915). The pin's
+    /// Whether this circuit may admit one task-inventory operation now (Q938).
+    ///
+    /// `true` means nothing is out for this circuit and the caller admits its
+    /// operation. `false` means the operation was held in the circuit's queue, or
+    /// refused at that queue's bound, and the caller must return without posting
+    /// anything: the row it names is still in the part until the operation in
+    /// flight removes it, and a second one built from that row would be the pin's
+    /// second handler running against a row its predecessor had not yet taken
+    /// (`JobEngine.cs` 75 runs one handler to the end before the next).
+    ///
+    /// The queue is the seated circuit's own and both handlers share it (Q938):
+    /// the pin registers 287 and 288 on the same per-view `JobEngine`
+    /// (`LLClientView.cs` 555, 8612-8613), so a delete deferred behind a drag and
+    /// a drag deferred behind a delete both re-run against the row as the
+    /// completion left it. `generation` is the circuit's admission generation,
+    /// already checked against the seat by the caller; an entry standing under
+    /// another generation is that entry's own to answer and is left alone here.
+    ///
+    /// A queue past [`TASK_MOVE_QUEUED`] refuses in silence and reports
+    /// `region.task-move-queued`, the same answer a refused gate gives, because
+    /// the pin's own queue is the circuit's packet buffer and not a Ferroan one.
+    pub(super) fn admit_task_wait(
+        &mut self,
+        agent: Uuid,
+        generation: Uuid,
+        wait: TaskWait,
+    ) -> bool {
+        let Some(entry) = self.task_move_waits.get_mut(&agent) else {
+            return true;
+        };
+        if !entry.in_flight {
+            return true;
+        }
+        // A backstop, and not the refusal above: the seated generation the caller
+        // checked is the generation every entry was made under, because a seat
+        // change drops the departed circuit's entry at the moment it happens
+        // (`frame.rs`'s `Pose` and `ViewChild` arms). An entry that nevertheless
+        // stands under another generation belongs to a circuit whose own operation
+        // is out, and the drain below would refuse this circuit's re-run against
+        // it forever, so this operation is admitted rather than held behind a
+        // queue that can never drain.
+        if entry.generation != generation {
+            return true;
+        }
+        if entry.pending.len() >= TASK_MOVE_QUEUED {
+            refuse(
+                REGION_TASK_MOVE_QUEUED,
+                Kind::Hard,
+                TASK_MOVE_QUEUED as u64,
+                (entry.pending.len() + 1) as u64,
+                "task-move-queued",
+            );
+            return false;
+        }
+        entry.pending.push_back(wait);
+        false
+    }
+
+    /// Give one circuit's deferred task operations their turn, run when the frame
+    /// applies the completion of the operation that was in flight (Q915, widened by
+    /// Q938: the queue carries [`TaskWait::Remove`] beside [`TaskWait::Move`],
+    /// because the pin registers 287 on the same per-view `JobEngine` as 288 —
+    /// `LLClientView.cs` 555, the two handlers queued at 8612-8613 — and one engine
+    /// runs one handler to the end before the next). The pin's
     /// per-circuit `JobEngine` (`JobEngine.cs` 75) ran that handler to 2069's
-    /// removal before the next queued packet's handler, so the drag deferred behind
-    /// it now re-runs against the row as the completion left it: gone for a
+    /// removal before the next queued packet's handler, so the operation deferred
+    /// behind it now re-runs against the row as the completion left it: gone for a
     /// non-copy row the job took, and 2098-2106's silence answers, exactly as the
     /// pin's serialized handler would find; left in the part when the add threw,
-    /// and the re-run admits against it as the pin's next handler would. The
-    /// in-flight flag is cleared first, so the re-run's own queue check admits it
-    /// rather than deferring it again; a re-run that builds a job sets the flag back
-    /// and the drain stops, its next drag waiting on that job's completion, and a
-    /// re-run that posts nothing (a row gone, a refusal, a refused build) lets the
-    /// drain carry on to the one behind. The entry leaves once no drag is queued and
-    /// none is out.
+    /// and the re-run admits against it as the pin's next handler would. A drag
+    /// deferred behind a delete therefore meets the row 1931 took out and a delete
+    /// deferred behind a drag meets the row the drag's 2069 left, and both answer
+    /// the silence rather than building a second item from a row the first had not
+    /// taken. The in-flight flag is cleared first, so the re-run's own queue check
+    /// admits it rather than deferring it again; a re-run that builds a job sets the
+    /// flag back and the drain stops, its next operation waiting on that job's
+    /// completion, and a re-run that posts nothing (a row gone, a refusal, a
+    /// refused build) lets the drain carry on to the one behind. The entry leaves
+    /// once no operation is queued and none is out.
     ///
     /// The drain looks at one circuit's queue and at no other's (Q915's design,
-    /// point 4): a move already in flight finishes, as the pin's running handler
-    /// does, and its completion re-runs the waiting drags of the generation it was
-    /// admitted under. `generation` is that circuit's admission generation, carried
-    /// by the job the worker answers; an entry whose generation is another's belongs
-    /// to a circuit this completion is not part of, and the drain leaves it alone —
+    /// point 4): an operation already in flight finishes, as the pin's running
+    /// handler does, and its completion re-runs the waiting operations of the
+    /// generation it was admitted under. `generation` is that circuit's admission
+    /// generation, carried by the job the worker answers; an entry whose generation
+    /// is another's belongs to a circuit this completion is not part of, and the
+    /// drain leaves it alone —
     /// which is also what happens when the seat has moved on and the departed
     /// circuit's queue was dropped at the moment it did, so there is no entry to
-    /// drain. No drag carries a circuit of its own, because the whole queue belongs
-    /// to one: the re-run below passes this same generation back, and
-    /// [`Self::apply_move_task_inventory`] re-checks it against the seat. The
-    /// in-flight move's own removal is gated by neither; it ran in
-    /// [`Self::apply_move_task_item_done`] before this, so the move still finishes.
+    /// drain. No operation carries a circuit of its own, because the whole queue
+    /// belongs to one: the re-run below passes this same generation back, and both
+    /// doors re-check it against the seat, [`Self::apply_move_task_inventory`] and
+    /// [`Self::apply_remove_task_inventory`]. The
+    /// in-flight operation's own removal is gated by neither; it ran in
+    /// [`Self::apply_move_task_item_done`] before this, so the operation still
+    /// finishes.
     ///
     /// The completion's place in `region.inventory-op-jobs` is freed before this
     /// runs, so the first re-run that admits a job takes a freed place and not a
@@ -521,10 +584,20 @@ impl Scene {
                 wait.pending.pop_front()
             };
             match next {
-                Some((local_id, item_id, folder)) => {
+                Some(TaskWait::Move {
+                    local_id,
+                    item_id,
+                    folder,
+                }) => {
                     // The re-run is this circuit's own drag under this circuit's own
                     // generation, which the admission re-checks against the seat.
                     self.apply_move_task_inventory(actor, local_id, item_id, folder, generation);
+                }
+                Some(TaskWait::Remove { local_id, item_id }) => {
+                    // The re-run is this circuit's own delete under this circuit's
+                    // own generation (Q938), against the row as the completion it was
+                    // held behind left it.
+                    self.apply_remove_task_inventory(actor, local_id, item_id, generation);
                 }
                 None => {
                     self.task_move_waits.remove(&actor);

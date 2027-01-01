@@ -158,6 +158,14 @@ pub(super) enum Inbound {
         agent: Uuid,
         input: SetAppearanceInput,
     },
+    /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row
+    /// per `WearableData` entry in packet order. Folded into the stored rows the
+    /// region seeded, then the deferred row write is queued when the fold moved
+    /// anything (Q917).
+    NowWearing {
+        agent: Uuid,
+        rows: Vec<crate::now_wearing::Wearing>,
+    },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
@@ -606,6 +614,23 @@ pub(super) enum Inbound {
         flags: u32,
         local_ids: Vec<u32>,
     },
+    /// `ObjectDuplicateOnRay` (91, Q864). One post carries every block;
+    /// `group_id` is the packet's raw group, folded through the membership
+    /// cache here as `IsGroupMember` does in the client (10085–10086). The
+    /// ray's two ends, the target prim's uuid and the packet's two copy flags
+    /// ride it; `BypassRaycast` and `RayEndIsIntersection` do not, because
+    /// `doObjectDuplicateOnRay` reads neither.
+    ObjectDuplicateOnRay {
+        agent: Uuid,
+        group_id: Uuid,
+        flags: u32,
+        ray_start: [f32; 3],
+        ray_end: [f32; 3],
+        ray_target: Uuid,
+        copy_centers: bool,
+        copy_rotates: bool,
+        local_ids: Vec<u32>,
+    },
     /// `ObjectOwner` (Q757): the header's `OwnerID` and `GroupID` and every
     /// `ObjectData.ObjectLocalID`, in packet order with the duplicates kept.
     /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
@@ -952,6 +977,29 @@ pub(super) enum Inbound {
         agent: Uuid,
         transfer_id: Uuid,
         channel_type: i32,
+    },
+    /// The viewer's `RemoveTaskInventory` (287, Q938): one item out of one prim's
+    /// contents, given to the viewer's Trash.
+    /// `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641) reads
+    /// `InventoryData.ItemID` and `InventoryData.LocalID` — the whole of the one
+    /// block, and no field of `AgentData` beyond the ids the circuit checked — and
+    /// invokes `OnRemoveTaskItem`; `Scene.cs` 3687 wires that to
+    /// `Scene.RemoveTaskInventory` (`Scene.Inventory.cs` 1899-1944). One post, and
+    /// the answer is the inventory worker's `UpdateCreateInventoryItem` rather than
+    /// anything posted here; the only other thing a viewer can hear is the alert
+    /// 1927 sends on a refused build. `agent` is the client the packet arrived on
+    /// and the one the gate reads its rights from and the one every service call
+    /// carries, as the pin's `remoteClient.AgentId` is.
+    ///
+    /// `generation` is the circuit's own admission generation, for the reason
+    /// [`Self::MoveTaskInventory`] gives, and the two posts share one queue per
+    /// circuit because the pin registers the two handlers on one per-view
+    /// `JobEngine` (`LLClientView.cs` 555, 8612-8613).
+    RemoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        generation: Uuid,
     },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
@@ -1663,6 +1711,7 @@ pub(super) fn apply_inbound_with_physics(
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
+        Inbound::NowWearing { agent, rows } => scene.now_wearing(agent, rows, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -1936,6 +1985,27 @@ pub(super) fn apply_inbound_with_physics(
             flags,
             local_ids,
         } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
+        Inbound::ObjectDuplicateOnRay {
+            agent,
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            local_ids,
+        } => scene.duplicate_on_ray(
+            agent,
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            &local_ids,
+        ),
         Inbound::ObjectOwner {
             agent,
             owner_id,
@@ -2090,6 +2160,14 @@ pub(super) fn apply_inbound_with_physics(
             transfer_id,
             channel_type,
         } => scene.apply_transfer_abort(agent, transfer_id, channel_type),
+        // Q938's task-inventory delete: the viewer took one item out of one prim's
+        // contents.
+        Inbound::RemoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            generation,
+        } => scene.apply_remove_task_inventory(agent, local_id, item_id, generation),
         Inbound::TerrainDecoded {
             agent,
             name,
