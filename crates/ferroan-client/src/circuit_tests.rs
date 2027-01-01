@@ -9546,9 +9546,20 @@ async fn a_role_list_past_the_split_budget_costs_the_reply_and_not_the_caller() 
         state.pending_task.is_empty(),
         "a refused (372) queues no datagram, so no part of it can go out"
     );
-    assert_eq!(
-        limit_hits(UDP_SPLIT_DATAGRAMS, "refuse"),
-        before + 1,
+    // A lower bound and not an exact count, as the splitter's own two tests
+    // give it: `udp.split-datagrams` is a counter of the whole test process, and
+    // `a_reply_past_the_whole_window_is_refused_by_the_splitter_and_the_batch_goes_on`
+    // and `a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit`
+    // both raise it from other test threads and neither takes `HOLD_COUNTS`. An
+    // exact `before + 1` was measured red on 19 of 60 runs of the three together
+    // at this commit, every one this assertion and every one reading `left: 2`,
+    // with the production code untouched; the two neighbours' `>` is what keeps
+    // a third party's refusal out of this test's verdict. What the finding is
+    // about is still caught here: the `unwrap()` on the send reddens if the door
+    // returns the refusal to the serve loop, and the empty outbox reddens if a
+    // refused (372) queues a datagram.
+    assert!(
+        limit_hits(UDP_SPLIT_DATAGRAMS, "refuse") > before,
         "the refused reply reported udp.split-datagrams, and the door swallowed \
          the refusal rather than returning it"
     );
