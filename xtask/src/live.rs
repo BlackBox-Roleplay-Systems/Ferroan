@@ -2554,10 +2554,13 @@ pub(crate) fn require_jolt_physics(
 /// predicate above refuses and `basic_physics_log_ok` refuses; the module's own
 /// prefix is what ties the line to the module rather than to the substring.
 const ODE_MODULE_LINE: &str = "[ubODE] ode library configuration";
-/// The one refusal `ODEModule.Initialise` logs, at 71, 77 and 82 and again at
-/// the empty-`m_libVersion` path at 86. Each of the four `return`s without
-/// setting `m_Enabled`, so a region that logged it did not start ubODE even if
-/// the service went on to report `INITIALIZATION COMPLETE`.
+/// The one refusal `ODEModule.Initialise` logs, at 63, 70, 76 and 82, under the
+/// empty-configuration, missing-`ODE_OPENSIM`, past-the-end and
+/// empty-`m_libVersion` tests at 61, 68, 74 and 80. Each of the four `return`s
+/// without setting `m_Enabled`, so a region that logged it did not start ubODE
+/// even if the service went on to report `INITIALIZATION COMPLETE`. The meshing
+/// test at 50 is not a fifth: it logs at 52, carries past the commented-out
+/// `throw` at 53 and still reaches 90.
 const ODE_LIBRARY_REFUSAL: &str = "[ubODE] Native ode library version not supported";
 
 /// A region with no `--physics` flag has started the engine the pin ships with,
@@ -2575,11 +2578,16 @@ const ODE_LIBRARY_REFUSAL: &str = "[ubODE] Native ode library version not suppor
 /// of the two, and the other half was an inference from a file neither side read
 /// back.
 ///
-/// There is no success line past `ODEModule.cs` 89. `ODEScene` logs nothing at
-/// start - its only Information-level lines are elsewhere in the run - so the
-/// library line is the module's whole witness, and what makes it decisive is the
-/// same scoping [`jolt_log_ok`] names: [`RegionLogWindow`] scopes the text to
-/// this start's appended bytes, so the ubODE library line left by an earlier
+/// There is no second witness for the module's own start. `ODEScene` does log
+/// under the same prefix - `[ubODE] {0} prim actors loaded` at `ODEScene.cs`
+/// 1602, at the end of `ProcessPreSimulation` (1556), and a retained capture
+/// carries it exactly once per run, 1.5 s after 89's line - so a predicate that
+/// asked only for `[ubODE]` would have two candidates and no reason to prefer
+/// either, while 89 sits inside `Initialise`, where the four refusals return,
+/// and names the library the region loaded. What makes the library line
+/// decisive is the same scoping [`jolt_log_ok`] names: [`RegionLogWindow`]
+/// scopes the text to this start's appended bytes, so the ubODE library line
+/// left by an earlier
 /// default run in the retained file cannot answer for this one, while a whole
 /// folder read could not tell the two apart.
 pub(crate) fn shipped_physics_log_ok(text: &str) -> bool {
@@ -3970,9 +3978,9 @@ mod tests {
         fn entry(stamp: &str, level: &str, message: &str) -> String {
             format!("{stamp} {level:<5} {message}\n")
         }
-        // `ODEModule.cs` 89's Information line and 71's refusal, in the pin's own
+        // `ODEModule.cs` 89's Information line and 70's refusal, in the pin's own
         // shape. The configuration string carries `ODE_OPENSIM`, which
-        // `ODEModule.cs` 66-71 indexes to find the version substring.
+        // `ODEModule.cs` 67-79 indexes to find the version substring.
         let ode = entry(
             "2026-12-23 04:04:51,004",
             "INFO",
