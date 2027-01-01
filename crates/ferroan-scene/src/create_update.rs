@@ -265,6 +265,15 @@ pub fn create_update_packet_with(
 /// than fixing it here. Every addition wraps, as C# `uint` addition does. The take oracle's replay compares it against the
 /// fixture's recorded sums: the zero-ids one, one with each uuid argument set
 /// on its own, and one with all six at once.
+///
+/// It is public because a second replay recomputes through it: Q941's
+/// placement-body comparison in `ferroan-region`'s `inventory_ops_drive.rs`
+/// builds the `CRC` term of the 13685 bulk element the pin's own writer
+/// enqueued, over [`PLACEMENT_CRC_MASK`](crate::placement::PLACEMENT_CRC_MASK)
+/// and the item the notice carries, and tokenises it against the recording the
+/// way the four other varying fields are tokenised. The mask is the one
+/// argument that differs between the three call sites, which is why it is
+/// passed and not fixed here.
 // The pinned library's single overload takes sixteen arguments, six of them
 // `UUID` — `assetID`, `groupID`, `ownerID`, `creatorID`, `itemID`, `folderID`,
 // the sale price being the `int` between `groupID` and `ownerID` — and none of
@@ -278,7 +287,7 @@ pub fn create_update_packet_with(
 // which argument cannot move the wire CRC; what the per-argument sums pin is
 // the term set — a term dropped, added twice, or not a uuid sum at all.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn inventory_crc(
+pub fn inventory_crc(
     inv_type: i8,
     type_: i8,
     asset_id: Uuid,

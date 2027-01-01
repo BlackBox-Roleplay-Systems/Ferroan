@@ -209,6 +209,16 @@ public static class Program
     static readonly UUID ObjectsFolder = new("71110000-0000-4000-8000-0000000000f4");
 
     /// <summary>
+    /// Q938 (P5.120): each viewer's Trash folder, the one destination
+    /// `Scene.RemoveTaskInventory` reads for itself at 1916 and no packet
+    /// carries. A world seeds them only when its setup asks for them
+    /// ([`WorldSetup.Trash`]), because a delete case without one records the
+    /// pin's own `NullReferenceException` at 1922 rather than a move.
+    /// </summary>
+    static readonly UUID TrashFolderOwner = new("71110000-0000-4000-8000-0000000000f5");
+    static readonly UUID TrashFolderStranger = new("71110000-0000-4000-8000-0000000000f6");
+
+    /// <summary>
     /// Q915 (P5.117): a task item uuid no fixture part holds, so a move can
     /// name it and reach 2098-2106's "the inventory item could not be found"
     /// return with a row that was never there rather than with one the move
@@ -711,6 +721,103 @@ public static class Program
                 ("part", D(999_999)), ("item", S("card-a")),
                 ("folder", S("objects")))));
 
+        // ---- Q938 (P5.120): the delete from an object (287) ----------------
+
+        // The owner deletes a non-copy item. 287's gate is 1909's
+        // `CanEditObjectInventory` and not the move's 2299 copy gate: the part is
+        // the owner's own, so `GetObjectPermissions(owner, sog, true)` carries
+        // Modify and 1912 reads the row. The builder's fold gate stays shut
+        // because the addressed part's owner is the asker too (1989), the Trash
+        // 1916 reads is the fixture's, the add runs there (2067 into 711-715),
+        // and 2069's `RemoveNonCopyTaskItemFromPrim` takes the row out because it
+        // has no Copy (2036) — so `scene` holds no `card-a` where `before` did
+        // and the owner holds a copy in Trash.
+        cases.Add(Case(WTrash(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransfer) }))),
+            Op("remove-task-owner-takes-noncopy", "remove-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("card-a")))));
+
+        // The same with Copy on the row, and the case that tells 287 from 288.
+        // 2036's test fails, so 2069 leaves the row in the part and the mover of
+        // the move case above would keep it beside its copy — but 1931 re-reads
+        // the row *after* the add and takes out whatever is left, so the delete
+        // empties the part either way. A delete that reused the move's removal
+        // would store the copy and leave the row here.
+        cases.Add(Case(WTrash(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("remove-task-owner-takes-copyable", "remove-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("card-a")))));
+
+        // The fold over a stranger's child row. The gate reads the group (1909)
+        // and the builder reads the addressed part's own owner (1989), so the
+        // owner deletes a row it does not own and the permissions fold runs over
+        // it, as it does in the move's twin case.
+        cases.Add(Case(WTrash(G("a", P("a-root", 120),
+                           P("a-child", 126, owner: "stranger",
+                               items: new[] { T("stranger-card", MoveTransfer) }))),
+            Op("remove-task-owner-takes-child-item-folds", "remove-task",
+                ("agent", S("owner")), ("part", S("a-child")),
+                ("item", S("stranger-card")))));
+
+        // The same child row without Transfer: 1964-1968 sets the message, 2063
+        // returns null, 1926 logs it and 1927 sends the alert the viewer
+        // receives. Nothing is stored, the row stays, and 1931 and 1943 are past
+        // a return, so no properties reply is owed either.
+        cases.Add(Case(WTrash(G("a", P("a-root", 120),
+                           P("a-child", 126, owner: "stranger",
+                               items: new[] { T("stranger-card", MoveModify) }))),
+            Op("remove-task-child-item-no-transfer-alerts", "remove-task",
+                ("agent", S("owner")), ("part", S("a-child")),
+                ("item", S("stranger-card")))));
+
+        // A stranger at an ordinary part: 1909's `GetObjectPermissions` answers
+        // no Modify for a non-owner of an ungrouped part, so 1910 returns before
+        // 1912 reads the row. Silent, as 2108-2109 is, and the row stays.
+        cases.Add(Case(WTrash(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("remove-task-stranger-refused-ungrouped", "remove-task",
+                ("agent", S("stranger")), ("part", S("a-root")),
+                ("item", S("card-a")))));
+
+        // A stranger at a deeded part: 1909 reads the group this time, and the
+        // fixture's groups module hands back no membership data for anybody, so
+        // the group leg answers nothing and 1910 turns it away. The move's twin
+        // refuses at 2108 for the same missing membership through the copy gate;
+        // what this case records is that 287 asks the *edit* gate and reaches no
+        // membership code of its own.
+        cases.Add(Case(WTrash(G("a", P("d-root", 120, owner: "deed",
+                               items: new[] { T("card-a", MoveTransferCopy) }))),
+            Op("remove-task-stranger-refused-deeded-no-membership", "remove-task",
+                ("agent", S("stranger")), ("part", S("d-root")),
+                ("item", S("card-a")))));
+
+        // The two returns that store nothing and answer nothing: a row no part
+        // holds at 1912-1914, and a local id the region has no part for at
+        // 1901-1903. Each records an unchanged world, which is what 1910's and
+        // 1913's silence looks like from outside.
+        cases.Add(Case(WTrash(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("remove-task-missing-item", "remove-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("missing")))));
+        cases.Add(Case(WTrash(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransferCopy) }))),
+            Op("remove-task-missing-part", "remove-task", ("agent", S("owner")),
+                ("part", D(999_999)), ("item", S("card-a")))));
+
+        // The same delete on the world every other case here is built on, which
+        // has no Trash folder. 1916's `GetFolderForType` answers null and 1922
+        // dereferences `destFolder.ID` with no check between the two: the case
+        // records the pin's own `NullReferenceException`, and nothing is stored,
+        // no row leaves the part and no packet is owed. Ferroan reads the same
+        // null as its worker's threw completion — the job's place freed, the
+        // circuit's queue drained, no removal — and `docs/found/Q938.md` records
+        // the pair. A real inventory service answers a Trash folder for every
+        // avatar, so this is the corner the pin's own guard would have to cover.
+        cases.Add(Case(W(G("a", P("a-root", 120, items: new[]
+                    { T("card-a", MoveTransfer) }))),
+            Op("remove-task-no-trash-folder", "remove-task", ("agent", S("owner")),
+                ("part", S("a-root")), ("item", S("card-a")))));
+
         // ---- the descendents CRC the contents reply carries ---------------
 
         // The moved items' creation dates are the wall clock, so the
@@ -866,6 +973,19 @@ public static class Program
         return setup;
     }
 
+    /// <summary>
+    /// Q938 (P5.120): a world whose two viewers each have the Trash folder
+    /// `Scene.RemoveTaskInventory` reads at 1916. [`W`] leaves it out, and a
+    /// delete case built on [`W`] records what the pin does with no Trash
+    /// folder: 1922 dereferences the null and the case records the throw.
+    /// </summary>
+    static WorldSetup WTrash(params GroupSpec[] groups)
+    {
+        var setup = W(groups);
+        setup.Trash = true;
+        return setup;
+    }
+
     static GroupSpec G(string name, params PartSpec[] parts) => new(name, parts);
 
     static PartSpec P(string name, float x, string owner = "owner",
@@ -960,6 +1080,11 @@ public static class Program
             ["objects_folder"] = ObjectsFolder.ToString(),
             ["money"] = setup.Money.ToString(),
             ["propagate"] = !setup.NoPropagate,
+            // Q938: whether this world seeded the Trash folders 1916 reads. The
+            // folders themselves are not in the recording, because a seeded
+            // folder is not an added one (`SeedFolder` records nothing); the
+            // stored item's own folder is the witness that one was there.
+            ["trash"] = setup.Trash,
             ["groups"] = groups,
         };
     }
@@ -1063,6 +1188,18 @@ public static class Program
         public List<GroupSpec> Groups = new();
         public MoneyVariant Money = MoneyVariant.Shipped;
         public bool NoPropagate = false;
+
+        /// <summary>
+        /// Q938 (P5.120): seed each viewer's Trash folder.
+        /// `Scene.RemoveTaskInventory` reads it from the service at 1916 and
+        /// dereferences it at 1922 with no null check between, so a delete case
+        /// on a world without one records the pin's `NullReferenceException`.
+        /// Only the delete cases set it: a folder the buy and move paths never
+        /// ask for would otherwise appear in their folder recordings, and
+        /// `GetFolderForType` is a linear scan the zero-folder move's 628 also
+        /// reads.
+        /// </summary>
+        public bool Trash = false;
     }
 
     /// <summary>
@@ -1178,6 +1315,20 @@ public static class Program
             inventory.SeedRoot(StrangerId, RootFolderStranger);
             inventory.SeedFolder(new InventoryFolderBase(
                 ObjectsFolder, "Objects", OwnerId, (short)FolderType.Object, RootFolderOwner, 1));
+            // Q938: the Trash the delete's 1916 reads, and only when the case
+            // asked for it. Each viewer gets one, under its own root, because
+            // 1916 asks the service for the *asker's* folder and a stranger's
+            // delete would otherwise read the owner's.
+            if (setup.Trash)
+            {
+                inventory.SeedFolder(new InventoryFolderBase(
+                    TrashFolderOwner, "Trash", OwnerId, (short)FolderType.Trash, RootFolderOwner, 1));
+                inventory.SeedFolder(new InventoryFolderBase(
+                    TrashFolderStranger, "Trash", StrangerId, (short)FolderType.Trash,
+                    RootFolderStranger, 1));
+                fixtureUuids.Add(TrashFolderOwner);
+                fixtureUuids.Add(TrashFolderStranger);
+            }
             // The fixed ids the services and the packet carry, so the tokens
             // mark only the genuinely random ones.
             foreach (UUID fixture in new[] { DeedId, CategoryFolder, RootFolderOwner, RootFolderStranger, ObjectsFolder })
@@ -1506,6 +1657,9 @@ public static class Program
                 case "move-task":
                     RunMoveTask(input);
                     break;
+                case "remove-task":
+                    RunRemoveTask(input);
+                    break;
                 default:
                     throw new InvalidOperationException("unknown op " + input["op"]);
             }
@@ -1643,6 +1797,62 @@ public static class Program
                 "HandleMoveTaskInventory", BindingFlags.NonPublic | BindingFlags.Static);
             if (handler is null)
                 throw new InvalidOperationException("LLClientView.HandleMoveTaskInventory is missing");
+            handler.Invoke(null, new object[] { client, packet });
+        }
+
+        /// <summary>
+        /// Q938 (P5.120): the viewer's delete from an object, through the pin's
+        /// own handler. `HandleRemoveTaskInventory` (LLClientView 10637-10641) is
+        /// registered doasync at 8612 and `ProcessInPacket` would queue it on a
+        /// job engine the harness never starts, so the case invokes the private
+        /// static handler itself, exactly as `RunMoveTask` does for
+        /// `HandleMoveTaskInventory`.
+        ///
+        /// The handler reads two fields and raises `OnRemoveTaskItem`:
+        /// `InventoryData.ItemID` and `InventoryData.LocalID`, both at 10640.
+        /// It reads no `AgentData` field, as three of the four inventory handlers
+        /// 8610-8613 registers do — only 288's reads one, at 10647 — and it
+        /// carries no null-event guard, where only 10600's has one. So `AgentData`
+        /// is filled the way a viewer fills it and the recording shows nothing
+        /// depends on it. The event is the scene's own wire —
+        /// `Scene.SubscribeToClientInventoryEvents` 3687 binds it to
+        /// `RemoveTaskInventory` — so from the invoke onward every step is the
+        /// pin's: the prim lookup (1901), the group (1905), the edit gate (1909),
+        /// the row lookup (1912), the builder (1922 into 2056 and 1950), the
+        /// Trash read (1916), the add and its reply (2067 into 711-715), both
+        /// removals (2069 into 2028 and 1931 into 1939) and the properties reply
+        /// (1943 into `SceneObjectPart.cs` 2094-2097 and thence
+        /// `SendObjectPropertiesReply` 6202-6205, which enqueues on the view's own
+        /// `m_entityProps`).
+        ///
+        /// The part is named, not numbered, so the case cannot drift from the
+        /// local id the world allocated; the item is named for the same reason.
+        /// There is no folder field: 1916 reads the asker's Trash from the
+        /// service, which is what [`WorldSetup.Trash`] seeds.
+        /// </summary>
+        void RunRemoveTask(JsonObject input)
+        {
+            UUID agentId = Agent(input);
+            LLClientView client = (LLClientView)ClientFor(agentId);
+
+            var packet = new RemoveTaskInventoryPacket
+            {
+                AgentData =
+                {
+                    AgentID = agentId,
+                    SessionID = agentId == OwnerId ? OwnerSession : StrangerSession,
+                },
+                InventoryData =
+                {
+                    LocalID = Local(input["part"]),
+                    ItemID = Item(input["item"]),
+                },
+            };
+
+            var handler = typeof(LLClientView).GetMethod(
+                "HandleRemoveTaskInventory", BindingFlags.NonPublic | BindingFlags.Static);
+            if (handler is null)
+                throw new InvalidOperationException("LLClientView.HandleRemoveTaskInventory is missing");
             handler.Invoke(null, new object[] { client, packet });
         }
 
