@@ -237,7 +237,10 @@ does.
   outcome, because `ScenePresence.LocalTeleport` discards the sentence
   `TestLandRestrictions` hands it (`ScenePresence.cs` 1940 at Pin10), so a
   refusal and a narrowing are silent alike and the script has nothing to say
-  about either.
+  about either. Its position, the two targets, the four lines and the flags are
+  read out of this folder by the scenario's own tests in `tools/bot` and not
+  restated there, so a fixture that moved the object or a target reddens in that
+  crate and not on the grid, where the driver's range gate would meet it.
 
 The later way to put a script into an object is the viewer's own messages: the
 bot rez a prim and `RezScript` it, which needs a handler Ferroan does not have

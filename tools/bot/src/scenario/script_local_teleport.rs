@@ -77,12 +77,16 @@
 //! the same default. The ask travels from the avatar to the object and the answer
 //! from the object to the avatar, so both legs need the avatar inside
 //! [`crate::scripted_objects::SAY_RANGE`] of it, and the region puts the chat
-//! account at `(128, 128, 30)`: `ARRIVE_AT` at `scenario.rs` 1634, and the
+//! account at `(128, 128, 30)`: `ARRIVE_AT` in `scenario.rs`, the figure the
+//! harness itself arrives at and the one the tests below measure from, and the
 //! position `script_teleport.rs`'s `HOME_SEED` seeds the same account to. The set
 //! stands the object at `[140, 128, 26.5]`, 12 m from the arrival, 10 m from the
-//! warm target and 11.5 m from the narrowing the test target produces, so no leg
+//! warm target and 11.51 m from the narrowing the test target produces, so no leg
 //! of either row needs the avatar moved by anything other than the door under
-//! test.
+//! test. The tests read the object's position, the two targets, the four lines
+//! and the flags out of the committed set and the source it names rather than
+//! restating them, so a fixture that moved the object or a target reddens in this
+//! module and not on the grid.
 //!
 //! [`run`] measures the arrival rather than assuming it and refuses with both
 //! figures named when the object stands outside the range the witness keeps in
@@ -122,11 +126,12 @@ pub const ASK_WARM: &str = "ferroan local-teleport warm";
 pub const ASK_TEST: &str = "ferroan local-teleport test";
 
 /// The two fixed lines the object says after each call returned. The set's script
-/// carries the same four strings
+/// carries the same strings
 /// (`fixtures/scripted-objects/local-teleport/teleport.lsl`), and the tie between
-/// the two is held on the xtask side: `xtask/src/scripted_objects.rs` reads the
-/// fixture and refuses a set whose source does not carry the lines the set's
-/// `witness` names, so a fixture that changed silently fails there and not here.
+/// the two is read and not recalled: the tests below parse the committed source
+/// and require all four of the scenario's lines to be the source's own, and
+/// `xtask/src/scripted_objects.rs` holds the set's `witness` line against it
+/// separately, refusing a set whose source does not carry it.
 pub const ANSWER_WARM: &str = "ferroan local-teleport asked warm 150 128 30 2";
 pub const ANSWER_TEST: &str = "ferroan local-teleport asked test 40 128 30 2";
 
@@ -441,6 +446,219 @@ async fn arrival(session: &mut Session) -> Result<Vec3, String> {
 mod tests {
     use super::*;
 
+    /// A cell of the region's land grid, in metres: `Constants.LandUnit`
+    /// (`Constants.cs` 56 at Pin10 `7dbaf74dd6`). `LandObject.cs` puts a
+    /// parcel's edge at `x * LandUnit` (1238-1239) and its centre at
+    /// `x * LandUnit + LandUnit / 2` (1276-1278), so every figure below that
+    /// counts cells counts 4 m cells.
+    const CELL: f32 = 4.0;
+
+    /// The boundary `ban-neighbour.sql` splits the region on: cell 32, which
+    /// `LandObject.ConvertBytesToLandBitmap` (`LandObject.cs` 1651-1710) puts
+    /// at 128 metres. Every cell west of it is the banned parcel, every cell
+    /// east of it the free one the narrowing lands in. Nothing in the tree
+    /// decodes the seed's own bitmaps, so the figure is the pin's and is named
+    /// here once for the tests that stand on it.
+    const PARCEL_EDGE: f32 = 128.0;
+
+    /// The committed set the two rows install, read off the tree and not
+    /// recalled: `set.json` carries the object's position and the name of the
+    /// source beside it, and that source carries the two targets, the four
+    /// lines and the flags.
+    ///
+    /// Every figure the geometry tests take from the set comes from these two
+    /// files, so a fixture that moved the object or a target reddens here and
+    /// not on the grid, where [`run`]'s range gate would meet it and refuse a
+    /// run that reads like a door which did not fire.
+    struct Committed {
+        position: Vec3,
+        warm_at: Vec3,
+        test_at: Vec3,
+        flags: i64,
+        warm: String,
+        test: String,
+        answer_warm: String,
+        answer_test: String,
+    }
+
+    /// The set's folder, named from this crate's own folder the way the bot's
+    /// other fixture readers name theirs (`login_tests.rs`, `caps_tests.rs`).
+    fn set_folder() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/scripted-objects/local-teleport")
+    }
+
+    /// The committed set, both of its files read.
+    fn committed_set() -> Committed {
+        let folder = set_folder();
+        let json_path = folder.join("set.json");
+        let json = std::fs::read_to_string(&json_path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", json_path.display()));
+        let root: serde_json::Value = serde_json::from_str(&json)
+            .unwrap_or_else(|error| panic!("parse {}: {error}", json_path.display()));
+        let objects = root
+            .get("objects")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("{} carries no objects array", json_path.display()));
+        assert_eq!(
+            objects.len(),
+            1,
+            "{} carries {} objects and `run` needs the one of `local-teleport`",
+            json_path.display(),
+            objects.len()
+        );
+        let object = &objects[0];
+        let position = vector(
+            object
+                .get("position")
+                .unwrap_or_else(|| panic!("{} names no position", json_path.display())),
+            "set.json objects[0].position",
+        );
+        let scripts = object
+            .get("scripts")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("{} names no scripts array", json_path.display()));
+        assert_eq!(
+            scripts.len(),
+            1,
+            "{} carries {} scripts and the object has one",
+            json_path.display(),
+            scripts.len()
+        );
+        let source = scripts[0]
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("{} names no source for its one script", json_path.display())
+            });
+        // The loader's own rule for this field (`xtask/src/scripted_objects.rs`
+        // refuses a source that is a path), kept here so a name cannot carry
+        // this reader out of the set's folder.
+        assert!(
+            source.ends_with(".lsl") && !source.contains('/'),
+            "{source:?} is not a bare .lsl file name beside set.json"
+        );
+        let source_path = folder.join(source);
+        let text = std::fs::read_to_string(&source_path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", source_path.display()));
+        Committed {
+            position,
+            warm_at: declared_vector(&text, "WARM_AT"),
+            test_at: declared_vector(&text, "TEST_AT"),
+            flags: declared_integer(&text, "FLAGS"),
+            warm: declared_string(&text, "WARM"),
+            test: declared_string(&text, "TEST"),
+            answer_warm: declared_string(&text, "ANSWER_WARM"),
+            answer_test: declared_string(&text, "ANSWER_TEST"),
+        }
+    }
+
+    /// A `[x, y, z]` of three numbers, as `set.json` carries a position.
+    fn vector(value: &serde_json::Value, where_: &str) -> Vec3 {
+        let parts = value
+            .as_array()
+            .unwrap_or_else(|| panic!("{where_} is not an array"));
+        let numbers: Vec<f32> = parts
+            .iter()
+            .map(|part| {
+                part.as_f64()
+                    .unwrap_or_else(|| panic!("{where_} carries a component that is not a number"))
+                    as f32
+            })
+            .collect();
+        let [x, y, z]: [f32; 3] = numbers.try_into().unwrap_or_else(|numbers: Vec<f32>| {
+            panic!(
+                "{where_} carries {} components and not three",
+                numbers.len()
+            )
+        });
+        Vec3::new(x, y, z)
+    }
+
+    /// The right-hand side of one `kind name = …;` declaration of the committed
+    /// source. Comment lines are skipped, and the declaration is required to
+    /// appear exactly once, so a source that dropped or duplicated one fails
+    /// here with its own name in the message rather than reading a line out of
+    /// the comment above it.
+    fn declared(source: &str, kind: &str, name: &str) -> String {
+        let head = format!("{kind} {name} = ");
+        let hits: Vec<String> = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter_map(|line| line.trim_start().strip_prefix(head.as_str()))
+            .map(|rest| rest.trim().trim_end_matches(';').trim().to_string())
+            .collect();
+        match hits.as_slice() {
+            [one] => one.clone(),
+            other => panic!(
+                "{} declarations of `{head}…` in the committed source and one is expected: \
+                 {other:?}",
+                other.len()
+            ),
+        }
+    }
+
+    /// A `vector NAME = <x, y, z>;` declaration.
+    fn declared_vector(source: &str, name: &str) -> Vec3 {
+        let text = declared(source, "vector", name);
+        let inner = text
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or_else(|| {
+                panic!("{name} is declared {text:?}, which is not a <x, y, z> vector")
+            });
+        let numbers: Vec<f32> = inner
+            .split(',')
+            .map(|part| {
+                part.trim().parse::<f32>().unwrap_or_else(|error| {
+                    panic!("{name} carries {part:?}, which is not a number: {error}")
+                })
+            })
+            .collect();
+        let [x, y, z]: [f32; 3] = numbers.try_into().unwrap_or_else(|numbers: Vec<f32>| {
+            panic!("{name} carries {} components and not three", numbers.len())
+        });
+        Vec3::new(x, y, z)
+    }
+
+    /// A `string NAME = "…";` declaration.
+    fn declared_string(source: &str, name: &str) -> String {
+        let text = declared(source, "string", name);
+        text.strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("{name} is declared {text:?}, which is not a quoted string"))
+    }
+
+    /// An `integer NAME = n;` declaration.
+    fn declared_integer(source: &str, name: &str) -> i64 {
+        let text = declared(source, "integer", name);
+        text.parse::<i64>().unwrap_or_else(|error| {
+            panic!("{name} is declared {text:?}, which is not an integer: {error}")
+        })
+    }
+
+    /// A component the way the source's own answer line spells it: `150.0` is
+    /// `150`, and a component carrying a fraction keeps the fraction.
+    fn figure(value: f32) -> String {
+        if value.fract() == 0.0 {
+            format!("{}", value as i64)
+        } else {
+            format!("{value}")
+        }
+    }
+
+    /// Where the narrowing lands: half a metre off the parcel edge on both
+    /// axes, at the height the region put the avatar at. The half metre is the
+    /// pin's and not measured here, and the test below says where it comes from.
+    fn narrowed_landing() -> Vec3 {
+        Vec3::new(
+            PARCEL_EDGE + 0.5,
+            PARCEL_EDGE + 0.5,
+            crate::scenario::ARRIVE_AT.z,
+        )
+    }
+
     /// The four strings the leg matches on are four different strings, and none
     /// of them is the harness's own witness ask. `scripted_objects::ASK` is
     /// "ferroan scripted ask", so the witness's line cannot answer a leg and a
@@ -459,44 +677,118 @@ mod tests {
                 assert_ne!(first, second, "two of the five lines are the same");
             }
         }
-        assert!(ANSWER_WARM.ends_with("150 128 30 2"), "{ANSWER_WARM}");
-        assert!(ANSWER_TEST.ends_with("40 128 30 2"), "{ANSWER_TEST}");
-        // Both answers end with the flags the script carries, `OS_LTPAG_USELOOKAT`
-        // 0x2 at `LSL_Constants.cs` 1008, so a run whose region turned the look
-        // rather than moved the position is still a run that ran the call.
+        // What each answer line ends with -- the target the source asks for and
+        // the flags it carries -- is held by
+        // `the_four_lines_and_the_two_targets_are_the_committed_sets_own` below,
+        // read off the fixture and not restated here.
     }
 
-    /// The two asks stand where this row's geometry says they do: the warm one
-    /// inside the free east parcel of `ban-neighbour.sql`, whose cells run
-    /// `x >= 32` and so `x >= 128` metres, and the test one deep inside the
-    /// banned west parcel, whose cells run `x < 32`. A target that moved across
-    /// the boundary would turn the narrowing into a straight move and the row
-    /// would pass while measuring nothing.
+    /// The four lines the leg matches on and the two targets it asks for are the
+    /// committed set's own, read out of `set.json` and the source it names and
+    /// not recalled.
+    ///
+    /// A leg matches on the ask and on the answer, both as exact strings, so a
+    /// fixture that renamed either line or moved a target would leave the
+    /// scenario asking a question the object no longer answers: nothing comes
+    /// back, [`refuse_silence`] reports the leg, and what a reader is told is a
+    /// door that did not fire -- the one wrong answer this row cannot afford,
+    /// because it is indistinguishable from the region's refusal. Each answer
+    /// line's tail is held against the target and the flags the same source
+    /// declares, so the fixture's two claims about itself are compared as well,
+    /// and the flags are the pin's `OS_LTPAG_USELOOKAT` 0x2
+    /// (`LSL_Constants.cs` 1008), so a run whose region turned the look rather
+    /// than moved the position is still a run that ran the call.
+    #[test]
+    fn the_four_lines_and_the_two_targets_are_the_committed_sets_own() {
+        let set = committed_set();
+        assert_eq!(ASK_WARM, set.warm);
+        assert_eq!(ASK_TEST, set.test);
+        assert_eq!(ANSWER_WARM, set.answer_warm);
+        assert_eq!(ANSWER_TEST, set.answer_test);
+        assert_eq!(
+            set.flags, 2,
+            "the source's flags are not OS_LTPAG_USELOOKAT alone (LSL_Constants.cs 1008)"
+        );
+        let tail = |target: Vec3| {
+            format!(
+                "{} {} {} {}",
+                figure(target.x),
+                figure(target.y),
+                figure(target.z),
+                set.flags
+            )
+        };
+        assert!(
+            ANSWER_WARM.ends_with(&tail(set.warm_at)),
+            "{ANSWER_WARM} does not end with the {} its own source declares \
+             WARM_AT as",
+            tail(set.warm_at)
+        );
+        assert!(
+            ANSWER_TEST.ends_with(&tail(set.test_at)),
+            "{ANSWER_TEST} does not end with the {} its own source declares \
+             TEST_AT as",
+            tail(set.test_at)
+        );
+    }
+
+    /// The two asks stand where this row's geometry says they do, read from the
+    /// committed source and not restated: the warm one inside the free east
+    /// parcel of `ban-neighbour.sql`, whose cells run `x >= 32` and so
+    /// `x >= 128` metres, and the test one deep inside the banned west parcel,
+    /// whose cells run `x < 32`. A target that moved across the boundary would
+    /// turn the narrowing into a straight move and the row would pass while
+    /// measuring nothing, and because both are read from the fixture such a
+    /// move reddens here.
     #[test]
     fn the_two_targets_stand_on_the_far_either_side_of_the_boundary() {
-        let warm = Vec3::new(150.0, 128.0, 30.0);
-        let test = Vec3::new(40.0, 128.0, 30.0);
-        assert!(warm.x >= 128.0, "the warm target is in the banned half");
-        assert!(test.x < 128.0, "the test target is in the free half");
+        let set = committed_set();
+        let warm = set.warm_at;
+        let test = set.test_at;
+        assert!(
+            warm.x >= PARCEL_EDGE,
+            "the warm target is in the banned half"
+        );
+        assert!(test.x < PARCEL_EDGE, "the test target is in the free half");
         // Deep enough that the narrowing and not the clamp at `Scene.cs`
         // 4595-4603 decides where the avatar lands: the clamp is half a metre,
-        // and 40 m is eighty cells inside the west parcel.
-        assert!(128.0 - test.x > 40.0);
+        // and a cell is `Constants.LandUnit` 4 m (`Constants.cs` 56), so the
+        // target the source declares at x = 40 stands ten cells from the
+        // region's west edge and twenty-two cells -- 88 m -- inside the
+        // boundary at cell 32, whose parcel edge `LandObject.cs` 1238-1239 puts
+        // at 128 m and whose centre 1276-1278 puts at 130.
+        let inside = (PARCEL_EDGE - test.x) / CELL;
+        assert_eq!(
+            inside, 22.0,
+            "the test target is not twenty-two cells inside the boundary"
+        );
+        assert!(
+            inside * CELL > 40.0,
+            "the half-metre clamp at Scene.cs 4595-4603 could decide where the avatar lands"
+        );
     }
 
-    /// The three distances this row's geometry depends on stay inside the gate the
-    /// driver applies. 12 m is the object from the arrival, 10 m the warm target
-    /// from the object, 11.5 m the narrowing from the object; the gate is
-    /// `SAY_RANGE - SLACK`, 18 m. A fixture that moved the object further out
-    /// would fail here and not silently fail on the grid.
+    /// The three distances this row's geometry depends on stay inside the gate
+    /// the driver applies. The object is the committed set's own position and
+    /// the warm target the source's own `WARM_AT`; the arrival is the harness's
+    /// `ARRIVE_AT` in `scenario.rs` and the narrowing the half metre off the
+    /// parcel edge the pin produces. 12 m is the object from the arrival, 10 m
+    /// the warm target from the object, 11.51 m the narrowing from it; the gate
+    /// is `SAY_RANGE - SLACK`, 18 m. A fixture that moved the object further out
+    /// reddens here and not on the grid, where the same gate would refuse the
+    /// run.
     #[test]
     fn the_geometry_stays_inside_the_range_gate() {
         let gate = crate::scripted_objects::SAY_RANGE - SLACK;
-        let object = Vec3::from([140.0, 128.0, 26.5_f32]);
+        let set = committed_set();
         for (name, here, target) in [
-            ("arrival to object", Vec3::new(128.0, 128.0, 30.0), object),
-            ("warm to object", Vec3::new(150.0, 128.0, 30.0), object),
-            ("narrowed to object", Vec3::new(128.5, 128.5, 30.0), object),
+            (
+                "arrival to object",
+                crate::scenario::ARRIVE_AT,
+                set.position,
+            ),
+            ("warm to object", set.warm_at, set.position),
+            ("narrowed to object", narrowed_landing(), set.position),
         ] {
             let distance = (here - target).truncate().length();
             assert!(
@@ -514,22 +806,23 @@ mod tests {
     /// row 68, a `50 128` start landing on `100.5 128.5` -- is a half-metre off
     /// the parcel edge the march first holds. So the test leg lands at
     /// `128.5 128.5`, and a region that lands it anywhere else in the free parcel
-    /// has a different narrowing rule and the comparison says so.
+    /// has a different narrowing rule and the comparison says so. The distance is
+    /// measured to the object the committed set names, read out of `set.json` by
+    /// the same reader the tests above use.
     #[test]
     fn the_expected_narrowing_is_a_half_metre_off_the_parcel_edge() {
-        let edge = 128.0;
+        let edge = PARCEL_EDGE;
         let landing = edge + 0.5;
         assert_eq!(landing, 128.5);
         // Inside the free parcel and inside the range the object is heard from.
         assert!(landing >= edge);
         assert!(landing < 256.0);
-        let object = Vec3::from([140.0, 128.0, 26.5_f32]);
-        let distance = (Vec3::new(landing, 128.5, 30.0) - object)
-            .truncate()
-            .length();
+        let set = committed_set();
+        let gate = crate::scripted_objects::SAY_RANGE - SLACK;
+        let distance = (narrowed_landing() - set.position).truncate().length();
         assert!(
-            distance <= crate::scripted_objects::SAY_RANGE - SLACK,
-            "{distance}"
+            distance <= gate,
+            "the narrowing is {distance:.2} m from the object, outside the {gate} m gate"
         );
     }
 
