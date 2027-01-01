@@ -67,9 +67,9 @@
 //! up and sends the immediate and the delayed kill to every open viewer.
 //!
 //! The deadline itself is not here: it lives in
-//! [`StoredScene::temp_expiry`], written by the five production paths that turn
-//! the bit on, retired by the seven that take it off, and read by nothing but this
-//! sweep. What this file adds is the frame's half —
+//! [`StoredScene::temp_expiry`], written by the six production paths that put the
+//! bit on or seed it, retired by the seven that take it off, and read by nothing
+//! but this sweep. What this file adds is the frame's half —
 //! [`Scene::clean_temp_objects`], the candidate walk, the sitter figure and the
 //! gate [`Scene::update_temp_cleaning_every_n_frames`] in `frame/run.rs`'s tick,
 //! read at the open from `[Startup]
@@ -83,10 +83,19 @@
 //!   object count every 180 frames. Ferroan walks
 //!   [`StoredScene::temp_expiry_roots`], the parts holding a deadline, so a pass
 //!   costs the region's temporary parts. The two lists agree on every part Ferroan
-//!   can hold: a root carrying the bit without a deadline arrives from a stored
-//!   row or an archive Ferroan did not write, and the pin never stores one
+//!   can hold, and the agreement is maintained rather than assumed: every part a
+//!   restore admits with the bit on is seeded into the deadline table as already
+//!   expired at [`StoredScene::admit`], because the pin reads the same part's
+//!   unstamped `m_expires` — `DateTime.MinValue`, `SceneObjectPart.cs` 562 at
+//!   Pin10 `7dbaf74dd6` — as behind `DateTime.UtcNow` and deletes it at 6024.
+//!   Before that seed a restored root carried the bit with no entry, was not a
+//!   candidate of any pass, and no other reader of its bit existed, so it stayed
+//!   for the life of the region. The pin never stores one
 //!   (`SimulationDataService.cs` 72-79) nor archives one
-//!   (`ArchiveWriteRequest.cs` 238).
+//!   (`ArchiveWriteRequest.cs` 238), so the state arrives from a row Ferroan did
+//!   not write; Q451's review names the case and
+//!   `a_restored_temporary_root_leaves_on_the_first_sweep_a_marked_one_does_not`
+//!   in `tests/derez_transfer_ownership_replay.rs` witnesses it.
 //! - **The thread.** The pin fires the sweep on the work-manager pool (1859-1861,
 //!   `WorkManager.cs` 250-253) and clears the latch inside the callback, whose
 //!   `Util.FireAndForget` wrapper swallows every exception (`Util.cs` 3412-3415):

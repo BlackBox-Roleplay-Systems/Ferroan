@@ -578,6 +578,23 @@ pub(super) fn run(
                     "ferroan-scene: the damage lane bodies did not reach the script thread: {error}"
                 );
             }
+            // Q451's three-argument transfer call (P4.G6.5): the frame's
+            // factory builds `llTransferOwnership`'s lane body per session
+            // over the same request channel, because it carries the host and
+            // the item the script runs on and the frame thread owns the scene
+            // state (D39). The pin's shim defers the three-argument form to
+            // the service lane (`SyscallShim.cs` 7547-7552); the one-argument
+            // form is no lane call and the scene-call bridge above answers
+            // it. Installed before the first request, as the above are. A
+            // thread that never gets one registers no body, and a script
+            // calling it faults with the lane's own message.
+            if let Err(error) = thread.set_transfer_lane_factory(
+                super::scene_derez_transfer_ownership::transfer_lane_factory(facts_tx.clone()),
+            ) {
+                log::error!(
+                    "ferroan-scene: the transfer-ownership lane body did not reach the script thread: {error}"
+                );
+            }
             // The `llRequestSimulatorData` service body (Q460): the first
             // production lane body, installed before the first request as
             // the gate and the bridge are. The body runs on a lane worker
@@ -645,6 +662,11 @@ pub(super) fn run(
         // Q841: the scripts of whatever left the scene on this pass end here,
         // on the frame that carried it, before the tick and behind no wait.
         drain_script_ends(&mut scene);
+        // Q451, straight behind it: a parked transfer whose TAKE delete could
+        // not post its ends — the command queue was full — answers on the
+        // frame the post is accepted, so the script cannot run the statement
+        // after its own deletion. Empty in a region no script parked one.
+        scene.publish_deferred_transfers();
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
@@ -710,6 +732,9 @@ pub(super) fn run(
         // attachment detach answered on this request ends its scripts on this
         // iteration, and the request below is answered after them.
         drain_script_ends(&mut scene);
+        // Q451, as above: the retry for a transfer the drain above could not
+        // finish, ahead of the requests this iteration answers.
+        scene.publish_deferred_transfers();
         // A sample goes to the worker even when the heartbeat is skipped.
         #[cfg(test)]
         let request = match request {

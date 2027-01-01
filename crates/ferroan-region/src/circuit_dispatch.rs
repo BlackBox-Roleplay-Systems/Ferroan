@@ -20,13 +20,14 @@
 
 use super::avatar_picker::avatar_picker;
 use super::group_bridge::{
-    group_accept_notices, group_activate, group_create, group_members, group_names, group_profile,
-    group_titles, group_update,
+    arrival_active_group, group_accept_notices, group_activate, group_create, group_members,
+    group_names, group_profile, group_titles, group_update,
 };
+use super::group_notice_send::{GroupNoticeSend, MAX_NOTICE_POSTS, group_notice_post};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
-use super::scene_call::{scene_call, scene_call_with_address};
+use super::scene_call::{scene_call, scene_call_arrival};
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
@@ -100,6 +101,16 @@ pub(super) async fn dispatch_circuits(
     // precedes the build at 88 — or the token unset,
     // which Ferroan does not post with (docs/found/Q725.md).
     estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The region's **one** delivery handle (Q942's second finding). `serve` builds
+    // it from the frame and clones it into `stage_http`, where
+    // `grid_instant_message::attach` mounts the group subscription that forwards a
+    // grid notice to the local root; the original is moved here and cloned into
+    // `GroupChat` and into `GroupNoticeSend` below. All three spend from the one
+    // `DeliveryBudget`, because a construction allocates a fresh one and a clone
+    // shares the `Arc`, and `docs/limits/region.group-chat-deliveries.md`
+    // registers one aggregate for the region. `None` is a region with no frame,
+    // which is the same `Option` this block's `terrain` reads.
+    group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -178,6 +189,19 @@ pub(super) async fn dispatch_circuits(
     // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
     // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // Q942 (row P5.28a): the places a group notice create path may hold in flight,
+    // one region's worth, and a second counter of its own and not a share of the
+    // one above. The two answer different packets — 427's `GroupNotice` arm and
+    // `GroupsMessagingModule.OnInstantMessage` (649-725) — and the pin runs both on
+    // the same client job queue, whose bound (`JobEngine.cs` 66, 5000 jobs) is one
+    // count of jobs and not a weight, so each handler gets the same figure and
+    // neither's flood spends the other's places. A notice's work is heavier than a
+    // session packet's — one membership read, one write and one read per delivered
+    // member — which is why the figure is recorded in its own file under
+    // `docs/limits/` and not borrowed by reference. The deliveries the fan-out makes
+    // take places from Q754's `region.group-chat-deliveries` budget and this row
+    // gives them no second counter.
+    let group_notice_posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
     // (184) pick record — are answered from the profiles connector and not from
@@ -247,7 +271,12 @@ pub(super) async fn dispatch_circuits(
     // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
     // the terrain branch below.
     circuit.set_caps_registry(caps.clone());
-    if let Some(frame) = terrain.as_ref() {
+    // The handle arrives from `serve` rather than being built here, so the three
+    // paths that deliver share one `DeliveryBudget`. Both halves of the `if let`
+    // come from the same `Option` upstream — `serve` builds the handle from the
+    // frame it hands down — so the pair is `Some` together and a region with a
+    // frame always reaches the block.
+    if let (Some(frame), Some(delivery)) = (terrain.as_ref(), group_delivery.as_ref()) {
         let frame = Arc::clone(frame);
         // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
         // and that neither the circuit nor the module carries, because the
@@ -261,6 +290,15 @@ pub(super) async fn dispatch_circuits(
         // next line. Reading it once at region start, as an earlier pass of this
         // row did, left a changed parent to the next start;
         // `docs/found/Q754.md` records the divergence and its closing.
+        // Q942's second finding: **one** delivery handle for the region's paths and
+        // not one each. `FrameDelivery::new` builds a fresh `DeliveryBudget` of
+        // `MAX_DELIVERIES` places, so two constructions are two budgets and each
+        // path's bound is the region's whole figure on its own: chat spending all
+        // 4,096 places left the notice path free to spend 4,096 more, and
+        // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
+        // `serve` builds it and clones it into the group subscription
+        // `grid_instant_message::attach` mounts; the two clones below share its
+        // `Arc`, and building one here instead would be a second budget.
         let group_chat = ferroan_region::group_chat::GroupChat::new(
             config.group_chat.clone(),
             groups.clone(),
@@ -268,9 +306,7 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::RegionPresence::new(
                 presence.clone(),
             )),
-            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
-                &frame,
-            ))),
+            Arc::clone(delivery),
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
@@ -311,6 +347,21 @@ pub(super) async fn dispatch_circuits(
                 ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id),
             )
         });
+        // Q942 (row P5.28a): the group notice create path, `GroupsModule`'s
+        // `GroupNotice` arm (427-533). It is built here and not beside the module
+        // above because it needs the frame twice — for the 436, 442, 482 and 491
+        // alerts, and for the 524 root read and 526 send that
+        // `GroupNoticeDelivery` carries — and the delivery is the library's seam,
+        // not a second one of this file's. The inventory client is the arrival
+        // walk's, the one 485's `GetItem` has: a region naming no
+        // `[InventoryService] InventoryServerURI` has none, and the arm answers that
+        // read with the pin's null item rather than losing the notice.
+        let group_notices = GroupNoticeSend::new(
+            groups.clone(),
+            Arc::clone(&frame),
+            walk_inventory.clone(),
+            Arc::clone(delivery),
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -570,6 +621,23 @@ pub(super) async fn dispatch_circuits(
                     accept_notices,
                     list_in_profile,
                 );
+            }
+            // Q942 (row P5.28a): a viewer's group notice, `im.dialog` 32, which the
+            // circuit decoded off the same `ImprovedInstantMessage` a chat session's
+            // four ride and which `GroupsModule.OnInstantMessage`'s `GroupNotice` arm
+            // (427-533) answers. The pin raises it from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) on the
+            // client's one async job queue, whose concurrency is 1 (`JobEngine.cs`
+            // 71, 75) and which runs one action to completion before it takes the
+            // next (246). Q942's FIX 1: the circuit queues this post on the one
+            // group worker the requests above ride, and the region answers it with a
+            // marked parts answer whose driver runs the arm to its end under the
+            // region's own count of places, so a (58) list request sent just after a
+            // notice cannot overtake it. The viewer reads no answer either: what it
+            // sees is the alerts 436, 442, 482 and 491 raise and the notice messages
+            // 526 sends.
+            if let SceneCall::GroupNoticeSend(packet) = call {
+                return group_notice_post(&group_notices, &group_notice_posts, agent, packet);
             }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
             // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)
@@ -1088,34 +1156,61 @@ pub(super) async fn dispatch_circuits(
                 });
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
-            // consults the board and rides into `scene_call_with_address`, which
-            // carries it onto the presence the frame seats. Every other call
-            // takes the plain path, except the two wear arms below. The pin
-            // reads the address off the owner's `ControllingClient`
-            // (`LSLSystemAPI.cs` 15387), never off a forwarded-for header. The
-            // board cannot be empty here for want of a publish:
-            // `UseCircuitCode` publishes before any other packet is read, and
-            // `State::handle` drops every packet that is not one while the
-            // serve has no peer, so the arrival — dispatched from
-            // `send_arrival`, which the serve loop reaches only with a peer
+            // consults the board and carries it into `scene_call_arrival`, which
+            // puts it on the presence the frame seats. Every other call takes the
+            // plain path, except the two wear arms below. The pin reads the
+            // address off the owner's `ControllingClient` (`LSLSystemAPI.cs`
+            // 15387), never off a forwarded-for header. The board cannot be empty
+            // here for want of a publish: `UseCircuitCode` publishes before any
+            // other packet is read, and `State::handle` drops every packet that
+            // is not one while the serve has no peer, so the arrival — dispatched
+            // from `send_arrival`, which the serve loop reaches only with a peer
             // set — always reads a peer this serve opened, and the latest one
             // where a child re-opened the circuit from another endpoint.
             // Q571e1: `ScenePresence.CompleteMovement`'s attachment block
             // (2531–2546), which the pin runs on the scene's thread inside the
             // movement completion and whose one arrival the circuit raises as
-            // this call. The arrival posts first — `scene_call_with_address`
-            // posts it synchronously and the frame answers its requests in
-            // post order, so the walk reads the appearance the arrival
-            // installed — and the walk starts behind it, off this thread
-            // (D39). A walk the book refuses costs the arrival nothing: it is
-            // already posted.
-            if matches!(call, SceneCall::Arrive(..)) {
+            // this call.
+            // Q451's review FIX A: the presence this arrival seats is named with
+            // the agent's active group *inside* the arrival, as the pin's
+            // `ScenePresence` constructor names the client view's
+            // (`ScenePresence.cs` 1253) before the scene graph publishes the
+            // presence (`SceneGraph.cs` 732). The membership is read here, on
+            // this thread and not the frame's, and the group rides into the post,
+            // so there is no moment at which the presence is seated, announced
+            // and past `llTransferOwnership`'s presence gate
+            // (`LSLSystemAPI.cs` 10625-10626) with its group still nil. The
+            // answer the circuit gets is the arrival's own — the read adds no
+            // reply of its own and refuses nothing — and the circuit awaits it
+            // before it sends the arrival packet, so the viewer cannot act on
+            // the presence either.
+            // The walk (Q571e1) still starts behind the post: the seat posts
+            // synchronously and the frame answers its requests in post order, so
+            // the walk reads the appearance the arrival installed — but now the
+            // post itself waits on the membership, so the walk waits with it. A
+            // walk the book refuses costs the arrival nothing: it is already
+            // posted.
+            if let SceneCall::Arrive(pose, look_at) = call {
                 let viewer_address = scene_addresses.address(agent);
-                let answer = scene_call_with_address(&frame, agent, call, viewer_address);
-                if let Some(inventory) = walk_inventory.as_ref() {
-                    walks.start(Arc::clone(&frame), inventory.clone(), agent);
-                }
-                return answer;
+                let seat_frame = Arc::clone(&frame);
+                let seat_groups = groups.clone();
+                let seat_walks = walks.clone();
+                let seat_inventory = walk_inventory.clone();
+                return SceneAnswer::wait(async move {
+                    let active_group = arrival_active_group(seat_groups, agent).await;
+                    let answer = scene_call_arrival(
+                        &seat_frame,
+                        agent,
+                        pose,
+                        look_at,
+                        viewer_address,
+                        active_group,
+                    );
+                    if let Some(inventory) = seat_inventory.as_ref() {
+                        seat_walks.start(Arc::clone(&seat_frame), inventory.clone(), agent);
+                    }
+                    answer.reply().await
+                });
             }
             // The viewer's own two wear requests, which the pin subscribes at
             // `AttachmentsModule.cs` 997–998 and answers synchronously on its

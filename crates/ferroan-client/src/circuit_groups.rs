@@ -388,6 +388,34 @@ impl State {
         )
     }
 
+    /// `HandlerImprovedInstantMessage`'s dialog-32 arm (`LLClientView.cs`
+    /// 9126-9149): the viewer's group notice, which `GroupsModule.OnInstantMessage`'s
+    /// `GroupNotice` arm (427-533) answers. Q942's FIX 1 puts it on this queue:
+    /// the pin registers `ImprovedInstantMessage` async at 8546 on the client's
+    /// one `m_asyncPacketProcess` (555, 786), whose concurrency is 1
+    /// (`JobEngine.cs` 71, 75) and which runs one action to completion before it
+    /// takes the next (246), and the (58) and (60) above are registered on that
+    /// same queue (8691-8692) — so a list request the viewer sends just after a
+    /// notice always reads the group with that notice stored, and the worker is
+    /// where that order lives here. The post counts against [`MAX_GROUP_REQUESTS`]
+    /// like the rest, as the pin's bounded job queue bounds the engine's whole
+    /// load and not one handler's.
+    ///
+    /// The answer is void, as the pin's arm is: the handler returns nothing, the
+    /// alerts 436, 442, 482 and 491 raise and the notice messages 526 send go out
+    /// through the region's frame and not through this circuit's post, and the
+    /// closure maps every result to no [`GroupRequest`] — the part the region's
+    /// driver leaves carries the arm's end so the worker holds the job until the
+    /// work is done, and then drops it here, as [`Self::request_group_notice`]
+    /// drops its own.
+    pub(super) fn request_group_notice_send(
+        &mut self,
+        expect: &CircuitExpect,
+        packet: crate::group_notice_send::Packet,
+    ) -> Result<(), CircuitError> {
+        self.request_group(expect, SceneCall::GroupNoticeSend(packet), |_| None)
+    }
+
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
     /// before the request is queued, as the pin reads and writes it in its

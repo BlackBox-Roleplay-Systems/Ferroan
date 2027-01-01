@@ -120,6 +120,50 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
     scene_call_with_address(frame, agent, call, None)
 }
 
+/// The arrival seat with the recipient's active group named inside the arrival
+/// itself (Q451's review FIX A). [`scene_call_with_address`]'s
+/// [`SceneCall::Arrive`] arm is this seat with `None`, which is every caller but
+/// the region's login-scene closure: that one reads the group off its own thread
+/// first (`group_bridge::arrival_active_group`) and rides it in, because
+/// the pin's presence carries its client view's group from the constructor's last
+/// statement (`ScenePresence.cs` 1253 at Pin10 `7dbaf74dd6`) and is published
+/// only after it (`SceneGraph.cs` 732). A group posted *behind* the arrival left
+/// the window the review found — the presence seated, announced and past
+/// `llTransferOwnership`'s presence gate (`LSLSystemAPI.cs` 10625-10626) while
+/// its group was still the nil the presence starts at, so a deed made inside the
+/// window wrote nil onto every part where 3981 carries the wearer's group into
+/// `SetOwner` (`SceneObjectGroup.cs` 3928).
+pub(super) fn scene_call_arrival(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    pose: ferroan_client::LoginPose,
+    look_at: [f32; 3],
+    viewer_address: Option<SocketAddr>,
+    active_group: Option<Uuid>,
+) -> SceneAnswer {
+    let arrival = frame.arrive_with_active_group(
+        agent,
+        ferroan_scene::Presence {
+            position: pose.position,
+            rotation: pose.rotation,
+            velocity: pose.velocity,
+            control_flags: pose.control_flags,
+            draw_distance: pose.draw_distance,
+        },
+        look_at,
+        active_group,
+    );
+    // Q374a: post the address behind the arrival on the same channel, so
+    // the presence the frame seats exists when it lands; a stopped frame
+    // drops both. The pin compares this to the request's trimmed
+    // `x-remote-ip` (`LSLSystemAPI.cs` 15389–15390) and reads no
+    // forwarded-for header; Q374's predicate is the first reader.
+    if let Some(address) = viewer_address {
+        let _ = frame.set_viewer_address(agent, address);
+    }
+    answered(arrival, |stored| Ok(pose_reply(stored)))
+}
+
 /// [`scene_call`] with the owner viewer's circuit address for the arrival seat
 /// (Q374a). Only [`SceneCall::Arrive`] reads it: the address is carried onto the
 /// presence the frame seats, the way the pin's `IsFromOwnersViewerInRegion` reads
@@ -225,26 +269,7 @@ pub(super) fn scene_call_with_address(
             |stored| Ok(pose_reply(stored)),
         ),
         SceneCall::Arrive(pose, look_at) => {
-            let arrival = frame.arrive(
-                agent,
-                ferroan_scene::Presence {
-                    position: pose.position,
-                    rotation: pose.rotation,
-                    velocity: pose.velocity,
-                    control_flags: pose.control_flags,
-                    draw_distance: pose.draw_distance,
-                },
-                look_at,
-            );
-            // Q374a: post the address behind the arrival on the same channel, so
-            // the presence the frame seats exists when it lands; a stopped frame
-            // drops both. The pin compares this to the request's trimmed
-            // `x-remote-ip` (`LSLSystemAPI.cs` 15389–15390) and reads no
-            // forwarded-for header; Q374's predicate is the first reader.
-            if let Some(address) = viewer_address {
-                let _ = frame.set_viewer_address(agent, address);
-            }
-            answered(arrival, |stored| Ok(pose_reply(stored)))
+            scene_call_arrival(frame, agent, pose, look_at, viewer_address, None)
         }
         SceneCall::InitialLand => answered(frame.initial_land(agent), |()| Ok(SceneReply::Applied)),
         // `ClientSendDetailedEstateData` (Q715): the frame queues the
@@ -684,6 +709,16 @@ pub(super) fn scene_call_with_address(
             // module is the frame and a region always has one, so reaching this
             // arm means the dispatch closure did not route the post, and the
             // answer is the post's own: accepted, nothing to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
+        SceneCall::GroupNoticeSend(_) => {
+            // Q942: the same routing again. A group notice is answered by the
+            // groups module over the groups connector — `GroupsModule.cs`
+            // 427-533 — and carries no reply of its own, so reaching the frame
+            // means no connector was installed. The pin's arm returns at 347-348
+            // with no client, or at 436 with a membership that is not there, and
+            // gives the viewer nothing either way, so the answer is the post's
+            // own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
         // Q758's four group requests, and Q762's (366), take the same routing as
@@ -3162,7 +3197,7 @@ mod tests {
                 drop(tx);
                 let _ = crate::circuit_dispatch::dispatch_circuits(
                     circuit, config, None, rx, stop_rx, started, hop, staff, writes_tx, caps, None,
-                    None, None, state,
+                    None, None, None, state,
                 )
                 .await;
             });
