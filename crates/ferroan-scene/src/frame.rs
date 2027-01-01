@@ -1080,6 +1080,13 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q864's legacy object-edit row (P5.111), `ObjectDuplicateOnRay` (91): the
+// frame half of `Scene.doObjectDuplicateOnRay` (`Scene.cs` 3900–3967) — the
+// post and the apply, over the ray duplicate's own copy, which is
+// `link::plan_duplicate` and the commit packet 90 already carries. This file
+// carries only the declaration, the busy-file rule `scene_object_owner` and
+// `scene_grab` set.
+mod scene_object_duplicate_on_ray;
 // Q863's lure row (P5.110, `TeleportLureRequest`): the frame half of
 // `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192–201) — the fake
 // parcel id the viewer's lure names, parsed with the pin's non-validating
@@ -42567,6 +42574,10 @@ impl Scene {
             let plan = link::plan_duplicate(
                 &source,
                 offset,
+                // `Scene.DuplicateObject` passes `Quaternion.Identity`
+                // (`Scene.cs` 3879–3880 at Pin10 `7dbaf74dd6`); the ray
+                // duplicate is the caller that turns the copy.
+                IDENTITY_QUAT,
                 agent,
                 rez_group,
                 create_selected,
@@ -46365,6 +46376,10 @@ mod tests {
     mod scene_admin;
     mod scene_grab_movement;
     mod scene_grab_replay;
+    // Q864's ray duplicate through the packet door, on the one shape the pin's
+    // recording does not carry: a packet with more than one block, and the nil
+    // ray target the fixture's `dup-ray-no-target` reaches from the recording.
+    mod scene_object_duplicate_on_ray;
     mod script_accounting_replay;
     mod script_control;
     mod script_end_post_replay;
@@ -103914,7 +103929,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 41, "the link fixture case count");
+        assert_eq!(cases.len(), 56, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }
@@ -104102,6 +104117,39 @@ mod tests {
                         group,
                         link_fixture_vec(&input["offset"]),
                         input["flags"].as_u64().unwrap_or(0) as u32,
+                        vec![resolve(&input["local"])],
+                    )
+                    .unwrap();
+            }
+            // Q864's ray duplicate: `Scene.doObjectDuplicateOnRay`
+            // (`Scene.cs` 3900–3967). Its target is named by uuid and not by
+            // local id — `GetSceneObjectPart(RayTargetObj)` at 3908 takes the
+            // `UUID` overload at 5894 — so the replay resolves the case's part
+            // name to a uuid the way the oracle's `RayTarget` does, and a
+            // `"zero"` target is the nil uuid the scene holds no part for.
+            "dup-ray" => {
+                let group = match input["group"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: group"))
+                {
+                    "zero" => Uuid::nil(),
+                    other => panic!("{name}: group {other}"),
+                };
+                let ray_target = match input["rayTarget"].as_str() {
+                    Some("zero") => Uuid::nil(),
+                    Some(_) => part_uuid(&input["rayTarget"]),
+                    None => panic!("{name}: a ray target"),
+                };
+                frame
+                    .object_duplicate_on_ray(
+                        agent,
+                        group,
+                        input["flags"].as_u64().unwrap_or(0) as u32,
+                        link_fixture_vec(&input["rayStart"]),
+                        link_fixture_vec(&input["rayEnd"]),
+                        ray_target,
+                        input["copyCenters"].as_bool().unwrap_or(false),
+                        input["copyRotates"].as_bool().unwrap_or(false),
                         vec![resolve(&input["local"])],
                     )
                     .unwrap();
@@ -104844,7 +104892,26 @@ mod tests {
             });
         }
         part.shape.pcode = 9;
-        part.shape.scale = [1.0, 1.0, 1.0];
+        // The metre cube every fixture part in this repository is built at, and
+        // the one Q864's ray duplicate is the first operation to read:
+        // `doObjectDuplicateOnRay`'s `ScaleOffset` (`Scene.cs` 3935–3940) takes
+        // the source's, and the oracle builds the same cube
+        // (`FixturePartScale` in `tools/link-oracle/Program.cs`). A part the
+        // oracle never sizes is not this cube but a millimetre one, clamped up
+        // from `CreateBox`'s zero by `SceneObjectPart.ClampScale`
+        // (3252–3294, `Scene.cs` 206).
+        //
+        // Q864's six scale cases name a part off the cube and record the three
+        // numbers the pin read, so the trace below measures the same box the C#
+        // trace measured; the fifty cases recorded before them name none, and a
+        // field every row carried would churn the whole fixture. That is the same
+        // "only when set" rule `block_grab` above follows, and a row carrying no
+        // `scale` is the cube this repository builds every fixture part at.
+        if let Some(scale) = spec.get("scale") {
+            part.shape.scale = link_fixture_vec(scale);
+        } else {
+            part.shape.scale = [1.0, 1.0, 1.0];
+        }
         part.link_num = if index == 0 {
             if count > 1 { 1 } else { 0 }
         } else {
