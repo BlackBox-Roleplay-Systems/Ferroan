@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Q450f's (P4.G6.4 part (b)) two bound calls through a running script: the
-//! observable result of a rez that lands, and the pause the pin leaves on it,
-//! beside the one refusal the recording was missing.
+//! observable result of a rez that lands, the pause the pin leaves on it, the one
+//! refusal the recording was missing, and both of the places the frame speaks a
+//! refusal — `script_rez_call`'s `Stage::Refused` arm and the
+//! `Request::ScriptRezAsset` arm's, which is the asset's and not the checks'.
 //!
 //! # What the pin does, and what is witnessable where
 //!
@@ -33,9 +35,16 @@
 //! What the recording does carry is compared against the recording's own bytes:
 //! the fixture is read whole, its digest checked and its pin line asserted before
 //! a single byte is compared, and a section is found by its own
-//! `section <name>` line, the form the tool writes. The two sources below are the
-//! fixtures' own files and not retyped copies, so the script that runs is the
-//! script the pin ran.
+//! `section <name>` line, the form the tool writes. Three of the five sources
+//! below are the fixtures' own files and not retyped copies, so the script that
+//! runs is the script the pin ran.
+//!
+//! A section's `said` list is one list in the recording and two doors here, and
+//! the split is by channel: the script's own lines ride the region sink's outbox
+//! and the frame's shout rides the scene-chat sink, the two being handed over by
+//! two threads in an order neither side promises. Each door is settled against
+//! the lines the recording put on its own channel, which keeps the claim on the
+//! channel and off the interleaving.
 //!
 //! # The rig, and the one piece it adds
 //!
@@ -49,21 +58,21 @@
 //! name, so a frame in a test holds a queue nothing drains and a lane body that
 //! blocks on it blocks forever rather than failing. [`TerrainFrame::script_rez_inbox`]
 //! is the seam: it hands the queue's one receiver to whoever takes it, and the
-//! third test below takes it and plays the worker's half of one job — read the
-//! item's asset, post it back through the frame's own
+//! three tests below that answer a job take it and play the worker's half of one
+//! job — read the item's asset, post it back through the frame's own
 //! [`TerrainFrame::script_rez_asset`], forward the answer to the reply the job
 //! carried — which is the same two reads the drive makes and the same arm the
 //! drive answers through. What that leaves unwitnessed is the fetch itself and
 //! the group-service read beside it, both `ferroan-region`'s and both covered by
 //! Q450d's replay, so the split is a boundary and not a hole.
 //!
-//! The last two tests' sources are this replay's own and are disclosed as such.
-//! The recorded `RezSource` has no statement after the call, and the success
-//! branch is the one branch whose pause this file has to read off the clock, so it
-//! gains one line; `llRezAtRoot`'s is the same call under the other name, because
-//! the review's FIX 1 names the two declarations at `LSLSystemAPI.cs` 6403 and
-//! 6406 as differing in nothing but the root-placement flag and no marker test
-//! reaches a body. The other two sources are the recording's.
+//! Two of the five sources are this replay's own and are disclosed as such. The
+//! recorded `RezSource` has no statement after the call, and the success branch
+//! is the one branch whose pause this file has to read off the clock, so it gains
+//! one line; `llRezAtRoot`'s is the same call under the other name, because the
+//! review's FIX 1 names the two declarations at `LSLSystemAPI.cs` 6403 and 6406
+//! as differing in nothing but the root-placement flag and no marker test reaches
+//! a body. The other three are the recording's.
 
 use super::*;
 
@@ -115,6 +124,14 @@ const RZ_FAR_SOURCE: &str =
 /// `ScriptSleep(100)` on the return.
 const RZ_MISSING_SOURCE: &str =
     include_str!("../../../../../fixtures/script-oracle/script-rez-missing.lsl");
+
+/// The recording's own `RezSource`, which the `noasset` section runs: the item
+/// the prim holds at a position inside the 10 m rule, so `checked` admits the
+/// call and the refusal the test reads is the asset's and not one of the six
+/// checks. Its `object_rez` handler is why the section holds two `said` lines and
+/// not three — nothing was rezzed, so the post never arrives.
+const RZ_NOASSET_SOURCE: &str =
+    include_str!("../../../../../fixtures/script-oracle/script-rez.lsl");
 
 /// This replay's own success source: the recorded `RezSource`'s call with one
 /// statement after it, because the success branch's 100 ms at 6496 is read here
@@ -239,7 +256,7 @@ fn rz_sha256(bytes: &[u8]) -> String {
 
 fn rz_unhex(text: &str) -> Vec<u8> {
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "the recorded bytes are not a whole number of pairs: {text}"
     );
     (0..text.len() / 2)
@@ -678,10 +695,10 @@ fn rz_placed_one(frame: &TerrainFrame, root: Uuid, what: &str) {
 // ── The worker's half ────────────────────────────────────────────────────────
 
 /// The object document the worker hands back: the pin's own plain
-/// `<SceneObjectGroup>`, the asset the `took-single` case's C# rez read
-/// (`fixtures/rez/cases.json`), taken the way `script_rez_queue.rs` takes it, so
-/// the plan reads what the C# region read and not what Ferroan's writer would.
-fn rz_pin_asset() -> RezAsset {
+/// `<SceneObjectGroup>`, the asset `case`'s C# rez read (`fixtures/rez/cases.json`),
+/// taken the way `script_rez_queue.rs` takes it, so the plan reads what the C#
+/// region read and not what Ferroan's writer would.
+fn rz_pin_asset(case: &str) -> RezAsset {
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../fixtures/rez/cases.json"))
             .expect("the rez fixture is JSON");
@@ -689,11 +706,11 @@ fn rz_pin_asset() -> RezAsset {
         .as_array()
         .expect("the fixture holds a case list")
         .iter()
-        .find(|entry| entry["input"]["name"].as_str() == Some("took-single"))
-        .unwrap_or_else(|| panic!("the fixture holds no took-single case"));
+        .find(|entry| entry["input"]["name"].as_str() == Some(case))
+        .unwrap_or_else(|| panic!("the fixture holds no {case} case"));
     let key = recorded["expected"]["asset"]
         .as_str()
-        .unwrap_or_else(|| panic!("took-single recorded no asset key"));
+        .unwrap_or_else(|| panic!("{case} recorded no asset key"));
     let asset = &fixture["assets"][key];
     let mut data = asset["xml"]
         .as_str()
@@ -745,24 +762,25 @@ fn rz_take_one(
 ///
 /// The reply the job carried is forwarded **last**, so the lane body stays parked
 /// until this test has read what came back; that is also why the pause can be
-/// read at all, because the drain that turns `sleep_ms` into a sleep is the next
-/// drive and not the frame's.
+/// read at all, because the drain that turns `sleep_ms` into a sleep is a pass at
+/// the frozen clock and not the frame's.
+///
+/// The asset is the caller's and not fixed here, because the one refusal this
+/// file's second shout site produces is the asset's: [`RezAsset::Missing`] is the
+/// pin's `GetRezReadySceneObjects` answering false, which `plan` returns `None`
+/// for at its first arm and which `script_rez_place` answers
+/// [`Refusal::RezFailed`] — the recording's own `noasset` section.
 fn rz_answer_one(
     frame: &TerrainFrame,
     inbox: &mut ScriptRezQueue,
+    asset: RezAsset,
     what: &str,
 ) -> (RezJob, ScriptRezAnswer, RezScriptStart) {
     let (job, reply) = rz_take_one(inbox, what);
     let (scripts_tx, scripts_rx) = tokio::sync::oneshot::channel();
     let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
     frame
-        .script_rez_asset(
-            job.clone(),
-            answer_tx,
-            rz_pin_asset(),
-            BTreeMap::new(),
-            scripts_tx,
-        )
+        .script_rez_asset(job.clone(), answer_tx, asset, BTreeMap::new(), scripts_tx)
         .expect("the frame is running");
     let answer = answer_rx
         .blocking_recv()
@@ -943,7 +961,12 @@ fn the_rez_lands_the_object_and_the_call_pauses_for_the_pins_hundred_millisecond
     let (log, sink) = rz_sink();
     let thread = rz_start(&frame, RZ_LAND_SOURCE, sink);
 
-    let (job, answer, hand_off) = rz_answer_one(&frame, &mut inbox, "the landing rez");
+    let (job, answer, hand_off) = rz_answer_one(
+        &frame,
+        &mut inbox,
+        rz_pin_asset("took-single"),
+        "the landing rez",
+    );
 
     // The operands, as the wire carried them and as the script named them.
     assert_eq!(job.item.name, "box", "the job did not carry the item");
@@ -1071,7 +1094,12 @@ fn the_at_root_call_carries_the_opposite_flag_and_lands_the_same_object() {
     let (log, sink) = rz_sink();
     let thread = rz_start(&frame, RZ_AT_ROOT_SOURCE, sink);
 
-    let (job, answer, _) = rz_answer_one(&frame, &mut inbox, "the at-root rez");
+    let (job, answer, _) = rz_answer_one(
+        &frame,
+        &mut inbox,
+        rz_pin_asset("took-single"),
+        "the at-root rez",
+    );
 
     assert!(
         job.at_root,
@@ -1125,4 +1153,105 @@ fn the_at_root_call_carries_the_opposite_flag_and_lands_the_same_object() {
         "the at-root rez spoke {} lines to the scene chat, and the success branch of the six shouts nothing",
         spoke.len()
     );
+}
+
+/// The second of the two places a refusal is produced, and the one the row's own
+/// tests left unexercised: a job the frame admitted, whose **asset** refuses.
+///
+/// `script_rez_call`'s `Stage::Refused` arm is the first shout site and the
+/// `far` test above drives it. This one is the `Request::ScriptRezAsset` arm, and
+/// the cases in `script_rez_queue.rs` that reach it hold a bare `Scene` with no
+/// chat sink and read `answer.error` alone — so a frame that placed nothing and
+/// said nothing would leave them green. The recording already carries this case:
+/// `noasset` is the pin's `GetRezReadySceneObjects` answering false
+/// (`SceneObjectPartInventory.cs` 1241-1254), `Scene.RezObject` returning null at
+/// 3354-3355 and the 6490-6495 shout — the one refusal text of the six that
+/// quotes a position, `(int)Math.Round` of each coordinate joined by a bare
+/// comma — and `RezAsset::Missing` is `plan`'s first arm, so the same observable
+/// is driven through the same arm the production worker answers through.
+///
+/// The text is the recording's and not the constant's. The literal below is the
+/// fixture's own claim that those bytes are 6492-6493's shape, written out
+/// separately so a change to `Refusal::error` that moved the text would be red
+/// against the recording rather than merely different from a second copy of
+/// itself.
+#[test]
+fn the_placement_refusal_is_spoken_from_the_calling_prim_and_the_recording_holds_it() {
+    let recorded = rz_section("noasset");
+    assert_eq!(
+        recorded.added, 0,
+        "the recording's noasset section placed {} groups",
+        recorded.added
+    );
+    assert_eq!(
+        rz_shout_line(&recorded),
+        (
+            DEBUG_CHAT_TYPE,
+            DEBUG_CHANNEL,
+            "Script error: Object 'Prim' is unable to create object 'box' at <12,40,23>. The object failed to rez"
+                .to_owned()
+        ),
+        "the recording's noasset shout is not 6492-6493's text under `ShoutError`'s prefix"
+    );
+
+    let frame = rz_frame();
+    let mut inbox = rz_inbox(&frame);
+    let (chats, chat_sink) = rz_chat_sink();
+    frame
+        .set_chat_sink(Some(chat_sink))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the scene-chat sink was not installed");
+    let (log, sink) = rz_sink();
+    rz_start(&frame, RZ_NOASSET_SOURCE, sink);
+
+    let (job, answer, _) = rz_answer_one(
+        &frame,
+        &mut inbox,
+        RezAsset::Missing,
+        "the placement refusal",
+    );
+
+    assert_eq!(
+        job.item.name, "box",
+        "the admitted job did not carry the item the script named"
+    );
+    assert!(
+        !answer.rezzed(),
+        "the placement rezzed something the recording holds as nothing"
+    );
+    assert_eq!(
+        answer.refusal,
+        Some(Refusal::RezFailed),
+        "the asset refusal is not the pin's null at 3354-3355"
+    );
+    assert_eq!(
+        answer.sleep_ms, 0,
+        "6494's refusal sleeps nothing: only 6476 and 6496 leave a pause"
+    );
+
+    // The shout is in the sink **before** the reply this test is holding, and
+    // that is the arm's order and not a poll's: `speak_script_rez_refusal` runs
+    // at frame.rs 17700 and `reply.send(answer)` at 17716, on one thread, so a
+    // read of the sink after `rz_answer_one` returns is a read after both. A
+    // frame that spoke after answering, or not at all, is red here rather than
+    // merely late, which is the claim `script_rez_queue.rs` cannot make.
+    let held = chats
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let spoke: Vec<(u8, i32, String)> = held.iter().map(rz_chat_line).collect();
+    assert_eq!(
+        spoke,
+        vec![rz_shout_line(&recorded)],
+        "the placement refusal was not spoken before the reply this test holds"
+    );
+    rz_spoke_from(&held);
+
+    // The script's own line, and nothing else over the region sink: nothing was
+    // rezzed, so the source's `object_rez` handler never fired and the section
+    // holds the two lines the pin recorded.
+    rz_settled(&log, &rz_script_says(&recorded), "the placement refusal");
+
+    rz_placed_nothing(&frame, &mut inbox, "the placement refusal");
 }
