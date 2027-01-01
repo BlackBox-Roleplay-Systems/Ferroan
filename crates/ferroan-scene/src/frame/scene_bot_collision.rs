@@ -124,11 +124,12 @@
 //!
 //! The path-event half of the row is not here either. `FirePathEvent` (366–417)
 //! posts `bot_update`, and `path_update` beside it for three of the four flags,
-//! to every script the record holds, and Ferroan wires neither: the pinned
-//! engine already declares `path_update` and Ferroan posts nothing to it, while
-//! `bot_update` is in no engine list at all.
+//! to every script the record holds, and Ferroan wires neither: SLua
+//! `a02d459a` already declares `path_update` (`builtins.txt` 1649,
+//! `LSLBuiltins/include/Luau/LSLBuiltins.h` 93, the 37th of its 43) and
+//! Ferroan posts nothing to it, while `bot_update` is in no engine list at all.
 //! [found/Q639.md](../../../../docs/found/Q639.md) records the edit list and
-//! the two events' standing in the pinned engine.
+//! the two events' standing.
 //!
 //! The seat the subscription gates on is Ferroan's own: the pin reads
 //! `sp?.PhysicsActor` off the bot's `ScenePresence`, and a presence here holds

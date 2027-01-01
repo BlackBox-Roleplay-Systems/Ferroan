@@ -371,9 +371,11 @@ bot-region-removal walk to run it against. The row's other half is not recorded
 here at all: the pin's `PathEventScripts` (102) is the list `FirePathEvent`
 (366–417) posts to, no scenario raises it, and
 [docs/found/Q639.md](../../docs/found/Q639.md) carries the two events' standing
-in the pinned engine beside the edit list: `path_update` is already declared
-there and Ferroan posts nothing to it, while `bot_update` is in no engine list
-and needs one appended declaration. The LSL doors —
+in the pinned SLua engine beside the edit list: `path_update` is already
+declared there, at `builtins.txt` 1649 and
+`LSLBuiltins/include/Luau/LSLBuiltins.h` 93, and Ferroan posts nothing to it,
+while `bot_update` is in no engine list and needs one appended declaration in
+`crates/ferroan-scripting/slua-patch/ll-builtins.txt`. The LSL doors —
 `botRegisterForCollisionEvents` and `botDeregisterFromCollisionEvents` in
 `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` (18884–18902) — are script-engine
 code and not compiled here.
