@@ -26,11 +26,16 @@
 //   the recording holds the 10 m text, nothing rezzed, the item still in the
 //   prim, and the absence of all three permission questions — `CanRezObject`,
 //   `BypassPermissions` and `PropagatePermissions` are each asked after that
-//   test, inside `World.RezObject` and `GetRezReadySceneObjects`. It is the one
-//   refusal of the six that also carries **no** sleep: 6469 returns before the
-//   `ScriptSleep(100)` at 6476, so the call resumes at once where `missing`
-//   waits. `HostSimChat` (670-683) runs no `ChatSleep` either, so nothing else
-//   pauses on the way.
+//   test, inside `World.RezObject` and `GetRezReadySceneObjects`. It is one of
+//   the four refusals of the six that carry **no** sleep — the NaN at 6463, this
+//   one, the not-an-object at 6479-6483 and the world's refusal at 6485-6494 —
+//   the missing item at 6476 and the success at 6496 being the two that do, and
+//   6469's return sitting ahead of both. `HostSimChat` (670-683) runs no
+//   `ChatSleep` either, so nothing else pauses on the way. What no section held
+//   before this one is the branch itself: a run stopped at 6469 by an item name
+//   the prim does hold, so a port that read the inventory before the distance
+//   test would find the item and rez the object, and differ on `added` and on
+//   every `rez` line beside it.
 // - noasset: the same item under the same name, but naming an asset id the
 //   service holds nothing under. `GetRezReadySceneObjects` 1241-1254 reads the
 //   asset before anything else and answers false, `Scene.RezObject` 3354-3355
@@ -445,11 +450,13 @@ internal static partial class Program
     // group stands at (`PrimAt`, Program.cs 46). `RezChecked` tests the distance
     // at 6466 before it looks the item up at 6472, so this run holds the 10 m
     // text, `added 0`, the item still in the prim's inventory and none of the
-    // three permission questions — and, alone among the refusals, no sleep: 6469
-    // returns before the `ScriptSleep(100)` at 6476, so the call resumes at once.
-    // The item name is the one the prim holds, so a port that read the inventory
-    // first would find it and rez the object, and the recording would differ on
-    // `added` and on every `rez` line beside the missing sleep.
+    // three permission questions. It carries no sleep, as three of the other four
+    // refusals do not: 6469 returns before the `ScriptSleep(100)` at 6476, and
+    // 6463's, 6483's and 6494's returns sit before it too, while the missing item
+    // at 6476 and the success at 6496 are the two that leave one. The item name is
+    // the one the prim holds, which is what no section held before this: a port
+    // that read the inventory first would find it and rez the object, and the
+    // recording would differ on `added` and on every `rez` line beside it.
     private static readonly string FarSource = """
         // Q450f: a position more than 10 m from the calling prim. RezChecked
         // 6466-6469 shouts the distance text and returns, with no sleep.

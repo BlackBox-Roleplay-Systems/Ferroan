@@ -127,9 +127,9 @@ const RZ_MISSING_SOURCE: &str =
 
 /// The recording's own `RezSource`, which the `noasset` section runs: the item
 /// the prim holds at a position inside the 10 m rule, so `checked` admits the
-/// call and the refusal the test reads is the asset's and not one of the six
-/// checks. Its `object_rez` handler is why the section holds two `said` lines and
-/// not three — nothing was rezzed, so the post never arrives.
+/// call and the refusal the test reads is the asset's, which is `plan`'s and not
+/// one `checked` answers. Its `object_rez` handler is why the section holds two
+/// `said` lines and not three — nothing was rezzed, so the post never arrives.
 const RZ_NOASSET_SOURCE: &str =
     include_str!("../../../../../fixtures/script-oracle/script-rez.lsl");
 
@@ -806,11 +806,16 @@ fn rz_answer_one(
 /// Nothing reached the queue and the scene holds no new group, because 6469
 /// returns before `World.RezObject` and before `FindInventoryItem` both, and the
 /// recording's `added 0` with its `source items` still holding `box` is the same
-/// zero from the other side. And the call did not pause: `far` is the one refusal
-/// of the six with no sleep, 6469 returning before the `ScriptSleep(100)` at
-/// 6476, so the session is back on the run queue on the first drive and reads
-/// `Waiting`, where the missing-item test below — the other branch that shouts the
-/// same way and sleeps the same way as a success — reads `Sleeping`.
+/// zero from the other side. And the call did not pause: 6469 returns before the
+/// `ScriptSleep(100)` at 6476, so the session is back on the run queue on the
+/// first drive and reads `Waiting`, where the missing-item test below reads
+/// `Sleeping`. `far` is not the only refusal that leaves no pause — of the five,
+/// 6463's, 6483's and 6494's returns sit before 6476 too, and the missing item
+/// and the success are the two that leave one — and the claim here is not that it
+/// is. It is that the recording now holds a refusal that resumes at once beside
+/// the one that waits, stopped at 6469 by an item name the prim does hold, which
+/// no section held before: a port that read the inventory first would rez the
+/// object the pin refuses and differ on `added`.
 #[test]
 fn the_over_distance_rez_says_what_the_recording_says_places_nothing_and_pauses_nothing() {
     let recorded = rz_section("far");
