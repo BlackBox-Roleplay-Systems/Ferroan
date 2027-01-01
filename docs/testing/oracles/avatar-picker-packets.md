@@ -340,7 +340,7 @@ circuit and dispatch, the (28) required byte for byte on the socket that asked.
 `crates/ferroan-protocol/src/tests.rs` 307 reads the file off the filesystem rather
 than `include_str!`ing it, and takes the count rule over the twelve rows a Rust
 `String` can hold an input for. `recording()` in
-`crates/ferroan-client/src/name_prefix.rs` 833 is Q953's and reads the
+`crates/ferroan-client/src/name_prefix.rs` 859 is Q953's and reads the
 `search` block rather than the datagram cases: eleven of its thirteen tests take the
 twenty-five pairs under `search.culture.pairs`, the 962-entry `ignorable` table, the
 678-entry `mark` table, the 956-row `boundary` corpus or

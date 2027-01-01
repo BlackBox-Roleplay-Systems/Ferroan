@@ -127,6 +127,32 @@
 //! wider witness: it is the rule's own answers, row for row, over an alphabet chosen so
 //! that every branch of the four at 1110-1122 is reached.
 //!
+//! What the walk still answers wrong, and the item that closes it. The walk answers in
+//! **written order**, one element per code point, and a script whose collation does not
+//! leave its letters in the order they are written is answered by position and not by
+//! collation. Two classes do that: a **leading vowel** written before the consonant it
+//! belongs to and sorted by it — Thai U+0E40, U+0E42, U+0E44, Lao U+0EC0, U+0EC2 — and a
+//! **contraction**, letters the collation weighs as one, which no written-order walk can
+//! see at all. The consequence runs in **both directions**. The review of 1 January named
+//! two names: `เกษม`, U+0E40 U+0E01 U+0E29 U+0E21, under `เ` is false at the pin and true
+//! here and under `ก` the other way round, and `สมเกียรติ`, U+0E2A U+0E21 U+0E40 U+0E01
+//! U+0E35 U+0E22 U+0E23 U+0E15 U+0E34, under `สมเ` is false at the pin and true here.
+//! Thirty-four pairs — those three, the shapes around both names, the other Thai leading
+//! vowels in both written orders, two Lao strings, two Latin controls — asked of the pin's
+//! own expression three ways at Pin10 under en-US on .NET 10.0.15 and of
+//! [`QueryKey::matches`] once, give **fifteen divergences and nineteen agreements**, eight
+//! true here and false at the pin and seven the other way, with **no difference between
+//! `StartsWith` and `CompareInfo.IsPrefix`** on any of the thirty-four, so the divergence
+//! is the walk's and not the route's. The spelling กไ, its vowel written *after* its
+//! consonant, agrees on all three of its rows, which puts the cause on the vowel's
+//! position and not on its presence. The 956-row corpus cannot see any of it — its twelve
+//! atoms and five triple atoms hold no code point in U+0E00..U+0EFF, and neither does the
+//! whole of `fixtures/avatar-picker/picker.json` — and what the reordering *is* is not
+//! measured here, three of the fifteen rows not being explained by the vowel simply
+//! taking its consonant's place. **Q987** closes it, in the element stream and not in the
+//! comparison, so that both sides go through one door, and measures the contraction class
+//! there; `docs/found/Q953.md` section 9 carries the fifteen rows.
+//!
 //! No bound is added here and none is owed. The query reaches this file from the
 //! (26) packet's `Data.Name` and is bounded where the circuit decodes it, the names
 //! it is tested against are the ones `region.name-cache` already holds to 8,192, and
