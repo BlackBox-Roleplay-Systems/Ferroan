@@ -71,7 +71,7 @@
 #
 # `upload-mesh` is **not** here and cannot be. It records FAIL on Ferroan, not
 # MISSING: the capability gives an uploader URL and then refuses the model posted
-# to it (`crates/ferroan-region/src/fetch_caps.rs` 1119-1120, "mesh upload is not
+# to it (`crates/ferroan-region/src/fetch_caps.rs` 1132-1133, "mesh upload is not
 # stored"), and `judge` refuses to excuse a wrong answer however it answered. The
 # row's door is Q919 part 1 and the compare stays red on it until that lands; the
 # report of this round says so rather than listing a line that would not help.
@@ -82,11 +82,11 @@
 # 9364-9381, which merges the list into the presence's stored wearables and
 # queues a save (`AvatarFactoryModule.cs` 183, 1311-1350, 1347) -- and then asks
 # what the region kept and waits for the reply that reports it. Ferroan answers
-# that request: `circuit.rs` 7385-7388 arms `AgentWearablesRequest`,
-# `note_wearables` (4263-4278) starts one delayed reply and `release_wearables`
-# (4282-4303) sends the snapshot it seated at `UseCircuitCode` (4211-4223). What
+# that request: `circuit.rs` 9617-9620 arms `AgentWearablesRequest`,
+# `note_wearables` (6151-6166) starts one delayed reply and `release_wearables`
+# (6170-6192) sends the snapshot it seated at `UseCircuitCode` (6099-6112). What
 # it sends is the login set, because nothing else in the circuit rewrites that
-# snapshot -- `forward_set_appearance` (4241-4258) carries size, parameters and
+# snapshot -- `forward_set_appearance` (6129-6147) carries size, parameters and
 # texture entry and never touches it, and there is no arm at all for the 383,
 # which the protocol defines (`message_template.msg` 8328-8341) and no crate
 # handles. So the region answered, and answered with the wrong set, which is a
