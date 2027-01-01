@@ -67,6 +67,10 @@
 
 use super::*;
 use crate::frame::character::{PoseOwner, region_extent};
+// The refresh half of `hand_to_physics`, named on its own because one case below
+// has to publish between the two calls `hand_to_physics` makes in this order and
+// so cannot run them as one.
+use crate::frame::scene_contact_subscription::refresh_contact_subscriptions;
 use ferroan_scripting::{RanEvent, RegionNote, ScriptThread, SessionId, StartRouting};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -100,6 +104,9 @@ const CS_SENSOR_LAND_UUID: u128 = 0x932_B009;
 const CS_LINK_ROOT_UUID: u128 = 0x932_B00A;
 const CS_LINK_CHILD_UUID: u128 = 0x932_B00B;
 const CS_AVATAR_UUID: u128 = 0x932_B00C;
+/// The part that falls away from its stored pose while its gate is still down,
+/// so the flip has a pose to preserve.
+const CS_PHYS_UUID: u128 = 0x932_B00D;
 const CS_OWNER: u128 = 0x932_B0F0;
 const CS_ITEM_BASE: u128 = 0x932_B100;
 
@@ -126,6 +133,21 @@ const CS_TERRAIN: f32 = 25.0;
 /// handful of frames, and the budget is what a stalled worker costs before the
 /// test says so rather than before the run ends.
 const CS_SETTLE: u32 = 240;
+
+/// The falling part's own place and pacing, as `cd_falling_box` in
+/// `collision_detect.rs` gives its box: one metre of box 40 m over a terrain at
+/// 0, stepped `CS_PHYS_BEATS` times at 1/11 s. Twelve of them cover about
+/// 5.8 m of free fall under the region's -9.80665 (`jolt_config.rs` 185), which
+/// is inside the window the case below demands and far short of the terrain.
+const CS_PHYS_AT: [f32; 3] = [128.0, 128.0, 40.0];
+const CS_PHYS_GROUND: f32 = 0.0;
+const CS_PHYS_BEATS: u32 = 12;
+
+/// How far the body must have fallen before the flip, the margin
+/// `a_falling_collider_reports_its_actors_position_and_velocity` gives its own
+/// drop. A rig whose body never left its stored pose would prove nothing, so the
+/// case asserts this before it asserts the flip.
+const CS_DIVERGED: f32 = 1.0;
 
 /// One engine event's bit of a subscription word, spelled the way
 /// [`ferroan_scripting::SharedRuntime::ANYTOUCH`] spells the touch trio: the
@@ -643,6 +665,251 @@ fn the_contact_subscription_gate_follows_the_scripts_published_word() {
     assert!(
         cs_gate(&scene, root),
         "a pass with nothing moved took the gate away"
+    );
+}
+
+// ── The take and the derivation ──────────────────────────────────────────────
+
+/// A word published between the take and the derivation is carried by that
+/// derivation, and the publication raises the flag again for the pass after.
+///
+/// `SharedRuntime::take_subscription_change` and the mask read inside
+/// `Scene::apply_contact_subscription` are two reads of the same marks with a
+/// gap between them, and `hand_to_physics` runs the first and the second in one
+/// pass with nothing in between — but the script thread is its own thread (D6)
+/// and can publish inside that gap. The argument the two docs make is that the
+/// gap costs nothing: the derivation reads the marks as they stand when it reads
+/// them, so it carries the intervening word, and the intervening publication
+/// raises the flag again, so the next pass derives again and pushes nothing. The
+/// argument had no probe. This is it, and the gap is real here because the case
+/// calls the two halves of `hand_to_physics` in its own order and publishes
+/// between them, which is the only way to put a word in a gap no production line
+/// leaves open.
+///
+/// Three moves and three wrong implementations, and the word's values are chosen
+/// so each answer differs from its neighbour. The word stands at **zero** when
+/// the take happens and at `collision_start` when the derivation does, so a
+/// derivation that read the word as it stood at the take answers `false` and
+/// reddens the first assertion; the take is asserted to have happened, which a
+/// read that never clears reddens the second; and the last move takes the word
+/// back **down** to zero, the direction a stop takes a word out of a group's
+/// aggregate as the pin's `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) does,
+/// which a publication raising only on a nonzero word or only on a word that
+/// grows leaves standing and reddens the third.
+#[test]
+fn a_word_published_between_the_take_and_the_derivation_is_carried_by_it() {
+    let config = Config::parse(CS_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker starts");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+
+    let item = cs_item(CS_DOOR_UUID);
+    let mut scene = object_scene(
+        vec![cs_group(vec![cs_part(
+            CS_DOOR_UUID,
+            CS_DOOR_AT,
+            false,
+            false,
+            false,
+            Some(item),
+        )])],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let root = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(CS_DOOR_UUID))
+        .expect("the door admits");
+    let session = SessionId::Item(item);
+    let word = cs_bit(ObjectEvent::CollisionStart);
+
+    sync_prim_bodies(&physics, &mut scene, true);
+    assert!(
+        !cs_gate(&scene, root),
+        "the rig starts subscribed, so the gate below has nothing to follow"
+    );
+
+    // The start's publication and the owner's stop inside the same pass: the
+    // word stands at zero when the take happens and the flag is up.
+    runtime.mark(session, 0);
+    runtime.publish_subscription(session, word);
+    runtime.publish_subscription(session, 0);
+
+    // The take, on its own — the first half of `hand_to_physics`.
+    refresh_contact_subscriptions(&mut scene);
+    assert!(
+        !runtime.take_subscription_change(),
+        "the refresh left the flag standing, so this pass is not the one the gap \
+         below belongs to"
+    );
+
+    // The intervening publication — the second half of `hand_to_physics` has not
+    // run yet, and this is the word the derivation has to find.
+    runtime.publish_subscription(session, word);
+
+    sync_prim_bodies(&physics, &mut scene, false);
+    assert!(
+        cs_gate(&scene, root),
+        "the derivation read the word as it stood at the take, which was zero, and not \
+         as it stands now, which is collision_start: the stale gate the \
+         level-triggered claim says cannot happen"
+    );
+    assert!(
+        runtime.take_subscription_change(),
+        "the intervening publication did not raise the flag again, so a pass that took \
+         it and then derived would lose that move for good"
+    );
+
+    // The same fact over a move down, which is the direction a stop takes. The
+    // gate can only follow it if that publication raised the flag the refresh
+    // below takes, so this one assertion witnesses the raiser and the
+    // derivation together.
+    runtime.publish_subscription(session, 0);
+    refresh_contact_subscriptions(&mut scene);
+    sync_prim_bodies(&physics, &mut scene, false);
+    assert!(
+        !cs_gate(&scene, root),
+        "a word that moved down to zero left the gate standing, so the publication \
+         that took it out raised nothing"
+    );
+    assert!(
+        !runtime.take_subscription_change(),
+        "the last pass was told twice about one move, which is what an edge-triggered \
+         signal would do"
+    );
+}
+
+/// A part that has fallen away from its stored pose keeps where the worker put
+/// it when its subscription gate flips mid-flight.
+///
+/// `run.rs`'s `subscription_only` branch exists for one reason and its own
+/// comment says it: the fall-through below it removes the bodies and places them
+/// again, and a placement gives a body **the stored pose**. For the two static
+/// parts the worker tests below drive, that is the same pose they already stand
+/// at, so removing the branch leaves both green and nothing in the item
+/// distinguishes the in-place flip from the fall-through. This case is the one
+/// that does. Its part is physical, so the worker moves it and the store does
+/// not follow — the divergence `a_falling_collider_reports_its_actors_position_and_velocity`
+/// measures for a detect record — and its gate is down until a word arrives, so
+/// the flip has somewhere to go. With the branch the body keeps the pose the
+/// fall left it at; without it the body is recreated at 40 m and the case
+/// reddens on the pair of assertions below.
+///
+/// The pin is what the branch is answering: `JoltPrim.SubscribeEvents` and
+/// `UnSubscribeEvents` (`JoltPrim.cs` 2286-2296 at Pin9 `41f18f983b`) flip the
+/// live body's record and recreate nothing, and `UpdatePhysicsSubscribedEvents`
+/// (`SceneObjectPart.cs` 5415-5449) subscribes and unsubscribes an actor and
+/// never re-places one.
+///
+/// The part is physical **and holds no collision sound**, which is the route the
+/// review's FIX 1 named and the store's first conjunct cannot reach:
+/// `saved_collision_sound_type` (`collision_sounds.rs` 150-158) answers -1 for
+/// the invalid asset, and `hassound` is `collision_sound_type >= 0` beside the
+/// physics bit, so a part with a sound is already subscribed and has no flip to
+/// make.
+#[test]
+fn a_part_that_has_fallen_keeps_the_pose_the_worker_put_it_at_when_its_gate_flips() {
+    let config = Config::parse(CS_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, 1.0 / 11.0).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let item = cs_item(CS_PHYS_UUID);
+    let mut part = cs_part(CS_PHYS_UUID, CS_PHYS_AT, true, false, false, Some(item));
+    part.collision_sound_type = -1;
+
+    let mut scene = object_scene(
+        vec![cs_group(vec![part])],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let root = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(CS_PHYS_UUID))
+        .expect("the part admits");
+    let live_z = |physics: &Physics| {
+        physics
+            .scene_prim_state(root)
+            .expect("the prim readout")
+            .unwrap_or_else(|| panic!("the worker holds no state for the placed prim {root}"))
+            .position[2]
+    };
+
+    sync_prim_bodies(&physics, &mut scene, true);
+    assert!(
+        !cs_gate(&scene, root),
+        "a physical part with no collision sound is subscribed by the store's `hassound` \
+         alone, whose first conjunct is `collision_sound_type >= 0`, so this flip has \
+         nothing to flip"
+    );
+
+    for _ in 0..CS_PHYS_BEATS {
+        let stepped = physics
+            .heartbeat(1.0 / 11.0)
+            .expect("the worker takes the heartbeat");
+        assert_eq!(stepped.count, 1, "rate 0 is one step per heartbeat");
+    }
+
+    // The divergence, measured and not assumed. The store kept the placement and
+    // the body has fallen away from it, which is the condition the fall-through
+    // destroys; a rig that had not got there would pass with the branch removed.
+    let stored_z = scene
+        .objects
+        .part_pose(root)
+        .expect("the store holds the placed part")
+        .world_position[2];
+    assert_eq!(
+        stored_z, CS_PHYS_AT[2],
+        "the store moved with the body, so the two have not parted company"
+    );
+    let before = live_z(&physics);
+    let dropped = stored_z - before;
+    assert!(
+        (CS_DIVERGED..9.0).contains(&dropped),
+        "the body fell {dropped} m in {} heartbeats of 1/11 s and is still in the air, \
+         so the actor and the store have parted company and this case is not vacuous. \
+         Free fall under the region's -9.80665 covers about 5.8 m of that window",
+        CS_PHYS_BEATS
+    );
+
+    // The flip, mid-flight: the word a start publishes (`thread.rs` 10055) or a
+    // state change moves (`thread.rs` 4872), the refresh marks the root and the
+    // sync re-derives it. One pass, as `hand_to_physics` runs it.
+    runtime.mark(SessionId::Item(item), 0);
+    runtime.publish_subscription(
+        SessionId::Item(item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    hand_to_physics(&physics, &mut scene);
+
+    assert!(
+        cs_gate(&scene, root),
+        "the word moved and the placed record still carries the pre-script gate, so the \
+         flip below had nothing to flip"
+    );
+
+    let after = live_z(&physics);
+    assert!(
+        after <= before,
+        "the flip put the body back at its stored pose: {} m before it and {} m after, \
+         against a stored {} m. A gate flip leaves the body alone, as \
+         JoltPrim.SubscribeEvents (JoltPrim.cs 2286-2296 at Pin9) flips the live \
+         body's record and recreates nothing",
+        before,
+        after,
+        stored_z
+    );
+    assert!(
+        stored_z - after > CS_DIVERGED,
+        "the body stands {} m under its stored pose after the flip, where the \
+         fall-through's remove-and-place would have stood it {} m over: a script that \
+         changed state mid-fall would have put the part back where it started",
+        stored_z - after,
+        stored_z
     );
 }
 
