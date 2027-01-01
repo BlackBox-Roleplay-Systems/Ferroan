@@ -143,8 +143,10 @@ impl InventoryClient {
         }
     }
 
-    /// `None` is a null connector result (`CheckReturn` false). A transport
-    /// error is `Err`; the caller treats that as one null collection per id.
+    /// `None` is a null connector result, the one `CheckReturn` false gives at
+    /// 248-249. A transport error is `Err`, and both callers read it as the
+    /// all-null array 320-325 answers: one null slot per id, which is what the
+    /// walk goes on with and what `fetch_caps`'s empty slots are.
     pub async fn folders_content(
         &self,
         principal: Uuid,
@@ -159,7 +161,15 @@ impl InventoryClient {
             "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL={principal}&FOLDERS={folders}&COUNT={}",
             ids.len()
         );
-        let reply = self.post_raw(&body).await?;
+        // The stream decode, because `GetMultipleFoldersContent` reaches the
+        // connector through `MakeRequest(string)` (705-708) and so through the
+        // same `MakePostDicRequest` that reads at 841: a body the reader refuses
+        // throws out of 847 and is caught at 320-323, and 325 returns the
+        // all-null array 241 built. Reading it as `ParseXmlResponse(string)`
+        // answers `{}` instead, which `check_return` reads as the `CheckReturn`
+        // false at 248 — a refusal the pin never saw, because the pin's request
+        // had already been answered and its reply was merely unreadable.
+        let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
@@ -373,7 +383,7 @@ impl InventoryClient {
     /// the pin cannot hold — and it trims by that rule and not `str::trim`'s.
     ///
     /// The reply goes through [`Decode::Throwing`], as [`update_item`]'s and
-    /// [`move_items`]' do, and this is the tenth site: `GetAssetPermissions`
+    /// [`move_items`]' do, and this is the eleventh site: `GetAssetPermissions`
     /// (669–688) catches nothing, `MakeRequest(string)` (705–711) catches nothing,
     /// and `MakePostDicRequest` rethrows what it catches at 844–848. Neither
     /// caller of the connector method catches either —
@@ -641,7 +651,7 @@ impl InventoryClient {
     /// pin discards except for the warning at 1692.
     ///
     /// The reply goes through [`Decode::Throwing`], because this is the first
-    /// call whose pin site catches nothing ([`Decode`] lists the ten): a body
+    /// call whose pin site catches nothing ([`Decode`] lists the eleven): a body
     /// the reader cannot parse throws inside the connector and reaches
     /// `Scene.MoveInventoryItem`, so 1691 exits and the read-backs at 1694
     /// never run. An empty map would read as `RESULT False` through
@@ -754,28 +764,29 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the ten [`post_raw_stream`] names: the reply is decoded
-    /// as the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
-    /// cannot parse answers the empty map and [`check_return`] reads it as a
-    /// refusal. See [`Decode`] for which sites that matches. The ten are named
-    /// there and not re-listed here: this line named five, the four Q912 FIX 2
-    /// added — [`folder_for_type`], [`root_folder`], [`add_item`] and
-    /// [`update_item`] — and [`get_asset_permissions`] (Q931) left it short twice.
+    /// The calls whose pin site catches the reader's throw and then answers what
+    /// a refusal answers, so the reply is decoded as the pin's
+    /// `ParseXmlResponse(string)` decodes it: a body the reader cannot parse
+    /// answers the empty map and [`check_return`] reads it as a refusal. See
+    /// [`Decode`] for which sites that matches and which do not.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The ten requests whose pin site catches nothing — [`move_items`] and
+    /// The calls that keep a body the reader cannot parse as a failure and not as
+    /// a refusal: [`folders_content`] (Q907), [`move_items`] and
     /// [`delete_folders`] (Q854, Q855), [`update_folder`] and [`purge_folder`]
     /// (Q911), [`move_folder`] (Q911, on the reading finding 4 made: the port
     /// gave it the decoder beside it, and one malformed reply moved every folder
-    /// in the packet), [`folder_for_type`], [`root_folder`], [`add_item`] and
-    /// [`update_item`] (Q912 FIX 2), and [`get_asset_permissions`] (Q931) —
-    /// which keep a body the reader cannot parse as a failure instead of as a
-    /// refusal. Q912 FIX 2 added its four: each names a connector method with no
-    /// `try` in it, and each is reached from a scene method with no `try` in it
-    /// either, so the throw the pin lets escape ends the packet rather than
-    /// reading as one block's refusal. [`move_folder`] is the same shape and was
+    /// in the packet), and [`folder_for_type`], [`root_folder`],
+    /// [`add_item`], [`update_item`] (Q912 FIX 2) and
+    /// [`get_asset_permissions`] (Q931). All but the first name a connector
+    /// method with no `try` in it, reached from a scene method with no `try` in
+    /// it either, so the throw the pin lets escape ends the packet rather than
+    /// reading as one block's refusal. Q912 FIX 2 added its four.
+    /// [`folders_content`] is caught at 320-323 and its all-null array is what
+    /// both its callers read an `Err` as, so the refusal the empty map would
+    /// give is not the pin's answer. [`move_folder`] is the same shape and was
     /// reached the same way: `MoveFolder` (368–373) catches nothing,
     /// `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs` 681–696) catches
     /// nothing over it, and the raise loop at `LLClientView.cs` 10404–10408
@@ -908,7 +919,20 @@ impl InventoryClient {
 /// are two because the pin's are, and the fold this removes is the one that made
 /// an undecodable document look like the second.
 ///
-/// Q931 read the tenth, and it is a read rather than a write.
+/// [`GetMultipleFoldersContent`] (239–326) joins the throwing side as of Q907 and
+/// is the one site here the connector *does* catch. It reaches the connector
+/// through `MakeRequest(string)` (705–708), so a refused body throws out of 847,
+/// is caught at 320–323, and 325 returns the all-null array 241 built — one null
+/// slot per folder the reply named nothing about, which is that array's answer
+/// and not a refusal. A swallowing read answered `{}` instead, which
+/// [`check_return`] reads as the `CheckReturn` false at 248–249: a refusal the pin
+/// never saw, because its request had been answered and only its reply was
+/// unreadable. The stock service writes such a reply on its own —
+/// `ServerUtils.BuildXmlResponse` emits a control character in an item's name as
+/// `&#x1;`, and the reader refuses a character reference to one — so the cost was
+/// a whole offer lost while the sending region had already been answered `TRUE`.
+///
+/// Q931 read the eleventh, and it is a read rather than a write.
 /// `XInventoryServicesConnector.GetAssetPermissions` (669–688) catches nothing,
 /// `MakeRequest(string)` (705–711) catches nothing and `MakePostDicRequest`
 /// rethrows at 847, and neither AnimationSet arm that calls it catches anything:
@@ -935,7 +959,7 @@ impl InventoryClient {
 /// `GetFolder` (630–648) is the other site these three handlers reach and it
 /// joins `GetItem` on the string overload: it catches at 641–645 and answers
 /// null, the same nothing its caller sends for a folder nobody holds. That is
-/// also why [`Decode::Throwing`]'s four do not make the parent read at 680 throw
+/// also why [`Decode::Throwing`]'s calls do not make the parent read at 680 throw
 /// — a failing parent read is the pin's `parent is not null` false at 684, and
 /// the alert simply has no " under " clause.
 #[derive(Clone, Copy)]
@@ -2148,7 +2172,7 @@ mod tests {
     }
 
     /// A body the reader cannot parse under a declared length is an error and not
-    /// a 0 — the [`Decode::Throwing`] this read takes, and the tenth site
+    /// a 0 — the [`Decode::Throwing`] this read takes, and the eleventh site
     /// [`Decode`] names.
     ///
     /// `XInventoryServicesConnector.GetAssetPermissions` (669–688) catches
