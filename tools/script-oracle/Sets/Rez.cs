@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Five
+// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Seven
 // runs of one scene that can rez, each its own harness:
 //
 // - rez: a full-permission object item, the scene's own bypass answer (true
@@ -21,6 +21,16 @@
 // - missing: a name the prim's inventory does not hold. `RezChecked` 6472-6477
 //   shouts the not-found text and sleeps; the recording holds the shout and
 //   nothing rezzed.
+// - far (Q450f): the same item and the same call, but a position more than 10 m
+//   from the calling prim. `RezChecked` 6466-6469 tests the distance first, so
+//   the recording holds the 10 m text, nothing rezzed, the item still in the
+//   prim, and the absence of all three permission questions — `CanRezObject`,
+//   `BypassPermissions` and `PropagatePermissions` are each asked after that
+//   test, inside `World.RezObject` and `GetRezReadySceneObjects`. It is the one
+//   refusal of the six that also carries **no** sleep: 6469 returns before the
+//   `ScriptSleep(100)` at 6476, so the call resumes at once where `missing`
+//   waits. `HostSimChat` (670-683) runs no `ChatSleep` either, so nothing else
+//   pauses on the way.
 // - noasset: the same item under the same name, but naming an asset id the
 //   service holds nothing under. `GetRezReadySceneObjects` 1241-1254 reads the
 //   asset before anything else and answers false, `Scene.RezObject` 3354-3355
@@ -42,9 +52,9 @@
 //   posts a `PhloxLoadRequest`, and the scheduler compiles and runs it over later
 //   passes). So the inner script's `state_entry` and `on_rez` — the second
 //   carrying the call's parameter — are delivered before the caller's
-//   `object_rez`. The other five sections hold no script item and the three that
+//   `object_rez`. The other six sections hold no script item and the three that
 //   reach a placement record `rez scripts 0`, which is why this one exists: a
-//   port that dropped the list would match all five of them.
+//   port that dropped the list would match all six of them.
 //
 // The scene that can rez is the first deliverable of the row, and the reason
 // this set exists is that the harness scene already answers it. Every path that
@@ -88,6 +98,12 @@ internal static partial class Program
             AppendScriptRez(sb, yengine, "nocopy", RezSource, fullPerm: false, bypass: false, voidEdge: false, storeAsset: true);
             AppendScriptRez(sb, yengine, "edge", RezSource, fullPerm: true, bypass: true, voidEdge: true, storeAsset: true);
             AppendScriptRez(sb, yengine, "missing", MissingSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true);
+            // Q450f: the same item and the same call, but a position 20 m from the
+            // prim, which `RezChecked` 6466-6469 refuses before it reads the
+            // inventory. `said` stays two — the marker and the shout — and the run
+            // holds no `canrez`, `bypass` or `propagate` line, because all three
+            // are asked after the distance test.
+            AppendScriptRez(sb, yengine, "far", FarSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true);
             // The same script and the same item name as `rez`: only the asset id
             // the item names changes, so the run reaches the rez and fails there.
             AppendScriptRez(sb, yengine, "noasset", RezSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: false);
@@ -102,6 +118,7 @@ internal static partial class Program
             {
                 ("script-rez.lsl", RezSource),
                 ("script-rez-missing.lsl", MissingSource),
+                ("script-rez-far.lsl", FarSource),
                 ("script-rez-inner.lsl", RezScriptSource),
             };
     }
@@ -143,7 +160,9 @@ internal static partial class Program
     /// the Copy, Modify and Transfer bits; <paramref name="bypass"/> is the
     /// scene's `Permissions.BypassPermissions()` answer, subscribed here so the
     /// recording can say which one ran. The object is placed where the calling
-    /// script asks, inside the 10 m rule of `RezChecked` 6466-6469.
+    /// script asks, inside the 10 m rule of `RezChecked` 6466-6469 — the one
+    /// section that asks outside it is `far`, which asks for the rule's own
+    /// refusal and so records no placement and no permission question.
     /// <paramref name="storeAsset"/> false leaves the item naming an asset the
     /// service holds nothing under, which is the `noasset` run.
     /// <paramref name="scripted"/> stores an object whose own task inventory
@@ -418,6 +437,28 @@ internal static partial class Program
             {
                 llSay(0, "start");
                 llRezObject("nowhere", <12.5, 40.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
+            }
+        }
+        """;
+
+    // Q450f: the position 20 m from the prim the script lives in, which the
+    // group stands at (`PrimAt`, Program.cs 46). `RezChecked` tests the distance
+    // at 6466 before it looks the item up at 6472, so this run holds the 10 m
+    // text, `added 0`, the item still in the prim's inventory and none of the
+    // three permission questions — and, alone among the refusals, no sleep: 6469
+    // returns before the `ScriptSleep(100)` at 6476, so the call resumes at once.
+    // The item name is the one the prim holds, so a port that read the inventory
+    // first would find it and rez the object, and the recording would differ on
+    // `added` and on every `rez` line beside the missing sleep.
+    private static readonly string FarSource = """
+        // Q450f: a position more than 10 m from the calling prim. RezChecked
+        // 6466-6469 shouts the distance text and returns, with no sleep.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "start");
+                llRezObject("box", <12.5, 60.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
             }
         }
         """;
