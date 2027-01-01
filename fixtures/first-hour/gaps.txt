@@ -80,5 +80,30 @@
 # anything this item changed. Q922 reached the same result and left the grid as
 # the shared set-up ships it rather than reconfigure it to hide a fact about the
 # pin (`docs/found/Q922.md`), and Q967 did the same.
+#
+# `teleport-offer` is the row Q970 added, and it is the only one of the five steps
+# Q936 left untaught and Q970 took that Ferroan does not answer. A viewer sends an offer
+# as `StartLure` (70), which `HandleStartLure` (`LLClientView.cs` 12264-12278 at Pin10
+# `7dbaf74dd6`) hands to `LureModule.OnStartLure` (144-190), and Ferroan has the
+# acceptor's half of that chain and not the offerer's: `TeleportLureRequest` (71) is
+# ported and `StartLure` is not, `crates/ferroan-scene/src/frame/scene_lure.rs` says so
+# outright and Q863 -- the lure row, still in progress -- landed (71) only. So the
+# offerer sends the (70), the region has no arm for it, and no
+# `ImprovedInstantMessage` (254) comes back on the acceptor's circuit inside the wait.
+# Q863 owns the door, and the walk witnesses it rather than assuming it: `find-person`,
+# `teleport-landmark`, `teleport-home` and `log-out-in` all PASS on both sides of the
+# same run.
+#
+# The row is a MISSING and not a FAIL, and the first run of 1 January 2027 recorded it
+# the other way. The step wrote its own wrong answer when the (254) never came, under a
+# verdict whose legend reads "the region answered, and it is not this" and beside a note
+# saying the acceptor was given no instant message at all -- a note contradicting the
+# verdict it sat under. A wait that ran its whole budget with no failure and no reply is
+# the only thing that earns a MISSING, and a MISSING is the only verdict a gaps line
+# excuses, so the note was the one thing standing between this door and the item that
+# owns it. Two silences are told apart in the walk's own test regions and both are a
+# MISSING: a (254) routed to the offerer, which is traffic and not a wrong answer, and a
+# region with no arm for the lure at all, which is this row.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
 end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
+teleport-offer	Q863	Ferroan has no arm for `StartLure` (70), so the offerer sends the offer and the region gives the acceptor no `ImprovedInstantMessage` (254) inside the wait: `LureModule.OnStartLure` builds the destination from the offerer's presence at 158-162 and sends it through `m_TransferModule.SendInstantMessage` at 187-188, which writes it to `toAgentID`'s client, and Q863 -- the lure row -- landed the `TeleportLureRequest` (71) the acceptor answers with and left (70) out, which `crates/ferroan-scene/src/frame/scene_lure.rs` says outright

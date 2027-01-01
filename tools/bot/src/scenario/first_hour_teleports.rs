@@ -766,15 +766,23 @@ async fn offer(
     .await;
     heard.error = heard.error.or(offered.error);
     heard.wrong = heard.wrong.or(offered.wrong);
-    if offered.answer.is_none() {
-        heard.wrong.get_or_insert_with(|| {
-            format!(
-                "the offerer sent the offer and the region gave the acceptor no instant message \
-                 within {} s",
-                first_hour::STEP_WAIT.as_secs()
-            )
-        });
-    }
+    // The silence a region with no arm for the (70) leaves is left as [`Heard`]'s
+    // emptiness and not written up as a wrong answer, and the live run of 1 January
+    // 2027 is what proved it. That run recorded this step FAIL under a verdict whose
+    // own legend reads "the region answered, and it is not this" while the note beside
+    // it said the acceptor was given no instant message at all -- a note contradicting
+    // the verdict it sat under. `resolve` gives MISSING to the one wait that ran its
+    // whole [`first_hour::STEP_WAIT`] with no failure and no reply, which is exactly
+    // what happened, and a MISSING is the one verdict a gaps line excuses: the door is
+    // Q863's, which has `StartLure` (70) and landed the `TeleportLureRequest` (71) the
+    // acceptor answers with. Writing a wrong answer here would have taken that door
+    // away from the item that owns it. The wrong-circuit shape lands in the same place
+    // for the same reason -- [`offer_read`] refuses a (254) at the offerer as traffic
+    // and not as a wrong answer, so the acceptor is left with nothing either -- and
+    // [`first_hour::Verdict::Fail`] is still earned on this step by a (254) that
+    // arrives and is not the pin's, by a refused send and by a landing off the place
+    // leg two answered with.
+    //
     // [`take_offer`] is spent only when the offer came back, because a (71) carrying
     // the nil lure id leg two would have answered with is a question the pin never
     // asks; [`back`] is spent whether it was or not, because leg one left the offerer
@@ -823,11 +831,12 @@ async fn take_offer(
         },
     };
     if let Err(error) = chat.send(&lure, true).await {
-        let mut heard = Heard::default();
-        heard.wrong = Some(format!(
-            "the circuit refused the acceptor's lure request: {error}"
-        ));
-        return heard;
+        return Heard {
+            wrong: Some(format!(
+                "the circuit refused the acceptor's lure request: {error}"
+            )),
+            ..Default::default()
+        };
     }
     people_travel::wait(
         owner,
@@ -1398,15 +1407,15 @@ mod tests {
 
     /// The folder the walk's folder step left, which is the folder the landmark is made
     /// in and the folder the relogin step fetches.
-    const FOLDER: Uuid = Uuid::from_u128(0x970_10);
+    const FOLDER: Uuid = Uuid::from_u128(0x0009_7010);
 
     /// The item the region numbers for the landmark's create.
-    const ITEM: Uuid = Uuid::from_u128(0x970_11);
+    const ITEM: Uuid = Uuid::from_u128(0x0009_7011);
 
     /// The asset the region numbers for the landmark's create, and the id the (65)
     /// carries: `Info.LandmarkID` is an asset id and not an inventory one
     /// (`LLClientView.cs` 10709-10755 at Pin10).
-    const ASSET: Uuid = Uuid::from_u128(0x970_12);
+    const ASSET: Uuid = Uuid::from_u128(0x0009_7012);
 
     /// The fake parcel id the offer's destination stands for.
     ///
@@ -1418,7 +1427,7 @@ mod tests {
     /// destination is a non-nil constant and the region holds the place the constant
     /// stands for -- a lookup of an id in a table, which is the shape
     /// `ParseFakeParcelID` has, and not a packet carrying a position.
-    const DEST: Uuid = Uuid::from_u128(0x970_01);
+    const DEST: Uuid = Uuid::from_u128(0x0009_7001);
 
     /// What the loopback region answers a `TeleportLocationRequest` with.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1478,6 +1487,13 @@ mod tests {
         /// The same packet routed to the offerer's own peer, which is a region sending
         /// an instant message to the wrong viewer and not a wrong answer.
         RoutedToTheOfferer,
+        /// No (254) at all, because the region has no arm for the (70): the offer half
+        /// of the lure is not ported -- `crates/ferroan-scene/src/frame/scene_lure.rs`
+        /// says so outright -- and Q863 landed the `TeleportLureRequest` (71) the
+        /// acceptor answers with and left `StartLure` out. The acceptor is left with
+        /// nothing to read and the wait runs out, so the step is a MISSING and not a
+        /// FAIL, which is what `fixtures/first-hour/gaps.txt` needs a line for.
+        Unanswered,
     }
 
     /// What the loopback region's user management answers a people search with.
@@ -1632,10 +1648,7 @@ mod tests {
         // [`super::people_travel`]'s own substituted-place test holds that case for the
         // leg that asks for [`AWAY`]. What this loop holds is the two places the steps
         // here ask for that are not `HERE`, neither of which is on the column.
-        for (name, at) in [
-            ("the home place", HOME),
-            ("the away place", AWAY),
-        ] {
+        for (name, at) in [("the home place", HOME), ("the away place", AWAY)] {
             for (substituted, what) in [
                 (
                     Vec3::new(128.0, 128.0, 128.0),
@@ -2128,7 +2141,11 @@ mod tests {
         let read = picker_read(
             &packet_of(
                 AvatarPickerReply::ID,
-                &picking(walker_of(), PICKER_QUERY_ID, &[row(want, "Chat", "Resident")]),
+                &picking(
+                    walker_of(),
+                    PICKER_QUERY_ID,
+                    &[row(want, "Chat", "Resident")],
+                ),
             ),
             Where::Owner,
             Where::Owner,
@@ -2189,7 +2206,10 @@ mod tests {
         );
         // No row at all is the region's answer and not its silence, and it names no rows.
         let read = picker_read(
-            &packet_of(AvatarPickerReply::ID, &picking(walker_of(), PICKER_QUERY_ID, &[])),
+            &packet_of(
+                AvatarPickerReply::ID,
+                &picking(walker_of(), PICKER_QUERY_ID, &[]),
+            ),
             Where::Owner,
             Where::Owner,
             walker_of(),
@@ -2359,6 +2379,19 @@ mod tests {
             "the PASS does not name the message the step's witness is"
         );
         assert!(matches!(resolve(&shown), (first_hour::Verdict::Pass, _)));
+    }
+
+    /// A [`Built`] holding the folder the walk's folder step left, which is the folder
+    /// the landmark is made in and the folder the relogin step fetches out of it after
+    /// the session is closed. One helper and not seven initializers, and an initializer
+    /// rather than a default with fields assigned to it afterwards, because
+    /// `clippy::field_reassign_with_default` refuses the second form and the folder is
+    /// the one field every region test in this module sets.
+    fn foldered() -> Built {
+        Built {
+            folder: Some(FOLDER),
+            ..Default::default()
+        }
     }
 
     /// The (267) [`landmark_answer`] and the readers are handed, for the walker of
@@ -2766,6 +2799,11 @@ mod tests {
                     .first()
                     .map_or(Uuid::nil(), |block| block.target_id);
                 saw.record(packet.id, target);
+                // A region with no arm for the lure records the request and answers
+                // nothing, which is the shape Ferroan is in today.
+                if shapes.offer == Routing::Unanswered {
+                    continue;
+                }
                 // `dest` is built from the offerer's presence at 158-162 and not from
                 // the target's, which is the fact the offer step spends.
                 let at = match shapes.offer {
@@ -2874,8 +2912,7 @@ mod tests {
         };
         let mut stage = stage(&harness, Shapes::default()).await;
         for id in ["teleport-landmark", "teleport-home", "teleport-offer"] {
-            let mut built = Built::default();
-            built.folder = Some(FOLDER);
+            let mut built = foldered();
             let step = Step::find(id).expect("every handled step is a step of the walk");
             match knock(
                 &harness,
@@ -2963,8 +3000,7 @@ mod tests {
     {
         let harness = harness_with_neighbour();
         let mut stage = stage(&harness, Shapes::default()).await;
-        let mut built = Built::default();
-        built.folder = Some(FOLDER);
+        let mut built = foldered();
         let heard = run(
             &mut stage,
             &harness,
@@ -3024,8 +3060,7 @@ mod tests {
             },
         )
         .await;
-        let mut built = Built::default();
-        built.folder = Some(FOLDER);
+        let mut built = foldered();
         let heard = run(
             &mut stage,
             &harness,
@@ -3078,8 +3113,7 @@ mod tests {
             },
         )
         .await;
-        let mut built = Built::default();
-        built.folder = Some(FOLDER);
+        let mut built = foldered();
         let heard = run(
             &mut stage,
             &harness,
@@ -3126,8 +3160,7 @@ mod tests {
             },
         )
         .await;
-        let mut built = Built::default();
-        built.folder = Some(FOLDER);
+        let mut built = foldered();
         let heard = run(
             &mut stage,
             &harness,
@@ -3250,7 +3283,9 @@ mod tests {
         // `MessageTransferModule.SendInstantMessage` sends to `toAgentID`'s client, so a
         // (254) at the offerer is a region routing it to the wrong viewer and the
         // circuit check in [`offer_read`] refuses it as traffic. The acceptor is left
-        // without the one packet that can answer it and the wait runs out.
+        // without the one packet that can answer it and the wait runs out, which is a
+        // MISSING and not a FAIL: traffic is not a wrong answer, and the silence a gaps
+        // line excuses is the silence a wait ran its whole budget with.
         let harness = harness_with_neighbour();
         let mut stage = stage(
             &harness,
@@ -3271,13 +3306,70 @@ mod tests {
         .await;
         let (verdict, note) = resolve(&heard);
         assert!(
-            matches!(verdict, first_hour::Verdict::Fail),
+            matches!(verdict, first_hour::Verdict::Missing),
             "the offer step recorded {verdict:?} ({note}) against a region that routed the \
              offer to the offerer"
         );
         assert!(
-            note.contains("no instant message"),
-            "the note does not name the acceptor's silence: {note}"
+            note.contains("no answer within"),
+            "the note does not say the wait ran out: {note}"
+        );
+        assert!(
+            stage.saw.named_of(TeleportLureRequest::ID).is_empty(),
+            "the acceptor took an offer it was never sent"
+        );
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    /// A region with no arm for the (70) at all, which is what Ferroan is in today:
+    /// `crates/ferroan-scene/src/frame/scene_lure.rs` says the offer half is not
+    /// ported, and Q863 landed the `TeleportLureRequest` (71) the acceptor answers with
+    /// and left `StartLure` out. The row is a MISSING and not a FAIL, and the two
+    /// assertions beside it are the pair the live run of 1 January 2027 got wrong --
+    /// the request went out, so silence is a MISSING, and nothing came back, so nothing
+    /// is a wrong answer. `fixtures/first-hour/gaps.txt` names Q863 against this step.
+    #[tokio::test]
+    async fn a_region_with_no_arm_for_the_lure_does_not_answer_the_step() {
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                offer: Routing::Unanswered,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-offer",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Missing),
+            "the offer step recorded {verdict:?} ({note}) against a region that never answered \
+             the lure request"
+        );
+        assert!(
+            note.contains("no answer within"),
+            "the note does not say the wait ran out: {note}"
+        );
+        assert!(
+            !stage.saw.named_of(StartLure::ID).is_empty(),
+            "the offer never went out, and silence over a request that was never sent is \
+             not a MISSING"
+        );
+        assert!(
+            stage.saw.named_of(ImprovedInstantMessage::ID).is_empty(),
+            "the region sent an instant message it had no arm for"
         );
         assert!(
             stage.saw.named_of(TeleportLureRequest::ID).is_empty(),
@@ -3580,12 +3672,14 @@ mod tests {
             ..harness_with_neighbour()
         };
         let mut stage = stage(&harness, Shapes::default()).await;
-        let mut built = Built::default();
-        built.folder = Some(FOLDER);
-        built.landmark = Some(first_hour_inventory::Created {
-            item: ITEM,
-            asset: ASSET,
-        });
+        let mut built = Built {
+            folder: Some(FOLDER),
+            landmark: Some(first_hour_inventory::Created {
+                item: ITEM,
+                asset: ASSET,
+            }),
+            ..Default::default()
+        };
         let heard = run(&mut stage, &harness, &context(), "log-out-in", &mut built).await;
         let (verdict, note) = resolve(&heard);
         assert!(
@@ -3631,12 +3725,14 @@ mod tests {
             },
         )
         .await;
-        let mut built = Built::default();
-        built.folder = Some(FOLDER);
-        built.landmark = Some(first_hour_inventory::Created {
-            item: ITEM,
-            asset: ASSET,
-        });
+        let mut built = Built {
+            folder: Some(FOLDER),
+            landmark: Some(first_hour_inventory::Created {
+                item: ITEM,
+                asset: ASSET,
+            }),
+            ..Default::default()
+        };
         let heard = run(&mut stage, &harness, &context(), "log-out-in", &mut built).await;
         let (verdict, note) = resolve(&heard);
         assert!(
