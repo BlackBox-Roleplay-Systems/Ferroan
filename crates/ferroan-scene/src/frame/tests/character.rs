@@ -6107,6 +6107,7 @@ fn q957_the_gap_between_two_arrivals_decides_the_rest() {
     let mut map = q957_island();
     let [(to_owner, to_plane), (to_new, to_new_plane)] =
         q957_pair(0x957_0301, "45", &mut map, 0, 80);
+    let mut first_stacked: Option<([f32; 3], [f32; 3])> = None;
     for gap in 1..=6u32 {
         let [(ap_owner, ap_plane), (ap_new, ap_new_plane)] =
             q957_pair(0x957_0301, "45", &mut map, gap, 80);
@@ -6114,6 +6115,30 @@ fn q957_the_gap_between_two_arrivals_decides_the_rest() {
             to_owner, ap_owner,
             "the owner's rest position at a gap of {gap} frames is the other one"
         );
+        // **The two-value claim, and why this pair of assertions is here.** The
+        // header above states that every gap from one to six gives the same pair,
+        // and [docs/found/Q957.md](../../../../../docs/found/Q957.md) and entry
+        // 030's headline rest on it. The two assertions above and below pin a gap
+        // only against the gap of *none* and against a rerun of *itself*, so six
+        // gaps could each settle at a different position and both would stay
+        // green. The first gap through the loop is the pair the other five are
+        // measured against, which is what makes the headline a claim the test
+        // guards rather than one it merely observes.
+        if let Some((one_owner, one_new)) = first_stacked.replace((ap_owner, ap_new)) {
+            assert_eq!(
+                ap_owner, one_owner,
+                "the owner's rest position at a gap of {gap} frames is not the one \
+                 a gap of 1 frame gives, so the stacked pair has one rest position \
+                 per gap and not the two the header, docs/found/Q957.md and entry \
+                 030 state"
+            );
+            assert_eq!(
+                ap_new, one_new,
+                "the newcomer's rest position at a gap of {gap} frames is not the \
+                 one a gap of 1 frame gives, so the stacked pair has one rest \
+                 position per gap and not two"
+            );
+        }
         assert_eq!(
             ap_owner,
             q957_pair(0x957_0301, "45", &mut map, gap, 80)[0].0,
@@ -6126,9 +6151,10 @@ fn q957_the_gap_between_two_arrivals_decides_the_rest() {
         // not, which is the same anomaly and not a different one.
         assert_eq!(
             to_plane, ap_plane,
-            "the owner's contact plane at a gap of {gap} frames is not the one a \
-             gap of no frames gives, and the live capture recorded the normal as \
-             bit-identical across its runs while its rest position was not"
+            "the owner's contact plane at a gap of {gap} frames is the one a gap \
+             of no frames gives, while its rest position is the other one: the live \
+             capture recorded the normal as bit-identical across its three runs and \
+             the owner as moving along both diagonals, matching neither"
         );
         // The newcomer's ground is the owner's capsule and not the terrain, so
         // its normal moves with the gap where the owner's does not.
