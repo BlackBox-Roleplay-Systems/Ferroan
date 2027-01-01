@@ -2617,12 +2617,14 @@ mod tests {
     /// the silence it can cause: the three things no test of
     /// [`refuse_a_refusal_that_witnessed_a_move`] can see, because that function is
     /// pure over the legs and [`run`] is the only caller. The order is the measured
-    /// one. The avatar a refusal left at 255.5 is some 115 m from the object and
-    /// outside the pin's 20 m `[Chat] say_distance`, so the next ask goes unanswered,
-    /// and the run of 1 January 2027 failed on a leg whose script never spoke while
-    /// the move that silenced it sat in the recording unwitnessed. Raised after the
-    /// silence instead, the same run would have reported the silence and left the
-    /// cause to a reader who had the capture beside it.
+    /// one, and each of the three messages names the state that fires it and not the
+    /// property it holds, so a reader who moves a call site into the failure sees the
+    /// move they made and not its mirror. The avatar a refusal left at 255.5 is some
+    /// 115 m from the object and outside the pin's 20 m `[Chat] say_distance`, so the
+    /// next ask goes unanswered, and the run of 1 January 2027 failed on a leg whose
+    /// script never spoke while the move that silenced it sat in the recording
+    /// unwitnessed. Raised after the silence instead, the same run would have reported
+    /// the silence and left the cause to a reader who had the capture beside it.
     #[test]
     fn the_move_refusal_is_raised_before_the_silence_the_move_causes() {
         let source = include_str!("script_local_teleport.rs");
@@ -2643,8 +2645,9 @@ mod tests {
             .expect("run no longer writes the recording");
         assert!(
             called < written,
-            "the guard runs before the recording is on the disk, so a refusal it \
-             raises cannot name the file the recording is at"
+            "the guard is called after the recording is on the disk, so the verdict \
+             is read off legs the recording has taken and is raised at the tail \
+             instead of being held across the write"
         );
         let moved = run
             .find("moved?;")
@@ -2659,7 +2662,9 @@ mod tests {
         );
         assert!(
             moved > written,
-            "the move refusal is raised before the recording is on the disk"
+            "the move refusal is raised before the recording is on the disk, and the \
+             recording the refusal names as the evidence beside it is not there to \
+             read"
         );
     }
 
