@@ -880,10 +880,7 @@ fn a_part_that_has_fallen_keeps_the_pose_the_worker_put_it_at_when_its_gate_flip
     // state change moves (`thread.rs` 4872), the refresh marks the root and the
     // sync re-derives it. One pass, as `hand_to_physics` runs it.
     runtime.mark(SessionId::Item(item), 0);
-    runtime.publish_subscription(
-        SessionId::Item(item),
-        cs_bit(ObjectEvent::CollisionStart),
-    );
+    runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
     hand_to_physics(&physics, &mut scene);
 
     assert!(
