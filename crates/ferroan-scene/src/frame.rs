@@ -855,7 +855,7 @@ mod scene_bot_give_anim_profile;
 // replay test's module line are the only edits it carries.
 mod scene_bot_outfits_tags;
 // Q639's collision registration row (P5.47b): the four scene bodies — the
-// pin's two collision doors (1802–1815), `UnsubscribeBotCollision` as the
+// pin's two collision doors (1801–1815), `UnsubscribeBotCollision` as the
 // remove door's call at 564, and the lazy attach `NavPollTick`'s last
 // statements run (823–836). New methods of this row land in
 // `scene_bot_collision.rs` and not in this file; the declaration, the two
@@ -3866,7 +3866,7 @@ pub(crate) enum Request {
         reply: oneshot::Sender<crate::npc::BotChatVerdict>,
     },
     /// `BotManager.BotDeregisterFromCollisionEvents` (`BotManager.cs`
-    /// 1810–1815, Q639): the gate, then the host clear and the dissubscription.
+    /// 1809–1815, Q639): the gate, then the host clear and the dissubscription.
     /// The pin does not compare the group it is given against the one the record
     /// holds, so `host` is carried for the shape Q556's binding calls through
     /// and reads nothing. The answer is whether the door ran.
@@ -3905,7 +3905,7 @@ pub(crate) enum Request {
         owner: Uuid,
         reply: oneshot::Sender<Vec<String>>,
     },
-    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1802–1806,
+    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1801–1807,
     /// Q639): the gate, then the host store and the subscription, which a bot
     /// with no physics actor leaves unsatisfied for the navigation poll's lazy
     /// attach (823–836) to retry. `host` is the pin's `hostGroup`; the bridge
@@ -11941,7 +11941,7 @@ impl TerrainFrame {
     /// An admitted remove closes the NPC through [`TerrainFrame::delete_npc`]
     /// (565–567) and drops the record after it (569–570). The pin's
     /// `StopAllMovement` (329–343), Q634's, and `UnsubscribeBotCollision`
-    /// (863–870), Q639's, run before them; the move a bot this row created
+    /// (864–870), Q639's, run before them; the move a bot this row created
     /// never started is still nothing to stop, and so is its bridge, but a bot
     /// a registration door reached loses the bridge here and keeps its host
     /// only until the record goes. The remove's one persistence statement (573)
@@ -11967,7 +11967,7 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1802–1806,
+    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1801–1807,
     /// Q639): the session's collision-registration door. The answer is whether
     /// the door ran — the session held the bot, the NPC module held it and the
     /// caller passed the pin's permission predicate (`NPCModule.cs` 451–486,
@@ -11975,7 +11975,7 @@ impl TerrainFrame {
     /// void.
     ///
     /// An admitted door stores `host` as the record's collision host and runs
-    /// the subscription (852–861), which a bot with no physics actor leaves
+    /// the subscription (852–862), which a bot with no physics actor leaves
     /// unsatisfied: the record keeps its host and the navigation poll's lazy
     /// attach (823–836) retries it, so [`Scene::bot_state`]'s
     /// `collision_event_host` can be set while `collision_bridge` is still
@@ -11998,10 +11998,10 @@ impl TerrainFrame {
     }
 
     /// `BotManager.BotDeregisterFromCollisionEvents` (`BotManager.cs`
-    /// 1810–1815, Q639): the session's collision-deregistration door, behind
+    /// 1809–1815, Q639): the session's collision-deregistration door, behind
     /// the same gate and answering the same way.
     ///
-    /// `host` is the pin's `hostGroup`, which 1810–1815 does not compare
+    /// `host` is the pin's `hostGroup`, which 1809–1815 does not compare
     /// against the stored host: the door clears whatever host the record holds,
     /// so a deregistration from a second script takes the first script's host
     /// with it. The parameter is carried for the shape Q556's binding calls
@@ -15635,7 +15635,7 @@ fn answer(
             reply,
         } => {
             // `BotManager.BotDeregisterFromCollisionEvents` (`BotManager.cs`
-            // 1810–1815) (Q639): behind the gate, and the group argument is not
+            // 1809–1815) (Q639): behind the gate, and the group argument is not
             // compared against the stored host, as the pin's does not either.
             let answer = scene.bot_deregister_collision_events(bot, host, caller);
             let _ = reply.send(answer);
@@ -15671,7 +15671,7 @@ fn answer(
             reply,
         } => {
             // `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs`
-            // 1802–1806) (Q639): behind the gate, then the host and the
+            // 1801–1807) (Q639): behind the gate, then the host and the
             // subscription, which a bot with no physics actor leaves for the
             // poll's lazy attach.
             let answer = scene.bot_register_collision_events(bot, host, caller);
@@ -22741,7 +22741,7 @@ impl Scene {
         // (`NPCModule.cs` 274–292), which Q634 ports. A bot the create made
         // and never moved has no move to stop and no velocity to zero, as the
         // pin's does not either.
-        // `UnsubscribeBotCollision` (564, 863–870): the bridge comes off, as
+        // `UnsubscribeBotCollision` (564, 864–870): the bridge comes off, as
         // the pin's does, and `CollisionEventHost` (103) is left standing —
         // which the drop at 569–570 makes unobservable. A bot no registration
         // door reached has no bridge, so the call is the pin's no-op on it.
@@ -45487,6 +45487,7 @@ mod tests {
     mod ban_enforcement;
     mod ban_enforcement_replay;
     mod bot_actions_replay;
+    mod bot_collision_replay;
     mod bot_create_remove_identity_replay;
     mod bot_give_anim_profile_replay;
     mod bot_outfits_tags_replay;

@@ -37,28 +37,35 @@
 //! Q639's bot collision registration: the prim group a script registers a
 //! bot's collision events against, and the bridge that registration attaches.
 //!
-//! The pin keeps both on `BotData` (103, 123–126) and reaches them from four
-//! public doors (1802–1815) and one private retry. What lands here is the
-//! registration: the host write and clear, `SubscribeBotCollision` (852–861)
-//! with its three guards, `UnsubscribeBotCollision` (863–870), the lazy attach
+//! The pin keeps both on `BotData` (103, 125–126) and reaches the host from
+//! two public doors (1801–1815) and one private retry. What lands here is the
+//! registration: the host write and clear, `SubscribeBotCollision` (852–862)
+//! with its two guards, `UnsubscribeBotCollision` (864–870), the lazy attach
 //! the navigation poll's last statements run (823–836), and the unsubscribe the
 //! remove door already cited at `BotManager.cs` 564.
 //!
 //! What does not land is the bridge's delivery. The pin's subscription adds a
 //! handler to `PhysicsActor.OnCollisionUpdate` and `OnBotCollision` (876–976)
 //! turns each update into the host's six collision events behind the
-//! `COLLISION_EVENT_MASK` (168–172), with the remembered collider UUIDs (128–
-//! 134) standing in for a collider the current set no longer names. That is
-//! Q842b1's, and its own row names the mask, the filter, the phase order and
-//! the never-waiting post. So `collision_bridge` here is the state the bridge
-//! will subscribe through and nothing reads it yet, the same standing the
-//! record's `path_scripts` list is in until the path-event half lands.
+//! `COLLISION_EVENT_MASK` (170–172), with the remembered collider UUIDs
+//! (133–134) standing in for a collider the current set no longer names. That
+//! is Q842b's and not Q842b1's: Q842b1 is on `origin/main` as the transport
+//! this bridge will ride — `COLLISION_DELIVERIES` of 2,048,
+//! `drain_collision_deliveries` and `Scene::collision_sound` as its first
+//! caller — but its own entry file says the script events are not built and
+//! names the mask, the filter, the phase order and the never-waiting post as
+//! Q842b's remaining parts, and Q842a's queue row splits the two outright:
+//! "Q639 keeps the registration for bots alone". So `collision_bridge` here is
+//! the state the bridge will subscribe through and nothing reads it yet, the
+//! same standing the record's `path_scripts` list (638) is in.
 //!
-//! The path-event half of the row is not here either. `FirePathEvent` (366–
-//! 417) posts `bot_update`, and `path_update` beside it for three of the four
-//! flags, to every script the record holds; Ferroan's engine names neither
-//! event, so the post has nowhere to go. [found/Q639.md](../../../../docs/found/Q639.md)
-//! records the edit list and the two events' standing in the pinned engine.
+//! The path-event half of the row is not here either. `FirePathEvent` (366–417)
+//! posts `bot_update`, and `path_update` beside it for three of the four flags,
+//! to every script the record holds, and Ferroan wires neither: the pinned
+//! engine already declares `path_update` and Ferroan posts nothing to it, while
+//! `bot_update` is in no engine list at all.
+//! [found/Q639.md](../../../../docs/found/Q639.md) records the edit list and
+//! the two events' standing in the pinned engine.
 //!
 //! The seat the subscription gates on is Ferroan's own: the pin reads
 //! `sp?.PhysicsActor` off the bot's `ScenePresence`, and a presence here holds
@@ -73,7 +80,7 @@ use super::*;
 impl Scene {
     // ── Q639 (P5.47b): bot collision registration ──────────────────────────
 
-    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1802–1806):
+    /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1801–1807):
     /// the registration door's body. The gate runs first, as every write door
     /// reads it — `GetBotWithPermission` (267–282), which is `GetBot` (267–
     /// 274) and then `NPCModule.CheckPermissions` (`NPCModule.cs` 451–486,
@@ -84,7 +91,7 @@ impl Scene {
     /// that order: a bot with no physics actor keeps its host and no bridge,
     /// which is the state [`Self::subscribe_collision_bridges`] exists for. A
     /// second registration replaces the first host, the pin's plain assignment,
-    /// and re-runs the subscription, whose first guard (853) answers an
+    /// and re-runs the subscription, whose first guard (854) answers an
     /// attached bridge without a second write.
     ///
     /// The answer is whether the door ran, which is Ferroan's own: the pin's
@@ -118,10 +125,10 @@ impl Scene {
     }
 
     /// `BotManager.BotDeregisterFromCollisionEvents` (`BotManager.cs`
-    /// 1810–1815): the deregistration door's body, behind the same gate.
+    /// 1809–1815): the deregistration door's body, behind the same gate.
     ///
     /// The pin does not compare the group it was given against the one the
-    /// record holds: 1814 clears `CollisionEventHost` whatever the argument
+    /// record holds: 1813 clears `CollisionEventHost` whatever the argument
     /// was, so a deregistration from a second script takes the first script's
     /// host with it. `host` is carried for the shape Q556's binding will call
     /// this through and reads nothing here, which is the pin's own behaviour
@@ -132,7 +139,7 @@ impl Scene {
         host: Option<Uuid>,
         caller: Uuid,
     ) -> bool {
-        // 1810–1815: `hostGroup` is not compared against `CollisionEventHost`.
+        // 1809–1815: `hostGroup` is not compared against `CollisionEventHost`.
         let _ = host;
         let Some(owner) = self.bots.record(bot).map(|record| record.owner) else {
             return false;
@@ -143,7 +150,7 @@ impl Scene {
         if !crate::bot::permits(bot, owner, caller) {
             return false;
         }
-        // 1814: `data.CollisionEventHost = null;`
+        // 1813: `data.CollisionEventHost = null;`
         if !self.bots.clear_collision_host(bot) {
             return false;
         }
@@ -152,7 +159,7 @@ impl Scene {
         true
     }
 
-    /// `BotManager.UnsubscribeBotCollision` (`BotManager.cs` 863–870), from
+    /// `BotManager.UnsubscribeBotCollision` (`BotManager.cs` 864–870), from
     /// the remove door's own call at 564. The pin clears the two bridge fields
     /// and leaves `CollisionEventHost` (103) standing, which matters only while
     /// the record lives: 569–570 drops it two statements later, so the host
@@ -187,7 +194,7 @@ impl Scene {
         }
     }
 
-    /// The pin's `sp?.PhysicsActor != null` (`BotManager.cs` 856–858), read off
+    /// The pin's `sp?.PhysicsActor != null` (`BotManager.cs` 855–857), read off
     /// the bot's presence. A bot with no seat is the pin's null `GetBotSP`,
     /// which answers no actor either; a seat with no actor is a presence whose
     /// physics went away, and both answer false, which leaves the bridge

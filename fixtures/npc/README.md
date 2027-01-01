@@ -343,6 +343,39 @@ the five `bot*Outfit` functions and the six `bot*Tag` functions in
 `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` — are script-engine code and not
 compiled here.
 
+`bot-collision.txt` is Q639's: nineteen scenarios that run the pinned
+`BotManager`'s two collision doors, `BotRegisterForCollisionEvents` (1801–1807)
+and `BotDeregisterFromCollisionEvents` (1809–1815), over the subscription and
+its two guards `SubscribeBotCollision` (852–862) and `UnsubscribeBotCollision`
+(864–870) carry, the lazy attach `NavPollTick`'s last statements run (823–836),
+and the two joins `CreateBot` (423–431) and `RemoveBot` (558–574) make. Each
+stage records one block of eight lines — the stored host null or the group, the
+bridge actor null or the presence's own, the handler null or attached, and the
+actor's and the presence actor's subscriber counts — thirty-five blocks in all,
+beside the gate flags and the rig facts each scenario reads directly. Both
+guards are witnessed: a seat with no physics actor leaves the bridge unattached
+for the poll to retry (855–857), and an attached bridge answers a second
+registration without a second write (854). So is what the doors do not do — the
+deregistration never compares the group it is handed against the stored host
+(1813), and `collision-deregister-ignores-host-argument` deregisters from a
+second group and from `null`, both taking the first group's host with them.
+`bot_collision_matches_the_bot_collision_oracle` in
+`crates/ferroan-scene/src/frame/tests/bot_collision_replay.rs` compares every
+key that has a counterpart; the two subscriber counts, the delegate and actor
+references, the doubled region's persistence manager and the `removed_` keys of
+a record the session has dropped are skipped with the reasons recorded at the
+test, and `the_collision_fixture_accounts_for_every_key` panics on a key
+neither of them names. One scenario is not driven: `collision-remove-region`
+records `RemoveRegion`'s cleanup (235–249), and the frame holds no
+bot-region-removal walk to run it against. The row's other half is not recorded
+here at all: the pin's `PathEventScripts` (102) is the list `FirePathEvent`
+(366–417) posts to, no scenario raises it, and
+[docs/found/Q639.md](../../docs/found/Q639.md) carries why the post has nowhere
+to go in Ferroan. The LSL doors —
+`botRegisterForCollisionEvents` and `botDeregisterFromCollisionEvents` in
+`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` (18884–18902) — are script-engine
+code and not compiled here.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
