@@ -28,13 +28,27 @@
 //! look's own snapshot still holds what the arrival seated, which is what makes
 //! the comparison mean anything — a door that read the look would agree with the
 //! snapshot and disagree with the fold.
+//!
+//! The review's own FIX 1 and FIX 3 are the attachment half's second round, and
+//! both come from one place: the pin holds **one** `Appearance` on the presence
+//! and every one of the pin's doors copies that object, while Ferroan split it
+//! three ways. `Scene.cs` 3436 seats the circuit's appearance into the presence
+//! it creates and `ScenePresence.cs` 1239 assigns it, so the arrival's list is
+//! the model's seed and not the look's; `AttachmentsModule.cs` 1414 and 859
+//! write and lift on that object whatever state the read is in, so the model
+//! carries the session's wear and take-off on the failed-read leg too; and
+//! `BotManager.cs` 1610 and 507–514 copy the object with no flag in front of
+//! them, so whether the rows were read decides only what gets written **back** to
+//! the avatar service. The eight cases at the foot of this file are the review
+//! round's four causes — no service, failed read, a late read after a wear and a
+//! late read after a removal — through both doors.
 
 use super::attach::{attach_group, attach_post, root_of_uuid, wearer};
 use super::*;
 
 use crate::attachments::StoredAttachment;
 use crate::now_wearing::Wearing;
-use crate::outfit::{AttachmentRecord, Outfit};
+use crate::outfit::{AttachmentRecord, Outfit, worn_attachments};
 use ferroan_services::avatar::{AppearanceItem, WearableLayers};
 
 /// The owner this module's three cases seat. Drawn for the module, as Q638's
@@ -83,7 +97,7 @@ fn arrived_rows(shirt: u8) -> Vec<WearableLayers> {
 /// doors used to read only the second half of.
 ///
 /// The window entry is the seed the region posts between the attach and the
-/// arrival (`circuit_dispatch.rs` 1825 over
+/// arrival (`circuit_dispatch.rs` 1841 over
 /// [`TerrainFrame::stored_wearables`]), which is where Q917's fold starts from;
 /// seeding it here is what makes the fold below land on the arrival's rows and
 /// not on nothing.
@@ -335,16 +349,58 @@ fn hat_record() -> AttachmentRecord {
     }
 }
 
-/// What the region posted between the attach and the arrival, which
-/// [`Request::StoredAttachments`] carries and `Request::Arrive` drains into the
-/// presence it builds.
+/// What the login's `getavatar` answered, which is the whole of the difference
+/// the attachment half's four causes make. The rig plays both halves the region
+/// plays: [`Drain::post`] is what `Request::StoredAttachments` carries and
+/// `Request::Arrive` drains, and [`Drain::look`] is the outfit the arriving
+/// viewer's link carries — the two the region computes side by side at
+/// `circuit_dispatch.rs` 1661–1770 from the one `StoredAppearance`.
 enum Drain {
-    /// A read that answered. An empty row set is the different answer the post's
-    /// own doc names — read, and nothing worn — and not the failed read below.
+    /// A read that answered with rows. An empty row set is the different answer
+    /// the post's own doc names — read, and nothing worn — and not the failed
+    /// read below.
     Read(Vec<StoredAttachment>),
     /// Q571g's leg: the `getavatar` failed, the post carried `None`, and the
-    /// arrival marked the presence unread with an empty model.
+    /// arrival marked the presence unread.
     Failed,
+    /// The grid configures no avatar-service URI, so `avatar.rs` 108 returns
+    /// before it fetches and no read ever happened. Q899's review FIX 1 names
+    /// this leg and not [`Drain::Failed`], and the two meet at the frame: the
+    /// post is the same `None` for both, and that meeting is the fix. What tells
+    /// the two cases apart is the cause and not anything the presence can read,
+    /// so the rig names it here and `avatar::load`'s own test is the witness that
+    /// the empty-URI leg answers `None` and not the empty list it used to.
+    NoService,
+}
+
+impl Drain {
+    /// What the region posted between the attach and the arrival.
+    ///
+    /// `NoService` and `Failed` post the same `None`, and that meeting is the
+    /// fix: a leg that never asked is not a leg that was told nothing, so the
+    /// empty-URI leg answers no rows too (`avatar.rs` 108–115) and both leave the
+    /// admitted records standing. Before it the no-service leg answered
+    /// `Some(vec![])`, the frame took that for an answer and marked the empty
+    /// model read, and both doors then substituted the empty model for the
+    /// admission the look carried.
+    fn post(&self) -> Option<Vec<StoredAttachment>> {
+        match self {
+            Drain::Read(rows) => Some(rows.clone()),
+            Drain::Failed | Drain::NoService => None,
+        }
+    }
+
+    /// The attachment records the arriving look carries, which is
+    /// [`worn_attachments`] over the rows the read answered and the admitted
+    /// appearance's records when it answered nothing worth having —
+    /// [`login_attachments`](crate::login_attachments)'s own fall-through, which
+    /// a `None` and an empty `Some` both take.
+    fn look(&self) -> Vec<AttachmentRecord> {
+        match self {
+            Drain::Read(rows) if !rows.is_empty() => worn_attachments(rows),
+            Drain::Read(_) | Drain::Failed | Drain::NoService => vec![arrived_record()],
+        }
+    }
 }
 
 /// FIX 3's rig, held so a case reads the store off the scene and not through a
@@ -361,8 +417,10 @@ struct HatRig {
 /// FIX 3's scene: the hat group admitted over land its owner holds, the owner
 /// seated as a root viewer the way [`crate::frame::tests`] seats one and the
 /// attachments module installed, and the two worker channels the session's writes
-/// post to wired. The look the arrival seated is then overwritten with the
-/// admission every case below compares against.
+/// post to wired. The look the arrival seats is written **before** the seat,
+/// because Q899's review FIX 1 is what the seat reads: `Scene.cs` 3436 hands
+/// `CreateAndAddChildScenePresence` the circuit's appearance, so the arrival
+/// seeds the presence's model from this look and not from nothing.
 ///
 /// The owner is the attach fixture's own [`wearer`] and not [`Q899_OWNER`],
 /// because `attach_group` gives the root its owner id — the id `CanTakeObject`
@@ -380,14 +438,22 @@ fn hat_scene(drain: Drain) -> HatRig {
     scene.save_tx = Some(save_tx);
     let (delete_tx, delete_rx) = item_delete_channel();
     scene.delete_tx = Some(delete_tx);
-    scene.pending_attachments.insert(
-        owner,
-        match drain {
-            Drain::Read(rows) => Some(rows),
-            Drain::Failed => None,
-        },
-    );
+    let seated = drain.look();
+    scene.pending_attachments.insert(owner, drain.post());
     open_viewer(&mut scene, owner, true);
+    scene.viewers.get_mut(&owner).expect("the seat").link.look = Arc::new(AvatarLook {
+        outfit: Outfit {
+            wearables: vec![WearableLayers::default(); 6],
+            attachments: seated,
+        },
+        first_name: "Owner".to_owned(),
+        last_name: "Resident".to_owned(),
+        title: String::new(),
+        visual_params: Vec::new(),
+        texture: Vec::new(),
+        height: 1.8,
+        hover: 0.0,
+    });
     seat_viewer_root(&mut scene, owner, [64.0, 64.0, 25.0]);
     let (reply, done) = pending();
     assert!(answer(
@@ -410,19 +476,6 @@ fn hat_scene(drain: Drain) -> HatRig {
         done.blocking_wait().unwrap(),
         "the module is active past the gate"
     );
-    scene.viewers.get_mut(&owner).expect("the seat").link.look = Arc::new(AvatarLook {
-        outfit: Outfit {
-            wearables: vec![WearableLayers::default(); 6],
-            attachments: vec![arrived_record()],
-        },
-        first_name: "Owner".to_owned(),
-        last_name: "Resident".to_owned(),
-        title: String::new(),
-        visual_params: Vec::new(),
-        texture: Vec::new(),
-        height: 1.8,
-        hover: 0.0,
-    });
     let root = root_of_uuid(&scene, Uuid::from_u128(HAT_ROOT));
     HatRig {
         scene,
@@ -431,6 +484,91 @@ fn hat_scene(drain: Drain) -> HatRig {
         _save: save_rx,
         _delete: delete_rx,
     }
+}
+
+/// A row a read that arrives late answers with: a point none of this module's
+/// other rows names, so the row is the only thing at that point afterwards.
+fn shirt_row() -> StoredAttachment {
+    StoredAttachment {
+        point: 4,
+        item: Some(Uuid::from_u128(0x899_0005)),
+    }
+}
+
+/// The record [`shirt_row`] lands as, and the record a late read's replay leaves
+/// beside the session's own.
+fn shirt_record() -> AttachmentRecord {
+    AttachmentRecord {
+        point: 4,
+        item: Uuid::from_u128(0x899_0005),
+        asset: Uuid::nil(),
+    }
+}
+
+/// A read that arrives after the session has already changed the outfit: the
+/// region posts the rows it read and the presence re-arrives, which is the
+/// reconnect and stale-login shape at `circuit_dispatch.rs` 1663's own leg. The
+/// re-arrival is the second `Request::Arrive` and **not** another
+/// [`seat_viewer_root`], which opens with a `Request::Pose`.
+///
+/// Pose is a login hold and not a re-arrival, and its keep-branch (17681–17683)
+/// leaves an existing presence alone only while that presence is a child the
+/// same generation seated. A root this rig's first arrival promoted is not one,
+/// so a second Pose takes the else branch and `presences.insert` replaces the
+/// presence whole — model, unread flag and the recorded stretch all gone with
+/// it — and the read then answers onto an empty list with nothing to replay over
+/// it. The four cases below read `[shirt]` where they should read `[shirt,
+/// hat]` through that helper, which is a rig that re-seated rather than a seed
+/// that did not fire. The pin has no such leg either way: its late read writes
+/// rows into the `ScenePresence` it is already on (`AttachmentsModule.cs`
+/// 1414) and does not build another.
+fn late_read(rig: &mut HatRig, rows: Vec<StoredAttachment>) {
+    rig.scene.pending_attachments.insert(rig.owner, Some(rows));
+    let (reply, arrive) = pending();
+    assert!(answer(
+        Request::Arrive {
+            agent: rig.owner,
+            pose: pose_at([64.0, 64.0, 25.0]),
+            look_at: [0.0; 3],
+            active_group: None,
+            reply,
+        },
+        &mut rig.scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    arrive.blocking_wait().unwrap();
+}
+
+/// The look a bot cloned from the owner was seated with — `BotManager.cs`
+/// 507–514's `new AvatarAppearance(ownerSP.Appearance, true)`, the clone door
+/// the outfit save's door at 1610 copies through.
+fn cloned_look(rig: &mut HatRig) -> Outfit {
+    let bot = create_bot(
+        &mut rig.scene,
+        crate::bot::BotCreate {
+            first_name: "Probe".to_owned(),
+            last_name: "Bot".to_owned(),
+            position: [64.0, 64.0, 25.0],
+            outfit_name: String::new(),
+            script_item: Uuid::nil(),
+            owner: rig.owner,
+            owned: true,
+            sense_as_agent: true,
+            bot_door: true,
+        },
+    )
+    .expect("the bot the owner's own appearance builds");
+    rig.scene.presences[&bot]
+        .npc
+        .as_ref()
+        .expect("the NPC seat")
+        .look
+        .outfit
+        .clone()
 }
 
 /// The hat on, through the packet the circuit posts (112).
@@ -497,7 +635,7 @@ fn a_hat_the_viewer_attached_is_in_the_stored_outfit() {
 /// login reappearing in the saved outfit. The hat arrived with the login's rows
 /// and the viewer took it off in the same session, so the model is empty and not
 /// merely moved — the take-off lifts by item — and the stored outfit holds
-/// nothing while the snapshot still carries the admission.
+/// nothing while the snapshot still carries the record those rows projected.
 #[test]
 fn a_hat_the_viewer_took_off_is_gone_from_the_stored_outfit() {
     let mut rig = hat_scene(Drain::Read(vec![hat_row()]));
@@ -533,9 +671,10 @@ fn a_hat_the_viewer_took_off_is_gone_from_the_stored_outfit() {
     let look = rig.scene.root_look(rig.owner).expect("the seated look");
     assert_eq!(
         look.outfit.attachments,
-        vec![arrived_record()],
-        "the snapshot still holds the admission, so the empty answer cannot have \
-         come from it"
+        vec![hat_record()],
+        "the snapshot still holds the record the rows projected, which is what \
+         `login_attachments` answers when they are not empty, so a door that read \
+         the look would store the hat the take-off lifted"
     );
 }
 
@@ -592,35 +731,211 @@ fn an_npc_seat_saves_the_records_its_own_look_carries() {
     );
 }
 
-/// Q899 FIX 3 on the second gate: the login's `getavatar` failed, so the arrival
-/// marked the presence unread and its model holds only what the session did,
-/// while the look holds the admitted appearance the region fell through to. The
-/// overlay stands down on that leg and the snapshot answers, because the model
-/// there is not the appearance the pin would have copied but the delta
-/// [`crate::frame::attachment_changes::AttachmentChanges`] records beside it —
-/// and the pin reaches no such leg at all, a failed read throwing and the
-/// `catch` at `LLLoginService.cs` 691–696 logging the agent out.
+// --- Q899 review FIX 1 and FIX 3: the one live attachment list ----------------
+//
+// The four causes below are the review round's own, and the eight cases are
+// those four through both doors. Every expectation comes from the pin reading one
+// `AvatarAppearance` off the presence: `Scene.cs` 3436 and `ScenePresence.cs`
+// 1239 seat the circuit's appearance as the model's seed, `AttachmentsModule.cs`
+// 1414 and 859 write and lift on it whatever state the read is in, and
+// `BotManager.cs` 1610 and 507–514 copy it with no flag in front of them.
+
+/// The review's FIX 1 through the save door, in the review's own words: an owner
+/// seated with an admitted point-6 attachment who saves before any change got an
+/// empty list back. The grid configures no avatar-service URI, so the login
+/// fetches nothing at all and the admission the region projected is the whole of
+/// what the owner is wearing.
 #[test]
-fn a_hat_worn_after_a_failed_login_read_leaves_the_admission_in_the_stored_outfit() {
-    let mut rig = hat_scene(Drain::Failed);
-    assert!(
-        rig.scene.presences[&rig.owner].attachments_unread,
-        "the arrival marked the presence unread, which is the gate's own mark"
-    );
+fn a_grid_with_no_avatar_service_keeps_the_admission_in_the_stored_outfit() {
+    let mut rig = hat_scene(Drain::NoService);
 
-    wear_hat(&mut rig);
-
-    assert_eq!(
-        model_records(&rig),
-        vec![hat_record()],
-        "the wear wrote the model, and the pin would have written the presence's \
-         own appearance with it"
-    );
-    let stored = stored_outfit(&mut rig.scene, rig.owner, "unread");
+    let stored = stored_outfit(&mut rig.scene, rig.owner, "no-service");
     assert_eq!(
         stored.outfit.attachments,
         vec![arrived_record()],
-        "the model on this leg is the delta's own and not the appearance the pin \
-         copies, so the gate stands it down and the admission answers"
+        "the save copies the presence's one appearance (`BotManager.cs` 1610's \
+         `new AvatarAppearance(ownerSP.Appearance, true)`) and the arrival seeded \
+         that object with the admission, so the list is not empty"
+    );
+    assert!(
+        rig.scene.presences[&rig.owner].attachments_unread,
+        "no read happened, so the post carried `None` and not the empty `Some` an \
+         answered read leaves: `avatar.rs` 108 returns before it fetches when the \
+         grid configures no URI, and a leg that never asked is not a leg that was \
+         told nothing"
+    );
+    assert_eq!(
+        model_records(&rig),
+        vec![arrived_record()],
+        "the model holds the admission the look carried and not the empty set the \
+         no-service leg used to mark read"
+    );
+    let look = rig.scene.root_look(rig.owner).expect("the seated look");
+    assert_eq!(
+        look.outfit.attachments,
+        vec![arrived_record()],
+        "the look still holds what the region seated, so the two copies of the one \
+         appearance agree"
+    );
+}
+
+/// FIX 1 through the clone door: the same no-service leg, and `BotManager.cs`
+/// 507–514 copies the presence's appearance for a bot create rather than the
+/// outfit store's row.
+#[test]
+fn a_grid_with_no_avatar_service_keeps_the_admission_in_the_cloned_bot() {
+    let mut rig = hat_scene(Drain::NoService);
+
+    let seat = cloned_look(&mut rig);
+    assert_eq!(
+        seat.attachments,
+        vec![arrived_record()],
+        "the clone door reads the owner's live appearance and not an empty model, \
+         so the bot it seats wears what the owner arrived wearing"
+    );
+    assert!(
+        rig.scene.presences[&rig.owner].attachments_unread,
+        "and the leg is the no-service one, whose seed is the whole of the answer"
+    );
+}
+
+/// The review's FIX 3 through the save door: a hat worn after a failed read,
+/// confirmed in the model, and saved in the same session. The unread flag used
+/// to stand the model down and let the admission answer, which dropped the hat;
+/// the pin applies the wear to the presence's own appearance at
+/// `AttachmentsModule.cs` 1414 whatever state the read is in, and copies that
+/// object at 1610.
+#[test]
+fn a_hat_worn_after_a_failed_login_read_is_in_the_stored_outfit() {
+    let mut rig = hat_scene(Drain::Failed);
+
+    wear_hat(&mut rig);
+
+    let stored = stored_outfit(&mut rig.scene, rig.owner, "unread");
+    assert_eq!(
+        stored.outfit.attachments,
+        vec![arrived_record(), hat_record()],
+        "the save copies the one appearance, which holds the admission the arrival \
+         seeded and the record the wear wrote into it"
+    );
+    assert!(
+        rig.scene.presences[&rig.owner].attachments_unread,
+        "the leg is a failed read: the flag is still set, and it decides only what \
+         gets written back to the service and not what the copy answers"
+    );
+    assert_eq!(
+        model_records(&rig),
+        vec![arrived_record(), hat_record()],
+        "the model is the appearance the pin copies and not the delta beside it"
+    );
+}
+
+/// FIX 3 through the clone door: the same session, and the bot the owner cloned
+/// wears the admission and the hat both.
+#[test]
+fn a_hat_worn_after_a_failed_login_read_is_in_the_cloned_bot() {
+    let mut rig = hat_scene(Drain::Failed);
+
+    wear_hat(&mut rig);
+
+    let seat = cloned_look(&mut rig);
+    assert_eq!(
+        seat.attachments,
+        vec![arrived_record(), hat_record()],
+        "the clone door reads the same object the save door does, seed and wear \
+         alike, and the unread flag stands in front of neither"
+    );
+}
+
+/// The manager's (c) on the adding side: every wear writes the list at once
+/// whatever state the read is in, and a read that arrives later replaces the
+/// admitted base with its own rows and keeps the session's changes on top. The
+/// late read here answers a point the session never touched, so the shirt is the
+/// base and the hat is the change the replay puts back over it.
+#[test]
+fn a_late_read_after_a_wear_keeps_the_wear_on_top_of_the_rows() {
+    let mut rig = hat_scene(Drain::NoService);
+
+    wear_hat(&mut rig);
+    late_read(&mut rig, vec![shirt_row()]);
+
+    assert_eq!(
+        model_records(&rig),
+        vec![shirt_record(), hat_record()],
+        "the read replaced the admitted base — the seed is gone and the shirt took \
+         its place — and the stretch the unread leg recorded replayed the hat over \
+         it (`AttachmentChanges::reconcile`, then `clear`)"
+    );
+    assert!(
+        !rig.scene.presences[&rig.owner].attachments_unread,
+        "the late read is an answer, so the stretch it replayed ends here"
+    );
+    let stored = stored_outfit(&mut rig.scene, rig.owner, "late-wear");
+    assert_eq!(
+        stored.outfit.attachments,
+        vec![shirt_record(), hat_record()],
+        "and the save, fired after the read, stores the list the wearer left"
+    );
+}
+
+/// (c) on the adding side through the clone door.
+#[test]
+fn a_late_read_after_a_wear_keeps_the_wear_in_the_cloned_bot() {
+    let mut rig = hat_scene(Drain::NoService);
+
+    wear_hat(&mut rig);
+    late_read(&mut rig, vec![shirt_row()]);
+
+    let seat = cloned_look(&mut rig);
+    assert_eq!(
+        seat.attachments,
+        vec![shirt_record(), hat_record()],
+        "the clone reads the list the late read left, the rows as its base and the \
+         session's wear on top"
+    );
+}
+
+/// The manager's (c) on the removing side, and the case that makes the removal
+/// observable: the late read answers the hat's **own** row, so a replay that did
+/// not carry the take-off would bring the hat back and the save would store it.
+/// `AttachmentsModule.cs` 859's `DetachAttachment` lifts on the unread leg too,
+/// the take-off is recorded, and the read replaces the base without lifting it.
+#[test]
+fn a_late_read_after_a_removal_keeps_the_removal_on_top_of_the_rows() {
+    let mut rig = hat_scene(Drain::NoService);
+
+    wear_hat(&mut rig);
+    take_off_hat(&mut rig);
+    late_read(&mut rig, vec![hat_row()]);
+
+    assert_eq!(
+        model_records(&rig),
+        Vec::<AttachmentRecord>::new(),
+        "the read brought the hat's row back and the stretch's take-off lifted it \
+         again, and the admitted record went with the base the read replaced"
+    );
+    let stored = stored_outfit(&mut rig.scene, rig.owner, "late-removal");
+    assert!(
+        stored.outfit.attachments.is_empty(),
+        "the save stored {} records and the hat came back with them",
+        stored.outfit.attachments.len()
+    );
+}
+
+/// (c) on the removing side through the clone door.
+#[test]
+fn a_late_read_after_a_removal_keeps_the_removal_in_the_cloned_bot() {
+    let mut rig = hat_scene(Drain::NoService);
+
+    wear_hat(&mut rig);
+    take_off_hat(&mut rig);
+    late_read(&mut rig, vec![hat_row()]);
+
+    let seat = cloned_look(&mut rig);
+    assert!(
+        seat.attachments.is_empty(),
+        "the clone wears what the owner wears, and the owner wears nothing: {} \
+         records came back with the hat's row",
+        seat.attachments.len()
     );
 }

@@ -9755,13 +9755,17 @@ impl TerrainFrame {
     /// post for the agent replaces the first, as the pin holds one appearance
     /// per presence, and a frame that has stopped refuses it.
     ///
-    /// `None` says the rows could not be read — a login `getavatar` that failed
-    /// (Q571g) — and the presence then wears nothing and remembers that it does
-    /// not know: [`TerrainFrame::queue_save`] sends the next save with no rows
-    /// so the worker keeps the resident's stored ones rather than replacing them
-    /// with a list this presence never saw. An empty vector is the different
-    /// answer — read, and nothing worn — and the save writes that one as an
-    /// empty row set.
+    /// `None` says no read answered — a login `getavatar` that failed (Q571g),
+    /// or a grid that configures no avatar service for the URI to fetch (Q899
+    /// FIX 1) — and the presence then wears the records its viewer link's look
+    /// carries and remembers that it does not know: [`TerrainFrame::arrive`]
+    /// seeds the model from those records, every wear and take-off the session
+    /// makes lands in that same list whatever the flag holds, and
+    /// [`Scene::queue_save`] sends the next save with no rows so the
+    /// worker keeps the resident's stored ones rather than replacing them with
+    /// a list this presence never saw. An empty vector is the different answer
+    /// — read, and nothing worn — and the save writes that one as an empty row
+    /// set.
     pub fn stored_attachments(
         &self,
         agent: Uuid,
@@ -15619,15 +15623,35 @@ fn answer(
             // Q571e: the stored `_ap_` rows the region posted for this viewer
             // land in the presence the pin builds its appearance into, and the
             // entry leaves either way so the map holds nothing for an agent no
-            // longer in flight. An arrival for an agent the scene already holds
-            // replays the rows rather than replacing the model: each key's
-            // clear lifts the appends the pass before it left at that raw
-            // point, so a point the new reply clears does not stay populated,
-            // and a point the reply does not name keeps its records
-            // (`AppearanceAttachments::load`).
+            // longer in flight. Q899 gave the drain the whole of the rule the
+            // presence's one list follows, and the post is what makes the
+            // arrival a login: a read that **really returned an answer** is the
+            // whole of what the resident wears and the session's own changes ride
+            // on top of it, and no answer — a failed `getavatar`, no avatar
+            // service configured, a read still behind the previous session's
+            // write — lays the circuit's admitted records as the base and marks
+            // the list unread. The base and the answer are the two halves of one
+            // question because the pin has one appearance and not two:
+            // `AttachmentsModule.cs` 1414 and 859 write the presence's own
+            // object, `BotManager.cs` 1610 copies it, and neither knows anything
+            // about a read.
+            //
+            // The read leg replaces rather than replays onto what the model
+            // holds, which is what Q571e's re-arrival note gave before Q899:
+            // each key's clear lifts the appends the pass before it left at that
+            // raw point, so a point the new reply clears does not stay
+            // populated, and a point the reply does not name no longer keeps its
+            // records either — the answer is the whole of what the resident
+            // wears, and the appearance the circuit carried is not part of it. A
+            // late read is the case that shows the difference: a hat worn while the
+            // list was unread is a change of the session's own, and the read
+            // that arrives after it replaces the admitted base and keeps the hat
+            // (`AttachmentChanges::reconcile` below), not the base with the hat
+            // beside it.
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
                 match rows {
                     Some(rows) => {
+                        avatar.appearance_attachments.clear();
                         avatar.appearance_attachments.load(&rows);
                         // Q887's review FIX 1: the rows are what the service
                         // still holds, and a save that has not fired yet has not
@@ -15649,18 +15673,61 @@ fn answer(
                         // failed read brings back (`AttachmentChanges::clear`).
                         avatar.attachment_changes.clear();
                     }
-                    // Q571g: the region's login `getavatar` failed, so this
-                    // presence wears nothing because it knows nothing, not
-                    // because the resident wears nothing. The flag is what the
-                    // next appearance save reads, and without it the save would
-                    // write an empty row set over the resident's stored ones —
-                    // `AvatarService.SetAvatar` deletes every row the written
-                    // appearance does not carry (`AvatarService.cs` 112 at
-                    // Pin10 `7dbaf74dd6`), so one transient service failure at
-                    // the login would take the saved attachments off at the next
-                    // save. The flag is written both ways: a re-arrival that
-                    // reads the rows wears them and saves them again.
-                    None => avatar.attachments_unread = true,
+                    // Q571g: no read answered — the region's login `getavatar`
+                    // failed, no avatar service is configured, or a row write
+                    // was still in flight when the circuit was admitted (Q917
+                    // FIX 6) — so this presence wears what its circuit admitted
+                    // and not what the resident wears, because it knows nothing.
+                    //
+                    // Q899 FIX 1 and FIX 3 are the records that admits. They come
+                    // off the viewer link the region attached, which carries
+                    // exactly the ones the circuit was admitted with, because
+                    // `login_attachments` answers the service's rows when the read
+                    // really returned one and the admitted appearance's records
+                    // when it did not, and `circuit_dispatch.rs`'s `outfit` puts
+                    // that answer on the look. Seeding here is the pin's
+                    // `Scene.cs` 3436 handing `CreateAndAddChildScenePresence` the
+                    // appearance and `ScenePresence.cs` 1239 assigning it, read on
+                    // the Ferroan side one post later — and it is what makes the
+                    // two owner copies below see the admission on a leg no read
+                    // answered (FIX 1) and see the session's own wear written into
+                    // it from the first frame (FIX 3), every wear and take-off the
+                    // session makes landing in this list whatever the flag holds.
+                    //
+                    // The seed replaces rather than joins, so a leg that answers
+                    // nothing twice — a reconnect the region posts `None` for —
+                    // wears the appearance its circuit carried this time and not
+                    // the one the session before it left. An agent with no viewer
+                    // link seeds the empty list the pin's parameterless
+                    // constructor holds.
+                    //
+                    // The flag is what the next appearance save reads, and
+                    // without it the save would write an empty row set over the
+                    // resident's stored ones — `AvatarService.SetAvatar` deletes
+                    // every row the written appearance does not carry
+                    // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so one
+                    // transient service failure at the login would take the
+                    // saved attachments off at the next save. Since Q899 it
+                    // decides the write-back and nothing else: the two owner
+                    // copies read the list whatever it holds. It is written both
+                    // ways: a re-arrival that reads the rows wears them and
+                    // saves them again.
+                    //
+                    // Nothing is replayed onto the base here, because the base
+                    // is the one the wear already wrote into: a change this
+                    // presence records is a change it already made to this same
+                    // list, and the stretch is cleared by the next read leg,
+                    // which replays it onto the rows that read brought.
+                    None => {
+                        if let Some(admitted) = scene
+                            .viewers
+                            .get(&agent)
+                            .map(|viewer| viewer.link.look.outfit.attachments.clone())
+                        {
+                            avatar.appearance_attachments.seed(&admitted);
+                        }
+                        avatar.attachments_unread = true;
+                    }
                 }
             }
             // `AddToPhysicalScene` (`ScenePresence.cs` 5550-5552) hands
@@ -23697,23 +23764,37 @@ impl Scene {
     /// off is still in the snapshot, so without the overlay the take-off
     /// reappears in the saved outfit and in every bot cloned from the owner.
     ///
-    /// Two gates stand in front of it. The presence must be a **viewer**,
+    /// One gate stands in front of it. The presence must be a **viewer**,
     /// because nothing rezzes or writes an NPC's records until Q899b and an
     /// overlay would erase the ones its seat look carries — the rejection
     /// `docs/found/Q899.md`'s third bullet records, and the half of it this
     /// answers: the seat keeps the rejection until Q899b gives it records of its
-    /// own. And the model must have been **read**, which `attachments_unread` is
-    /// the recorded mark of its not being. On the leg the login's `getavatar`
-    /// failed (Q571g) the region posted no rows, so the model holds nothing the
-    /// arrival did not drain, while the look holds the admitted appearance the
-    /// region fell through to (`crates/ferroan-region/src/avatar.rs`'s
-    /// `login_attachments`, whose `None` leg is this one) — the same
-    /// `AvatarData` the pin packs its own presence from at `LLLoginService.cs`
-    /// 1070–1073 over `AvatarService.cs` 57–60, and the same one
-    /// `AvatarServerPostHandler.cs` 106 answers. There the look is the closer of
-    /// the two and not the model, and the pin reaches no such leg at all: a
-    /// failed read throws, its `catch` at 691–696 logs the agent out, and the
-    /// wear the delta records is one Ferroan alone can make.
+    /// own.
+    ///
+    /// `attachments_unread` is not a gate, and since Q899 it decides nothing
+    /// here. It used to stand in front of the model, and on the leg the login's
+    /// `getavatar` failed (Q571g) it stood the model down in favour of the
+    /// snapshot — which threw away every wear and take-off the session had made,
+    /// because those write the model and the look never sees them again (FIX 3).
+    /// The reason it was there was that the model held nothing on that leg: the
+    /// region posted no rows, the arrival drained nothing, and the model stayed
+    /// at the constructor's empty half while the look held the admitted
+    /// appearance `login_attachments` fell through to
+    /// (`crates/ferroan-region/src/avatar.rs`) — the same `AvatarData` the pin
+    /// packs its own presence from at `LLLoginService.cs` 1070–1073 over
+    /// `AvatarService.cs` 57–60, and the same one `AvatarServerPostHandler.cs`
+    /// 106 answers. The model now starts from those same admitted records
+    /// (`Request::Arrive`'s seed), so the two answers agree on the base and the
+    /// model is the wider of the two wherever the session wrote into it. The pin
+    /// reaches no such leg at all: a failed read throws, its `catch` at 691–696
+    /// logs the agent out, and it has one object to copy either way.
+    ///
+    /// What the flag still decides is the write-back, at
+    /// [`Self::queue_save`]: a presence that never read carries `None` rather
+    /// than a list, because `AvatarService.SetAvatar` deletes every stored row
+    /// the written appearance does not carry (`AvatarService.cs` 112 at Pin10
+    /// `7dbaf74dd6`). Whether the stored rows were read may decide that and
+    /// nothing else.
     fn owned_appearance(&self, owner: Uuid, look: &AvatarLook) -> crate::npc::NpcAppearance {
         let mut appearance = crate::bot::look_appearance(look);
         if let Some(rows) = self.now_wearing.get(owner) {
@@ -23721,7 +23802,6 @@ impl Scene {
         }
         if self.viewers.contains_key(&owner)
             && let Some(avatar) = self.presences.get(&owner)
-            && !avatar.attachments_unread
         {
             appearance.outfit.attachments = avatar.appearance_attachments.get_attachments();
         }
@@ -46096,7 +46176,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// avatar: [`character::work_for`] creates one for each stepping presence that
 /// holds none on the next heartbeat (`frame/character.rs` 924-964), and a
 /// refused post drops the unplaced ones again so the reconcile asks
-/// (`frame.rs` 17588, [`character::forget_unplaced`]). Gating on the seat alone
+/// (`frame.rs` 20250–20252, [`character::forget_unplaced`]). Gating on the seat alone
 /// therefore left the window between an arrival and its first heartbeat to the
 /// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
 /// on its standing branch (`walk.rs` 82, 94) — 27.1 over a 25.0 m cell against the 26.06
@@ -68111,7 +68191,7 @@ mod tests {
     /// map carries. The stand is also what makes the second sit land. Without
     /// it the second `SendSitResponse` still writes the new occupancy (3528,
     /// `AddSittingAvatar`) but `HandleAgentSit`'s own already-sitting gate
-    /// (3797–3801, which `frame.rs` 21448–21460 ports) returns before it moves
+    /// (3797–3801, which `frame.rs` 22990–22999 ports) returns before it moves
     /// the seat, so the presence stays on the first part and the map holds both
     /// entries. The other half of 3585–3600 — the same-part "already sitting
     /// here, ignore" return at 3586–3588 — is not observable in this port and

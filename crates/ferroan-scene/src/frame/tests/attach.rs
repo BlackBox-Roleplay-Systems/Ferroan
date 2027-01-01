@@ -2342,13 +2342,17 @@ fn armed_by_wear_save(
         .expect("the save the wearer's own door armed")
 }
 
-/// A post of `None` is a login `getavatar` that failed, and the presence then
-/// wears nothing *because it knows nothing* (Q571g's third FIX). The arrival
-/// marks it, and the save the presence arms carries `None` and not an empty
-/// list: the service's write deletes every stored row the written appearance
-/// does not carry (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so an empty
-/// list here would take a resident's saved attachments off at the first save
-/// after one transient service failure at the login.
+/// A post of `None` says no read answered — a login `getavatar` that failed
+/// (Q571g's third FIX), or a grid that configures no avatar service (Q899 FIX
+/// 1) — and the presence then wears only what it knows. This rig's viewer link
+/// carries the look `open_stored_viewer` builds, whose outfit is the default, so
+/// what it knows is nothing and the arrival's seed (Q899 FIX 1) lays nothing over
+/// the constructor's empty half. The arrival marks the presence, and the save it
+/// arms carries `None` and not an empty list: the service's write deletes every
+/// stored row the written appearance does not carry (`AvatarService.cs` 112 at
+/// Pin10 `7dbaf74dd6`), so an empty list here would take a resident's saved
+/// attachments off at the first save after one transient service failure at the
+/// login.
 #[test]
 fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
     let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
@@ -2711,7 +2715,7 @@ fn a_rearrival_that_reads_the_rows_ends_the_record_with_them() {
 /// left the service's rows alone, so the wearer's stored item A is still at
 /// point 5; the wearer replaces it with their own B, and before the save
 /// deadline a second arrival reads A back. The reader emits a point's clear row
-/// before that point's appends (`crates/ferroan-region/src/avatar.rs` 187, over
+/// before that point's appends (`crates/ferroan-region/src/avatar.rs` 389–400, over
 /// `IAvatarService.ToAvatarAppearance` 406 at Pin10 `7dbaf74dd6`), so the rows
 /// below are the pair a real reply carries and not one row.
 ///

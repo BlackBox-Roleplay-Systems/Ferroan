@@ -272,6 +272,32 @@ impl AppearanceAttachments {
         true
     }
 
+    /// The appearance the pin builds at the presence's construction and the
+    /// wearer's own writes then land in: `Scene.cs` 3436 hands
+    /// `CreateAndAddChildScenePresence` the circuit's `aCircuit.Appearance` and
+    /// `ScenePresence.cs` 1239 assigns it, so the dictionary this model stands
+    /// for is that appearance's and not an empty one (Q899 FIX 1 and FIX 3).
+    /// `Unpack`'s attachment loop appends every element with the point as
+    /// written and no strip (1055), so the records go in through
+    /// [`Self::append`] in the order they arrive, and an element naming an item
+    /// the point already holds is dropped there (206) as `AppendAttachment`
+    /// drops one at 596–600.
+    ///
+    /// The [`Self::clear`] in front is the pin's own: `new AvatarAppearance(map)`
+    /// unpacks into a dictionary its constructor built, so a presence re-admitted
+    /// starts from this session's records and not from the last session's beside
+    /// them. The caller is [`Request::Arrive`]'s `None` leg, which lays the base
+    /// `login_attachments` answers when no read returned — the admitted
+    /// appearance's records projected through `AppendAttachment` — while the leg
+    /// a read answered takes the other through [`Self::load`], and the two are
+    /// the records the circuit seats and [`Scene::owned_appearance`] copies.
+    pub(super) fn seed(&mut self, records: &[AttachmentRecord]) {
+        self.clear();
+        for record in records {
+            self.append(record.clone());
+        }
+    }
+
     /// `IAvatarService.ToAvatarAppearance`'s `_ap_` read (397–413), the login
     /// replay Q571e lands: the rows the region parsed off the `getavatar`
     /// reply go in through [`Self::set_attachment`] in the order they were
@@ -284,13 +310,15 @@ impl AppearanceAttachments {
     /// The pin clears the raw point before each key's appends (406,
     /// `SetAttachment(point, UUID.Zero, UUID.Zero)`), and the removal lifts
     /// the appends an earlier key left at the same raw point: the "empty and
-    /// extended slots" fixture keeps `…0032` alone at point 5, and the clear
-    /// lands on a presence that already holds rows too, because
-    /// `Request::Arrive` replays onto the existing model. The rows carry the
-    /// clear so the replay lifts what the pin lifts, and the answers are
-    /// dropped as the pin's reader drops them; a repeated replay lands the
-    /// same model, because each key's clear lifts the pass before it before
-    /// its own appends land again.
+    /// extended slots" fixture keeps `…0032` alone at point 5. Q899's arrival
+    /// empties the model before it replays, so on that one path the row's own
+    /// clear has nothing left to lift and is kept anyway: the pin's reader
+    /// issues it at 406 whatever the model holds, [`load`] is this model's
+    /// method and not the arrival's, and this module's own replay tests call it
+    /// over a model that already holds rows. The answers are dropped as the
+    /// pin's reader drops them; a repeated replay lands the same model, because
+    /// each key's clear lifts the pass before it before its own appends land
+    /// again.
     ///
     /// A key's clear also frees its slot, and its own append then takes the
     /// head of the free list back: the key's own slot when the clear named the
@@ -415,14 +443,15 @@ impl AppearanceAttachments {
     /// ends the attachment physics, and never reaches the appearance. The two
     /// are separate clears in the pin and stay separate here — this one is
     /// `avatar.appearance_attachments`, and the presence's list is
-    /// [`Scene::clear_attachments`], which Q571h's three exits reach. No
-    /// Ferroan caller yet, so the gate keeps a non-test build quiet.
+    /// [`Scene::clear_attachments`], which Q571h's three exits reach. Its other
+    /// caller is [`Self::seed`], where the empty dictionary is not the pin's
+    /// `ClearAttachments` but the one `new AvatarAppearance(map)` unpacks into
+    /// (Q899).
     ///
     /// The slots go with the records and the free list with them: measured on
     /// .NET 10.0.15, a `Clear` leaves a slot an earlier `Remove` had freed
     /// unclaimed, so the next key the dictionary creates takes a new slot at
     /// the front of the entry array and not the hole (docs/found/Q899.md).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn clear(&mut self) {
         self.points.clear();
         self.slots.clear();

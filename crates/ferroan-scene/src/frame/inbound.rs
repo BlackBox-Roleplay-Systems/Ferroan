@@ -1433,24 +1433,41 @@ pub(super) struct Avatar {
     /// `AvatarLook.outfit.attachments` (Q899), and the two are not kept in step:
     /// the pin has one dictionary on one appearance and Ferroan has the model
     /// here plus the copy the look was built with, so a wear or a take-off after
-    /// the arrival moves this field and not the snapshot. What the snapshot is
-    /// for is the door that reads a look rather than a presence — the outfit save
-    /// and the two bot doors — and for those the pin's own source is the
-    /// appearance the look was copied from, so a viewer's save stores the state
-    /// the arrival read. [`crate::outfit::worn_attachments`] builds the snapshot
-    /// from these same rows through this model's `load`, so the clear rule has
-    /// one implementation. Q899b is the row that rezzes an NPC's records and
-    /// keeps the two together.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// the arrival moves this field and not the snapshot.
+    ///
+    /// The snapshot is the base this model starts from, on the leg no read
+    /// answered: [`Request::Arrive`]'s seed lays those records in here as
+    /// `Scene.cs` 3436 seats the circuit's appearance into the presence it
+    /// creates (Q899 FIX 1). Both owner doors read this model rather than the
+    /// snapshot, because the pin's `BotManager.cs` 1610 and 507–514 copy the
+    /// presence's own appearance and the viewer's own packets have since written
+    /// into it — a hat the viewer attached is attached here and not in the
+    /// snapshot, and a hat the viewer took off is still in the snapshot (Q899
+    /// FIX 3). A presence that is not a viewer answers the snapshot instead,
+    /// because nothing rezzes or writes an NPC's records until Q899b.
+    /// [`crate::outfit::worn_attachments`] builds the snapshot from these same
+    /// rows through this model's `load`, so the clear rule has one
+    /// implementation.
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     /// Whether this presence's stored `_ap_` rows were never read (Q571g). The
     /// region posts them between the attach and the arrival
-    /// (`TerrainFrame::stored_attachments`), and a login `getavatar` that failed
-    /// posts nothing at all rather than an empty list: the rows are unknown, and
-    /// [`TerrainFrame::queue_save`] then sends the save with `None` so the
-    /// worker keeps the stored rows instead of replacing them with a list this
-    /// presence never saw. A successful post clears it, so a re-arrival that
-    /// reads the rows wears them and saves them.
+    /// (`TerrainFrame::stored_attachments`), and two legs answer `None` rather
+    /// than an empty list: a login `getavatar` that failed, and a grid that
+    /// configures no avatar service for the URI to fetch (Q899 FIX 1). The rows
+    /// are unknown either way, and [`Scene::queue_save`] then sends the
+    /// save with `None` so the worker keeps the stored rows instead of replacing
+    /// them with a list this presence never saw — `AvatarService.SetAvatar`
+    /// deletes every stored row the written appearance does not carry
+    /// (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`).
+    ///
+    /// That write-back is the whole of what the flag decides since Q899. It used
+    /// to stand in front of the attachment model at
+    /// [`Scene::owned_appearance`] too, and the arrival's seed is what
+    /// replaced it: the model now starts from the records the look carries on
+    /// exactly this leg, so both owner doors read the live list whatever it holds
+    /// and a wear or take-off the session makes survives it (FIX 3). A
+    /// successful post clears it, so a re-arrival that reads the rows wears them
+    /// and saves them.
     pub(super) attachments_unread: bool,
     /// The explicit attachment changes this presence made while
     /// `attachments_unread` held (Q887): one record per wear and per take-off,

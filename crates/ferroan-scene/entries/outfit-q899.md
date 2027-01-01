@@ -87,20 +87,38 @@ take-off (859) write the presence's own `AppearanceAttachments` model — the sa
 object the pin's 1610 copies — and the look never sees those writes again, so a
 hat the viewer attached was not attached in the saved outfit and a hat the viewer
 took off came back in it. `Scene::owned_appearance` now lays the model's records
-over the snapshot's, and two gates stand in front of it. The presence must be a
+over the snapshot's, and one gate stands in front of it. The presence must be a
 **viewer**: nothing rezzes or writes an NPC's model until Q899b, so an NPC seat's
 model is empty and an unguarded overlay would erase the records its seat look
 carries, which is the rejection
 [docs/found/Q899.md](../../../docs/found/Q899.md)'s third bullet records and the
 half of it FIX 3 answers — the seat keeps the rejection until Q899b gives it
-records of its own. And the model must have been **read**, `attachments_unread`
-being the recorded mark of its not being: on Q571g's leg the region posted no
-rows, the model holds nothing the arrival did not drain, and the look holds the
-admitted appearance `login_attachments` (`crates/ferroan-region/src/avatar.rs`)
-fell through to — the same `AvatarData` the pin packs its own presence from at
-`LLLoginService.cs` 1070–1073 over `AvatarService.cs` 57–60 — so there the look
-is the closer of the two and not the model. What that leg leaves open is
-[docs/found/Q899.md](../../../docs/found/Q899.md)'s bullet of 2027-01-01.
+records of its own.
+
+A second gate stood there and the review's round removed it, with the reason it
+was load-bearing (Q899 FIX 1). It was `attachments_unread`: on Q571g's leg the
+region posted no rows, the model held nothing the arrival did not drain, and the
+look held the admitted appearance `login_attachments`
+(`crates/ferroan-region/src/avatar.rs`) fell through to — the same `AvatarData`
+the pin packs its own presence from at `LLLoginService.cs` 1070–1073 over
+`AvatarService.cs` 57–60 — so there the look was the closer of the two and not
+the model, and every wear and take-off the session made after that failed read
+was thrown away with it, because those write the model and the look never sees
+them again. The reason the gate was there was that the model held nothing, so the
+fix is to the model and not the gate: `Request::Arrive`'s `None` leg now **seeds**
+it from the look's records (`AppearanceAttachments::seed`,
+`frame/scene_detach.rs`), as `Scene.cs` 3436 seats the circuit's appearance into
+the presence it creates and `ScenePresence.cs` 1239 assigns it. The two answers
+then agree on the base, and the model is the wider of them wherever the session
+wrote into it. The same review round gave that leg a second source: the empty-URI
+leg of `avatar::load` answered `Some(empty)`, a read saying the resident wears
+nothing, on a grid that configures no avatar service at all, so the arrival
+drained it as an answer, cleared `attachments_unread`, and the next save wrote an
+empty row set over the stored rows (`AvatarService.cs` 112 deletes every row the
+written appearance does not carry) with nothing left to fall back on. It answers
+`None` now, which is the leg the seed reads and the one `login_attachments`
+already fell through on. What the flag decides since is the write-back at
+[`Scene::queue_save`](../src/frame.rs) and nothing else.
 
 FIX 2's three cases are `src/frame/tests/outfit_save_q899.rs`, on a hand-built `Scene`
 rather than a `TerrainFrame` because both doors and the fold are `Scene` methods,
@@ -122,7 +140,7 @@ alone fails all three with this row's own figures — the two replacement cases
 with `[14141414-1414-1414-1414-141414141414]` against `[21212121-2121-2121-2121-212121212121]`
 and the clear with the shirt still in it — so none is vacuous.
 
-FIX 3's four cases are the same file's other half, on the same hand-built `Scene`
+FIX 3's cases are the same file's other half, on the same hand-built `Scene`
 and carrying the same look-snapshot assertion.
 `a_hat_the_viewer_attached_is_in_the_stored_outfit` and
 `a_hat_the_viewer_took_off_is_gone_from_the_stored_outfit` drive the packet the
@@ -140,9 +158,36 @@ seats as `frame/tests/detach.rs`'s scene seats its own.
 whose model holds a record and then saves the **bot's** outfit — the only cheap
 state where `root_look` answers a seat look and no viewer link exists, so the
 viewer gate is the whole of what stands between the two.
-`a_hat_worn_after_a_failed_login_read_leaves_the_admission_in_the_stored_outfit`
-drives the `None` post, which is what gives the gate's second condition a witness
-and not only a reason. Removing the overlay fails the first three with the
-snapshot's record against the model's and the take-off's stored one record against
-none; removing the viewer gate fails the NPC case with `[]`; and removing the
-unread gate fails the fourth with the model's record against the admission's.
+Removing the overlay fails the first two with the snapshot's record against the
+model's and the take-off's stored one record against none; removing the viewer
+gate fails the NPC case with `[]`.
+
+The review's own round adds eight cases at the foot of the file and changes one of
+these three with them. The case the round deletes,
+`a_hat_worn_after_a_failed_login_read_leaves_the_admission_in_the_stored_outfit`,
+required the **loss** — the look's admission standing in for the model's wear and
+take-off, which was the unread gate's witness — and that is the behaviour the seed
+removes, so it is replaced by
+`a_hat_worn_after_a_failed_login_read_is_in_the_stored_outfit` and its clone twin,
+both of which require the admission and the hat together. The eight are the
+review's four causes through both doors: no service and failed read are the `None`
+post's two legs, each asserted through `stored_outfit` and through a `create_bot`
+clone, and the second pair is the manager's (c) — a read that arrives after the
+session has changed the outfit replaces the admitted base with its own rows and
+keeps the session's change on top through `AttachmentChanges::reconcile`, on the
+adding side and on the removing side. The removing pair answers the hat's **own**
+row, so a replay that did not carry the take-off would bring the hat back and the
+save would store it. Each case asserts the stored or cloned symptom first and the
+explaining legs after it.
+
+The late-read rig re-arrives through `Request::Arrive` alone and not through
+`seat_viewer_root`, whose opening `Request::Pose` would replace the rooted
+presence whole — model, unread flag and the recorded stretch alike — and leave the
+read answering onto an empty list.
+[docs/found/Q899.md](../../../docs/found/Q899.md)'s `Request::Pose` bullet records
+that, and the `fresh` gate the same shape cost the seed first. Removing the seed
+fails the first four of the eight — the two no-service cases with `[]` and the
+two failed-read cases with the hat alone, against the admission and the hat;
+removing the reconcile fails the last four with the rows alone — `[shirt]`
+against `[shirt, hat]` on the adding side, and the hat's row back against nothing
+on the removing side.
