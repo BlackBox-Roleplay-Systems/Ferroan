@@ -368,9 +368,9 @@ impl InventoryClient {
     /// compares against `PermissionMask.Transfer | PermissionMask.Copy`. Answering
     /// 0 instead would collide with the no-row face above and read as "no
     /// permissions" where the pin reads every bit set. The parse is `i32` and not
-    /// wider, as the connector's `int.TryParse` is: a digit string past int32
-    /// refuses there and answers 0 at 687, where a wider parse would carry a
-    /// number the pin cannot hold.
+    /// wider, as the connector's `int.TryParse` is — a digit string past int32
+    /// refuses there and answers 0 at 687, where a wider parse would carry a number
+    /// the pin cannot hold — and it trims by that rule and not `str::trim`'s.
     ///
     /// The reply goes through [`Decode::Throwing`], as [`update_item`]'s and
     /// [`move_items`]' do, and this is the tenth site: `GetAssetPermissions`
@@ -392,15 +392,15 @@ impl InventoryClient {
     ) -> Result<u32, InventoryError> {
         let body = format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}");
         let reply = self.post_raw_stream(&body).await?;
-        // `text_field` takes `Field::Str` and `Field::Uuid` and no other variant,
-        // as the connector's `retRes is string res` at 680 does, and the trim
-        // stands in for `int.TryParse`'s `NumberStyles.Integer`, which allows
-        // leading and trailing white. The parser hands an element's text over as
-        // `Field::Str` whatever it reads (`crates/ferroan-http/src/xml.rs`
-        // 700–705), so the captured `<RESULT>63</RESULT>` arrives as text and not
-        // as a number this would drop.
+        // `text_field` takes `Field::Str` and `Field::Uuid` and nothing else, as the
+        // connector's `retRes is string res` at 680 does, and the parser hands an element's
+        // text over as `Field::Str` whatever it reads (`crates/ferroan-http/src/xml.rs`
+        // 700–705), so the captured `<RESULT>63</RESULT>` arrives as text and not a number.
+        // The parse is the pin's own and not `str::trim`'s: `ferroan_services::parse_i32`
+        // is `Int32.TryParse`, which trims U+0009–U+000D and U+0020 and a trailing NUL,
+        // while `trim` strips every Unicode white, so `\u{a0}63` is 0 here as at 687.
         let permissions = text_field(&reply, "RESULT")
-            .and_then(|text| text.trim().parse::<i32>().ok())
+            .and_then(ferroan_services::parse_i32)
             .unwrap_or(0);
         Ok(permissions as u32)
     }
@@ -2005,6 +2005,139 @@ mod tests {
                 .expect("the stub answers"),
             u32::MAX,
             "the pin's `(uint)(-1)`, not the 0 an unreadable result answers"
+        );
+    }
+
+    /// Every spelling the pinned runtime itself answered for `Int32`, driven end
+    /// to end through a service reply (Q931's first-pass review).
+    ///
+    /// `NumberStyles.Integer` trims U+0009 through U+000D and U+0020 and nothing
+    /// else, and `str::trim` strips every Unicode `White_Space` character, so the
+    /// two parsers part company on a `RESULT` wrapped in a non-breaking space, a
+    /// next line or a figure space: the number under a `trim()` and 0 under the
+    /// pin's rule. The read is the second of the two, and the expectations here
+    /// are the fixture's own recorded answers —
+    /// `fixtures/friends/dotnet-parse.json`'s `integer_cases`, written by
+    /// `cargo xtask friends parse-generate` from the pin's assemblies under both
+    /// cultures — and not literals copied out of a document.
+    ///
+    /// Eight of the twenty spellings are skipped, and the reason is the pin's own
+    /// reader and not this one's: a NUL and the controls below U+0020 other than
+    /// tab, LF and CR sit outside the XML 1.0 `Char` production, so the document
+    /// is unreadable at `push_xml_char` (`crates/ferroan-http/src/xml.rs` 291–298
+    /// over `is_xml_char` 245–250) and `int.TryParse` never sees the spelling end
+    /// to end at either parser. `ferroan_services` holds those eight against the
+    /// same recording.
+    ///
+    /// The document's shape is `a_negative_result_keeps_its_bits`'s, and that test
+    /// is what proves the shape reaches the parse rather than a `None`: it
+    /// answers `u32::MAX` and not the 0 an unreadable `RESULT` would. The four
+    /// spellings that carry the divergence are each asserted to be one
+    /// `str::trim` changes, so the loop cannot pass by carrying a case both
+    /// parsers read the same.
+    #[tokio::test]
+    async fn every_recorded_result_spelling_answers_as_the_pin_does() {
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::parse_str(PERM_ASSET).expect("the capture's asset");
+        let recorded: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/friends/dotnet-parse.json"))
+                .expect("the friends fixture parses");
+        assert_eq!(
+            recorded["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the fixture was recorded at the row's pin"
+        );
+        let cases = recorded["integer_cases"]
+            .as_array()
+            .expect("the recorded integer cases are a list");
+        assert!(
+            !cases.is_empty(),
+            "the fixture records the spellings this read has to survive"
+        );
+
+        let mut compared = 0;
+        let mut skipped = 0;
+        let mut witnessed = Vec::new();
+        for case in cases {
+            let id = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every recorded case carries a label"));
+            let spelling = case["spelling"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id}: the spelling is text"));
+            if spelling
+                .chars()
+                .any(|ch| ch < '\u{20}' && !matches!(ch, '\t' | '\n' | '\r'))
+            {
+                skipped += 1;
+                continue;
+            }
+
+            let answer = &case["answers"]["invariant"];
+            let ok = answer["ok"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{id}: the recorded answer carries `ok`"));
+            let want = answer["value"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{id}: the recorded answer carries a value"));
+            for culture in ["invariant", "en_us"] {
+                let other = &case["answers"][culture];
+                assert_eq!(
+                    other["ok"].as_bool(),
+                    Some(ok),
+                    "{id}: the pin's two cultures agree on whether it parsed"
+                );
+                assert_eq!(
+                    other["value"].as_i64(),
+                    Some(want),
+                    "{id}: the pin's two cultures agree on the number"
+                );
+            }
+
+            let (_, client) = stub_inventory_with(
+                format!(
+                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>{spelling}</RESULT>\
+                     </ServerResponse>"
+                ),
+            )
+            .await;
+            let got = client.get_asset_permissions(owner, asset).await.unwrap_or_else(|error| {
+                panic!("{id}: the stub serves a document the reader carries: {error}")
+            });
+            assert_eq!(
+                got,
+                if ok { want as u32 } else { 0 },
+                "{id}: the pin answered {ok} {want} for {spelling:?}"
+            );
+
+            if matches!(
+                id,
+                "nbsp-leading" | "nbsp-trailing" | "nel-leading" | "figure-space-trailing"
+            ) {
+                assert_ne!(
+                    spelling.trim(),
+                    spelling,
+                    "{id} must be a spelling `str::trim` changes, or the case witnesses \
+                     nothing"
+                );
+                witnessed.push(id);
+            }
+            compared += 1;
+        }
+
+        assert_eq!(
+            compared + skipped,
+            cases.len(),
+            "every recorded case was compared or skipped for the reason above"
+        );
+        assert_eq!(
+            witnessed,
+            ["nbsp-leading", "nbsp-trailing", "nel-leading", "figure-space-trailing"],
+            "the four spellings that tell the two parsers apart were all compared"
+        );
+        assert!(
+            skipped > 0,
+            "the reader refuses the NUL spellings, so the skip branch ran: {skipped}"
         );
     }
 
