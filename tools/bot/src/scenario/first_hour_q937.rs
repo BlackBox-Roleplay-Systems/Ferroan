@@ -11,7 +11,20 @@
 //!   [`super::super::set_appearance`], which owns the fixture. This file reads the
 //!   same fixture and posts the same packet, and waits for the rebroadcast the
 //!   pin's appearance timer sends to every *other* viewer
-//!   (`SendAppearanceToAllOtherAgents`, two seconds after the edit).
+//!   (`SendAppearanceToAllOtherAgents`, two seconds after the edit). It also puts an
+//!   item on **first** and asks what the region has stored as worn **after**, because
+//!   the rebroadcast alone says nothing about wearing: a bake is stored and
+//!   rebroadcast whether or not anything was worn, so the row used to say PASS for a
+//!   step that had put nothing on. `AgentIsNowWearing` (383) is the packet that says
+//!   an item went on and its handler writes nothing on the circuit
+//!   (`AvatarFactoryModule.cs` 1311-1350), so the only reply that reports a stored
+//!   set is `AgentWearablesUpdate` (382) to an `AgentWearablesRequest` (381). Ferroan
+//!   has no arm for the 383 at this commit — no mention of it in
+//!   `crates/ferroan-client/src/circuit.rs` or anywhere else in the workspace — so its
+//!   answer is the set it seated at login and the row is expected to PASS on the pin
+//!   and **FAIL** on Ferroan. That is a wrong answer and not a silence, so no gaps
+//!   line can list it; Q917 is the item that closes the door and the report of this
+//!   round says so.
 //! * `upload-texture` and `upload-mesh` — an upload is a CAPS exchange and not a
 //!   circuit packet, so neither is [`super::knock`]'s question. Both live here,
 //!   against `NewFileAgentInventory`, and both answer through [`Knock::Heard`]
@@ -165,11 +178,17 @@
 //! No new limit. Both uploads are bounded by `BODY_LIMIT` inside the two POST
 //! helpers, every size this file sends is a compile-time constant, and the one new
 //! bound is a **time** one: `crate::login`'s HTTP client waits 90 s for a reply,
-//! which is six times [`first_hour::STEP_WAIT`], so each step's whole exchange is
-//! wrapped in a timeout of the walk's own wait. An exchange that overruns it
+//! which is six times [`first_hour::STEP_WAIT`], so an exchange that posts over HTTP
+//! is wrapped in a timeout of the walk's own wait. An exchange that overruns it
 //! records MISSING — the request went out and nothing came back inside the wait,
 //! which is the one verdict a gaps line can excuse — and an HTTP failure is not a
 //! silence and is recorded as one.
+//!
+//! A step that waits on circuits is bounded by its own waits' deadlines and not by
+//! that wrapper: [`wait_on`] runs to [`first_hour::STEP_WAIT`] and `change-clothes`
+//! runs two of them, the look and then the stored set, so its whole exchange is two
+//! waits of fifteen seconds and not one of them wrapped. The three upload steps each
+//! have one.
 //!
 //! The shirt step's asset is the one size in this module that is not a compile-time
 //! constant: the step posts `Harness.texture`, the JPEG 2000 codestream the run was
@@ -194,9 +213,10 @@ use std::time::Instant;
 
 use ferroan_llsd::Llsd;
 use ferroan_protocol::msgs::{
-    AgentSetAppearance, AssetUploadComplete, AssetUploadRequest, AvatarAppearance,
-    UpdateCreateInventoryItem, UpdateInventoryItem, agent_set_appearance, asset_upload_request,
-    avatar_appearance, update_inventory_item,
+    AgentIsNowWearing, AgentSetAppearance, AgentWearablesRequest, AgentWearablesUpdate,
+    AssetUploadComplete, AssetUploadRequest, AvatarAppearance, UpdateCreateInventoryItem,
+    UpdateInventoryItem, agent_is_now_wearing, agent_set_appearance, agent_wearables_request,
+    asset_upload_request, avatar_appearance, update_inventory_item,
 };
 use ferroan_protocol::{IncomingPacket, Msg, MsgId};
 use uuid::Uuid;
@@ -290,7 +310,11 @@ pub(super) async fn knock(
     context: &Context,
 ) -> Knock {
     match step.id {
-        "change-clothes" => clothes(owner, chat, built).await,
+        "change-clothes" => {
+            // The item is drawn here and not inside `clothes`, so that this
+            // module's own tests can hand a region the reply that names it.
+            clothes(owner, chat, built, Uuid::new_v4()).await
+        }
         "upload-texture" => upload(harness, context, false).await,
         "upload-mesh" => upload(harness, context, true).await,
         "edit-shirt-save" => shirt(harness, owner, chat, built, context).await,
@@ -337,8 +361,17 @@ const BAKED_FACES: [(Uuid, u8); 4] = [
 const SIZE: [f32; 3] = [0.45, 0.6, 1.95];
 const VISUAL_PARAMS: [u8; 3] = [9, 8, 7];
 
-/// Post the viewer's bake pass and wait for the region to store it and send it back
-/// to the **other** viewer.
+/// Put on a different item, post the viewer's bake pass, wait for the region to
+/// store the look and send it back to the **other** viewer, and then ask the region
+/// what it has stored as worn.
+///
+/// The three posts are in the viewer's order and the middle one is not the last word.
+/// `AgentIsNowWearing` (383) is what says an item went on, and without it the step
+/// changed no clothes: the bake alone is an `AgentSetAppearance`, which the region
+/// stores and rebroadcasts whether or not anything was worn, so the row used to say
+/// PASS for a step that had put nothing on. The wearing is silent on the circuit --
+/// [`now_wearing`] cites the handler -- so what follows it is the question the region
+/// can only answer from the set it stored: [`wearables_request`] and [`worn_read`].
 ///
 /// The packet is the one [`super::super::set_appearance`] rebuilds from the same
 /// fixture and proves against the pinned C#'s recorded datagram. It is duplicated
@@ -373,26 +406,220 @@ const VISUAL_PARAMS: [u8; 3] = [9, 8, 7];
 /// An appearance carrying the entry that was *sent* is recorded as a wrong reply
 /// rather than ignored: it says the region echoed the bake pass instead of storing
 /// the conversion, which is the one failure of this step a viewer would see.
-async fn clothes(owner: &mut Session, chat: &mut Session, built: &mut Built) -> Knock {
+async fn clothes(owner: &mut Session, chat: &mut Session, built: &mut Built, worn: Uuid) -> Knock {
     let agent = owner.agent();
     // Copied out before the post, so the reader below can compare a sender against
     // the walker's id while `owner` is still borrowed mutably by the wait.
     let (walker, session_id) = (agent.agent_id, agent.session_id);
+    // A fresh item id, for the reason [`shirt`] gives for its transaction: the id is
+    // what the region stores, and a second run of the walk must not find the first
+    // one's still in the slot. The step's claim is that the region keeps what the
+    // viewer says it is wearing, so the item has to be one the slot did not already
+    // hold -- `MergeNowWearing` replaces a listed slot with exactly the listed items
+    // (`AvatarFactoryModule.cs` 1400-1404 at Pin10 `7dbaf74dd6`), and a slot handed
+    // the item it already holds changes nothing and persists nothing. It is a parameter
+    // and not drawn here so that a test can hand the region the reply that names it.
+    let wearing = now_wearing(walker, session_id, worn);
+    if let Err(error) = owner.send(&wearing, true).await {
+        return Knock::Refused(error.to_string());
+    }
     let message = appearance_post(walker, session_id);
     if let Err(error) = owner.send(&message, true).await {
         return Knock::Refused(error.to_string());
     }
+    let appearance = wait_on(
+        owner,
+        chat,
+        built,
+        AvatarAppearance::ID,
+        &|packet| appearance_read(walker, packet),
+        AnswerOn::Observer,
+    )
+    .await;
+    if appearance.answer.is_none() {
+        // The rebroadcast did not come, so there is no stored look to ask about and
+        // the step ends on the appearance's own words. Asking what is worn after a
+        // region that never stored the appearance would report the second fault as
+        // the first, and the two are different: one is a look the region dropped and
+        // the other an item it never heard of.
+        return Knock::Heard(appearance);
+    }
+    let request = wearables_request(walker, session_id);
+    if let Err(error) = owner.send(&request, true).await {
+        return Knock::Refused(error.to_string());
+    }
+    // The look is a precondition and not the answer, so a second wait that heard
+    // nothing leaves the step with nothing and not with the appearance's own name:
+    // the claim this step makes is that the region **kept** what was worn, and the
+    // only packet on either circuit that reports what a region has stored as worn is
+    // the one waited for here. Handing the appearance's [`Heard`] back instead is
+    // what this step did before it sent a 383 at all, and it recorded PASS for a
+    // region that rebroadcast a conversion and never heard of the item.
+    //
+    // The two waits' words are not merged, because [`Heard`] has three fields and
+    // [`super::resolve`] reads them as a rank: a wrong reply or a circuit failure
+    // from this wait is already the row's note, and silence is, and that the look
+    // came first is recorded in [`Built`], which both waits noted every packet into.
     Knock::Heard(
         wait_on(
             owner,
             chat,
             built,
-            AvatarAppearance::ID,
-            &|packet| appearance_read(walker, packet),
-            AnswerOn::Observer,
+            AgentWearablesUpdate::ID,
+            &|packet| worn_read(walker, worn, packet),
+            AnswerOn::Either,
         )
         .await,
     )
+}
+
+/// The slot this step puts the item into: `AvatarWearable.SHIRT`, 4, one of the six
+/// legacy slots (`AvatarWearable.cs` 50-55 at Pin10 `7dbaf74dd6`) in the order body,
+/// skin, hair, eyes, shirt, pants that `BakeSnapshot::constructor` fills
+/// (`crates/ferroan-client/src/viewer_bakes.rs`; not a doc link, because
+/// `ferroan-bot` does not depend on `ferroan-client`).
+const WORN_SLOT: u8 = 4;
+
+/// How many of the asked-about slot's layers a wrong reply's note lists before it
+/// stops. Three, because the row's note is cut to [`first_hour::NOTE_BYTES`], 240
+/// bytes, and a listing of every layer would be cut inside the first uuid and carry
+/// nothing; the total layer count is written beside them so the cut is visible rather
+/// than silent.
+const WORN_NOTE_LAYERS: usize = 3;
+
+/// The `AgentIsNowWearing` (383) that says what the walker is now wearing.
+///
+/// This is the packet the step used not to send, and without it the step changed no
+/// clothes: it posted a look and asked the region to rebroadcast it, which is what
+/// `AgentSetAppearance` does on its own. `LLClientView.cs` 8556 wires the packet and
+/// 9364-9381 handles it, reading `WearableData[].ItemID` and `.WearableType` and
+/// invoking `OnAvatarNowWearing`; `AvatarFactoryModule.cs` 183 subscribes and
+/// `Client_OnAvatarNowWearing` (1311-1350) merges the list into the presence's
+/// stored wearables and, when anything moved, assigns the merged set and calls
+/// `QueueAppearanceSave` (1347).
+///
+/// Nothing of it goes out on the circuit, which is why the step cannot stop here.
+/// The handler's own comment says so (`AvatarFactoryModule.cs` 1343-1345: the
+/// appearance is not sent because the wearing triggers a new set of visual param and
+/// baked texture changes, and "when those complete, the new appearance will be
+/// sent") -- and those changes are the bake the step posts next.
+///
+/// The packet carries no asset id (`message_template.msg` 8333-8341: `ItemID` and
+/// `WearableType`, and nothing else), so the id the region stores for a newly
+/// listed item is a zero until a save resolves it; [`worn_read`] says what follows
+/// from that.
+fn now_wearing(agent_id: Uuid, session_id: Uuid, item: Uuid) -> AgentIsNowWearing {
+    AgentIsNowWearing {
+        agent_data: agent_is_now_wearing::AgentData {
+            agent_id,
+            session_id,
+        },
+        wearable_data: vec![agent_is_now_wearing::WearableData {
+            item_id: item,
+            wearable_type: WORN_SLOT,
+        }],
+        ..Default::default()
+    }
+}
+
+/// The `AgentWearablesRequest` (381) that asks the region to say what it has stored
+/// as worn, and the only probe that can: the wearing itself is silent on both
+/// circuits.
+///
+/// `AvatarFactoryModule.cs` 1275-1288 `Client_OnRequestWearables` fires a background
+/// task, sleeps 4000 ms, and then calls `client.SendWearables(sp.Appearance.Wearables,
+/// sp.Appearance.Serial)` -- the presence's stored set, which is the set
+/// [`now_wearing`] just changed. `SendWearables` (`LLClientView.cs` 4552-4582) writes
+/// one block per worn layer with `WearableType = (byte)i`, the layer's `AssetID` and
+/// its `ItemID`, and the reply goes to the agent that asked, on its own circuit -- so
+/// [`AnswerOn::Either`] is the right exclusion here and not [`AnswerOn::Observer`].
+///
+/// Four seconds is inside [`first_hour::STEP_WAIT`]'s fifteen on both servers: the
+/// pin's `Thread.Sleep(4000)` at 1279, and Ferroan's `WEARABLES_DELAY`
+/// (`crates/ferroan-client/src/viewer_bakes.rs`), which `note_wearables`
+/// (`crates/ferroan-client/src/circuit.rs` 4263-4278) arms on the same packet. No
+/// other step of the walk sends this request, so the first reply the step sees is the
+/// reply to this one and cannot be another question's traffic.
+fn wearables_request(agent_id: Uuid, session_id: Uuid) -> AgentWearablesRequest {
+    AgentWearablesRequest {
+        agent_data: agent_wearables_request::AgentData {
+            agent_id,
+            session_id,
+        },
+    }
+}
+
+/// What an arriving `AgentWearablesUpdate` says about the item this step put on.
+///
+/// The step's claim is that the region **keeps** a change of clothes, and this is the
+/// only packet on either circuit that reports what a region has stored as worn, so
+/// the claim is read off it rather than off the rebroadcast. An update naming the
+/// item in the slot the step asked for answers; one naming it in another slot is a
+/// region that stored the item and put it in the wrong place; one not naming it at
+/// all is a region that did not store it.
+///
+/// **The asset id is recorded and not required**, and the pin is the reason. The
+/// 383 carries none, `MergeNowWearing` gives a newly listed item `UUID.Zero` unless
+/// the slot already held it (`AvatarFactoryModule.cs` 1400-1404), and the id is
+/// resolved from the inventory by `SetAppearanceAssets` (938 onward) at the deferred
+/// save -- `m_savetime`, 5 seconds (`:51`, queued at 387-405) -- which is one second
+/// *after* the 4-second reply above has already gone out. A step that required a
+/// non-nil asset id would therefore refuse the reference region's own answer. What
+/// both servers give is written into the wrong reply's note instead, which is where
+/// a reader can compare it: [`Read::Answer`] carries no words, so the side that
+/// stored the item records only the packet's name and the side that did not records
+/// what it listed in its place. That is the machinery's shape and not this reader's,
+/// and it means the comparison lands on the row that is red.
+fn worn_read(walker: Uuid, worn: Uuid, packet: &IncomingPacket) -> Read {
+    let Ok(reply) = packet.decode::<AgentWearablesUpdate>() else {
+        return Read::Wrong("an update the bot could not decode".to_owned());
+    };
+    if reply.agent_data.agent_id != walker {
+        // Another agent's worn set. Traffic in flight, and the walk drives both
+        // circuits while this one waits.
+        return Read::Other;
+    }
+    let listed = reply
+        .wearable_data
+        .iter()
+        .map(|layer| (layer.wearable_type, layer.item_id, layer.asset_id))
+        .collect::<Vec<_>>();
+    if listed
+        .iter()
+        .any(|(kind, item, _)| *kind == WORN_SLOT && *item == worn)
+    {
+        return Read::Answer;
+    }
+    let in_wrong_slot = listed
+        .iter()
+        .find(|(_, item, _)| *item == worn)
+        .map(|(kind, _, _)| *kind);
+    // Bounded, because [`first_hour::NOTE_BYTES`] cuts the row's note to 240 bytes
+    // and a listing of every layer would be cut inside the first uuid and carry
+    // nothing. The slot the step asked about is listed whole up to
+    // [`WORN_NOTE_LAYERS`], with the total said beside it so a reader knows what was
+    // left out; `AvatarWearable.Add` keeps at most five layers per slot, so three is
+    // most of one and the count is the rest.
+    let slot_layers = listed
+        .iter()
+        .filter(|(kind, _, _)| *kind == WORN_SLOT)
+        .take(WORN_NOTE_LAYERS)
+        .map(|(_, item, asset)| format!("{item} asset {asset}"))
+        .collect::<Vec<_>>();
+    Read::Wrong(match in_wrong_slot {
+        Some(kind) => format!(
+            "the region stored the item in wearable type {kind} and not in the {} it was told to \
+             put it in",
+            WORN_SLOT
+        ),
+        None => format!(
+            "the region answered what it has stored as worn and the item is not in it: {} layers, \
+             the {} slot holding [{}]",
+            listed.len(),
+            WORN_SLOT,
+            slot_layers.join(", ")
+        ),
+    })
 }
 
 /// What an arriving appearance is to this step: the walker's stored conversion
@@ -1254,8 +1481,25 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use crate::body::read_http_request;
-    use ferroan_protocol::msgs::{asset_upload_complete, update_create_inventory_item};
+    use ferroan_protocol::msgs::{
+        agent_wearables_update, asset_upload_complete, update_create_inventory_item,
+    };
     use ferroan_protocol::{build_packet, parse_packet};
+
+    /// One worn layer as the wire names it: the slot, the item id and the asset id.
+    /// An alias and not a bare tuple because [`clippy::type_complexity`] refuses the
+    /// five-field return it would otherwise appear in.
+    type Layer = (u8, Uuid, Uuid);
+
+    /// A document read out of a capture: the bytes a region put on the wire, and the
+    /// two ids and the layers those bytes name.
+    struct Captured {
+        body: Vec<u8>,
+        agent: Uuid,
+        session: Uuid,
+        serial: u32,
+        layers: Vec<Layer>,
+    }
     use std::sync::{Arc, Mutex};
     use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, UdpSocket};
@@ -1382,9 +1626,23 @@ mod tests {
     }
 
     /// The packet a region would put on the wire for one of those appearances.
-    fn wire(appearance: &AvatarAppearance) -> Vec<u8> {
+    fn wire<M: Msg>(message: &M) -> Vec<u8> {
+        wire_at(message, 1)
+    }
+
+    /// [`wire`] at a sequence of its own.
+    ///
+    /// Numbering every packet 1 is right for one and wrong for two. A circuit rejects
+    /// a reliable packet whose sequence it has already accepted, as a retransmission
+    /// (`circuit.rs` 274-281), and `receive_datagram` drops the datagram then without
+    /// a word -- no error, no inbox entry, nothing for a test to see (`session.rs`
+    /// 552-558). So two packets built alike cannot both arrive and the second is
+    /// silently lost. A region numbers what it sends with the circuit's next sequence
+    /// and so does this; the tests that seed one packet per circuit go on using the
+    /// default.
+    fn wire_at<M: Msg>(message: &M, sequence: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
-        build_packet(appearance, 1, true, false, &[], &mut bytes).unwrap();
+        build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
         bytes
     }
 
@@ -1461,33 +1719,127 @@ mod tests {
         (owner, chat, sim_owner, sim_chat)
     }
 
-    /// Hand one appearance to one circuit before the step runs, so that the datagram
-    /// is already waiting in that session's socket when [`wait_on`] drives it and
-    /// there is no race between the region and the post.
-    async fn to_circuit(sim: &UdpSocket, who: &Session, appearance: &AvatarAppearance) {
-        sim.send_to(&wire(appearance), who.local_addr().unwrap())
+    /// Hand one message to one circuit before the step runs, so that the datagram is
+    /// already waiting in that session's socket when [`wait_on`] drives it and there
+    /// is no race between the region and the post.
+    ///
+    /// Two may be handed to one circuit in the order the step reads them, because
+    /// [`poll_one`] returns at the packet that answers and whatever was seeded after
+    /// it is still in that session's inbox for the step's second wait. They must be
+    /// numbered differently: [`wire_at`] is the reason, and seeding two alike loses
+    /// the second one at the circuit's deduplication rather than anywhere the step can
+    /// see.
+    async fn to_circuit<M: Msg>(sim: &UdpSocket, who: &Session, message: &M) {
+        to_circuit_at(sim, who, message, 1).await;
+    }
+
+    /// [`to_circuit`] for a step that reads more than one packet off the same circuit,
+    /// where `sequence` says which packet in the region's numbering it is.
+    async fn to_circuit_at<M: Msg>(sim: &UdpSocket, who: &Session, message: &M, sequence: u32) {
+        sim.send_to(&wire_at(message, sequence), who.local_addr().unwrap())
             .await
             .unwrap();
     }
 
-    /// The three ways [`clothes`] can fail to be answered, and the one way it must
-    /// be.
+    /// The `AgentWearablesUpdate` a region puts on the wire for one worn set: the
+    /// agent it is answering, that agent's session, a serial, and one block per
+    /// layer -- item id, asset id and slot, in that order
+    /// (`LLClientView.cs` 4552-4582 at Pin10 `7dbaf74dd6`, which writes
+    /// `WearableType = (byte)i` from the slot index). The order is the capture's and
+    /// not this helper's: [`the_captured_wearables_update_is_reproduced_byte_for_byte`]
+    /// compares what it builds against the bytes a reference region sent.
+    fn worn_update(
+        agent: Uuid,
+        session: Uuid,
+        serial: u32,
+        layers: &[Layer],
+    ) -> AgentWearablesUpdate {
+        AgentWearablesUpdate {
+            agent_data: agent_wearables_update::AgentData {
+                agent_id: agent,
+                session_id: session,
+                serial_num: serial,
+            },
+            wearable_data: layers
+                .iter()
+                .map(|(kind, item, asset)| agent_wearables_update::WearableData {
+                    item_id: *item,
+                    asset_id: *asset,
+                    wearable_type: *kind,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The item the step's tests put on. Not one of the pin's defaults:
+    /// `MergeNowWearing` replaces a listed slot with exactly the listed items, so a
+    /// slot handed the item it already holds changes nothing and persists nothing
+    /// (`AvatarFactoryModule.cs` 1400-1404 at Pin10 `7dbaf74dd6`).
+    const WORN_ITEM: Uuid = Uuid::from_u128(0x0d0d_0d0d_0000_4000_8000_0000_0000_0001);
+    /// No asset at all, which is what the reference region reports at the
+    /// four-second reply: `MergeNowWearing` gives a newly listed item `UUID.Zero` and
+    /// `SetAppearanceAssets` resolves it from the inventory at the deferred save,
+    /// `m_savetime` five seconds (`AvatarFactoryModule.cs` 51, 387-405, 938 onward,
+    /// 1400-1404) -- one second after the reply has gone out.
+    const NIL_ASSET: Uuid = Uuid::nil();
+
+    /// The `AgentWearablesUpdate` a C# region at Pin10 put on the wire for an
+    /// `AgentWearablesRequest`, read out of a capture and not typed in: one run of
+    /// `cargo xtask live run bakes grid` against a reference region at Pin10
+    /// `7dbaf74dd6`, whose README records the reply as "the six default wearables
+    /// Robust gave the new account, serial 0, reliable and zero-coded".
+    const WEARABLES_CAPTURE: &str = include_str!("../../../../fixtures/bakes/bakes.json");
+
+    /// The capture's reply: its body bytes and the agent, session, serial and layers
+    /// those bytes name, parsed out of the hex rather than assumed.
     ///
-    /// Each negative is a region that did send an `AvatarAppearance` and would have
-    /// been recorded as PASS before the three conditions were checked: one on the
-    /// setter's own circuit, which the pin never sends to (`ScenePresence.cs`
-    /// 4553-4554); one from an agent that is not the walker; one carrying the stored
-    /// conversion without the parameters that were posted. The positive is what keeps
-    /// the three from passing on a step that answers nothing at all.
-    ///
-    /// Every one of them waits [`first_hour::STEP_WAIT`] out, because a wrong reply
-    /// and traffic in flight both leave the wait running by design, and the
-    /// assertions therefore read `answer` as well as `error`: a circuit that failed
-    /// would end a wait early and could otherwise pass a negative for the wrong
-    /// reason.
-    #[tokio::test]
-    async fn clothes_answers_only_the_observers_rebroadcast_of_the_walker() {
-        let unwrap_heard = |knock: Knock| match knock {
+    /// The layer count and the slot indices are **not** asserted against literals
+    /// here. The capture is another scenario's fixture, its item ids are rewritten
+    /// per run (`fixtures/bakes/README.md`: account creation copies the default
+    /// outfit into new inventory items), and a test that pinned six would be
+    /// pinning that run and not the protocol.
+    fn captured_worn() -> Captured {
+        let document: serde_json::Value = serde_json::from_str(WEARABLES_CAPTURE).unwrap();
+        let body = unhex(document["wearables"]["body"].as_str().unwrap()).unwrap();
+        let layers = (0..usize::from(body[36]))
+            .map(|index| {
+                let at = 37 + index * 33;
+                (
+                    body[at + 32],
+                    Uuid::from_bytes(body[at..at + 16].try_into().unwrap()),
+                    Uuid::from_bytes(body[at + 16..at + 32].try_into().unwrap()),
+                )
+            })
+            .collect();
+        Captured {
+            agent: Uuid::from_bytes(body[0..16].try_into().unwrap()),
+            session: Uuid::from_bytes(body[16..32].try_into().unwrap()),
+            serial: u32::from_be_bytes(body[32..36].try_into().unwrap()),
+            layers,
+            body,
+        }
+    }
+
+    /// The capture's request: its body bytes and the two ids they carry. The
+    /// [`Captured`] shape is borrowed and not meant -- a request has no serial and no
+    /// layers, and both fields are empty here because nothing reads them.
+    fn captured_request() -> Captured {
+        let document: serde_json::Value = serde_json::from_str(WEARABLES_CAPTURE).unwrap();
+        let body = unhex(document["wearables_request"]["body"].as_str().unwrap()).unwrap();
+        Captured {
+            agent: Uuid::from_bytes(body[0..16].try_into().unwrap()),
+            session: Uuid::from_bytes(body[16..32].try_into().unwrap()),
+            serial: 0,
+            layers: Vec::new(),
+            body,
+        }
+    }
+
+    /// Take the [`Knock`] of a step that ran its own wait, and panic on any of the
+    /// four that mean it did not.
+    fn unwrap_heard(knock: Knock) -> Heard {
+        match knock {
             Knock::Heard(heard) => heard,
             // `Knock` derives no `Debug`, so the other four arms are named together
             // rather than printed. Every one of them is a post that did not go out or
@@ -1496,18 +1848,78 @@ mod tests {
             Knock::Sent(_) | Knock::Untried(_) | Knock::Unready(_) | Knock::Refused(_) => {
                 panic!("the step did not run its own wait")
             }
-        };
+        }
+    }
 
-        // The positive control: the pin's rebroadcast, on the other viewer's
-        // circuit, from the walker, with the posted parameters.
+    /// The four ways [`clothes`] can fail to be answered on its first hop, and the
+    /// one way it must be.
+    ///
+    /// Each negative is a region that did send an `AvatarAppearance` and would have
+    /// been recorded as PASS before the three conditions were checked: one on the
+    /// setter's own circuit, which the pin never sends to (`ScenePresence.cs`
+    /// 4553-4554); one from an agent that is not the walker; one carrying the stored
+    /// conversion without the parameters that were posted; and the same last one again
+    /// on the setter's own circuit, which is the sub-case that witnesses
+    /// [`AnswerOn::Observer`] and says why below. All four return at the first wait, so
+    /// the second hop leaves every one of them alone, and the positive control is the
+    /// only sub-case that has to carry both.
+    ///
+    /// Every negative waits [`first_hour::STEP_WAIT`] out, because a wrong reply
+    /// and traffic in flight both leave the wait running by design, and the
+    /// assertions therefore read `answer` as well as `error`: a circuit that failed
+    /// would end a wait early and could otherwise pass a negative for the wrong
+    /// reason.
+    #[tokio::test]
+    async fn clothes_reads_only_the_observers_rebroadcast_of_the_walker() {
+        // The positive control, both hops. The pin's rebroadcast on the other
+        // viewer's circuit, from the walker, with the posted parameters, and then
+        // the region's answer to the wearables request naming the item the step put
+        // on. Both are handed to the same circuit in the order the step reads them,
+        // and [`poll_one`] returns at the packet that answers, so the second is
+        // still in that session's inbox when the step's second wait drives it.
+        // Neither may be seeded on the other circuit: the first wait drains an inbox
+        // whole, and a packet already sitting in one is noted and dropped rather
+        // than saved for the wait that asks for it. The two are numbered 1 and 2
+        // because a circuit deduplicates a reliable packet's sequence and drops the
+        // datagram it has already seen, which for two alike would lose this control's
+        // second hop at the socket and leave it reading as a step the region never
+        // answered.
         let (mut owner, mut chat, _sim_owner, sim_chat) = two_viewers().await;
-        to_circuit(&sim_chat, &chat, &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS)).await;
-        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
-        assert_eq!(heard.answer.as_deref(), Some("AvatarAppearance"));
+        to_circuit_at(
+            &sim_chat,
+            &chat,
+            &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS),
+            1,
+        )
+        .await;
+        to_circuit_at(
+            &sim_chat,
+            &chat,
+            &worn_update(
+                ORACLE_AGENT,
+                ORACLE_SESSION,
+                1,
+                &[(WORN_SLOT, WORN_ITEM, NIL_ASSET)],
+            ),
+            2,
+        )
+        .await;
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), WORN_ITEM).await);
+        assert_eq!(
+            heard.answer.as_deref(),
+            Some("AgentWearablesUpdate"),
+            "the region's stored set did not answer the step"
+        );
         assert_eq!(heard.error, None, "the positive control's circuit failed");
+        // That the look came first is witnessed by the assertion above and not by a
+        // second one: the step returns the appearance's own words when the
+        // rebroadcast does not come, and those name `AvatarAppearance`.
 
         // An appearance on the setter's own circuit is not an answer, however right
-        // its entry, sender and parameters are.
+        // its entry, sender and parameters are. The review's own case, and it stays;
+        // it is no longer what witnesses [`AnswerOn::Observer`], which is the sub-case
+        // below.
         let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
         to_circuit(
             &sim_owner,
@@ -1515,10 +1927,38 @@ mod tests {
             &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS),
         )
         .await;
-        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), WORN_ITEM).await);
         assert_eq!(
             heard.answer, None,
             "an appearance on the setter's own circuit was recorded as the answer"
+        );
+        assert_eq!(heard.error, None);
+
+        // The same circuit carrying an appearance that **would** be a wrong reply if it
+        // were read, and this is the sub-case that witnesses [`AnswerOn::Observer`].
+        // The one above cannot, and the mutation battery of 31 December 2026 measured
+        // it: switching the first wait to `Either` left that sub-case green. A **right**
+        // appearance on the setter's circuit ends the first wait with an answer, and an
+        // answer is not `None`, so the step goes on to the second wait and returns
+        // *its* words -- which hear nothing on a circuit nothing was seeded on, and are
+        // all `None` exactly as the guarded path's are. A **wrong** one does not end the
+        // wait, so `answer` stays `None`, the step takes its early exit and returns the
+        // first wait's own [`Heard`] -- which carries the `wrong`. A wrong reply is
+        // therefore the one thing on a circuit this step must not read that a reader of
+        // the returned words can see.
+        let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
+        to_circuit(&sim_owner, &owner, &rebroadcast(ORACLE_AGENT, &[])).await;
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), WORN_ITEM).await);
+        assert_eq!(
+            heard.answer, None,
+            "an appearance on the setter's own circuit was recorded as the answer"
+        );
+        assert_eq!(
+            heard.wrong, None,
+            "the setter's own circuit was read, and an appearance arriving there is not \
+             this step's answer however wrong it is"
         );
         assert_eq!(heard.error, None);
 
@@ -1530,7 +1970,8 @@ mod tests {
             &rebroadcast(Uuid::from_u128(9), &VISUAL_PARAMS),
         )
         .await;
-        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), WORN_ITEM).await);
         assert_eq!(
             heard.answer, None,
             "another agent's appearance was recorded as the answer"
@@ -1545,7 +1986,8 @@ mod tests {
         // that stored the bake pass and dropped the parameters.
         let (mut owner, mut chat, _sim_owner, sim_chat) = two_viewers().await;
         to_circuit(&sim_chat, &chat, &rebroadcast(ORACLE_AGENT, &[])).await;
-        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default()).await);
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), WORN_ITEM).await);
         assert_eq!(
             heard.answer, None,
             "a rebroadcast without the posted parameters was recorded as the answer"
@@ -1555,6 +1997,282 @@ mod tests {
             "a rebroadcast without the posted parameters was neither an answer nor a wrong reply"
         );
         assert_eq!(heard.error, None);
+    }
+
+    /// A rebroadcast on its own is a look the region stored and nothing more, and
+    /// the step no longer records it as its answer.
+    ///
+    /// This is the review's complaint against the row as it stood. The step posted a
+    /// bake, waited for the region to send the conversion back, and said PASS -- on a
+    /// region that had put nothing on, because a bake is stored and rebroadcast
+    /// whether or not anything was worn. The 383 goes out first now and the region's
+    /// stored set is what answers, so a region that rebroadcast the look and then
+    /// left the wearables request unanswered has answered neither half of the
+    /// step's claim, and [`super::resolve`] turns that into MISSING rather than
+    /// PASS.
+    ///
+    /// MISSING and not FAIL, and all three of [`Heard`]'s fields are asserted
+    /// because the other two would be a different fact about the server: a wrong
+    /// reply says the region answered and not with what was asked for, and a circuit
+    /// failure says the bot broke.
+    #[tokio::test]
+    async fn a_rebroadcast_alone_is_not_an_answer_to_the_step() {
+        let (mut owner, mut chat, _sim_owner, sim_chat) = two_viewers().await;
+        to_circuit(&sim_chat, &chat, &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS)).await;
+        let heard =
+            unwrap_heard(clothes(&mut owner, &mut chat, &mut Built::default(), WORN_ITEM).await);
+        assert_eq!(
+            heard.answer, None,
+            "the rebroadcast was recorded as the step's answer"
+        );
+        assert_eq!(
+            heard.wrong, None,
+            "a stored look is not a wrong reply to the wearables query"
+        );
+        assert_eq!(heard.error, None);
+    }
+
+    /// The captured `AgentWearablesUpdate` is a reply to a wearables request, and
+    /// the bytes this module builds for the same document are those bytes.
+    ///
+    /// AGENTS.md §6 asks for a wire format to be checked against bytes captured from
+    /// the C# server and not against a round trip of this crate's own encoder and
+    /// decoder, so the capture's body is parsed out of `fixtures/bakes/bakes.json`
+    /// and the message is built back from what was parsed. The comparison is on the
+    /// **decoded** body and not on the datagram: the capture stores the raw document
+    /// a region sent, and [`wire`] frames it zero-coded, so the two agree only after
+    /// [`parse_packet`] has decoded the datagram back. What the equality witnesses is
+    /// the block order the pin writes at `LLClientView.cs` 4552-4582 -- item, asset,
+    /// slot -- the serial's width and the slot indices in non-decreasing order, none
+    /// of which a struct built here could say about itself.
+    #[test]
+    fn the_captured_wearables_update_is_reproduced_byte_for_byte() {
+        let captured = captured_worn();
+        assert!(
+            !captured.layers.is_empty(),
+            "the capture names no worn layer, so nothing is witnessed by the test below"
+        );
+        let packet = parse_packet(&wire(&worn_update(
+            captured.agent,
+            captured.session,
+            captured.serial,
+            &captured.layers,
+        )))
+        .unwrap();
+        assert_eq!(packet.id, AgentWearablesUpdate::ID);
+        assert!(
+            packet.body == captured.body,
+            "the encoder did not reproduce the captured reply: {} bytes decoded, {} captured",
+            packet.body.len(),
+            captured.body.len()
+        );
+        let slots = captured
+            .layers
+            .iter()
+            .map(|(slot, _, _)| *slot)
+            .collect::<Vec<u8>>();
+        assert!(
+            slots.windows(2).all(|pair| pair[0] <= pair[1]),
+            "the capture's slots are out of order: {slots:?}"
+        );
+        assert!(
+            captured
+                .layers
+                .iter()
+                .any(|(slot, _, _)| *slot == WORN_SLOT),
+            "the capture names no layer in the slot the step asks about"
+        );
+    }
+
+    /// [`worn_read`] against the captured document: the login set is a wrong reply,
+    /// the same document with the asked-about slot's item rewritten answers, and
+    /// neither of those depends on the asset id.
+    ///
+    /// The one edit made to the capture is the edit the pin makes.
+    /// `MergeNowWearing` replaces a listed slot with exactly the listed items and
+    /// leaves every other slot alone (`AvatarFactoryModule.cs` 1400-1404 at Pin10
+    /// `7dbaf74dd6`), so the document a region answers with after a change of clothes
+    /// is the capture's with one block's item id rewritten. That is the answer this
+    /// step is looking for, and the capture unedited is the answer Ferroan gives at
+    /// this commit -- the set it seated at login -- which is why the row is a FAIL and
+    /// not a MISSING and why no `gaps.txt` line can list it.
+    #[test]
+    fn the_worn_read_answers_the_captured_set_only_once_it_names_the_item() {
+        let captured = captured_worn();
+        let Captured {
+            agent,
+            session,
+            serial,
+            layers,
+            ..
+        } = captured;
+        let read = |layers: &[Layer], worn: Uuid| {
+            let packet = datagram(&worn_update(agent, session, serial, layers));
+            worn_read(agent, worn, &packet)
+        };
+        // As captured: the region answered, and what it answered with is the set it
+        // seated at login.
+        let Read::Wrong(reason) = read(&layers, WORN_ITEM) else {
+            panic!("the captured login set was not a wrong reply");
+        };
+        // The reason carries the set the region listed, because [`Read::Answer`]
+        // carries no words and the stored ids have to land on the red row: this is
+        // the half of Q922's comparison a single walk reaches.
+        let held = layers
+            .iter()
+            .find(|(slot, _, _)| *slot == WORN_SLOT)
+            .unwrap();
+        assert!(
+            reason.contains(&held.1.to_string()),
+            "the reason does not name the item the region stored in the asked-about slot: {reason}"
+        );
+        assert!(
+            reason.contains(&held.2.to_string()),
+            "the reason does not name the asset the region stored with it: {reason}"
+        );
+        assert!(
+            reason.contains(&format!("{} layers", layers.len())),
+            "the reason does not say how many layers the region listed: {reason}"
+        );
+
+        // The same document with the asked-about slot's item rewritten, which is what
+        // the pin's merge leaves behind.
+        let merged = |item: Uuid, asset: Uuid| {
+            layers
+                .iter()
+                .map(|(slot, own, own_asset)| {
+                    if *slot == WORN_SLOT {
+                        (WORN_SLOT, item, asset)
+                    } else {
+                        (*slot, *own, *own_asset)
+                    }
+                })
+                .collect::<Vec<Layer>>()
+        };
+        assert!(matches!(
+            read(&merged(WORN_ITEM, held.2), WORN_ITEM),
+            Read::Answer
+        ));
+        // And with no asset at all, which is what the region reports at the
+        // four-second reply: `MergeNowWearing` gives a newly listed item `UUID.Zero`
+        // and `SetAppearanceAssets` resolves it from the inventory at the deferred
+        // save, one second later. A reader that required an asset would refuse the
+        // reference region's own answer.
+        assert!(matches!(
+            read(&merged(WORN_ITEM, NIL_ASSET), WORN_ITEM),
+            Read::Answer
+        ));
+        // Somebody else's set, the right item and all, is traffic in flight: the walk
+        // drives both circuits while this one waits.
+        let packet = datagram(&worn_update(Uuid::from_u128(9), session, serial, &layers));
+        assert!(matches!(worn_read(agent, WORN_ITEM, &packet), Read::Other));
+    }
+
+    /// Four layers in the asked-about slot, so that [`WORN_NOTE_LAYERS`] is
+    /// exercised: a note listing all of them would be cut by
+    /// [`first_hour::NOTE_BYTES`] inside the first uuid and carry nothing.
+    const CROWDED_SLOT: [Layer; 4] = [
+        (WORN_SLOT, Uuid::from_u128(11), Uuid::from_u128(12)),
+        (WORN_SLOT, Uuid::from_u128(13), Uuid::from_u128(14)),
+        (WORN_SLOT, Uuid::from_u128(15), Uuid::from_u128(16)),
+        (WORN_SLOT, Uuid::from_u128(17), Uuid::from_u128(18)),
+    ];
+
+    /// The two wrong replies a region can give, and the bound on what the second one
+    /// lists.
+    #[test]
+    fn the_worn_read_bounds_what_a_wrong_reply_lists() {
+        let read = |layers: &[Layer]| {
+            let packet = datagram(&worn_update(ORACLE_AGENT, ORACLE_SESSION, 1, layers));
+            worn_read(ORACLE_AGENT, WORN_ITEM, &packet)
+        };
+        // The region stored the item and put it in another slot, which is a different
+        // fault from not storing it and says so by naming the slot.
+        let Read::Wrong(reason) = read(&[(0, WORN_ITEM, Uuid::from_u128(11))]) else {
+            panic!("an item stored in another slot was not a wrong reply");
+        };
+        assert!(
+            reason.contains("wearable type 0"),
+            "the reason does not name the slot the item went into: {reason}"
+        );
+        // Four layers in the asked-about slot: the first
+        // [`WORN_NOTE_LAYERS`] are listed and the count says how many there were, so
+        // the cut is visible rather than silent.
+        let Read::Wrong(reason) = read(&CROWDED_SLOT) else {
+            panic!("a crowded slot was not a wrong reply");
+        };
+        assert!(
+            reason.contains(&Uuid::from_u128(11).to_string())
+                && reason.contains(&Uuid::from_u128(15).to_string()),
+            "the reason did not list the layers up to the bound: {reason}"
+        );
+        assert!(
+            !reason.contains(&Uuid::from_u128(17).to_string()),
+            "the reason listed a layer past the bound: {reason}"
+        );
+        assert!(
+            reason.contains(&format!("{} layers", CROWDED_SLOT.len())),
+            "the reason does not say how many layers there were: {reason}"
+        );
+    }
+
+    /// The 383 and the 381 this step posts, against the oracle's own recorded
+    /// datagrams and against the capture.
+    ///
+    /// Every comparison here is on a **decoded** body, for the reason the capture
+    /// test gives: [`wire`] frames zero-coded and a datagram's coded length says
+    /// nothing about the document inside it. The 383 has no capture -- it is
+    /// viewer-to-sim and the bakes run sends no wearing -- so the witness for its
+    /// shape is `fixtures/oracle/packet/AgentIsNowWearing.bin`, the datagram the
+    /// script oracle records for this message, and the fact it witnesses is the one
+    /// [`worn_read`] is built around: the body is thirty-two bytes of ids, a count,
+    /// an item id and a slot, **and no asset id**. The pin's template has no such
+    /// field (`message_template.msg` 8333-8341) and `LLClientView.cs` 9364-9381 reads
+    /// `WearableData[i].ItemID` and `.WearableType` and nothing else.
+    ///
+    /// The 381 is unencoded (`message_template.msg` 8293-8305) and is compared
+    /// byte for byte against the `AgentWearablesRequest` a viewer really sent in the
+    /// bakes capture.
+    #[test]
+    fn the_two_probes_are_the_protocol_fixtures_shape() {
+        let wearing = include_bytes!("../../../../fixtures/oracle/packet/AgentIsNowWearing.bin");
+        let fixture = parse_packet(wearing).unwrap();
+        assert_eq!(fixture.id, AgentIsNowWearing::ID);
+
+        let post = datagram(&now_wearing(ORACLE_AGENT, ORACLE_SESSION, WORN_ITEM));
+        // The oracle's recording and this module's, of the same message: the same
+        // decoded length, and that length is the shape. An asset id in the block
+        // would make it thirty-four bytes past the ids and the count.
+        assert_eq!(post.body.len(), fixture.body.len());
+        assert_eq!(post.body.len(), 32 + 1 + 16 + 1);
+        assert_eq!(
+            post.body[32], 1,
+            "the 383 does not name exactly one worn layer"
+        );
+        assert_eq!(
+            Uuid::from_bytes(post.body[33..49].try_into().unwrap()),
+            WORN_ITEM,
+            "the 383 does not carry the item the step put on"
+        );
+        assert_eq!(
+            post.body[49], WORN_SLOT,
+            "the 383 does not carry the asked-about slot"
+        );
+        // The two id blocks are the oracle's placeholders and this module's own ids,
+        // and neither is compared: the length is what the shape rests on.
+
+        let captured = captured_request();
+        let request = datagram(&wearables_request(captured.agent, captured.session));
+        assert_eq!(request.id, AgentWearablesRequest::ID);
+        assert_eq!(
+            request.body, captured.body,
+            "the 381 is not the bytes the bakes capture recorded a viewer sending"
+        );
+        assert_eq!(
+            captured.body.len(),
+            32,
+            "the captured request is not two ids and nothing else"
+        );
     }
 
     #[test]

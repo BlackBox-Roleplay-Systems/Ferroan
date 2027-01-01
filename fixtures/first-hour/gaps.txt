@@ -75,6 +75,25 @@
 # stored"), and `judge` refuses to excuse a wrong answer however it answered. The
 # row's door is Q919 part 1 and the compare stays red on it until that lands; the
 # report of this round says so rather than listing a line that would not help.
+#
+# `change-clothes` is not here, and it is the second of those two rather than the
+# first. The step now says what is worn before it posts the look --
+# `AgentIsNowWearing` (383), wired at `LLClientView.cs` 8556 and handled at
+# 9364-9381, which merges the list into the presence's stored wearables and
+# queues a save (`AvatarFactoryModule.cs` 183, 1311-1350, 1347) -- and then asks
+# what the region kept and waits for the reply that reports it. Ferroan answers
+# that request: `circuit.rs` 7385-7388 arms `AgentWearablesRequest`,
+# `note_wearables` (4263-4278) starts one delayed reply and `release_wearables`
+# (4282-4303) sends the snapshot it seated at `UseCircuitCode` (4211-4223). What
+# it sends is the login set, because nothing else in the circuit rewrites that
+# snapshot -- `forward_set_appearance` (4241-4258) carries size, parameters and
+# texture entry and never touches it, and there is no arm at all for the 383,
+# which the protocol defines (`message_template.msg` 8328-8341) and no crate
+# handles. So the region answered, and answered with the wrong set, which is a
+# FAIL and not a MISSING and which no line here excuses. The door is Q917, the
+# appearance and wearing merge, and the compare stays red on the row until that
+# lands. The relog half of Q917's comparison does not reach this step: `log-out-in`
+# is Q936's and logging out ends the walk.
 instant-message	P6.52	Ferroan has no viewer instant-message relay: dialog 0 reaches no module, so nothing is sent to the recipient and neither circuit is answered, while the reference region relays it through InstantMessageModule.OnInstantMessage 141-190 and the reference leg answered on the recipient's circuit
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
 edit-shirt-save	Q931	Ferroan has no arm for AssetUploadRequest, so the step's first packet is dropped, no clothing asset is stored and the update naming its transaction is answered by nothing: the reference region serves the packet at LLClientView.cs 8589 with its handler at 10334-10346, the region's uploader stores the asset and answers a 267 under the transaction the update named (AssetXferUploader.cs 417-444), and the survey of Ferroan's circuit arms records the drop at docs/found/Q852-recv.md line 104
