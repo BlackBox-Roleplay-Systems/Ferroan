@@ -148,13 +148,24 @@ pub(crate) fn split_owner_name(name: &str) -> (String, String) {
 /// The engine's text crossed to the .NET string the pin holds: Q364's rule
 /// (`strict_utf8_text` — the lone-surrogate form becomes U+FFFD, matching
 /// .NET's UTF-8 decoder), then read as text. The dialog family's text
-/// arguments and button labels all cross this way, and so does every other
-/// text argument the pin compares or stores as a string: the parcel-media and
-/// SIP media arguments, the prim parameters' list text, Q364's text-box
+/// arguments and button labels cross it, and so do the parcel-media and
+/// SIP media arguments, the prim parameters' rule text, Q364's text-box
 /// message and URL caps, and — Q450f's — the inventory name `llRezObject` and
 /// `llRezAtRoot` look up, which is compared ordinally against a stored
 /// `TaskInventoryItem.Name` and so cannot be read lossily without losing a
 /// code point the engine had already split.
+///
+/// That list is the family the rule was widened for and not a claim about the
+/// crate's other text arguments. Several read a name argument with
+/// `String::from_utf8_lossy` alone and then compare it ordinally against a
+/// stored item name, so a name a script *built* one UTF-16 unit at a time
+/// misses there exactly as it did at `llRezObject` before this row: Q447's six
+/// inventory getters, the seven linkset inventory handlers, and the notecard,
+/// GLTF, animation, terrain and inventory-edit lookups beside them — with
+/// `prim_params.rs`'s own `element_to_string` sitting next to `rule_text`'s
+/// strict read of the same value. `docs/found/Q450f.md` carries the census
+/// with every site named and the three that are strict already; the fix at
+/// each is this same read.
 pub(crate) fn strict_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&strict_utf8_text(bytes)).into_owned()
 }
