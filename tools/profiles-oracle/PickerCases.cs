@@ -2634,12 +2634,21 @@ public static class PickerCases
     /// The culture the search runs under, and the pairs that decide its rule. Named `CultureRow`
     /// rather than `Culture` because `OpenSim.Framework.Culture` is the type whose two setters it
     /// calls, and a method of the same name as a type in scope makes the call site ambiguous.
+    ///
+    /// Every field this row writes is a value the pin decides, because the fixture is compared
+    /// whole and a field the host decides fails the compare on a host that differs. Three used
+    /// to be recorded here and are not: `culture_before` and
+    /// `default_thread_current_before`, which read `CultureInfo.CurrentCulture` and
+    /// `DefaultThreadCurrentCulture` *before* the pin's two setters run and so carry the host's
+    /// locale environment -- measured, this oracle under `LANG=en_US.utf8` writing `en-US`
+    /// where the committed file carries `""`, five bytes and one unmasked field -- and
+    /// `installed_cultures`, which is `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`,
+    /// a count over the runtime's own ICU culture data that nothing in the pin produces. The
+    /// top-level `runtime` field is the one left in the file that names the machine, and
+    /// docs/testing/oracles/avatar-picker-packets.md 145-171 says so.
     /// </summary>
     static JsonObject CultureRow()
     {
-        string before = CultureInfo.CurrentCulture.Name;
-        string defaultBefore = CultureInfo.DefaultThreadCurrentCulture?.Name;
-
         // The pin's own two calls, not a copy of them: `Culture.cs` 99-102 sets the current
         // thread's and 104-107 the process default, and `ProcessSetupService.Apply`
         // (31-35) makes both at startup because both options default to true
@@ -2704,12 +2713,9 @@ public static class PickerCases
                 + "calls ProcessSetupService.Apply (ProcessSetupService.cs 31-35) makes at startup, both options "
                 + "defaulting to true (ProcessSetupOptions.cs 18-19). The culture the pin's 310 and 317 read is "
                 + "therefore the one this row installed, not the host's.",
-            ["culture_before"] = before,
-            ["default_thread_current_before"] = defaultBefore,
             ["culture"] = CultureInfo.CurrentCulture.Name,
             ["default_thread_current"] = CultureInfo.DefaultThreadCurrentCulture?.Name,
             ["lcid"] = CultureInfo.CurrentCulture.LCID,
-            ["installed_cultures"] = CultureInfo.GetCultures(CultureTypes.AllCultures).Length,
             ["expression_at_310_and_317"] =
                 "string q = query.ToLower(); ... if (data.FirstName.ToLower().StartsWith(q) || "
                 + "data.LastName.ToLower().StartsWith(q)) — the parameterless ToLower and the one-argument StartsWith, "

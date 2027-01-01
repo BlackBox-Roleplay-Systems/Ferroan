@@ -31,11 +31,13 @@ drain is shared. `PickerCases` builds every object it needs with
 `RuntimeHelpers.GetUninitializedObject` and reflection, as the other modes do,
 because `LLClientView`'s constructor wants a scene, a circuit code and a socket.
 It needs no database, no server and no stdin. It does read a clock and bind three
-ports — see `search` below — and ten consecutive runs all produced 331474 bytes,
+ports — see `search` below — and five consecutive runs all produced 331368 bytes,
 SHA-256
-`7f7256775514ba742177d1cdaf71e6d56e08a21f85035f4b1024b37edda2de1c`, the compare
+`c5855d5015121d59ceb674b7fb30db5133e5c83d833f3afe4dcc7cd62cba03fb`, the compare
 masking four field names and nothing else, of which only one path in the whole
-file moved over thirty runs.
+file moved over thirty runs. Two of those five were run under `LANG=en_US.utf8`
+and three without a locale variable, and the file came out the same; the one
+field in it that names the machine is the top-level `runtime`.
 
 The pin's split rule is its own and is the reason a Ferroan round trip proves
 nothing here. The flush test at 3137 is `pos >= LLUDPServer.MAXPAYLOAD - 120`,
@@ -127,8 +129,8 @@ recording a port it did not mean to.
 follow, measured with the pin's own two culture setters installed rather than
 assumed: `Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()`
 (`Culture.cs` 99-107), applied by `ProcessSetupService.Apply` (31-35), both options
-defaulting true at `ProcessSetupOptions.cs` 18-19, giving `en-US`, lcid 1033 and
-907 installed cultures. Eleven pairs carry the name in both Unicode spellings, the
+defaulting true at `ProcessSetupOptions.cs` 18-19, giving `en-US` and lcid 1033.
+Eleven pairs carry the name in both Unicode spellings, the
 lower-cased form of each side under both `ToLower` and `ToLowerInvariant`, and the
 pin's own expression at 317 against six comparisons. The rule they settle: the
 pin's expression agrees with `CurrentCulture`, `CurrentCultureIgnoreCase`,
@@ -139,6 +141,34 @@ or Æ, and an empty query matches everything. One row, `a-dotted-capital-I-under
 is decided by the lower-casing and not by the comparison — en-US maps U+0130 to a
 single U+0069 where `char::to_lowercase` follows Unicode's full mapping and gives
 U+0069 U+0307 — and it is recorded as a divergence a Rust port inherits.
+
+**No field of `search.culture` is host-derived, and that is now measured rather
+than assumed.** The fixture is compared whole against a fresh run with four field
+names masked, so a field the machine decides fails the compare on a machine that
+differs. Three used to be written here and are not. `culture_before` and
+`default_thread_current_before` read `CultureInfo.CurrentCulture` and
+`DefaultThreadCurrentCulture` *before* the pin's two setters run, so what they
+carry is the host's locale environment and not the pin's: the same built oracle,
+run on this host once with no locale variable and once under `LANG=en_US.utf8`,
+wrote `""` and `"en-US"` — five bytes in a file the mask does not cover, and the
+committed recording was the `""` one. `installed_cultures` was
+`CultureInfo.GetCultures(CultureTypes.AllCultures).Length`, a count over the
+runtime's own ICU culture data; nothing in the pin calls `GetCultures`, and no
+knob on this host moved it — `DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY`
+as an environment variable and as a `runtimeOptions` config property,
+`--fx-version 10.0.14` against the installed `10.0.15`, `LC_ALL=C` — so what it
+recorded was this host's ICU build and not a revision's, and it went rather than
+stay unexplained. `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` is the one setting
+that does change the picture, and it changes it completely: the pin's own
+`Culture.cs` 84 constructor throws under it and the run dies with a
+`TypeInitializationException` before it records anything, which is the same
+dependency seen from the other end. What is left in the row is the three values
+the pin's setters install — `culture`, `default_thread_current` and `lcid` — the
+two literal sentences beside them, and `pairs`, whose eleven answers follow from
+`en-US` and not from the host. The one field in the whole file that names the
+machine is the top-level `runtime`, which the README already states and which no
+mask covers; it is a statement of what produced the file and not an input to any
+comparison the Rust side makes.
 
 `purge` witnesses the sweep on two caches built at the 500 ms floor rather than at
 the module's own 120000. `explicit` plants one entry a millisecond behind the clock

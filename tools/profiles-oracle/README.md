@@ -745,10 +745,10 @@ the fixture is compared whole and cannot carry a moving address, and a host that
 holds one of them fails the run naming the constant to change.
 
 As with `botprofile`, `verify` is not a mode: the recording carries no database and
-no server, so a fresh run is compared against the committed file as a whole. Ten
-runs of the command above all produced 331474 bytes, and the committed file is one
+no server, so a fresh run is compared against the committed file as a whole. Five
+runs of the command above all produced 331368 bytes, and the committed file is one
 of them, with SHA-256
-`7f7256775514ba742177d1cdaf71e6d56e08a21f85035f4b1024b37edda2de1c`. The compare
+`c5855d5015121d59ceb674b7fb30db5133e5c83d833f3afe4dcc7cd62cba03fb`. The compare
 masks four field names and nothing else — `stamp_ms`, `stamp_after_add`,
 `stamp_written` and `now_ms` — because each is a deadline on a cache's own clock.
 How many of them actually move was measured rather than assumed: over thirty runs
@@ -756,7 +756,22 @@ at this pin, three sets of ten and forty-five pairs each, one path in the whole
 file differed, `cases[21]/cache_after/1/stamp_ms`, so the mask is wider than the
 one path needs and holds on a slower host. `search`'s own `stamps` and
 `request_bodies` prose says which and why, and the Rust side reads ids and
-booleans and not those figures. The `pin`
+booleans and not those figures.
+
+**Two of those five runs were made under a different locale environment than the
+other three, and the file came out the same.** A fixture compared whole cannot
+carry a field the host decides, so `CultureRow` now writes only values the pin
+decides: `culture`, `default_thread_current` and `lcid`, which
+`Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()` install, and the
+literals beside them. Three fields it used to write are gone — `culture_before`
+and `default_thread_current_before`, which read the two setters' *predecessor* and
+so carry the host's locale, measured here as `""` in one environment and `en-US`
+in another, five bytes of a file the mask does not cover; and `installed_cultures`,
+which is `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`, a count over
+the runtime's own ICU data that nothing in the pin produces. The one field left in
+the file that names the machine is the top-level `runtime`, and
+[docs/testing/oracles/avatar-picker-packets.md](../../docs/testing/oracles/avatar-picker-packets.md)
+states what is and is not host-derived. The `pin`
 field is measured rather than written down: the project binds the reference root
 it compiled against into the assembly as `FerroanRef` metadata, and
 `PickerCases.MeasuredPin` reads it back, runs `git rev-parse HEAD` on that

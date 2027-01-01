@@ -3467,12 +3467,9 @@
     "probe": "A lightweight Scene(RegionInfo) (Scene.cs 1243-1279) with a real EventManager (1275), a recording IUserAccountService registered on it and a SceneGridInfo set from the same ini, because AddRegion takes the module\u0027s grid from it at 130-131 and AddUser dereferences that grid through CheckUrl (249-255) at 1190. The name cache is filled directly rather than through a login. The module\u0027s console registration is stubbed, for the reason \u0060Init\u0060 gives at 1348 and tools/set-home-oracle/Program.cs 104-110 records. Rows that do not say otherwise write \u0060m_Enabled\u0060 rather than running \u0060Initialise\u0060, so their answer is about their own seeds and not about the two system users \u0060Init\u0060 (1346-1347) adds; the rows that run it for real are named in their own \u0060why\u0060",
     "culture": {
       "installed_by": "Culture.SetCurrentCulture() and Culture.SetDefaultCurrentCulture() (Culture.cs 99-107), the two calls ProcessSetupService.Apply (ProcessSetupService.cs 31-35) makes at startup, both options defaulting to true (ProcessSetupOptions.cs 18-19). The culture the pin\u0027s 310 and 317 read is therefore the one this row installed, not the host\u0027s.",
-      "culture_before": "",
-      "default_thread_current_before": null,
       "culture": "en-US",
       "default_thread_current": "en-US",
       "lcid": 1033,
-      "installed_cultures": 907,
       "expression_at_310_and_317": "string q = query.ToLower(); ... if (data.FirstName.ToLower().StartsWith(q) || data.LastName.ToLower().StartsWith(q)) \u2014 the parameterless ToLower and the one-argument StartsWith, both of which read the current culture",
       "pairs": [
         {
@@ -6537,7 +6534,7 @@
           },
           {
             "id": "55555555-5555-5555-5555-000000000001",
-            "stamp_ms": 3600036
+            "stamp_ms": 3600038
           }
         ],
         "cache_after_purge": null,
