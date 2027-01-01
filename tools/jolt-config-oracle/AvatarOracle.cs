@@ -550,11 +550,14 @@ static partial class RecordOracle
     // The same capture over an oracle-defined scenario rather than a harness
     // one: the airborne jump (Q147) has no harness scenario, and the
     // unsupported attempt closes on the real module's own run. The latch bit
-    // is this variant's alone, so no other fixture moves.
-    static string CaptureAvatarScenario(Scenario source, bool latchBits)
+    // is this variant's alone, so no other fixture moves. `rider` is Q946's
+    // review FIX 1's alone too: the one scenario that puts a second avatar in
+    // the scene asks for its lines as well, and every other channel keeps the
+    // header and the line count it has.
+    static string CaptureAvatarScenario(Scenario source, bool latchBits, bool rider = false)
     {
         NativeIdentity native = RequireAnchor();
-        var capture = new AvatarCapture { LatchBits = latchBits };
+        var capture = new AvatarCapture { LatchBits = latchBits, Rider = rider };
         var scenario = new Scenario
         {
             Name = source.Name,
@@ -1790,6 +1793,118 @@ static partial class RecordOracle
 
     const uint LowStepRiseLocal = 1003;
 
+    // Q946's review FIX 1: the same box with a second avatar on the walker's
+    // head, and the hold that follows. `avatar-low-step` records the climb with
+    // nothing else in the scene, which is why this branch read the live refusal
+    // as the course's; with the rider the pinned harness stops at the rise it
+    // otherwise climbs, so the controller's step-up is conditional on nothing
+    // standing on the avatar and the course and its rez are not shown to be at
+    // fault. That is the shape `docs/found/Q909.md` 27 and 53 record live — C#
+    // holding 0.2465 m short of the face, and a second presence arriving 1.9664
+    // to 2.0077 m above the arrival centre and carrying the walker's own
+    // velocity (1.9185, 0.0817, 0.0) for 44 to 45 steps under a `want` of zero.
+    // So this is `NewLowStepScenario` and nothing else but the rider: the same
+    // 1.0 x 3.0 x 0.25 m box at the same centre, the same walker arriving at 170
+    // the way `Harness.Run.AddAvatar` arranges one, the same walk request, and
+    // one more avatar. The span is the review's 12 s and not the single box's
+    // 6 s, so the hold is in the recording and not only in its first seconds.
+    //
+    // What the run measures, at 11 Hz per heartbeat on `det-886e0886-linux-x64`:
+    // the walker reaches x 171.7551 on state 4 and holds there for the remaining
+    // 128 states, which is 0.2449 m short of the rise's near face at 172.0, on
+    // the terrain's body 16777216 and never on the rise's. The rider is supported
+    // from state 1 — `supported` with no ground body at all, the support being
+    // the other character and not a contact the backend can name a body for — at
+    // z 28.1435, which is 0.0065 m inside the exact touch the walker's own seat
+    // at 26.0500 allows, and x 171.5930, 0.1621 m behind the walker it is
+    // pressing on. The review's own two rows are 171.7548
+    // (0.2452 m) per heartbeat and 171.7551 (0.2449 m) at 45 Hz, the latter
+    // walking on once the rider had slid off onto the rise; at 11 Hz nothing
+    // slides off in 12 s.
+    //
+    // The rider arrives where `ScenePresence.cs` 1552-1616 (Pin10) puts one that
+    // two viewers arriving at one point leave: the arrival ray includes agents,
+    // so the newcomer is lifted onto what it hits and the two end up one on top
+    // of the other. Its centre is two stand half-heights above the walker's, so
+    // its capsule bottom rests exactly on the walker's capsule top — 2.1 m over
+    // the 1.05 m `AvatarStandHalf` the default appearance gives — and it is
+    // created after the walker, which leaves the walker's own handles where
+    // `avatar-low-step` holds them and gives the rider the next ones.
+    static string AvatarLowStepRiderText()
+    {
+        string first = CaptureAvatarScenario(NewLowStepRiderScenario(), false, true);
+        string second = CaptureAvatarScenario(NewLowStepRiderScenario(), false, true);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-low-step-rider recording differed between two reads");
+        return first;
+    }
+
+    /// <summary>The live course's low step with a second avatar on the walker's
+    /// head, a fresh geometry per run: the one box of `NewLowStepScenario`, the
+    /// walker arriving at 170 and walking east, and a rider whose centre is two
+    /// stand half-heights above the walker's at the same x and y and which is
+    /// asked for the same walk request. The rider's local id is the harness's own
+    /// `OtherLocalId` (1001), which is what its descriptor's user data carries
+    /// and what tells the two characters apart on the Rust side; the box keeps
+    /// 1003, as in the single-box channel.</summary>
+    static Scenario NewLowStepRiderScenario()
+    {
+        return new Scenario
+        {
+            Name = "avatar-low-step-rider",
+            Description = "An avatar walks east from level ground into the live physics course's 0.25 m rise with a second avatar asked for the same walk request on its head: the same 1.0 x 3.0 x 0.25 m box, its near face 2 m east of the walker, and a rider whose capsule bottom starts on the walker's capsule top. The rider stays on the head, the step-up does not happen, and the walker holds 0.2449 m short of the face for the rest of the 12 s.",
+            DefaultDuration = _ => 12f,
+            Setup = run =>
+            {
+                float ground = run.GroundAt(172.5f, 60f);
+                run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(1f, 3f, 0.25f), new Vector3(172.5f, 60f, ground + 0.125f), Quaternion.Identity, false, LowStepRiseLocal);
+                run.AddAvatar(170f, 60f);
+                PhysicsActor walker = run.Actor;
+                // The rider, as ScenePresence's arrival leaves a second newcomer
+                // at one point: on top of the first. `Run.AddAvatarAt` would give
+                // it the actor's own local id, so the scene's own overload takes
+                // the harness's other id, and the three calls `AddAvatarAt` makes
+                // under `Options.SimulatorAvatars` (true by default, Harness.cs
+                // 107) are made here the same way — as ShuttleScenarios.Cross 215-219
+                // makes them for a rider an object carried in.
+                Vector3 above = walker.Position + new Vector3(0f, 0f, RiderStandHalves * run.AvatarStandHalf);
+                PhysicsActor rider = run.PhysicsScene.AddAvatar(RiderLocalId, "Test User", above, run.AvatarBox, 0f, false);
+                if (run.Options.SimulatorAvatars)
+                {
+                    rider.Orientation = Quaternion.Identity;
+                    rider.SubscribeEvents(100);
+                    rider.SetAlwaysRun = false;
+                }
+                // The same walk request as the walker's, and that is what keeps the
+                // rider on the head. The first recording of this channel left the
+                // rider uncommanded and measured nothing: its x stayed at 170.0000
+                // for all 132 states while it fell 2.11 m past a walker that walked
+                // out from under it, it came to rest on the terrain's body 16777216
+                // at the spawn, and the walker then climbed the rise at state 7
+                // exactly as `avatar-low-step` does. A rider asked for nothing is
+                // left behind, because the walker moves and the rider does not.
+                // Q909's live second presence is the carried case this reproduces:
+                // it logged the walker's own velocity (1.9185, 0.0817, 0.0) on 44
+                // to 45 of its steps under a `want` of zero.
+                rider.TargetVelocity = new Vector3(AvatarForceScenarios.WalkRequest, 0f, 0f);
+                run.Other = rider;
+                run.OtherSize = run.AvatarBox;
+                run.Actor = walker;
+                run.ActorSize = run.AvatarBox;
+                run.Actor.TargetVelocity = new Vector3(AvatarForceScenarios.WalkRequest, 0f, 0f);
+            },
+        };
+    }
+
+    /// <summary>How many stand half-heights the rider's centre sits above the
+    /// walker's: two, so the two capsules touch and neither starts in
+    /// penetration.</summary>
+    const float RiderStandHalves = 2f;
+
+    /// <summary>The harness's own id for a second object (Harness.cs 493,
+    /// `OtherLocalId`), which the rider's descriptor carries as its user data.</summary>
+    const uint RiderLocalId = 1001;
+
     // Q199c (P3.79c): the wide-top landing sample. The sit channel's wide-top
     // sentence (PHASE3-PHYSICS.md 343) is written against "the avatar's rest
     // position" and "the landing sample", and no recording carries it: the
@@ -2075,6 +2190,18 @@ static partial class RecordOracle
         /// capture attaches here to `run.Other`.</summary>
         internal bool AttachOther;
 
+        /// <summary>Q946's review FIX 1: this run carries a second avatar, the
+        /// rider standing on the actor's head, and its own lines are recorded
+        /// beside the actor's. The rider is the run's `Other`
+        /// (`Harness.Run.Other`), created after the actor so the actor's own
+        /// handles are the ones the single-rider channel holds.</summary>
+        internal bool Rider;
+        internal uint RiderHandle;
+        internal uint RiderMarkerHandle;
+        internal uint RiderUserData;
+        internal readonly List<string> Riders = new();
+        internal int RiderCaptured;
+
         /// <summary>The descriptor and intent block, read while the run is alive.</summary>
         internal string CharacterBlock;
 
@@ -2144,8 +2271,37 @@ static partial class RecordOracle
             // The backend tears the character records down when the run ends, so
             // everything the text reads from the record is taken here.
             CharacterBlock = CharacterText(record, markerRecord);
+            if (Rider)
+                AttachRider(scenarioName, run);
             Arrival = Calls;
             Attached = true;
+        }
+
+        /// <summary>Q946's review FIX 1: the rider's own handles and user data,
+        /// read once while the run is alive as the actor's are. The rider is the
+        /// run's second actor and was created after it, so these are the handles
+        /// the next bodies take and the actor's own are the ones the
+        /// single-rider channel holds.</summary>
+        private void AttachRider(string scenarioName, Run run)
+        {
+            object riderActor = run.Other
+                ?? throw new InvalidOperationException(scenarioName + " run has no rider");
+            if (!HasCharacter(riderActor))
+                throw new InvalidOperationException(scenarioName + " rider has no character");
+            object riderValue = Member(Member(riderActor, "_character"), "Value");
+            if (riderValue is not uint riderHandle)
+                throw new InvalidOperationException(scenarioName + " rider character handle is not a uint");
+            RiderHandle = riderHandle;
+            object riderRecord = CharacterRecordFor(riderHandle);
+            RiderUserData = (uint)Member(riderRecord, "UserData");
+            object riderMarkerRecord = Member(riderRecord, "MarkerRecord")
+                ?? throw new InvalidOperationException(scenarioName + " rider has no query marker");
+            object riderMarkerHandle = Member(riderMarkerRecord, "Handle");
+            if (riderMarkerHandle is not uint riderMarker)
+                throw new InvalidOperationException(scenarioName + " rider marker handle is not a uint");
+            RiderMarkerHandle = riderMarker;
+            if (!Backend.TryGetBodyState(new BodyId(RiderMarkerHandle), out _))
+                throw new InvalidOperationException(scenarioName + " rider marker body state is missing");
         }
 
         /// <summary>True when the actor's runtime type carries a non-null
@@ -2174,12 +2330,17 @@ static partial class RecordOracle
             Calls++;
         }
 
-        private object CharacterRecord()
+        private object CharacterRecord() => CharacterRecordFor(CharHandle);
+
+        /// <summary>The backend's record for one character handle. Named
+        /// `For` and not as an overload of `CharacterRecord` so the rider's read
+        /// at `AttachRider` cannot be confused with the actor's own.</summary>
+        private object CharacterRecordFor(uint handle)
         {
             object table = Member(Backend!, "_characters");
             MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
                 ?? throw new InvalidOperationException("character TryGet is missing");
-            object[] args = { CharHandle, null };
+            object[] args = { handle, null };
             if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
                 throw new InvalidOperationException("character record is missing");
             return args[1];
@@ -2228,8 +2389,37 @@ static partial class RecordOracle
                 words.Add("latched");
                 words.Add(Bit((bool)Member(Actor!, "_jumpLatched")));
             }
+            if (Rider)
+                Riders.Add(RiderLine());
             States.Add(string.Join(' ', words));
             Captured++;
+        }
+
+        /// <summary>Q946's review FIX 1: one `rider` line, the second avatar's own
+        /// pose at the same moment the actor's state line was taken and before the
+        /// heartbeat's step. The rider is what stops the actor at the rise, so the
+        /// fixture carries its trace and not only its presence: the Rust replay
+        /// builds it as a second character and compares every line bit for bit.
+        /// `ground` is the witness for the slide — the rider's own ground body is
+        /// the actor's marker while it stands on the actor's head and the rise's
+        /// once it has come to rest on the rise.</summary>
+        private string RiderLine()
+        {
+            IPhysicsBackend backend = Backend
+                ?? throw new InvalidOperationException("avatar backend was never attached");
+            if (!backend.TryGetCharacterState(new CharacterId(RiderHandle), out CharacterState state))
+                throw new InvalidOperationException("rider character state is missing");
+            var words = new List<string>
+            {
+                "rider", RiderCaptured.ToString(CultureInfo.InvariantCulture),
+                "px", F(state.Position.X), "py", F(state.Position.Y), "pz", F(state.Position.Z),
+                "vx", F(state.LinearVelocity.X), "vy", F(state.LinearVelocity.Y), "vz", F(state.LinearVelocity.Z),
+                "ground", state.GroundBody.IsValid ? state.GroundBody.Value.ToString(CultureInfo.InvariantCulture) : "none",
+                "terrain", Bit(state.GroundIsTerrain),
+                "supported", Bit(state.IsSupported),
+            };
+            RiderCaptured++;
+            return string.Join(' ', words);
         }
 
         internal void Finish(string scenarioName, RunResult result)
@@ -2240,6 +2430,10 @@ static partial class RecordOracle
                 throw new InvalidOperationException(
                     scenarioName + " captured " + States.Count.ToString(CultureInfo.InvariantCulture)
                     + " states for " + avatarFrames.ToString(CultureInfo.InvariantCulture) + " frames");
+            if (Rider && Riders.Count != States.Count)
+                throw new InvalidOperationException(
+                    scenarioName + " captured " + Riders.Count.ToString(CultureInfo.InvariantCulture)
+                    + " rider lines for " + States.Count.ToString(CultureInfo.InvariantCulture) + " states");
             if (frames < 2)
                 throw new InvalidOperationException(scenarioName + " produced too few samples");
         }
@@ -2306,7 +2500,20 @@ static partial class RecordOracle
             text.Append("package_version ").Append(JoltNative.PackageVersion).Append('\n');
             AppendTerrain(text, slope);
             text.Append(CharacterBlock);
+            if (Rider)
+            {
+                // Q946's review FIX 1: the rider's identity, so the Rust replay
+                // builds the same second character and picks it out of the drain
+                // by its user data rather than by its order. The two handles are
+                // the pin's own body ids; the replay reads them and asserts the
+                // rise's, not the terrain's, is what the rider comes to rest on.
+                text.Append("rider_user_data ").Append(RiderUserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                text.Append("rider_handle ").Append(RiderHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                text.Append("rider_marker_handle ").Append(RiderMarkerHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            }
             foreach (string line in States)
+                text.Append(line).Append('\n');
+            foreach (string line in Riders)
                 text.Append(line).Append('\n');
             // The samples before the avatar arrived are the scenario's first
             // actor's (a mid-run arrival); the recording carries the avatar's.

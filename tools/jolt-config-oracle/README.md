@@ -587,6 +587,36 @@ recorder-only file; the no-native config project removes it, as it does the
 other harness recorders. The evidence is
 [docs/found/Q946.md](../../docs/found/Q946.md).
 
+The same command writes `avatar-low-step-rider.txt` (`AvatarOracle.cs`), Q946's
+review's FIX 1 and the second channel over that one box. `NewLowStepRiderScenario`
+places the same box at the same centre and the same walker at (170, 60) asked for
+the same walk request, and adds a second avatar whose centre starts two stand
+half-heights above the walker's — where `ScenePresence.cs` 1552-1616 (Pin10)
+leaves a newcomer that two viewers arriving at one point end up, its arrival ray
+including agents — and asks it for the same walk request too, over twelve seconds
+and not the single box's six. This is the first channel in the set whose avatar
+stands on another character rather than on a body: all 132 of its `rider` lines
+carry `ground none`, the support being the character under it, and `supported` is
+set from state 1. The walker reaches x 171.7551 on state 4 and holds there for
+the remaining 128, **0.2449 m short of the near face** — 0.0199 m over the
+capsule's own 0.225 radius, the band a capsule stopped at a face occupies while
+the command keeps arriving — supported, not sliding, on the terrain's body and
+never on the box's. The rider is 0.1622 m behind it, its x one value from state 5 to the
+last and its x velocity zero from state 6 on. The lines are a third record kind beside `state` and
+`sample`: `rider <index> px py pz vx vy vz ground terrain supported`, twenty
+words, one per frame, written after the state lines and before the samples, with
+`rider_user_data`, `rider_handle` and `rider_marker_handle` in the descriptor
+block so a replay tells the two characters apart by the user data the recording
+names and not by their place in a drain. The rider's command is part of the case
+and is measured, not assumed: a rider asked for nothing is left behind inside two
+beats, and the first recording of this channel had it fall 2.11 m past a walker
+that walked out from under it and land on the terrain while the walker climbed
+exactly as `avatar-low-step` does. `AvatarLowStepRiderText()` captures twice and
+compares ordinal before writing, as the other channels do. `AvatarOracle.cs` is a
+recorder-only file; the no-native config project removes it, as it does the other
+harness recorders. The evidence is
+[docs/found/Q946.md](../../docs/found/Q946.md).
+
 The same command writes `prim-contacts.txt` (`PrimContactsOracle.cs`), Q842a's recording and the only channel in the set that carries the solver path's four user-data words. `ContactsOracle.cs` writes `scene-contacts.txt` with eight fields per report and none of the four, and `AvatarContactsOracle.cs` writes `avatar-contacts.txt` with all eleven for the three character reports, so between them neither witnessed what `BuildContact` (`JoltPhysicsBackend.cs` 1688-1706, Pin9) fills on a body-vs-body report. Four cases run over the pinned backend directly, each over 40 heartbeats with the named body woken and lifted at 12 m/s on beat 24 so the impact is the solver's and not a resting one: prim against prim with the lower body static and watching events, the same pair with neither watching, a welded compound of two boxes struck by a solo box that falls on its upper child, and a solo box dropped onto the cooked 257-sample heightfield at 25 m. Unlike `scene-contacts.txt` this keeps the `End` phase and records all eleven `ContactReport` fields, so `ua`, `ub`, `ca` and `cb` show in the bits on a body report: a single-shape body names itself on all four, because `ResolveStruckPart` (1599-1603) falls back to the record's own `UserData` where `ResolveChildUserData` (2273-2284) answers 0; a compound names the child the manifold's `SubShapeID` decodes on the struck side and the striking body's own id on the other; and the terrain's record carries `UserData = 0u` and `WantsContactEvents = false` (4590-4591), so a prim against the land answers 0 on both of the terrain's words beside the prim's own local id on both of its own. The watched and the quiet pair carry the same geometry and the same words on every report and differ only in the `Persist` forwards between them — 111 against none — which is the `listening` gate at 1633-1639 measured rather than argued, and that gate's skip of the impulse estimator is why the quiet pair's reports carry no estimate at all while the watched pair's do. `PrimContactsOracle.cs` is a recorder-only file; the no-native config project removes it, as it does the other harness recorders. `PrimContactsText()` captures twice and compares ordinal before writing, as the other channels do. The evidence is [docs/found/Q842.md](../../docs/found/Q842.md).
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
