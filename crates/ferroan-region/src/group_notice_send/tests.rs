@@ -1036,20 +1036,20 @@ impl Region {
     /// Q771's two dialogs, over the same store, frame and inventory listener the
     /// create path runs over.
     ///
-    /// The two permission figures are the region's own and not the rig's choice:
-    /// `circuit_dispatch.rs` reads `config.propagate_permissions` and
+    /// The two permission figures are production's and not figures this rig
+    /// invented: `circuit_dispatch.rs` reads `config.propagate_permissions` and
     /// `config.staff_permissions != StaffPermissions::Enforce` and passes both to
-    /// the give at 575, exactly as `startup.rs` 2243-2249 passes them to the give
-    /// worker. `Config::parse`'s defaults are what a region with no `[Permissions]`
-    /// section answers, and both are read here rather than typed so that a config
-    /// change moves this test and not only production.
+    /// `GroupNoticeAttachment::new`, exactly as `startup.rs` passes them to the
+    /// give worker. This rig types the pair rather than reading one off a config,
+    /// and the comment in the body says which two and why.
     fn attachments(&self) -> crate::group_notice_attachment::GroupNoticeAttachment {
         // The two figures are the pin's own defaults and not this rig's choice:
         // `Scene.Permissions.cs` 222-248 answers true for both when no handler is
         // subscribed, the oracle's rig subscribes none, and 13b's recorded masks are
         // therefore the ones those two trues produce. `circuit_dispatch.rs` reads
-        // them off the region's config and `startup.rs` 2243-2249 hands the give
-        // worker the same pair, so a region that configures otherwise moves both.
+        // them off the region's config and `startup.rs` hands the give worker the
+        // same pair, so a region that configures otherwise moves production and
+        // not this rig.
         crate::group_notice_attachment::GroupNoticeAttachment::new(
             self.seeded.client.clone(),
             Arc::clone(&self.frame),
