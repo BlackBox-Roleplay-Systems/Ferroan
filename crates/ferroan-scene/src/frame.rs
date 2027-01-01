@@ -81,12 +81,12 @@ use ferroan_diag::{
     REGION_APPEARANCE_SAVES, REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
     REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
-    REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
-    REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_REZ_NEW_SCRIPT_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS,
+    REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS, REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, REGION_TRANSFER_JOBS, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -233,6 +233,7 @@ use crate::stored_scene::PartCameraState;
 // that posts the events from a physics update is P5.47b's and P4.G26.8's, so
 // this row's frame holds the filter walk and the routing alone and the test
 // posts through `ScriptThread::post_object`, as the detected-pose replay does.
+use crate::asset_transfer::{TRANSFER_JOBS, TransferFetch, TransferInbox, TransferJob};
 use crate::chat::{
     ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink, ViewerChat,
 };
@@ -261,11 +262,13 @@ use crate::prim_flags::PHYS_NONE;
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
-    INV_TYPE_LSL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome, RezInventoryAnswer,
-    StartArrival, decide_async, gate_facts_from, remote_load_arrival, rez_arrival,
+    INV_TYPE_LSL, NEW_SCRIPT_ARRIVAL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome,
+    RezInventoryAnswer, StartArrival, decide_async, gate_facts_from, remote_load_arrival,
+    rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::rez_script;
 use crate::script_rez;
 use crate::script_store::ScriptStore;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
@@ -351,6 +354,12 @@ mod scene_task_inventory_file;
 // `Request::MoveTaskItemDone` variant and its arm, and the `Inbound` post and
 // its apply arm in `inbound.rs`.
 mod scene_task_inventory_move;
+// Q939's (P5.117) asset transfer: `HandleTransferRequest`'s three sources, the
+// inventory item's two gates, `MakeAssetRequest`'s two ids and the three
+// answers' admission, in their own file while this file is being split, as the
+// split's busy-file rule carries. The push wrappers and the fetch door are
+// below and the `Inbound` posts and their apply arms are in `inbound.rs`.
+mod scene_asset_transfer;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -521,6 +530,26 @@ mod scene_estate_groups;
 // nothing else. One delta can carry any of the six bits, and the three arms run
 // in the pin's worker's order.
 mod scene_estate_experiences;
+// Q721's (P5.52a) own module, beside Q720's as the same rule asks: the row adds
+// no banner group to this file, so the revocation walk `UpdateScriptExperiencePerms`
+// is and the grant end `EndExperienceGrant` is live in their own `impl Scene`
+// from the start. This file carries the declaration, the `experience_allowed`
+// field `scene_state.rs` declares and `scene_open.rs` builds, the three request
+// variants and their dispatch arms below, in the order the list carries them —
+// `ExperienceAllowed`, which installs the cache the walk reads, `ExperienceModule`,
+// which records whether the pin's `AddRegion` 70-71 would have subscribed at all,
+// and `ExperienceRevoke`, which the region's `ExperiencePreferences` PUT raises
+// for the block cause — and the three `TerrainFrame` doors the region reaches. The pin's subscription at
+// `AddRegion` 75 and its handler at 78–81 are the parcel-entry cause, and this
+// file's call beside `avatar_entering_new_parcel` in `note_parcel_crossings` is
+// where it fires.
+//
+// `RevokeWalk` is re-exported because `Request` is `pub(crate)` and
+// `TerrainFrame::experience_revoke` is `pub`, so the type the block cause's
+// answer carries has to be reachable from both; `DeniedPost` is held only inside
+// `Scene` and stays `pub(crate)`.
+pub use scene_experience_revoke::RevokeWalk;
+mod scene_experience_revoke;
 // Q703's own module, beside the join's as the same rule asks: the `land clear`
 // door and the frame's reset behind it, while this file is being split
 // (Q795c); the map the reset leaves is `parcels::clear` and the commands are
@@ -775,6 +804,14 @@ mod scene_engine_identity;
 // carries the module line, the one dispatch arm below naming the row's eight
 // constants in name order, and no body.
 mod scene_forced_link_counts;
+// Q911's own module: the one combined frame read a `CreateInventoryItem`
+// (305) needs — the creator's presence, the region id and handle, and the
+// environment module's default Settings asset — which only the frame thread
+// holds and the region's inventory worker awaits once per create. As with
+// `scene_inventory_edits` and `scene_inventory_getters` below, this file
+// carries the module line and the body; the request variant and the dispatch
+// arm below are the edits this file carries.
+mod scene_inventory_create;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
 // Q912's own module, written into it from the start as Q795c's split asks of a
@@ -859,6 +896,14 @@ mod scene_agent_queries;
 // `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
 // the Q483 shape above asks.
 mod character;
+// Q924's physics selection: the rule the pose owner reads, the two engine-name
+// sets taken from the pin's own five physics modules, and `[Ferroan]
+// AvatarPhysics`, the key of Ferroan's own that forces D38's walking stand-in
+// back for one release. New code of this row lands there and not in
+// `character.rs`, which holds the owner and not the rule; the declaration and
+// the one call site in `open` are the whole of its edit here, as the Q483 shape
+// above asks.
+mod physics_selection;
 // Q658b's (P5.9b) own module, not a Q795 move: the row's set-home path is the
 // frame's first read of a viewer packet that leaves the region for the grid and
 // comes back, so the handler, the apply arm and the queue send live in their own
@@ -1054,6 +1099,14 @@ mod scene_collision_detect;
 // the four dispatch arms are the whole of its edit here, as Q844a's and Q483's
 // rows did.
 mod scene_url_response;
+// Q897's (P5.103a) new-script arm: `Scene.RezScript`'s fork and
+// `RezNewScript`'s gate, item write and viewer update, over the stored scene's
+// `add_script_item` and the permissions module's `can_create_object_inventory`.
+// New methods of this row land there and not in this file, which is busy; the
+// declaration, the `Request` variant and its arm, the two `TerrainFrame`
+// methods the region's worker reaches and the queue's bound are the whole of its
+// edit here, as Q856's and Q844b's rows did.
+mod scene_rez_new_script;
 
 // Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
 // — the drain the frame loop runs over the script ends the store recorded, the
@@ -1109,6 +1162,7 @@ use scene_state::NotecardSlot;
 use scene_state::RezTicket;
 use scene_state::Scene;
 use scene_state::TakeSlot;
+use scene_state::TransferSlot;
 
 // The face and link selectors the Q505 render-material bindings answer with
 // (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
@@ -1307,10 +1361,13 @@ fn readable_override_key(key: &str) -> &str {
     }
 }
 
-/// `Constants.MinSimulationHeight`.
-const MIN_HEIGHT: f32 = -100.0;
-/// `Constants.MaxSimulationHeight`.
-const MAX_HEIGHT: f32 = 50_000.0;
+/// `Constants.MinSimulationHeight`. Crate-visible because
+/// [`SimulatorFeatures::add_default_features`](crate::features::SimulatorFeatures::add_default_features)
+/// publishes it as the `MinSimHeight` extra feature and the two must not drift.
+pub(crate) const MIN_HEIGHT: f32 = -100.0;
+/// `Constants.MaxSimulationHeight`. Crate-visible for the same reason as
+/// [`MIN_HEIGHT`], published as `MaxSimHeight`.
+pub(crate) const MAX_HEIGHT: f32 = 50_000.0;
 /// Substituted when a local teleport offset is outside the region.
 const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 /// The region size the minimap scales to. `ferroan-region` refuses any
@@ -1934,6 +1991,13 @@ pub struct HopReturn {
     /// The attachments worn at departure, which the `Complete` arm lands
     /// after the pose is stored (`AttachmentsModule.cs` 347–397).
     pub attachments: Vec<CrossAttachment>,
+    /// The active group a **crossing** carried, restored onto the presence the
+    /// same way `CopyFrom` restores it (`ScenePresence.cs` 5462–5479): `Some`
+    /// only when the departing region wrote `ActiveGroupID` under the
+    /// `ActiveGroupTitle != null` gate and the agent is a member of it. `None`
+    /// on a teleport, which copies with `isCrossUpdate` false and so carries no
+    /// group at all (Q762).
+    pub active_group: Option<Uuid>,
 }
 
 /// Shipped `[Startup] FrameTime`. The scene constructor's 0.0908 applies only
@@ -2584,6 +2648,23 @@ pub struct Seat {
     pub child: bool,
     pub actor: bool,
     pub camera: [f32; 3],
+    /// `ScenePresence.IsInTransit` and `IsInLocalTransit` (1120, 1137), the two
+    /// words `BunchOfCaps.GroupMemberData` reads together at 2188-2189 to refuse
+    /// a member list for an agent crossing out of a region whose
+    /// `RegionLocY` is zero (Q762). A fresh presence carries `(false, true)`:
+    /// the constructor sets `IsInLocalTransit` at 1206 and `m_inTransit` has no
+    /// initialiser.
+    pub transit: bool,
+    pub local_transit: bool,
+    /// `LLClientView.m_activeGroupID` (418), the session's cached active group,
+    /// which the cap reads at `BunchOfCaps.cs` 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` when the request names no group
+    /// (Q762). The pin reaches it through the presence's controlling client and
+    /// Ferroan's frame holds no client, so the word rides on the presence record
+    /// and [`TerrainFrame::set_active_group`] writes it. `Uuid::nil()` for a
+    /// fresh session, as the field's missing initialiser gives, and zero is what
+    /// the cap's fallback breaks on.
+    pub active_group: Uuid,
 }
 
 /// One presence as the remote admin's agent list reads it (Q693, P5.76): the
@@ -2975,6 +3056,15 @@ pub struct ViewerLink {
 /// override. The pin reads `sp.IsGod` and `sp.IsViewerUIGod` from the attached
 /// presence at the time of the check, not from the initial settings, so the
 /// region needs a window into the frame's live controller state.
+///
+/// The presence's account level is **not** mirrored here, although Q759's third
+/// FIX first added it as a third element of this map. It already has one door,
+/// [`TerrainFrame::viewer_level`] (Q912 FIX 7), which reads the
+/// [`GodController`] on the viewer's link live and answers `None` for an agent
+/// no presence carries. A pushed copy beside it would be a second source for
+/// the same number, and the note on [`DeleteRights`] below is what a second
+/// source costs. The group-create gate (`GroupsModule.cs` 981-985) reads it
+/// through that door.
 #[derive(Clone, Debug, Default)]
 pub struct LiveGodFlags {
     flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool)>>>,
@@ -3082,6 +3172,47 @@ impl<T> Pending<T> {
     /// worker. A frame that stopped first is [`TerrainError::Stopped`].
     pub fn blocking_wait(self) -> Result<T, TerrainError> {
         self.0.blocking_recv().map_err(|_| TerrainError::Stopped)
+    }
+}
+
+/// A place a caller spent against a bound of its own and this frame gives back
+/// when it **consumes** the request that carries it (Q721's review FIX B).
+///
+/// The request channel is created unbounded (`scene_open.rs` 297's
+/// `mpsc::channel()`), so a caller's bound has no hold on a request once it is
+/// posted: the caller's own future can be dropped by the transport while the
+/// request waits, and a place released by that drop is released before the work
+/// the request stands for has run. Sixteen callers that gave up while the frame
+/// was busy would then queue sixteen whole-region scans with the caller's counter
+/// reading zero, which undoes the bound's purpose — the count is meant to say how
+/// many scans are outstanding, and it would say none while they were queued.
+///
+/// So the place rides with the request and is given back by whoever drops it:
+/// the dispatch arm, after the work has run, or the channel, when the frame stops
+/// before it does. [`Reservation::new`]'s closure is the give-back and nothing
+/// else — the bound the place stands under, the counter it decrements and the
+/// figure it decrements against are the caller's, and this crate neither names nor
+/// bounds them.
+pub struct Reservation {
+    give: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Reservation {
+    /// A place whose give-back is `give`, called exactly once, when the
+    /// [`Reservation`] is dropped.
+    pub fn new(give: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            give: Some(Box::new(give)),
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // `take` and not a move out of `self`, because `Drop` takes `&mut self`.
+        if let Some(give) = self.give.take() {
+            give();
+        }
     }
 }
 
@@ -3260,6 +3391,26 @@ pub enum ViewerAlert {
     /// that rule on the circuit's side. The module's save refusals pass
     /// `false`.
     Dialog(String, bool),
+}
+
+/// Where a start's parcel answer comes from (Q897 FIX 1). [`Self::Given`] is
+/// the caller's, for the three doors that were here before this enum and hand an
+/// answer down — and the answer is each door's own, not necessarily a parcel
+/// that door read: the remote load reads no parcel at all and passes a constant
+/// `true`, its own recorded divergence (`crates/ferroan-region/src/remote_load_drive.rs`,
+/// docs/found/Q452.md), so `Given` means "supplied, from wherever" and never
+/// "read here". [`Self::ReadHere`] is the frame's, read where the frame handles
+/// the start, because a caller's answer travels to the frame as a queued
+/// request and a land change landing between the read and the start would be
+/// spent on a decision the frame had already made.
+pub(crate) enum ParcelDecision {
+    /// The caller read the parcel and hands the answer over.
+    Given(bool),
+    /// The frame reads `PhloxEngine.ScriptMayRunHere` for the part under the
+    /// item, after it re-reads the item and before it drives the start — the
+    /// pin's own point, `EvaluateParcelRule` at the load's completion
+    /// (`PhloxExecutionScheduler.cs` 594), ahead of the first timeslice.
+    ReadHere,
 }
 
 pub(crate) enum Request {
@@ -3510,6 +3661,23 @@ pub(crate) enum Request {
         config: crate::attachments::AttachmentsModuleConfig,
         inventory_access: bool,
         reply: oneshot::Sender<bool>,
+    },
+    /// One waiting viewer's pair of profile replies (Q921). `UserProfileModule
+    /// .ProcessRequest` sends the (171) and then the (172) to every client in
+    /// `ClientsWaitingProps` but the asker (`UserProfileModule.cs` 200-215), and
+    /// the asker is a different `LLClientView` from the one whose worker ran, so
+    /// the region needs the feed's door and not the circuit's.
+    ///
+    /// Both packets ride one request and the arm puts them on the feed in that
+    /// order, because the pin raises them as two sends in a row and a viewer that
+    /// saw a (172) with no (171) before it would be seeing something the pin
+    /// never sends. There is no `guard`: the request carries no place the region
+    /// is holding, so there is nothing to give back (Q754's permit is the group
+    /// chat fan-out's and not this).
+    AvatarProfileSend {
+        to: Uuid,
+        properties: Box<ferroan_protocol::msgs::AvatarPropertiesReply>,
+        interests: Box<ferroan_protocol::msgs::AvatarInterestsReply>,
     },
     /// The viewer's (169) `AvatarPropertiesRequest` for one avatar (Q885, row
     /// P5.47d): `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
@@ -4079,6 +4247,20 @@ pub(crate) enum Request {
         row: Option<crate::estate_store::StoredEstate>,
         reply: oneshot::Sender<()>,
     },
+    /// The region's experience permission cache, installed the way
+    /// [`Self::EstateExperienceDoor`] installs Q720's door and
+    /// [`Self::AccountNames`] installs the account names. The frame thread reads
+    /// it inside the revocation walk (`ExperienceModule.cs` 664 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and the walk runs here (D39),
+    /// so the cache comes to the frame and the answers do not go to it: the pin's
+    /// dictionary is read on whichever thread raised the trigger, and a mirror in
+    /// the scene would have to be kept level with all three of its writers by a
+    /// region that is not looking. [`TerrainFrame::set_experience_allowed`] is
+    /// the door and [`crate::ExperienceAllowed`] the shape.
+    ExperienceAllowed {
+        cache: Option<Arc<dyn crate::ExperienceAllowed>>,
+        reply: oneshot::Sender<()>,
+    },
     /// Tests run the estate Experience batch's idle flush so a drain can read
     /// what one flush sent. It rides the same channel as the delta it follows, so
     /// the flush lands after every request posted before it and before any posted
@@ -4088,6 +4270,40 @@ pub(crate) enum Request {
     #[cfg(test)]
     ExperienceFlush {
         reply: oneshot::Sender<()>,
+    },
+    /// Whether the region's `[Experience]` module is on (Q721's review FIX 1), the
+    /// pin's `AddRegion` 70-75 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+    /// returning before its `OnAvatarEnteringNewParcel` subscription when
+    /// `m_Enabled` is false. [`TerrainFrame::set_experience_module`] is the door
+    /// and [`Self::ExperienceAllowed`] the shape it rides beside.
+    ExperienceModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// The block cause of the revocation walk (Q721): the region's
+    /// `ExperiencePreferences` PUT stored a `false`, the experience service
+    /// answered, and the pin's `SetExperiencePermissions` reaches
+    /// `UpdateScriptExperiencePerms` at 382 inside `if(updated)` (370) and
+    /// `if (!allow)` (377) with `via_agent` true and the blocked Experience named.
+    ///
+    /// The reply carries the walk's outcome (Q721's review FIX 3), and the region
+    /// awaits it before the CAPS PUT answers: the pin's 382 is a plain synchronous
+    /// call inside `SetExperiencePermissions`, which returns at 386 and whose
+    /// caller builds and sends the HTTP reply after it returns
+    /// (`BaseHttpServer.cs` 711-717 at Pin10), so the viewer's block confirmation
+    /// follows the walk and not the post. The frame still never waits for the
+    /// experience service, and the request still rides this frame's own channel
+    /// behind every request posted before it, which is the order the pin's two
+    /// causes keep when they come together.
+    ExperienceRevoke {
+        agent: Uuid,
+        experience: Uuid,
+        reply: oneshot::Sender<scene_experience_revoke::RevokeWalk>,
+        /// The caller's place under its own bound, given back when this request is
+        /// consumed and not when the caller's future was dropped (Q721's review
+        /// FIX B, [`Reservation`]). `None` is a caller with no bound of its own —
+        /// the frame's own cases, which drive the walk and spend nothing.
+        reservation: Option<Reservation>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -4295,6 +4511,34 @@ pub(crate) enum Request {
         policy: crate::persist::BackupPolicy,
         reply: oneshot::Sender<()>,
     },
+    /// [`Self::InstantMessageSend`] with the presence the pin's loop reads in
+    /// the same step as the client it writes to (Q943).
+    ///
+    /// `MessageTransferModule.SendInstantMessage` (153-180 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes `sp =
+    /// scene.GetScenePresence(toAgentID)` at 160 and writes through
+    /// `sp.ControllingClient` at 168 or 177 in the same statement sequence, on
+    /// one thread, with nothing between them able to change either. Ferroan
+    /// holds the presence (`Scene.presences`) and the viewer whose feed is that
+    /// presence's controlling client (`Scene.viewers`) in two maps, so the two
+    /// reads have to be in one iteration of the loop or the packet can reach a
+    /// viewer the presence check never selected.
+    ///
+    /// The answer is the seat, or `None` when either half is missing: no
+    /// presence is the pin's null `GetScenePresence`, and a presence with no
+    /// viewer is Ferroan's own case — the pin's `ControllingClient` is never
+    /// null, so there is no client to write to and the message reaches nobody.
+    /// Nothing is sent in that second case, and the caller answers the sender
+    /// rather than reporting a delivery that did not happen.
+    ///
+    /// `guard` rides the request and the loop drops it at the end of the arm
+    /// either way, as [`Self::InstantMessageSend`] does.
+    InstantMessageDelivery {
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
+        reply: oneshot::Sender<Option<Seat>>,
+    },
     /// Install the instant-message door (Q369), or remove it with `None`.
     InstantMessageDoor {
         door: Option<Arc<dyn InstantMessageDoor>>,
@@ -4332,6 +4576,20 @@ pub(crate) enum Request {
     Interest {
         settings: CullSettings,
         reply: oneshot::Sender<()>,
+    },
+    /// The facts one `CreateInventoryItem` (305, Q911) needs that only the
+    /// frame thread holds: the creator's presence the pin's
+    /// `TryGetScenePresence` (`InventoryAccessModule.cs` 199) wraps every
+    /// branch in, the region id and handle and the presence's position the
+    /// landmark branch formats (205-223, `GenerateLandmark` 304-313), and
+    /// the environment module's default Settings asset (226-232). Posted by
+    /// the region's inventory worker before it runs the create, so the
+    /// worker awaits once per create and the frame thread is the one that
+    /// reads itself.
+    InventoryCreateFacts {
+        agent: Uuid,
+        sub_type: u8,
+        reply: oneshot::Sender<crate::inventory_ops::InventoryCreateFacts>,
     },
     /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
     /// region's copy worker after the item was added
@@ -5305,6 +5563,21 @@ pub(crate) enum Request {
         rez: Box<inventory_rez::RezFromInventory>,
         reply: oneshot::Sender<RezInventoryAnswer>,
     },
+    /// `RezNewScript`'s gate and item write, asked by the region's new-script
+    /// worker with the job off the frame's queue (Q897, P5.103a). The reply is
+    /// the seed the worker starts, and `None` for every refusal: a part that
+    /// does not resolve, a viewer the gate refuses, and the agent-inventory arm
+    /// this row does not carry. The worker fetches the seed's asset and then
+    /// posts the start through [`TerrainFrame::start_new_script`], which is the
+    /// pin's own order — the add commits at `Scene.Inventory.cs` 2731 and
+    /// `CreateScriptInstance` reads the asset after it
+    /// (`SceneObjectPartInventory.cs` 533) — so a row that did not land answers
+    /// no seed and the start's re-read would find nothing.
+    RezNewScript {
+        agent: Uuid,
+        job: Box<rez_script::RezScriptJob>,
+        reply: oneshot::Sender<rez_script::RezScriptAnswer>,
+    },
     /// Rez a default script on the script thread. The reply is its say.
     /// The ticket holds one `script.rez-requests` slot until the frame
     /// hands the rez on. Test callers only (Q275's third ruling), and with no
@@ -5470,10 +5743,31 @@ pub(crate) enum Request {
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
-    /// The stored pose and the child and actor flags.
+    /// The stored pose, the child and actor flags, the two crossing words and
+    /// the session's cached active group.
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
+    },
+    /// The feed one agent's circuit writes to, taken out of the scene's registry
+    /// at the call and carried back to the caller (Q943).
+    ///
+    /// This is [`crate::dialog_seats`]'s text-box shape applied to a reply: the
+    /// module that raises the send holds the feed the circuit that *posted* had,
+    /// and a later lookup by agent id names whichever viewer holds the key when
+    /// the send runs. `dialog_seats.rs` 28-38 records what that costs — "a
+    /// uuid resolved again on the answer names whichever viewer holds the key
+    /// then" — and the same deferral sits between a viewer's packet and the
+    /// answer to it, because the answer is built after a queue and two frame
+    /// round trips. `InstantMessageModule.cs` 181 at Pin10 replies to the
+    /// `LLClientView` that raised `OnInstantMessage`, so the reply belongs to
+    /// the circuit that posted and to no other.
+    ///
+    /// `None` is an agent the scene holds no viewer for, which is the pin's
+    /// client already closed: the reply is built and written nowhere.
+    SeatedFeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
     },
     /// `ResourceCostSelected`'s three sums (Q919): the costs of one of the two
     /// lists the request named, over the ids the capability already cut. The
@@ -5811,15 +6105,17 @@ pub(crate) enum Request {
     /// asset bytes, already fetched. `arrival` is what the load posts: the
     /// region start's [`crate::region_start::REGION_START_ARRIVAL`]-shaped
     /// facts, or the rez's post-on-rez shape
-    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel_allows` is the
-    /// parcel's answer: false pauses the script with its events queued, as
+    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel` is where the
+    /// parcel's answer comes from and what it is: [`ParcelDecision::ReadHere`]
+    /// has the frame read it here, and [`ParcelDecision::Given`] is the caller's
+    /// own. A false answer pauses the script with its events queued, as
     /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
     /// The reply is the outcome.
     StartRegionScript {
         item: RegionScriptItem,
         source: Vec<u8>,
         arrival: StartArrival,
-        parcel_allows: bool,
+        parcel: ParcelDecision,
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
@@ -6010,6 +6306,14 @@ pub(crate) enum Request {
         agent: Uuid,
         lure_id: Uuid,
         flags: u32,
+    },
+    /// One transfer read's answer, posted by the region's transfer worker with
+    /// the job it took (Q939). The frame gates the item answer and sends the
+    /// asset answer. No answer: the worker does not wait on the delivery, as
+    /// [`Self::NotecardFetched`] does not.
+    TransferFetched {
+        job: TransferJob,
+        fetch: TransferFetch,
     },
     /// The region's URL source (Q844a): the region's URL module behind one
     /// bridge per session, held as scene state so every start after it boxes
@@ -6641,6 +6945,22 @@ pub const NOTECARD_ASSET_JOBS: usize = 16;
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
 pub const INVENTORY_REZ_JOBS: usize = 16;
 
+/// `region.rez-new-script-jobs`: `RezScript` packets waiting for the region's
+/// new-script worker (Q897, P5.103a). One job is one packet and every packet
+/// takes a slot, the viewer's "New Script" and one naming an item alike: the
+/// fork between the two is on the frame thread and not here, so the second is
+/// queued, answered as stopped and spends its slot. What the worker waits for is
+/// the one asset fetch the frame thread cannot make (D39) — the grid's default
+/// script asset, whose id the act stores on the row it writes. C# runs `Scene.RezScript` to completion on
+/// the packet's own handler thread (`LLClientView.cs` 10652-10686 over
+/// `Scene.Inventory.cs` 2575-2585), unqueued and with the asset read inside
+/// `CreateScriptInstance` (`SceneObjectPartInventory.cs` 533), so this is a
+/// Ferroan bound like `region.inventory-rez-jobs` is: a full queue refuses the
+/// packet before the row is written and reports here, and the viewer hears
+/// nothing, as the pin's own refusal hears nothing (`RezNewScript` returns null
+/// and `partWhereRezzed?.SendPropertiesToClient` at 2584 is a null-conditional).
+pub const REZ_NEW_SCRIPT_JOBS: usize = 16;
+
 /// `region.script-rez-jobs`: script rez jobs waiting for the region's
 /// script-rez worker (Q450d). One job is one `llRezObject` or `llRezAtRoot`
 /// call that passed every check reading no asset and is waiting for the object
@@ -6677,27 +6997,35 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 pub const RESPONSE_JOBS: usize = 16;
 
 /// Viewer inventory operations the region has admitted and not yet answered
-/// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
-/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
-/// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
-/// this is a Ferroan bound like [`RESPONSE_JOBS`]: the frame thread does no I/O
-/// (D39) and the move needs a worker. One job is one packet, not one item: a
-/// packet carries up to 255 blocks (`Reader::block_count` reads the list count
-/// as one byte) and the worker makes the one `MoveItems` call and the
-/// read-backs for all of them, so the bound is on how much inventory work a
-/// region has taken on at once, not on how many items one viewer may move.
+/// (`region.inventory-op-jobs`, Q854, extended by Q855, Q911, Q912 and Q929).
+/// C# runs `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to
+/// completion on the packet's own handler thread — the `MoveItems` call and
+/// every `GetItem` read-back inside it — so this is a Ferroan bound like
+/// [`RESPONSE_JOBS`]: the frame thread does no I/O (D39) and the move needs a
+/// worker. Eight kinds share it: a move (Q854), the three removals (Q855), a
+/// create and the four folder packets (Q911), the three edits (Q912) and the
+/// two gesture toggles (Q929), all of them on the region's one inventory
+/// worker. One job is one packet, not one item: a packet carries up to 255 blocks
+/// (`Reader::block_count` reads the list count as one byte) and the worker
+/// makes the one `MoveItems` call and the read-backs for all of them, so the
+/// bound is on how much inventory work a region has taken on at once, not on
+/// how many items one viewer may move.
 ///
 /// The count is jobs admitted *and not yet answered*, and not only the ones
 /// still in the queue: a place is reserved before the job is built and freed
-/// when the frame applies the job's last delivery, so a job the worker has
-/// taken and a frame that has not seated its rows still hold one. A channel of
-/// the same capacity on its own gives its place back when the worker receives
-/// the job, and a slow frame would then accumulate completions without bound
-/// (Q854's independent review). A full bound refuses the packet before any
-/// service call: nothing moves, no element is sent and the mover hears nothing.
-/// The pin has no queue-full condition to answer that with, and a move the
-/// inventory service refuses is a different case: 1691-1692 logs the answer and
-/// the read-backs run regardless, which is the order the worker keeps.
+/// when the frame applies the job's last delivery, or by the worker where the
+/// job answers nothing and so has no delivery to wait for — a removal, a folder
+/// operation, a gesture toggle, a create the service refused, and a move whose
+/// read-backs found no row — so a job the worker has taken and a frame that has
+/// not seated its rows still hold one. A channel of the same capacity on its own
+/// gives its place back when the worker receives the job, and a slow frame would
+/// then accumulate completions without bound (Q854's independent review). A full
+/// bound refuses the packet before any service call: nothing moves, nothing is
+/// stored, no element is sent and the viewer hears nothing. The pin has no
+/// queue-full condition to answer that with, and a move the inventory service
+/// refuses is a different case:
+/// 1691-1692 logs the answer and the read-backs run regardless, which is the
+/// order the worker keeps.
 pub const INVENTORY_OP_JOBS: usize = 16;
 
 /// Notecard fetch jobs the frame has accepted and the region's notecard
@@ -6789,6 +7117,10 @@ pub struct TerrainFrame {
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
     notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
+    /// Asset-transfer reads the frame has accepted and the region's transfer
+    /// worker has not taken yet, bounded by [`TRANSFER_JOBS`] (Q939). Handed
+    /// out once by [`Self::transfer_inbox`].
+    transfer_rx: Mutex<Option<tokio::sync::mpsc::Receiver<TransferJob>>>,
     /// Account lookups the frame has accepted and the region's account worker
     /// has not taken yet, bounded by [`ACCOUNT_JOBS`] (Q484b). Handed out once
     /// by [`Self::account_inbox`].
@@ -6839,6 +7171,11 @@ pub struct TerrainFrame {
     /// [`INVENTORY_REZ_JOBS`].
     inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
     inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
+    /// `RezScript` jobs [`TerrainFrame`] has admitted and the region's
+    /// new-script worker has not taken yet, bounded by [`REZ_NEW_SCRIPT_JOBS`]
+    /// (Q897, P5.103a). Handed out once by [`Self::rez_new_script_inbox`].
+    rez_new_script_tx: tokio::sync::mpsc::Sender<rez_script::RezScriptJob>,
+    rez_new_script_rx: Mutex<Option<tokio::sync::mpsc::Receiver<rez_script::RezScriptJob>>>,
     /// Script rez jobs [`Scene`] has admitted and the region's script-rez
     /// worker has not taken yet, bounded by [`SCRIPT_REZ_JOBS`]. The sender
     /// lives on [`Scene`], because the checks that decide whether to admit a
@@ -6909,20 +7246,23 @@ pub struct TerrainFrame {
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Inventory operations the viewer sent and the region's inventory worker
     /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
-    /// packet's worth of work: a move's blocks (Q854) or a removal's two id
-    /// lists (Q855). Handed out once by [`Self::inventory_op_inbox`], as
-    /// `response_rx` above is.
+    /// packet's worth of work: a move's blocks (Q854), a removal's two id lists
+    /// (Q855), a create's one item (Q911), a folder operation's `FolderData`
+    /// blocks (Q911), an update's or a copy's item list and a link's one item
+    /// (Q912) and a toggle's item list (Q929). Handed out once by
+    /// [`Self::inventory_op_inbox`], as `response_rx` above is.
     inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
     inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>>>,
     /// Operations the frame has admitted and the region has not answered yet —
-    /// the `region.inventory-op-jobs` count (Q854, extended by Q855). A
-    /// [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved here before
-    /// the job is built and freed when the frame applies the job's last
-    /// delivery, or by the worker itself where the job answers nothing and so
-    /// has no delivery to wait for — a removal, and a move whose read-backs
-    /// found no row. The count holds the jobs the worker has taken as well as
-    /// the ones still in `inventory_op_tx`, and a slow frame holds capacity
-    /// instead of the completions piling up behind it.
+    /// the `region.inventory-op-jobs` count (Q854, extended by Q855, Q911, Q912
+    /// and Q929). A [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved
+    /// here before the job is built and freed when the frame applies the job's
+    /// last delivery, or by the worker itself where the job answers nothing and
+    /// so has no delivery to wait for — a removal, a folder operation, a gesture
+    /// toggle, a create the service refused, and a move whose read-backs found
+    /// no row. The count holds the jobs the worker has taken as well as the ones
+    /// still in `inventory_op_tx`, and a slow frame holds capacity instead of
+    /// the completions piling up behind it.
     inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
@@ -6942,6 +7282,11 @@ pub struct TerrainFrame {
     /// with the frame's [`Scene::notecard_waiting`] and handed to
     /// [`Self::notecard_inbox`].
     notecard_waiting: Arc<AtomicUsize>,
+    /// Transfer jobs the frame has accepted and the transfer worker has not
+    /// taken yet — the `region.transfer-jobs` count, shared with the frame's
+    /// [`Scene::transfer_waiting`] and handed to [`Self::transfer_inbox`]
+    /// (Q939).
+    transfer_waiting: Arc<AtomicUsize>,
     /// The async-cap cell Q484b's two requests keep on this side
     /// ([`Self::name_request_stats`]): the places held for outstanding account
     /// lookups, of at most
@@ -7505,6 +7850,19 @@ impl TerrainFrame {
         self.objects.set_script_editors_admins_only(admins_only);
     }
 
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 96, 175-176), which `CanCreateObjectInventory`
+    /// tests (2463-2467) and which refuses an LSL item into an object's
+    /// inventory on a region that narrows script creation to administrators --
+    /// administrators included, the defect
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records. The region resolves the `allowed_script_creators` key and calls
+    /// this once at startup, before logins (Q897), as it does for
+    /// [`set_script_editors_admins_only`](Self::set_script_editors_admins_only).
+    pub fn set_script_creators_admins_only(&self, admins_only: bool) {
+        self.objects.set_script_creators_admins_only(admins_only);
+    }
+
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
     /// The region calls this once at startup, before logins. Culling stays
     /// off while `SupportViewerObjectsCache` is on.
@@ -7674,6 +8032,35 @@ impl TerrainFrame {
         self.request(Request::InstantMessageSend { to, message, guard })
     }
 
+    /// One waiting viewer's pair of profile replies (Q921), on the same door and
+    /// for the same reason as [`Self::send_instant_message`]: a worker that is
+    /// not a scene-call handler, answering a client it holds no handle on.
+    /// `UserProfileModule.ProcessRequest` (200-215) sends the (171) and then the
+    /// (172) to every client in `ClientsWaitingProps` but the asker, and this is
+    /// the region's way to reach those others.
+    ///
+    /// Both packets are built for `to` — their `AgentData.AgentID` is that
+    /// viewer's own id — because the region builds them and the circuit only
+    /// frames them. A recipient with no viewer takes neither, which is what the
+    /// frame's own send does for every packet.
+    ///
+    /// The post answers nothing and the caller does not wait on it, so this is
+    /// for the region's profile worker and not for a scene-call handler: a
+    /// handler runs inside the loop that would answer, and the worker is the
+    /// thread that asks.
+    pub fn send_avatar_profile(
+        &self,
+        to: Uuid,
+        properties: Box<ferroan_protocol::msgs::AvatarPropertiesReply>,
+        interests: Box<ferroan_protocol::msgs::AvatarInterestsReply>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::AvatarProfileSend {
+            to,
+            properties,
+            interests,
+        })
+    }
+
     /// The same post for a delivery an inbound grid instant message owes a
     /// recipient, carrying the [`FramePermit`] the caller's bound holds for it
     /// (Q868) as the request's `guard`.
@@ -7697,6 +8084,34 @@ impl TerrainFrame {
             message,
             guard: Some(Box::new(permit)),
         })
+    }
+
+    /// [`Self::send_instant_message`] for a caller that must know whether the
+    /// packet reached anyone (Q943).
+    ///
+    /// The answer is [`Seat`] when the region holds both a presence for `to` and
+    /// a viewer to write to, and `None` otherwise; the packet goes out only in
+    /// the first case. Unlike [`Self::send_instant_message`] this one answers, so
+    /// it is for a caller outside the loop — a scene-call handler runs inside the
+    /// loop that would answer it — and the caller waits on the [`Pending`].
+    ///
+    /// `guard` rides the request and the loop drops it once the packet is on the
+    /// recipient's feed or the delivery has been given up on, so a place this
+    /// call was holding comes back either way (Q754, Q943).
+    pub fn deliver_instant_message(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
+    ) -> Result<Pending<Option<Seat>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InstantMessageDelivery {
+            to,
+            message,
+            guard,
+            reply,
+        })?;
+        Ok(answer)
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -8244,6 +8659,83 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateExperienceDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the region's experience permission cache (Q721): the
+    /// `m_ExperiencePermissions` counterpart the revocation walk reads at
+    /// `ExperienceModule.cs` 664 inside every call, reached through
+    /// [`crate::ExperienceAllowed`] because the cache lives one crate up.
+    /// `None` removes it, and the walk then reads the pin's 664 false branch —
+    /// an empty allowed set, so the next parcel entry or the next block revokes
+    /// every grant the avatar gave.
+    ///
+    /// The region installs one before it serves a login, beside
+    /// [`TerrainFrame::set_experience_door`]; the install rides the frame's own
+    /// request channel so it cannot race a revocation behind it. A stopped frame
+    /// refuses it, as it refuses every request.
+    pub fn set_experience_allowed(
+        &self,
+        cache: Option<Arc<dyn crate::ExperienceAllowed>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceAllowed { cache, reply })?;
+        Ok(answer)
+    }
+
+    /// Install or remove the region's `[Experience]` module subscription (Q721's
+    /// review FIX 1), the pin's `AddRegion` 70-75 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, which returns before it
+    /// subscribes `OnAvatarEnteringNewParcel` when `m_Enabled` is false. `false`
+    /// leaves the parcel-entry cause unraised however the cache stands, which is
+    /// the state a disabled region is in: its `RegionLoaded` (95-96) returns
+    /// before it registers the caps, resolves the service or subscribes
+    /// `OnNewClient`, so nothing ever fills the permission cache and a walk that
+    /// ran would read 664's false branch and clear every grant the avatar gave.
+    ///
+    /// The region calls this before it serves a login, beside
+    /// [`TerrainFrame::set_experience_allowed`], and the install rides the frame's
+    /// own request channel so it cannot race a revocation behind it. A stopped
+    /// frame refuses it, as it refuses every request.
+    pub fn set_experience_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// Raise the block cause of the revocation walk (Q721), the
+    /// `UpdateScriptExperiencePerms` call `SetExperiencePermissions` makes at 382
+    /// when the avatar blocked an Experience from the experience profile.
+    ///
+    /// The `Pending` answers what the walk made of it (Q721's review FIX 3) and
+    /// the region awaits it before the CAPS PUT replies, which is the pin's own
+    /// order: 382 is synchronous inside `SetExperiencePermissions`, that method
+    /// returns at 386, and its caller sends the HTTP reply after it returns
+    /// (`BaseHttpServer.cs` 711-717 at Pin10). The frame never waits for the
+    /// experience service either. The request rides the frame's own channel behind
+    /// every request posted before it, which is the order two causes keep when
+    /// they come together; a stopped frame refuses the post and the caller logs
+    /// the refusal, as [`TerrainFrame::item_experience`] and the estate doors do.
+    ///
+    /// `reservation` is the caller's place under its own bound (Q721's review FIX
+    /// B), and it rides the request rather than the caller's future: the transport
+    /// can drop the future that holds this [`Pending`] while the request waits, and
+    /// a place given back by that drop is given back before the scan has run. The
+    /// dispatch arm gives it back after the walk, and a frame that stops before it
+    /// consumes the request gives it back on the floor.
+    pub fn experience_revoke(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        reservation: Option<Reservation>,
+    ) -> Result<Pending<scene_experience_revoke::RevokeWalk>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceRevoke {
+            agent,
+            experience,
+            reply,
+            reservation,
+        })?;
         Ok(answer)
     }
 
@@ -9048,6 +9540,51 @@ impl TerrainFrame {
         })
     }
 
+    /// [`Inbound::TransferRequest`] (Q939, P5.117): the viewer opened a notecard
+    /// or a script and asked for the asset behind an inventory item, a plain
+    /// asset or the region's covenant. `LLClientView::HandleTransferRequest`
+    /// (`LLClientView.cs` 10192-10221 at Pin10) reads `TransferInfo.SourceType`
+    /// and branches on it; the gate is
+    /// `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) and the
+    /// answers are `SendAsset` (3726-3808) or `SendAssetNotFound` (3810-3821).
+    /// The circuit hands over the packet's four fields and nothing else: the
+    /// ids come out of `params` on the frame thread, where the packet's own
+    /// layout is the pin's.
+    pub fn transfer_request(
+        &self,
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+        source_type: i32,
+        params: Vec<u8>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::TransferRequest {
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        })
+    }
+
+    /// [`Inbound::TransferAbort`] (Q939): the viewer sent a (155)
+    /// `TransferAbortPacket`. `HandleTransferAbort` (`LLClientView.cs`
+    /// 11586-11588 at Pin10) is empty and `SendTransferAbort` (3318-3325) has
+    /// no caller in the tree, so this posts to say so and the apply arm answers
+    /// nothing.
+    pub fn transfer_abort(
+        &self,
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::TransferAbort {
+            agent,
+            transfer_id,
+            channel_type,
+        })
+    }
+
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
     /// the module forward by `ms`, so a stalled transfer's resend fires on the
     /// very next frame instead of after the wall clock's waits — the pin's 30 s
@@ -9556,6 +10093,89 @@ impl TerrainFrame {
         Ok(())
     }
 
+    /// One admitted `CreateInventoryItem` (305, Q911): the packet's fields
+    /// and the actor ride the job into the region's inventory worker, which
+    /// runs the pin's `InventoryAccessModule.CreateNewInventoryItem`
+    /// (162-302) and answers the creator with the 267 carrying the packet's
+    /// callback id when the item was stored, or with the alert the pin sends at
+    /// 1781 when the service refused the add. The place in the bound is taken
+    /// here, as the move's and the removal's are, and is freed when the frame
+    /// applies the job's last post — or by the worker itself when no delivery
+    /// comes, which is every road that answers nothing: a missing folder, an
+    /// add whose connector threw, and the Settings branch's two nulls.
+    ///
+    /// The post is [`Self::inventory_update_items`]'s and not the move's, and the
+    /// reason is the same one Q912 FIX 6 gives: 1777's
+    /// `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` are both
+    /// calls on the `remoteClient` the packet arrived on, so the circuit is
+    /// read off the viewer attached to `agent` at admission — the only moment it
+    /// is known, `Scene::viewers` being this thread's own state (D39) — and
+    /// stamped into the job, instead of being resolved by agent id when the
+    /// answer lands, by which time a reconnected creator would be handed the old
+    /// circuit's callback id.
+    pub fn inventory_create_item(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::CreateItem,
+    ) -> Result<(), TerrainError> {
+        // The same reservation as the move's: before the job is built, so a
+        // refused packet allocates nothing. A post the stopped frame refuses
+        // drops the request and with it the slot.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.request(Request::InventoryEdit {
+            agent,
+            edit: crate::inventory_ops::EditAdmission::Create(packet),
+            slot,
+        })
+    }
+
+    /// One admitted folder-family packet — `CreateInventoryFolder` (273),
+    /// `UpdateInventoryFolder` (274), `MoveInventoryFolder` (275) or
+    /// `PurgeInventoryDescendents` (285, Q911) — for the region's inventory
+    /// worker, which makes each op's service calls and answers the creator
+    /// nothing, as the pin's four scene methods do
+    /// (`Scene.PacketHandlers.cs` 639-735). None of the four needs a frame
+    /// read, so the worker frees the place in the bound when the op is made,
+    /// as a removal's worker does.
+    pub fn inventory_folder_op(
+        &self,
+        agent: Uuid,
+        op: crate::inventory_ops::FolderOp,
+    ) -> Result<(), TerrainError> {
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Folder(
+            crate::inventory_ops::FolderJob {
+                actor: agent,
+                op,
+                slot,
+            },
+        ));
+        Ok(())
+    }
+
+    /// The facts one create needs from the frame (Q911): the presence, the
+    /// region ids and handle and the default Settings asset, read in one
+    /// request. This does not take an inbound slot — like [`Self::presence`],
+    /// the worker's create is bounded by the job's own place in
+    /// [`INVENTORY_OP_JOBS`], and the read only reports what the frame holds.
+    pub fn inventory_create_facts(
+        &self,
+        agent: Uuid,
+        sub_type: u8,
+    ) -> Result<Pending<crate::inventory_ops::InventoryCreateFacts>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InventoryCreateFacts {
+            agent,
+            sub_type,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Hand one admitted inventory operation to the region's inventory worker.
     /// The body is [`send_inventory_op`], which Q912's three admissions also
     /// call from the frame thread — see
@@ -9727,6 +10347,19 @@ impl TerrainFrame {
         fetch: NotecardFetch,
     ) -> Result<(), TerrainError> {
         self.request(Request::NotecardFetched { job, fetch })
+    }
+
+    /// One transfer read's answer, posted by the region's transfer worker with
+    /// the job it took (Q939). The frame runs the viewer's own inventory's gate
+    /// on an item answer and sends the asset — `SendAsset` (3726-3808) or
+    /// `SendAssetNotFound` (3810-3821) — on an asset answer; the worker does not
+    /// wait. A stopped frame refuses the post.
+    pub fn transfer_fetched(
+        &self,
+        job: TransferJob,
+        fetch: TransferFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::TransferFetched { job, fetch })
     }
 
     /// One landmark fetch's answer, posted by the region's landmark worker with
@@ -11960,6 +12593,30 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The feed `agent`'s circuit writes to, or `None` when the scene holds no
+    /// viewer for it (Q943).
+    ///
+    /// Ask this at the call and carry the answer, as Q368's text box carries the
+    /// feed it took out of the seat registry at the call
+    /// ([`crate::dialog_seats`] 28-38). Asking it at the answer names whichever
+    /// viewer holds the agent's key by then, and for a reply that is a different
+    /// circuit from the one that posted: `InstantMessageModule.cs` 181 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a` writes to the `LLClientView`
+    /// that raised `OnInstantMessage`, and a viewer that relogged in between has
+    /// a new one.
+    ///
+    /// The returned [`Arc`] may be written to off the frame thread, which is what
+    /// [`crate::dialog_seats::ViewerDoor`] does with the feed it holds; the send
+    /// wakes the circuit and runs under no lock the frame thread takes.
+    pub fn seated_feed(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<Arc<ViewerFeed>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SeatedFeed { agent, reply })?;
+        Ok(answer)
+    }
+
     /// An arrival. An existing record keeps its x and y and gets a physics actor
     /// at rest; with no record, `pose` is stored with one. Either way the record's
     /// own z ends it as the arrival centre where the region lifts one -- or, where
@@ -12259,12 +12916,47 @@ impl TerrainFrame {
     /// packet (Q511c). A missing avatar is left alone, as the always-run is.
     /// One inbound slot, no answer.
     ///
-    /// A movement update carries the same word. The circuit posts this behind
-    /// any update it is still holding, so the region's transition is the later
-    /// of the two and a viewer that stops moving leaves the flag neither stale
-    /// nor wrongly cleared.
-    pub fn set_in_transit(&self, agent: Uuid, transit: bool) -> Result<(), TerrainError> {
-        self.push(Inbound::InTransit { agent, transit })
+    /// A movement update carries `transit` and not `local_transit`, the wire
+    /// packet having no field for the second; the region's transition is the
+    /// only writer of it. The circuit posts this behind any update it is still
+    /// holding, so the region's transition is the later of the two and a viewer
+    /// that stops moving leaves the flag neither stale nor wrongly cleared.
+    pub fn set_in_transit(
+        &self,
+        agent: Uuid,
+        transit: bool,
+        local_transit: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::InTransit {
+            agent,
+            transit,
+            local_transit,
+        })
+    }
+
+    /// The session's cached active group for one avatar (Q762). The pin writes
+    /// this word inside `LLClientView.SendAgentDataUpdate` (3164-3168), on its
+    /// way out and only when the update is for that client, so the region posts
+    /// it when it builds a (386) for the agent and when it answers a (368) —
+    /// both of which end in `SendDataUpdate`'s `GetAgentActiveMembership` read
+    /// (`GroupsModule.cs` 1658-1672), whose null answer is `UUID.Zero` and is
+    /// cached as such. A missing avatar is left alone, as the pin's
+    /// `agentid.Equals(m_agentId)` test leaves another agent's cache alone. One
+    /// inbound slot, no answer.
+    ///
+    /// The cap's zero-id fallback (`BunchOfCaps.cs` 2208-2213) reads it back
+    /// through [`Seat::active_group`] and makes no service call for it, so this
+    /// is the only reader of the word the frame stores.
+    ///
+    /// Two more writers reach the same word and neither comes through here
+    /// (Q762). The arrival posts the constructor's `RefreshGroupMembership`
+    /// result (`ScenePresence.cs` 1253) through this door, after the `Arrive`
+    /// that builds the presence. The crossing carries its group on
+    /// [`HopReturn::active_group`] and the `Complete` arm writes it beside the
+    /// pose, because `CopyFrom` (5462-5479) does and because a post could be
+    /// refused by a full inbound queue between the two.
+    pub fn set_active_group(&self, agent: Uuid, group: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ActiveGroup { agent, group })
     }
 
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
@@ -12445,7 +13137,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: REGION_START_ARRIVAL,
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -12498,7 +13190,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: rez_arrival(start_parameter),
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -12553,7 +13245,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: remote_load_arrival(start_parameter),
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -13676,6 +14368,18 @@ fn send_inventory_op(
         // Q915's task move carries one item and is counted as one, as the
         // counting comment above has always said of a move.
         crate::inventory_ops::OpJob::MoveTaskItem(move_job) => (move_job.actor, "task moves", 1),
+        // Q911's two. A create carries one item, and a folder job is counted in
+        // the blocks its packet carried.
+        crate::inventory_ops::OpJob::Create(create_job) => (create_job.actor, "creations", 1),
+        crate::inventory_ops::OpJob::Folder(folder_job) => {
+            let ids = match &folder_job.op {
+                crate::inventory_ops::FolderOp::Create(_)
+                | crate::inventory_ops::FolderOp::Purge(_) => 1,
+                crate::inventory_ops::FolderOp::Update(blocks) => blocks.len(),
+                crate::inventory_ops::FolderOp::Move(moves) => moves.len(),
+            };
+            (folder_job.actor, "folder operations", ids)
+        }
         // Q929's two. The count is the packet's blocks, as a move's is: the job
         // carries every `Data.ItemID` the packet named and the walk makes two
         // service calls per id inside it.
@@ -14387,7 +15091,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1071, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1072, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -14504,7 +15208,7 @@ fn answer(
             link.feed.set_viewer(agent);
             // Q876: the arrival carries the region's fetch of the group service
             // — `config.groups.memberships(agent)` at `ferroan-region`'s
-            // `circuit_dispatch.rs` 766–778, into `DeleteRights { groups }` at
+            // `circuit_dispatch.rs` 767–779, into `DeleteRights { groups }` at
             // 894–897 — and that fetch is the copy the object-permission
             // facts' service slot reads until a role change pushes another.
             // Read before `link` moves into the viewer, and stamped after the
@@ -14572,6 +15276,16 @@ fn answer(
             let active = config.enabled && inventory_access;
             scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
             let _ = reply.send(active);
+        }
+        Request::AvatarProfileSend {
+            to,
+            properties,
+            interests,
+        } => {
+            // The pin's order, `UserProfileModule.cs` 186-189: the properties
+            // first and the interests second, and both to the one client.
+            scene.send(&to, AvatarPacket::AvatarPropertiesReply(properties));
+            scene.send(&to, AvatarPacket::AvatarInterestsReply(interests));
         }
         Request::AvatarProperties { target, reply } => {
             // `UserProfileModule.RequestAvatarProperties`'s NPC arm
@@ -14788,6 +15502,22 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(hop.look_at), &mut avatar.pose);
+            // The crossing's group restore (`ScenePresence.cs` 5462–5479). The
+            // gate is the title's presence, and the membership test behind it is
+            // the departing region's own: `IsGroupMember` (421) reads that
+            // region's `m_groupPowers`, which the caller resolved from the group
+            // service before it put the word on the wire, so a `Some` here is a
+            // group this agent is a member of and lands without a further test.
+            // `None` leaves whatever the presence already holds, because a
+            // teleport copies with `isCrossUpdate` false and 5462 never runs.
+            // This is the second of the two writers of the session cache the
+            // `GroupMemberData` cap's zero-id fallback reads; the first is the
+            // arrival's initialize (`frame/inbound.rs`, `Avatar::new`), which
+            // this overwrites only when a crossing actually carried a group
+            // (Q762).
+            if let Some(group) = hop.active_group {
+                avatar.active_group = group;
+            }
             hold_for_arrival(avatar);
             // A teleport sets CrossingFlags to 0, so this is not the
             // border-crossing child pass (ScenePresence.cs 2573–2584).
@@ -15253,6 +15983,15 @@ fn answer(
             scene.estate_base = row;
             let _ = reply.send(());
         }
+        Request::ExperienceAllowed { cache, reply } => {
+            // Q721: the region's experience permission cache, installed before
+            // the first login beside the estate model and the two doors, and
+            // replaced when the region rebuilds its caps chain. A `None` puts the
+            // walk back on the pin's 664 false branch — an empty allowed set, so
+            // the next parcel entry revokes every grant the avatar gave.
+            scene.experience_allowed = cache;
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::ExperienceFlush { reply } => {
             // Past the batch's own deadline whatever the last posted request set,
@@ -15264,6 +16003,52 @@ fn answer(
                 Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
             );
             let _ = reply.send(());
+        }
+        Request::ExperienceModule { enabled, reply } => {
+            // Q721's review FIX 1, the pin's `AddRegion` 70-75 at Pin10: the
+            // subscription is made only when `[Experience] Enabled` is the literal
+            // "true", so the region tells the frame which of the two states it is
+            // in and the parcel-entry call site below reads it. Rides the same
+            // channel as the cache and the doors, installed before the first login,
+            // so a revocation can never be queued behind an install that had not
+            // landed yet.
+            scene.experience_module = enabled;
+            let _ = reply.send(());
+        }
+        Request::ExperienceRevoke {
+            agent,
+            experience,
+            reply,
+            reservation,
+        } => {
+            // Q721's block cause, `ExperienceModule.cs` 382 at Pin10: the
+            // region's PUT stored the `false`, the service answered, and the
+            // walk runs here on the frame thread (D39) with `via_agent` true and
+            // the blocked Experience named, so 704 posts 4 and 682–683's branch
+            // is the one that can reach a grant of that Experience whatever mask
+            // the engine recorded. The avatar the scene holds no presence for ends
+            // the walk at 658's read, which is the pin's 380
+            // `TryGetScenePresence` and not a new refusal.
+            //
+            // The reply carries what the walk made of it (Q721's review FIX 3).
+            // The pin's 382 is a plain synchronous call inside
+            // `SetExperiencePermissions`, which returns at 386 and whose caller
+            // builds and sends the HTTP reply after it returns
+            // (`BaseHttpServer.cs` 711-717 at Pin10), so the viewer's block
+            // confirmation is sent strictly after the revocation walk has run.
+            // Answering here is what puts Ferroan's PUT in that order: the region
+            // awaits this reply before it replies, and a second `Allow` that
+            // landed after the block cannot be read by a walk that has not run
+            // yet and leave the grant standing.
+            let walked = scene.update_script_experience_perms(agent, true, experience);
+            let _ = reply.send(walked);
+            // Q721's review FIX B: the caller's place under its own bound is given
+            // back here and not by the caller's future, so the count the caller
+            // keeps says how many scans are outstanding while they are outstanding.
+            // After the walk and after the answer, which is the last thing this
+            // request does; a request the frame never consumes because it stopped
+            // first is dropped with the channel and gives its place back there.
+            drop(reservation);
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -15451,6 +16236,49 @@ fn answer(
             scene.backup = policy;
             let _ = reply.send(());
         }
+        Request::InstantMessageDelivery {
+            to,
+            message,
+            guard,
+            reply,
+        } => {
+            // The two halves in one iteration, as `MessageTransferModule.cs`
+            // 160-177 reads them in one statement sequence: the presence at 160
+            // and `sp.ControllingClient` at 168. The feed is taken out of
+            // `Scene.viewers` rather than through `Scene::send`, which reads the
+            // same map and would borrow all of `scene` while `presences` borrows
+            // one field of it.
+            let seat = presences.get(&to).map(|avatar| Seat {
+                pose: avatar.pose,
+                child: avatar.body.child_agent(),
+                actor: avatar.body.has_actor(),
+                camera: avatar.body.view().camera_center,
+                transit: avatar.in_transit,
+                local_transit: avatar.in_local_transit,
+                active_group: avatar.active_group,
+            });
+            let feed = scene
+                .viewers
+                .get(&to)
+                .map(|viewer| Arc::clone(&viewer.link.feed));
+            // Both halves or neither. A presence with no viewer is a viewer that
+            // arrived and has not attached, or one whose circuit closed while
+            // its presence lingered; the pin has no such case, because a
+            // `ScenePresence` always carries a `ControllingClient`, so there is
+            // no client to write to and the packet reaches nobody. Sending
+            // nothing and answering `Some` would report a delivery the region
+            // never made, so both halves missing answers `None` and the caller
+            // gives the sender the pin's not-logged-in reply.
+            let delivered = seat.is_some() && feed.is_some();
+            if delivered && let Some(feed) = feed {
+                feed.send_avatar_packet(AvatarPacket::InstantMessage(message));
+            }
+            // Given back here and not before, and on the miss too: the place
+            // this delivery held is spent either way, since a packet that reached
+            // nobody is still a packet the region will not send again (Q943).
+            drop(guard);
+            let _ = reply.send(if delivered { seat } else { None });
+        }
         Request::InstantMessageDoor { door, reply } => {
             scene.instant_message = door;
             let _ = reply.send(());
@@ -15469,6 +16297,13 @@ fn answer(
         Request::Interest { settings, reply } => {
             scene.interest = settings;
             let _ = reply.send(());
+        }
+        Request::InventoryCreateFacts {
+            agent,
+            sub_type,
+            reply,
+        } => {
+            let _ = reply.send(scene.inventory_create_facts(agent, sub_type));
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             // The packet first, as the pin sends it: 623–640's reply goes out
@@ -16301,6 +17136,17 @@ fn answer(
             // departing circuit whose seat a replacement has taken, and that
             // replacement's queue is left standing.
             scene.task_move_waits.remove(&agent);
+            // Q939: the in-flight count dies with its viewer. Nothing cancels a
+            // read the viewer held open — the queue is a channel with no
+            // cancellation, and an abort leaves the read answerable too — so the
+            // count goes with the seat rather than being released, and a
+            // re-arrival starts from zero rather than against the reused id.
+            // `transfer.bytes` is not here: it is the viewer's feed's own figure
+            // and the feed leaves with the seat, so an abandoned read's answer
+            // charges nothing. That answer still lands, and `transfer_fetched`
+            // drops it — for want of a seat while the agent is gone, and for
+            // want of the generation a re-arrival stamps over the one it left.
+            scene.transfers.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one
             // entry per attached agent that has not arrived.
@@ -16455,6 +17301,10 @@ fn answer(
         }
         Request::RezInventory { agent, rez, reply } => {
             let answer = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(answer);
+        }
+        Request::RezNewScript { agent, job, reply } => {
+            let answer = scene.apply_rez_new_script(agent, *job);
             let _ = reply.send(answer);
         }
         Request::RezScript {
@@ -16673,8 +17523,24 @@ fn answer(
                 child: avatar.body.child_agent(),
                 actor: avatar.body.has_actor(),
                 camera: avatar.body.view().camera_center,
+                transit: avatar.in_transit,
+                local_transit: avatar.in_local_transit,
+                active_group: avatar.active_group,
             });
             let _ = reply.send(seat);
+        }
+        Request::SeatedFeed { agent, reply } => {
+            // The registry `Scene::send` reads, so the feed handed back is the
+            // one a delivery to this agent writes to and not a second copy of
+            // it. `Request::Remove` takes the viewer out in the same iteration
+            // that unseats Q368's dialog seat, so an agent whose circuit closed
+            // answers `None` and a relog answers the replacement's feed — which
+            // is why the caller asks at the post and not at the answer.
+            let feed = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| Arc::clone(&viewer.link.feed));
+            let _ = reply.send(feed);
         }
         Request::SelectedCosts { list, ids, reply } => {
             // Q919: `ResourceCostSelected`'s two lists, the pin's else-if at
@@ -16959,7 +17825,7 @@ fn answer(
             item,
             source,
             arrival,
-            parcel_allows,
+            parcel,
             sink,
             layout,
             reply,
@@ -17056,6 +17922,30 @@ fn answer(
                                 part.uuid,
                                 root.map_or(Uuid::nil(), |root| root.uuid),
                             );
+                            // Q897 FIX 1: the parcel is read here, where the
+                            // frame handles the start, and not by the caller
+                            // before it. A caller's answer arrives as a second
+                            // queued request behind this one, and a land change
+                            // landing in that gap would otherwise be spent on a
+                            // decision the frame had already made.
+                            //
+                            // What this read does not cover: the pin's own
+                            // evaluation sits at the load's completion, ahead of
+                            // the first timeslice
+                            // (`PhloxExecutionScheduler.cs` 594), which is later
+                            // than here, and the three `Given` doors keep an
+                            // answer their own caller supplied. A parcel change
+                            // landing while the load waits in the script thread's
+                            // queue, between this read and the first drive, is
+                            // therefore still spent on this answer, and Q955
+                            // carries that half: the script thread asks the frame
+                            // for the parcel's present answer when a load
+                            // completes, for every start door alike, as the pin
+                            // does at that line.
+                            let parcel_allows = match parcel {
+                                ParcelDecision::Given(answer) => answer,
+                                ParcelDecision::ReadHere => scene.script_may_run_here(item.part_id),
+                            };
                             let sent = decide_async(
                                 thread,
                                 item,
@@ -17385,6 +18275,11 @@ fn answer(
             // subscription. The body is `frame/scene_lure.rs`, beside the
             // gate it reads.
             scene.lure_request(agent, lure_id, flags);
+        }
+        Request::TransferFetched { job, fetch } => {
+            // Q939: the region's transfer worker's answer for one read. The
+            // body is `frame/scene_asset_transfer.rs`, beside the gate it reads.
+            scene.transfer_fetched(job, fetch);
         }
 
         Request::UrlSource { source, reply } => {
@@ -43993,6 +44888,29 @@ fn note_parcel_crossings(scene: &mut Scene) {
         // the guard above fires then as well. `send_parcel_at` is not a
         // second raiser: the pin's parcel push is `SendLandUpdateToClient`,
         // called at 517 from `SendLandUpdate`, which its handler calls at 462.
+        //
+        // The experience module's handler is a third subscriber of the same
+        // trigger, subscribed in `AddRegion` at 75 with its body at 78–81
+        // (`ExperienceModule.cs` at Pin10
+        // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), so it runs on the first
+        // entry as well and its `via_agent` is false — 80's own argument — which
+        // is 704's reason 17. Its place against the land-management module's is
+        // what `PluginRegistration` lists and neither this file nor the pin's
+        // can read it; both are `AddRegion` subscribers, and the environment
+        // module's is provably last for the reason above. The walk reads the
+        // presence's position and writes the grant words, and neither the notify
+        // nor the refresh reads either, so the two `AddRegion` subscribers' order
+        // is not observable here and the walk runs before the provably-last one.
+        //
+        // And it runs only when the region's `[Experience]` module is on
+        // (Q721's review FIX 1): `AddRegion` (70-71 at Pin10) returns before the
+        // subscription at 75 when `m_Enabled` is false, so a disabled region has
+        // no handler subscribed and this call site has no subscriber to be. The
+        // gate is on the subscription and not on the walk, which is why a
+        // hand-built scene that calls the walk directly is unaffected.
+        if scene.experience_module {
+            scene.update_script_experience_perms(agent, false, Uuid::nil());
+        }
         scene.avatar_entering_new_parcel(agent);
     }
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
@@ -44081,6 +44999,7 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod apparent_time_replay;
+    mod asset_transfer_replay;
     mod attach;
     mod attach_copy_handoff;
     mod attach_gates;
@@ -44137,6 +45056,29 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    // Q721's review FIX 5: the `experience_permissions_denied` post the script
+    // thread's shared command queue refused, held for the next tick and re-offered.
+    // Neither of this feature's other two rigs meets that arm —
+    // `experience_revoke` holds a hand-built scene with no thread at all, and
+    // `experience_revoke_frame` drives a running frame whose thread is taking
+    // commands and whose queue is nowhere near full — so the hold, the mark that
+    // bounds it and the re-offer are driven here through a real `ScriptThread`
+    // whose worker is parked inside one command and whose queue is then filled.
+    mod experience_denied_backlog;
+    // Q721's revocation walk's own cases: the branches of
+    // `UpdateScriptExperiencePerms` (656–699) read off the grant they leave, and
+    // the one link between the parcel-entry cause and the walk that no other run
+    // witnesses. Named for the row and not for a fixture, as Q532's `ossl_health`
+    // and Q809's `permissions_state` set.
+    mod experience_revoke;
+    // Q721's review FIX 6: the same walk raised through a **running frame**, where
+    // the denial can actually be delivered. The rig above holds a hand-built scene
+    // whose script clock has no thread, so `post_experience_denied` answers at its
+    // guard without posting and the grant is read back instead; this one starts a
+    // region on the frame's own script thread and reads the granter, the mask, the
+    // recipient and the reason off the sink the region start was handed, compared
+    // against the same recording's `events[0]` row.
+    mod experience_revoke_frame;
     mod force_release_stand_up;
     mod forced_link_refusals;
     mod forced_link_replay;
@@ -44165,6 +45107,7 @@ mod tests {
     mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_create_facts;
     mod inventory_edits_replay;
     mod inventory_names_replay;
     mod inventory_replay;
@@ -44247,6 +45190,17 @@ mod tests {
     mod remote_load_replay;
     mod return_objects_replay;
     mod rez_linked;
+    // Q897's new-script row's own tests: the four `rez_script_cases` the pin's
+    // recording holds, replayed through the frame's `Request::RezNewScript` arm,
+    // and the two figures the recording cannot carry — the fork's other arm and
+    // the gate's missing presence. `task_inventory_replay` beside it is Q856's.
+    mod rez_script_replay;
+    // Q897's review carried the pin's `ParentGroup.ResumeScripts()` (2739) over
+    // as a FIX, and this is its witness at the frame's own door: a new script
+    // rez'd into a prim resumes the sibling script that same prim already
+    // holds and posts the owner change it is owed. `rez_script_replay` beside
+    // it is the recording's four cases, which run no script.
+    mod rez_script_resume;
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
@@ -44411,6 +45365,12 @@ mod tests {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        // Q939's transfer queue, held by the scene as the notecard one is: a
+        // scene built by hand has no transfer worker behind it, so a job posted
+        // here stays queued. The gate paths are synchronous and the answer paths
+        // are driven by calling `Scene::transfer_fetched` with the job and the
+        // answer both built by hand, which is what the Q939 tests do.
+        let (transfer_tx, transfer_rx) = tokio::sync::mpsc::channel(TRANSFER_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let (group_powers_tx, group_powers_rx) =
@@ -44523,6 +45483,10 @@ mod tests {
             off_region_send: None,
             experience_door: None,
             experience_batch: scene_estate_experiences::ExperienceBatch::default(),
+            experience_allowed: None,
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
+            experience_denial_items: std::collections::HashSet::new(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -44610,6 +45574,10 @@ mod tests {
             inventory_op_tx,
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            transfer_tx,
+            _transfer_hold: Some(transfer_rx),
+            transfer_waiting: Arc::new(AtomicUsize::new(0)),
+            transfers: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
             landmark_tx,
@@ -51347,6 +52315,7 @@ mod tests {
                 animations: crate::animation::AnimationTransfer::default(),
             },
             attachments: Vec::new(),
+            active_group: None,
         }
     }
 
@@ -67913,6 +68882,18 @@ mod tests {
                 // inventory tests read all three straight off the feed, which
                 // `take_avatar_packets` hands them whole.
                 | AvatarPacket::ReplyTaskInventory(_) => None,
+                // The asset transfer's two answers (Q939) fall on the viewer
+                // whose `TransferRequest` (153) earned them, never on an
+                // arrival, and neither carries an `AgentData`: 154's
+                // `TransferID` is the request's own, and each chunk reports the
+                // same id under a second letter so a test can pair the two on one
+                // feed. Both read straight off the feed.
+                AvatarPacket::TransferInfo(packet) => {
+                    Some(('T', packet.transfer_info.transfer_id.as_u128()))
+                }
+                AvatarPacket::TransferPacket(packet) => {
+                    Some(('V', packet.transfer_data.transfer_id.as_u128()))
+                }
                 // The dialog family's four sends (Q368) fall on the one viewer
                 // the handler named, never on an arrival, and none of the four
                 // carries an `AgentData`, so there is no session to stamp and
@@ -67933,7 +68914,14 @@ mod tests {
                 // arrival, and its two `AgentData` assignments are commented
                 // out, so there is no id to report; the Q865 test reads that
                 // packet off the feed by variant.
-                | AvatarPacket::ViewerEffect(_) => None,
+                | AvatarPacket::ViewerEffect(_)
+                // The profile pair (Q921) falls on a viewer that was waiting
+                // for an avatar another viewer asked about, never on an
+                // arrival, and names that avatar in the packet's own
+                // `AgentData`, which the fan-out tests read straight off the
+                // feed the way `take_avatar_packets` hands it them.
+                | AvatarPacket::AvatarPropertiesReply(_)
+                | AvatarPacket::AvatarInterestsReply(_) => None,
             })
             .collect()
     }
@@ -69846,6 +70834,12 @@ mod tests {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        // Q939's transfer queue, held by the scene as the notecard one is: a
+        // scene built by hand has no transfer worker behind it, so a job posted
+        // here stays queued. The gate paths are synchronous and the answer paths
+        // are driven by calling `Scene::transfer_fetched` with the job and the
+        // answer both built by hand, which is what the Q939 tests do.
+        let (transfer_tx, transfer_rx) = tokio::sync::mpsc::channel(TRANSFER_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let (group_powers_tx, group_powers_rx) =
@@ -69965,6 +70959,10 @@ mod tests {
             off_region_send: None,
             experience_door: None,
             experience_batch: scene_estate_experiences::ExperienceBatch::default(),
+            experience_allowed: None,
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
+            experience_denial_items: std::collections::HashSet::new(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -70052,6 +71050,10 @@ mod tests {
             inventory_op_tx,
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            transfer_tx,
+            _transfer_hold: Some(transfer_rx),
+            transfer_waiting: Arc::new(AtomicUsize::new(0)),
+            transfers: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
             landmark_tx,
@@ -84469,6 +85471,7 @@ mod tests {
                     animations: crate::animation::AnimationTransfer::default(),
                 },
                 attachments: Vec::new(),
+                active_group: None,
             },
         );
         assert_eq!(stored.position, [20.0, 30.0, 40.0]);
@@ -84542,6 +85545,47 @@ mod tests {
         assert_eq!(home.position[0], parked[0]);
         assert_eq!(home.position[1], parked[1]);
         assert_eq!(home.velocity, [0.0, 0.0, 0.0]);
+    }
+
+    /// The crossing's group restore (`ScenePresence.cs` 5462–5479), the second
+    /// of the two writers of the session cache the `GroupMemberData` cap's
+    /// zero-id fallback reads back through [`Seat::active_group`]
+    /// (`BunchOfCaps.cs` 2208–2213). The first is the arrival's initialize, and
+    /// a fresh presence holds `UUID.Zero` until it lands (Q762).
+    ///
+    /// `None` — every teleport, which copies with `isCrossUpdate` false at
+    /// `EntityTransferModule.cs` 1168 and 1397 and so carries no group — leaves
+    /// the presence's own cached group where it is, because 5462's gate never
+    /// runs. That is what keeps an arrival's initialize alive across a hop the
+    /// pin did not cross.
+    #[test]
+    fn a_crossing_restores_the_cached_group_and_a_teleport_leaves_it_alone() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(762);
+        login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        reuse(&frame, agent);
+        frame.set_child(agent, true).unwrap();
+        let cached = |frame: &TerrainFrame| {
+            frame
+                .seated(agent)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the presence is seated")
+                .active_group
+        };
+        // The presence the arrival built holds zero until something writes it.
+        assert_eq!(cached(&frame), Uuid::nil());
+        let east = Uuid::from_u128(10);
+        let mut hop = standing_return([128.0, 128.0, 30.0]);
+        hop.active_group = Some(east);
+        let _ = complete(&frame, agent, hop);
+        assert_eq!(cached(&frame), east);
+        // A teleport carries no group, so the presence keeps East.
+        let _ = complete(&frame, agent, standing_return([128.0, 128.0, 31.0]));
+        assert_eq!(cached(&frame), east);
+        wait_frames(&frame, 2);
+        assert_eq!(cached(&frame), east);
     }
 
     /// QR29: the circuit reports the completion's position to GridUser and
@@ -89431,7 +90475,7 @@ mod tests {
     /// not report. `attach_to_agent`'s seat is `add_attachment`, which opens
     /// with the presence read and answers `None` for an agent the scene holds a
     /// viewer for and no presence — the shape the region leaves between
-    /// registering the viewer at `circuit_dispatch.rs` 523 and the arrival the
+    /// registering the viewer at `circuit_dispatch.rs` 524 and the arrival the
     /// circuit raises inside `serve_login`. Of the seat's `return false` sites
     /// three report a limit id and four do not: the three that do would put a
     /// second driver on `region.attachment-point` or `region.attachments`, and
@@ -91802,6 +92846,249 @@ mod tests {
             on_second.is_empty(),
             "the replacement session is handed nothing, so it never matches a \
              callback id to a request it did not make: {on_second:?}"
+        );
+    }
+
+    /// Q911 finding 5: the create's two replies ride the circuit the 305 arrived
+    /// on, and a creator that reconnected while the add was outstanding is told
+    /// nothing on its new circuit.
+    ///
+    /// The reviewed shape (`33d3b6ebdf`) kept the agent UUID as the job's only
+    /// caller identity — `CreateJob` held `actor` and `slot` and nothing else —
+    /// and the worker answered with `frame.inventory_create_update(actor,
+    /// update)`, whose door resolves `Scene::viewers` when the packet leaves
+    /// (`deliver_create_update` into `Scene::send`). A reconnect while the add
+    /// was outstanding therefore handed the new session the old circuit's
+    /// callback id, and the viewer matched a reply to a request its own session
+    /// never made. The pin has no such moment: 1777's
+    /// `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` are both
+    /// calls on the `remoteClient` the packet arrived on, and `OutPacket` hands
+    /// the packet to that client's own connection (`LLClientView.cs` 12928 and
+    /// 12970). Q912 FIX 6 gave the three edits the circuit and the delivery type;
+    /// the create joins them on the job the frame stamps at admission and the
+    /// worker clones into every post it makes.
+    ///
+    /// This is the test above with the create's own door in place of the copy's,
+    /// and the two are not the same witness. That one admits a copy and posts a
+    /// `CopyJob`'s answer; this one admits a create through
+    /// `TerrainFrame::inventory_create_item` — `Request::InventoryEdit`'s
+    /// `EditAdmission::Create` arm and the `CreateJob` that arm builds — and
+    /// asserts the admission stamped *that* job's circuit, which is the only
+    /// moment it can be read at all. The second half is the alert: 1781's reply
+    /// across a reconnect. Q912 FIX 5's test holds the alert's place but passes
+    /// `Some(&first)` by hand and attaches no second session, so neither of the
+    /// two replies this finding names had been witnessed over a reconnect.
+    ///
+    /// What reddens here is the frame's side of the binding. The worker's own
+    /// posting — `create_job`'s two `OpAnswer::sent` calls, each carrying
+    /// `job.circuit` — is `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// and is not exercised by a frame test; the chain over a real socket, with
+    /// no reconnect, is `main.rs`'s packet-305 test. An `OpAnswer` whose
+    /// `CreateUpdate` or `FailedToCreate` arm resolved the feed by `actor`, which
+    /// is the old shape, seats the packet on the replacement session and fails
+    /// both halves below.
+    #[test]
+    fn a_reconnect_during_a_pending_create_leaves_both_replies_with_the_old_circuit() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+
+        let creator = Uuid::from_u128(0x911_0301);
+        let item = Uuid::from_u128(0x911_0310);
+        let folder = Uuid::from_u128(0x911_0311);
+        let asset = Uuid::from_u128(0x911_0312);
+        let frame = TerrainFrame::start_without_map().unwrap();
+        // The barrier the answer is read behind, for the reason the bound test's
+        // is: a request with an answer on the frame's own channel.
+        let settled = || {
+            frame
+                .stored_attachment_rows(creator)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        };
+        // The create-update packets one feed holds, with the callback id and the
+        // agent id each carries, and the alerts the other holds.
+        let create_updates = |feed: &ViewerFeed| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::CreateUpdate(update) => Some((
+                        update.agent_data.agent_id,
+                        update.inventory_data[0].callback_id,
+                        update.inventory_data[0].item_id,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let alerts = |feed: &ViewerFeed| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlertModal(text, modal) => Some((text, modal)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // 305's one block, as `HandleCreateInventoryItem` (10411-10427) reads
+        // it: a notecard, whose branch stores no asset and so answers the
+        // create-update without an asset service.
+        let create = |callback_id: u32| crate::inventory_ops::CreateItem {
+            callback_id,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            next_owner_mask: 0x82_000,
+            asset_type: 7,
+            inv_type: 7,
+            sub_type: 0,
+            name: "Q911 Note".to_owned(),
+            description: "made-by-Q911".to_owned(),
+            creation_date: 1_600_000_000,
+        };
+        let made = crate::create_update::CreateUpdateItem {
+            item_id: item,
+            asset_id: asset,
+            folder,
+            creator_id: creator,
+            owner_id: creator,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            owner_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            group_mask: 0,
+            everyone_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_owner_mask: 49_152,
+            asset_type: 6,
+            inv_type: 6,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "Q911 Note".to_owned(),
+            description: "made-by-Q911".to_owned(),
+            creation_date: 1_600_000_000,
+        };
+
+        // The first session, attached before the create and gone during it.
+        let (_first_id, first, _first_seeds) = attach(&frame, creator);
+        frame.inventory_create_item(creator, create(53)).unwrap();
+        settled();
+        // The frame hands out its one receiver, so this handle is held across
+        // both halves below and dropped at the end: a second
+        // `inventory_op_inbox` after this one is dropped answers `None`, which
+        // is a test's own error and not a frame's.
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = match inbox.try_recv().expect("the create is admitted") {
+            crate::inventory_ops::OpJob::Create(job) => job,
+            other => panic!("a create packet queues a create job, not {other:?}"),
+        };
+        // The admission stamped the feed the packet arrived on, and it did so
+        // while that feed was the one the agent held.
+        let admitted = job.circuit.clone().expect("an attached viewer's feed");
+        assert!(
+            Arc::ptr_eq(&admitted, &first),
+            "the admission stamped the feed the packet arrived on and not some other"
+        );
+
+        // The reconnect: the first circuit leaves and a second one takes the
+        // agent's place before the worker answers. Both feeds are drained here,
+        // so what is read below is what the answer seated and nothing either
+        // session's own attach or leaving put there.
+        frame.remove(creator).unwrap().blocking_wait().unwrap();
+        let (_second_id, second, _second_seeds) = attach(&frame, creator);
+        settled();
+        let _ = first.take_avatar_packets(usize::MAX);
+        let _ = second.take_avatar_packets(usize::MAX);
+
+        // 1777's reply, posted exactly as `create_job` posts it: the payload on
+        // the circuit the job carries, then the job's place. The agent id is the
+        // same either way — a reconnect does not change it — and that is what
+        // made the old shape reach the wrong session.
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::sent(
+                creator,
+                job.circuit.as_ref(),
+                crate::inventory_ops::OpDelivery::CreateUpdate {
+                    callback_id: 53,
+                    item: made,
+                },
+                job.slot.clone(),
+            ))
+            .unwrap();
+        let slot = job.slot;
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::ended(
+                creator,
+                job.circuit.as_ref(),
+                slot,
+            ))
+            .unwrap();
+        settled();
+
+        let on_first = create_updates(&first);
+        assert_eq!(
+            on_first,
+            vec![(creator, 53, item)],
+            "the circuit that made the create is told about it, with the callback \
+             id its own packet carried and the item its own add made"
+        );
+        let on_second = create_updates(&second);
+        assert!(
+            on_second.is_empty(),
+            "the replacement session is handed nothing, so it never matches a \
+             callback id to a request it did not make: {on_second:?}"
+        );
+
+        // 1781's reply over the same road, on the second session's own
+        // reconnect: the refused add's alert rides the circuit its job was
+        // admitted with, and the session that took the agent's place afterwards
+        // is handed nothing either.
+        frame.inventory_create_item(creator, create(54)).unwrap();
+        settled();
+        let refused = match inbox.try_recv().expect("the second create is admitted") {
+            crate::inventory_ops::OpJob::Create(job) => job,
+            other => panic!("a create packet queues a create job, not {other:?}"),
+        };
+        let admitted = refused.circuit.clone().expect("an attached viewer's feed");
+        assert!(
+            Arc::ptr_eq(&admitted, &second),
+            "the second admission stamped the feed the second packet arrived on"
+        );
+        frame.remove(creator).unwrap().blocking_wait().unwrap();
+        let (_third_id, third, _third_seeds) = attach(&frame, creator);
+        settled();
+        let _ = second.take_avatar_packets(usize::MAX);
+        let _ = third.take_avatar_packets(usize::MAX);
+
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::sent(
+                creator,
+                refused.circuit.as_ref(),
+                crate::inventory_ops::OpDelivery::FailedToCreate,
+                refused.slot.clone(),
+            ))
+            .unwrap();
+        let slot = refused.slot;
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::ended(
+                creator,
+                refused.circuit.as_ref(),
+                slot,
+            ))
+            .unwrap();
+        settled();
+
+        let on_second = alerts(&second);
+        assert_eq!(
+            on_second,
+            vec![(crate::inventory_ops::CREATE_FAILED_ALERT.to_owned(), false)],
+            "1781's alert rides the circuit the refused create came in on, once \
+             and non-modally, as `SendAlertToUser` (`DialogModule.cs` 83-86) \
+             forwards it"
+        );
+        let on_third = alerts(&third);
+        assert!(
+            on_third.is_empty(),
+            "the replacement session is handed no alert for a create it did not \
+             make: {on_third:?}"
         );
     }
 
@@ -95496,6 +96783,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
     /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.
@@ -103471,6 +104759,7 @@ mod tests {
                 running: true,
                 perms_granter: Uuid::nil(),
                 perms_mask: 0,
+                owner_changed: false,
             });
         }
         part.items = items;
@@ -103921,6 +105210,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
             ..crate::xml::blank_item(0)
         }];
         let frame = TerrainFrame::with_object_settings(
@@ -104112,6 +105402,7 @@ mod tests {
                 running: true,
                 perms_granter: Uuid::nil(),
                 perms_mask: 0,
+                owner_changed: false,
                 owner_id: owner,
                 inv_type: 6,
                 asset_type: 6,

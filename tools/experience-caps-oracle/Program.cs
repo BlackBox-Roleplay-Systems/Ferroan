@@ -63,13 +63,56 @@ public static class Program
         if (args.Length < 2 || (args[0] != "generate" && args[0] != "verify"))
         {
             Console.Error.WriteLine(
-                "usage: ExperienceCapsOracle generate|verify <fixtures/experience> --revision <sha> [--doc caps|preferences|write]");
+                "usage: ExperienceCapsOracle generate|verify <fixtures/experience> --revision <sha> [--doc caps|preferences|write|revoke]");
             return 2;
         }
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
         string revision = Revision(args);
         string directory = args[1];
         Directory.CreateDirectory(directory);
+
+        // The Q721 document: the revocation walk, in `revoke.json`. It is a
+        // fourth capture and not more rows in the other three for the same
+        // reason each of them is its own file — a file's case count and byte
+        // size are quoted in documents of its own, and regenerating one would
+        // make those quotes stale.
+        //
+        // It runs before `Harness.Wire` and starts no server, because nothing
+        // here is served: the walk is reached through the pin's own event
+        // trigger and the pin's own public setter, the script module it posts to
+        // is a stand-in rather than the pin's connector, and the land channel
+        // 658 asks is a stand-in over the pin's own `LandData`. The document
+        // therefore records no wire, and the loopback port the other three bind
+        // is never taken — which matters on a machine where other lanes run at
+        // the same time.
+        if (Doc(args) == "revoke")
+        {
+            JsonArray revoke = RevokeRunner.Run(new StubService());
+            JsonObject revokeDocument = new()
+            {
+                ["pin"] = revision,
+                ["backend"] = "in-process",
+                ["facts"] = RevokeRunner.Facts(),
+                ["cases"] = revoke,
+            };
+            string revokeText = revokeDocument.ToJsonString(Json) + "\n";
+            string revokePath = Path.Combine(directory, "revoke.json");
+            if (args[0] == "generate")
+            {
+                File.WriteAllText(revokePath, revokeText);
+                Console.WriteLine($"experience revoke: {revoke.Count} rows, "
+                    + $"{revokeText.Length} bytes");
+                return 0;
+            }
+            if (!File.Exists(revokePath) || File.ReadAllText(revokePath) != revokeText)
+            {
+                Console.Error.WriteLine("experience revoke: fixture does not match this revision");
+                return 1;
+            }
+            Console.WriteLine($"experience revoke: {revoke.Count} rows "
+                + $"match at {revision}");
+            return 0;
+        }
 
         var service = new StubService();
         var wire = Harness.Wire(service);
@@ -231,7 +274,8 @@ public static class Program
 
     /// <summary>
     /// Which document this run writes or checks: `caps` (the default, the Q643
-    /// capture) or `preferences` (the Q644 capture).
+    /// capture), `preferences` (the Q644 capture), `write` (the Q669 capture) or
+    /// `revoke` (the Q721 capture).
     /// </summary>
     static string Doc(string[] args)
     {
