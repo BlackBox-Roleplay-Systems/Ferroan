@@ -1226,7 +1226,7 @@ fn post_asset(
     flags: &str,
     body: &[u8],
 ) -> Result<(), String> {
-    let xml = asset_xml(id, name, type_code, flags, body);
+    let xml = asset_xml(id, name, "cross", type_code, flags, body);
     let reply = http_exchange(port, &http_request("POST", "/assets", port, &xml), false)?;
     if reply.status != 200 || reply.body != ferroan_services::asset::encode_string(id) {
         return Err(format!(
@@ -1461,17 +1461,32 @@ fn http_request(method: &str, path: &str, port: u16, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// An `AssetBase` document for `POST /assets`, the shape
+/// `AssetServerPostHandler.cs` 74-78 deserializes with an
+/// `XmlSerializer(typeof(AssetBase))`: flat, because `AssetBase.Metadata` is
+/// `[XmlIgnore]` (`AssetBase.cs` 274-275) and the two `Guid` elements carry
+/// the same text. The BOM is what the pin's own `XmlTextWriter` emits. Q937
+/// posts its seeded shirt through this builder, which is why the description
+/// is a parameter and not the `cross` this module's own loader always writes.
 #[cfg(target_os = "linux")]
-fn asset_xml(id: &str, name: &str, type_code: i8, flags: &str, data: &[u8]) -> Vec<u8> {
+pub(crate) fn asset_xml(
+    id: &str,
+    name: &str,
+    description: &str,
+    type_code: i8,
+    flags: &str,
+    data: &[u8],
+) -> Vec<u8> {
     let encoded = base64(data);
     let name = xml_text(name);
+    let description = xml_text(description);
     let flags = xml_text(flags);
     let text = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <AssetBase xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
          xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n  \
          <Data>{encoded}</Data>\n  <FullID>\n    <Guid>{id}</Guid>\n  </FullID>\n  \
-         <ID>{id}</ID>\n  <Name>{name}</Name>\n  <Description>cross</Description>\n  \
+         <ID>{id}</ID>\n  <Name>{name}</Name>\n  <Description>{description}</Description>\n  \
          <Type>{type_code}</Type>\n  <UploadAttempts>0</UploadAttempts>\n  \
          <Local>false</Local>\n  <Temporary>false</Temporary>\n  \
          <CreatorID></CreatorID>\n  <Flags>{flags}</Flags>\n</AssetBase>"
