@@ -22,7 +22,8 @@ namespace Ferroan.UrlListenerOracle;
 /// recording must not depend on a certificate left on the host by whoever ran
 /// it. So the recorder makes its own: RSA 2048, SHA-256, common name
 /// <c>localhost</c>, written to a PKCS#12 file under the run's temporary
-/// directory and deleted when the recording ends.
+/// directory and deleted whether the recording ends, the run fails before it
+/// can hand the path back, or the load that reads it back fails.
 /// </para>
 ///
 /// <para>
@@ -85,6 +86,31 @@ internal static class Certificate
             Path.GetTempPath(), "ferroan-url-listener-" + Guid.NewGuid().ToString("N") + ".pfx");
         File.WriteAllBytes(path, pkcs12);
 
-        return new Issue(path, X509CertificateLoader.LoadPkcs12(pkcs12, Password));
+        try
+        {
+            return new Issue(path, X509CertificateLoader.LoadPkcs12(pkcs12, Password));
+        }
+        catch
+        {
+            // The file is on disk and its path is about to leave with the exception:
+            // the caller deletes the path of an `Issue` it was handed, and there is
+            // no `Issue` to hand back. Left alone, a load that fails here puts a
+            // PKCS#12 file in the temporary directory, and the run that hit it would
+            // be cleaning up after a tool whose own summary says it does not. The
+            // delete is guarded so that failing to delete cannot replace the load
+            // failure, which is the reason the run is ending.
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(
+                    "url listener oracle: could not delete the certificate it failed to load: "
+                    + e.GetType().Name + ": " + e.Message);
+            }
+
+            throw;
+        }
     }
 }

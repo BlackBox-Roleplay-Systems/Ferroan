@@ -1006,12 +1006,62 @@ internal sealed class Recorder : IDisposable
         + "#\n"
         + "# Everything else is literal, so a one-byte change in an answer reddens verify.\n";
 
+    /// <summary>
+    /// Release what the constructor took, and release it whether or not the
+    /// constructor got far enough to take all of it.
+    /// </summary>
     public void Dispose()
     {
-        http.Stop();
-        https.Stop();
-        harness.Dispose();
-        certificate.Certificate.Dispose();
-        File.Delete(certificate.Path);
+        // Every step below is independent and null-tolerant, because the
+        // constructor's `catch` calls this before `http`, `https` or `harness` has
+        // necessarily been assigned: `harness` is built first and the two servers
+        // after it. A `Dispose` that assumed all four were there threw a
+        // NullReferenceException over the failure it was reporting — which is the
+        // one thing a cleanup must not do, since the reader then chases the
+        // cleanup's fault instead of the run's — skipped `harness.Dispose()`, and
+        // so left the region's own scheduler thread running, because this recorder
+        // asks the harness for `keepMasterThread: true`; and skipped the
+        // certificate's deletion, leaving a PKCS#12 file in the temporary directory
+        // that the class above says is thrown away with the run. The paths that are
+        // expected have the same shape: if `https.Start()` throws, `https.Stop()`
+        // runs on a server that never started, and if that throws the harness and
+        // the file go with it.
+        //
+        // Found by the self-review of 1 January 2027 on `92d33fad8c`, and not by a
+        // run: no run of this oracle has reached the constructor's catch, which is
+        // why thirteen clean builds and thirty-one recorded cases did not show it.
+        // Nothing here is on the path that writes the fixture — `Fixture` runs
+        // before any disposal — so the recording cannot change with it, and `verify`
+        // was re-run to say so rather than assumed to.
+        Release("the plain listener", () => http?.Stop());
+        Release("the TLS listener", () => https?.Stop());
+        Release("the scene harness", () => harness?.Dispose());
+        Release("the certificate in memory", () => certificate?.Certificate?.Dispose());
+        Release(
+            "the certificate's file",
+            () =>
+            {
+                if (certificate is not null)
+                    File.Delete(certificate.Path);
+            });
+    }
+
+    /// <summary>
+    /// One release step. A failure here is reported and not thrown: this runs while
+    /// another exception is on its way out of the constructor's `catch`, and a
+    /// second one leaving this method would replace the first, so the run would end
+    /// on the cleanup's own fault rather than on the reason the recording failed.
+    /// </summary>
+    private static void Release(string what, Action step)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine(
+                "url listener oracle: could not release " + what + ": " + e.GetType().Name + ": " + e.Message);
+        }
     }
 }
