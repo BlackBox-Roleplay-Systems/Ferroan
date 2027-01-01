@@ -575,8 +575,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                                 // The readout answers nothing for this one, which
                                 // leaves the probe as the only answer on whether
                                 // the setter wrote it.
-                                match physics
-                                    .set_scene_prim_contact_events(vec![(*local, *wants)])
+                                match physics.set_scene_prim_contact_events(vec![(*local, *wants)])
                                 {
                                     Ok(1) => {
                                         vouched.insert(*local);
@@ -646,7 +645,9 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // refused read, and `vouched` holds the whole placed set on the ordinary
         // one, which a `retain` would walk for nothing.
         if !scene.physics_gate_uncertain.is_empty() {
-            scene.physics_gate_uncertain.retain(|local| !vouched.contains(local));
+            scene
+                .physics_gate_uncertain
+                .retain(|local| !vouched.contains(local));
         }
         // A gate is recorded as applied where the worker answered for **that
         // part**, and keeps the gate the worker was placed with where it did

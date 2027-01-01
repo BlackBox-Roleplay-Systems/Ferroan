@@ -2474,11 +2474,14 @@ fn a_gate_applied_for_part_of_a_root_is_resent_when_the_word_comes_back() {
 
 // How many times the refused-read rig below runs before the case gives up on the
 // refusal it needs. The refusal is a race between the filler thread's next post
-// and the frame's wake on the batch's answer, and the filler takes it a little
-// under two runs in three on an idle machine, so twelve attempts leave the case
-// failing on its own bound rather than on the race about one run in sixty
-// thousand.
-const CS_RIG_ATTEMPTS: usize = 12;
+// and the frame's wake on the batch's answer, and the filler does not take it
+// every time. Measured on this tip over 80 runs the filler won it on the first
+// attempt 35 times, the mean was 3.2 attempts and the most 14; a bound of twelve
+// failed 6 of the 90 runs measured beside those, every one on this constant and
+// none on the delivery. Ninety-six is the measured worst case with a factor of
+// nearly seven over it, and a run in which every attempt loses costs under four
+// seconds.
+const CS_RIG_ATTEMPTS: usize = 96;
 
 /// A confirmation read the request queue refuses leaves the gate the worker
 /// **may** have taken in the batch the read ran over, and the part whose write
@@ -2543,9 +2546,11 @@ const CS_RIG_ATTEMPTS: usize = 12;
 /// from waking on the answer.
 ///
 /// **Which is why the rig runs up to `CS_RIG_ATTEMPTS` times.** The two are that
-/// close and the filler wins a little under two runs in three. The verdict is the
-/// record's own reading and not an assertion that reddens: the struck part at the
-/// gate it was **placed** with and the part the worker does not hold at the gate
+/// close and the filler does not take it every time — 35 of the 80 runs measured
+/// on this tip won it on the first attempt and the most needed 14, which is the
+/// figure the bound is a multiple of. The verdict is the record's own reading and
+/// not an assertion that reddens: the struck part at the gate it was **placed**
+/// with and the part the worker does not hold at the gate
 /// the script last published for it is a refused read, and the struck part at
 /// `false` — the gate the script asked for, vouched from a read that answered —
 /// is the accepted case the rig beside this one witnesses. A lost race runs the
