@@ -258,7 +258,20 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
         ("warm", ASK_WARM, ANSWER_WARM),
         ("test", ASK_TEST, ANSWER_TEST),
     ] {
-        let asked = leg(&mut session, leg_name, ask, answer, expected.object, before).await?;
+        // Logged out on the way past, as the arrival and the gate above are. A leg
+        // that fails on a send, a drive or a `TeleportFailed` inside its window
+        // would otherwise return with the agent still connected, and the region
+        // stores where an agent stood when its connection closed and begins a
+        // following `enter(…, "last")` -- the form this scenario uses -- there, so a
+        // stranded session is a figure the next run inherits and a logout that
+        // would have failed is never reported.
+        let asked = match leg(&mut session, leg_name, ask, answer, expected.object, before).await {
+            Ok(asked) => asked,
+            Err(error) => {
+                let _ = leave(harness, &mut session, &harness.chat).await;
+                return Err(error);
+            }
+        };
         if let Some(landed) = asked.after {
             before = Vec3::from(landed);
         }
