@@ -2464,7 +2464,20 @@ async fn a_friend_who_is_only_a_child_hears_no_termination_and_no_rights_change(
             )
             .map(|(_, _, flags, _)| flags.clone()),
         Some("0".to_owned()),
-        "908's store ran, and 1047's UpdateLocalCache did not: the post was never made"
+        "908's store ran and wrote **one** direction, above 926 and so knowing \
+         nothing about the local leg"
+    );
+    assert_eq!(
+        module
+            .cached_friends(FRIEND)
+            .into_iter()
+            .find(|row| row.friend == OFFERER.to_string())
+            .map(|row| row.their_flags),
+        Some(1),
+        "1047's UpdateLocalCache never ran: it sits inside 1026's local branch and \
+         1030's LocateClientObject refused the child, so the friend's cached row \
+         still carries the 1 StoreFriendships wrote at 742 and not the 0 the grant \
+         asked for"
     );
     assert_eq!(
         module

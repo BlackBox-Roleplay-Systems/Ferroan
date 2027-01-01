@@ -7347,7 +7347,7 @@ impl State {
             // (`SendTerminateFriend` 4173, `SendChangeUserRights` 13452,
             // `SendAgentOnline` 3461 and `SendAgentOffline` 3477).
             //
-            // One of the four is `TRUSTED` in the template's reading and three are
+            // Three of the four are `TRUSTED` in the template's reading and one is
             // not: 321, 322 and 323 are server-to-viewer only and 300 arrives from
             // a viewer with a session in it, which is why 300 is the one with an
             // `ID_CHECK { agent: 0, session: 16 }` here and the three the region
