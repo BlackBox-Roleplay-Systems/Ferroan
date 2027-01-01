@@ -54,10 +54,12 @@
 //! report.
 //!
 //! [`save_oar`] is the other direction: `ArchiveWriteRequest.ArchiveRegion`, the
-//! control file, the member layout and the tar and gzip writer. The bodies of
-//! the `settings/`, `landdata/` and `objects/` members belong to P5.64 and
-//! P5.66, so the writer takes each one from the caller and [`member_plan`] is
-//! the layout on its own. The `assets/` members are P5.65:
+//! control file, the member layout and the tar and gzip writer. The member
+//! bodies belong to the rows that write them, so the writer takes each one from
+//! the caller and [`member_plan`] is the layout on its own: [`settings_body`]
+//! and [`land_data_body`] are P5.66's and live in `save_parcels_settings.rs`,
+//! [`terrain_body`] and [`object_body`] are P5.64's, and the `assets/` members
+//! are P5.65:
 //! [`UuidGatherer`] collects the ids the archived objects reach and
 //! [`request_assets`] fetches them, and [`member_plan`] names the members last,
 //! after every region's, as `ArchiveWriteRequest.Save` does.
@@ -84,6 +86,7 @@ mod save;
 pub(crate) mod save_assets;
 mod save_bodies;
 mod save_console;
+mod save_parcels_settings;
 mod settings;
 pub(crate) mod tar;
 pub(crate) mod tar_writer;
@@ -117,6 +120,7 @@ pub use save_bodies::{
     object_body, save_object, terrain_body,
 };
 pub use save_console::{SaveOarOptions, SaveOarParse, parse_save_oar};
+pub use save_parcels_settings::{SaveParcel, land_data_body, settings_body};
 pub use settings::{
     OarEstateWrite, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome,
     load_oar_settings,

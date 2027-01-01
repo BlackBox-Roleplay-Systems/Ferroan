@@ -983,7 +983,7 @@ mod tests {
                 .filter(|step| step.id != taken)
                 .map(|step| ferroan_bot::first_hour::Untried {
                     step: step.id.to_owned(),
-                    teaches: "Q935".to_owned(),
+                    teaches: "Q967".to_owned(),
                     why: "the walk does not do it yet".to_owned(),
                 })
                 .collect(),
