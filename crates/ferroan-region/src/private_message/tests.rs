@@ -152,6 +152,7 @@ async fn attached_id(frame: &TerrainFrame, id: Uuid) -> Arc<ViewerFeed> {
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Private".to_owned(),
             last_name: "Message".to_owned(),
             title: String::new(),
