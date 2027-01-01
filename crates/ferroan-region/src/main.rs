@@ -8181,9 +8181,16 @@ mod tests {
                     .expect("the case's expired stamps")
                     .iter()
                     .any(|row| {
-                        row["id"].as_str().and_then(|text| Uuid::parse_str(text).ok()) == Some(id)
-                            && row["stamp_is_positive"].as_bool().expect("the positive flag")
-                            && row["stamp_is_behind_now"].as_bool().expect("the behind flag")
+                        row["id"]
+                            .as_str()
+                            .and_then(|text| Uuid::parse_str(text).ok())
+                            == Some(id)
+                            && row["stamp_is_positive"]
+                                .as_bool()
+                                .expect("the positive flag")
+                            && row["stamp_is_behind_now"]
+                                .as_bool()
+                                .expect("the behind flag")
                     });
                 if behind {
                     let now = tokio::time::Instant::now();

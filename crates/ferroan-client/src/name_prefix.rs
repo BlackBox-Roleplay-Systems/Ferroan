@@ -684,8 +684,7 @@ fn push_element(element: char, out: &mut Vec<u32>) {
     }
     let mut utf8 = [0u8; 4];
     out.extend(
-        NFD
-            .normalize(element.encode_utf8(&mut utf8))
+        NFD.normalize(element.encode_utf8(&mut utf8))
             .chars()
             .map(|code| code as u32),
     );
@@ -1758,13 +1757,17 @@ mod tests {
 
         // The two counts beside the ranges, which say the branch looks at one element.
         assert_eq!(
-            node["join_control_before"].as_u64().expect("the before count"),
+            node["join_control_before"]
+                .as_u64()
+                .expect("the before count"),
             0,
             "a join control before the probe's code point reaches 1116 first, so nothing \
              is turned away and the count is zero for every code point scanned"
         );
         assert_eq!(
-            node["join_control_after"].as_u64().expect("the after count"),
+            node["join_control_after"]
+                .as_u64()
+                .expect("the after count"),
             678,
             "and one after it reaches 1118 for every code point in this table"
         );
@@ -1779,7 +1782,9 @@ mod tests {
              class over the same range"
         );
         assert_eq!(
-            node["nonstarter_in_mark"].as_u64().expect("the overlap with the class"),
+            node["nonstarter_in_mark"]
+                .as_u64()
+                .expect("the overlap with the class"),
             458,
             "of which 458 are in this table, so the other 476 combine and are still not \
              turned away at the boundary — U+093F among them"
@@ -1801,13 +1806,28 @@ mod tests {
         // The lookup, at both ends of a range, in the gaps, and on the code points the
         // review's two named cases are made of.
         assert!(is_mark(0x0301), "the combining acute");
-        assert!(is_mark(0x0308), "the combining diaeresis, the recording's own example");
-        assert!(is_mark(0x064E), "the Arabic fatha, under the `ع` the review named");
-        assert!(is_mark(0x05B8), "the Hebrew qamats, under the `ש` the review named");
+        assert!(
+            is_mark(0x0308),
+            "the combining diaeresis, the recording's own example"
+        );
+        assert!(
+            is_mark(0x064E),
+            "the Arabic fatha, under the `ع` the review named"
+        );
+        assert!(
+            is_mark(0x05B8),
+            "the Hebrew qamats, under the `ש` the review named"
+        );
         assert!(is_mark(0x1E944), "the low of the table's last range");
         assert!(is_mark(0x1E94A), "and the high of it");
-        assert!(!is_mark(0x02FF), "the code point just below the first range");
-        assert!(!is_mark(0x0363), "the code point just above the block's second range");
+        assert!(
+            !is_mark(0x02FF),
+            "the code point just below the first range"
+        );
+        assert!(
+            !is_mark(0x0363),
+            "the code point just above the block's second range"
+        );
         assert!(
             !is_mark(0x200C),
             "the zero-width non-joiner, which is ignorable and not a mark, and which is \
@@ -1868,7 +1888,10 @@ mod tests {
         let node = boundary();
 
         let atoms = node["atoms"].as_array().expect("the atoms").len() as u64;
-        let triple = node["triple_atoms"].as_array().expect("the triple atoms").len() as u64;
+        let triple = node["triple_atoms"]
+            .as_array()
+            .expect("the triple atoms")
+            .len() as u64;
         let lengths: Vec<u64> = node["lengths"]
             .as_array()
             .expect("the lengths")

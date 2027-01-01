@@ -638,15 +638,17 @@ async fn an_entry_stamped_behind_the_clock_is_listed_until_the_next_fire() {
     // because `Values` tests no expiry. This is the interval the recording's
     // `expired_stamps` booleans describe, positive and behind the run.
     tokio::time::advance(Duration::from_millis(1)).await;
-    assert!(region
-        .shared
-        .cache
-        .lock()
-        .unwrap()
-        .entries
-        .get(&id)
-        .and_then(|entry| entry.expires)
-        .is_some_and(|at| at < tokio::time::Instant::now()));
+    assert!(
+        region
+            .shared
+            .cache
+            .lock()
+            .unwrap()
+            .entries
+            .get(&id)
+            .and_then(|entry| entry.expires)
+            .is_some_and(|at| at < tokio::time::Instant::now())
+    );
     assert_eq!(region.cached_users(), swept());
 
     // The write moved neither the entry nor the schedule: `m_expireControl` and not
