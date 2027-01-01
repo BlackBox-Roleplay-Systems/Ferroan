@@ -128,13 +128,30 @@ static class ServiceCases
                     });
                     worker.IsBackground = true;
                     worker.Start();
-                    if (!held.Entered.Wait(TimeSpan.FromSeconds(20)))
-                        throw new InvalidOperationException("the held report never reached the store");
-                    steps.Add(new { label = "Q974 report held in the store",
-                        session = q974session, region = q974region });
-                    Post("Q974 logout under the held report", Form("logout", $"SessionID={q974session}"));
-                    held.Release.Set();
-                    worker.Join(TimeSpan.FromSeconds(20));
+                    try
+                    {
+                        if (!held.Entered.Wait(TimeSpan.FromSeconds(20)))
+                            throw new InvalidOperationException("the held report never reached the store");
+                        steps.Add(new { label = "Q974 report held in the store",
+                            session = q974session, region = q974region });
+                        Post("Q974 logout under the held report", Form("logout", $"SessionID={q974session}"));
+                    }
+                    finally
+                    {
+                        // The hold ends and the worker is joined whatever the
+                        // three statements above did. `Send` posts through the
+                        // `using var client` at 50, which is disposed as this
+                        // block unwinds, so a thread still parked in the hold
+                        // wakes into a disposed client and turns a bounded
+                        // fixture failure into an unhandled exception on a live
+                        // thread. `Release` is a set event, so releasing before
+                        // the worker reaches its wait does as much as after.
+                        held.Release.Set();
+                        worker.Join(TimeSpan.FromSeconds(20));
+                    }
+                    // Outside the `finally`, so a failure above propagates as
+                    // itself instead of being masked by a second exception. The
+                    // join has already accounted for the thread either way.
                     if (worker.IsAlive)
                         throw new InvalidOperationException("the held report never answered");
                     steps.Add(new { label = "Q974 held report answered",
