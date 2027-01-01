@@ -33466,14 +33466,14 @@ async fn drive_one_reply(
         match rx.try_recv() {
             Ok(AsyncAnswer::Presence(GenericAnswer::TerminateFriend(friend))) => {
                 state
-                    .send_terminate_friend(&expect, friend)
+                    .send_terminate_friend(expect, friend)
                     .expect("this circuit's outbox took the (300)");
                 answered = true;
                 break;
             }
             Ok(AsyncAnswer::Presence(GenericAnswer::ChangeUserRights { friend, rights })) => {
                 state
-                    .send_change_user_rights(&expect, friend, rights)
+                    .send_change_user_rights(expect, friend, rights)
                     .expect("this circuit's outbox took the (321)");
                 answered = true;
                 break;
