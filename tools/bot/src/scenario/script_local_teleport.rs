@@ -42,8 +42,8 @@
 //!
 //! # What one leg records
 //!
-//! Five things, of which the first four are the four the item asks for and the
-//! fifth is the one a refusal cannot do without:
+//! Six things, of which the first four are the four the item asks for and the
+//! fifth and sixth are the two a refusal cannot do without:
 //!
 //! * the position **before**, which is either the arrival the region posted in
 //!   `AgentMovementComplete` or the position the previous leg's own packet
@@ -59,15 +59,35 @@
 //!   nothing arrives inside the leg's bound and the field says `none`,
 //! * the **observed position**, which is the region's own `ObjectUpdate` or
 //!   `ImprovedTerseObjectUpdate` block for this avatar inside the leg's bound,
-//!   read without asking for any packet. The two absence fields are different
-//!   statements and only together they are a fact: `LocalTeleport` returns at
-//!   1940 before the send gate, so a refusal sends nothing, but so does a leg
-//!   whose avatar never moved and whose region simply had no update block to
-//!   send -- and it is the second that a review's private build produced, where
-//!   the avatar was moved a metre east by hand with no packet and the region
-//!   recorded the new figure at 129.00021 against the old 128.00021 while the
-//!   live scenario still passed. `after` cannot carry that, because it is
-//!   `TeleportLocal`'s payload and not the region's measure of the avatar.
+//!   the first of them, read without asking for any packet. The two absence
+//!   fields are different statements and only together they are a fact:
+//!   `LocalTeleport` returns at 1940 before the send gate, so a refusal sends
+//!   nothing, but so does a leg whose avatar never moved and whose region simply
+//!   had no update block to send -- and it is the second that a review's private
+//!   build produced, where the avatar was moved a metre east by hand with no
+//!   packet and the region recorded the new figure at 129.00021 against the old
+//!   128.00021 while the live scenario still passed. `after` cannot carry that,
+//!   because it is `TeleportLocal`'s payload and not the region's measure of the
+//!   avatar.
+//! * the **observed position at or after the answer**, the same blocks read a
+//!   second time from the object's answer line onwards, and the one of the two
+//!   observed figures that cannot predate the call. The first can, and the
+//!   difference between them was measured on the refuse case of 1 January 2027,
+//!   which gave the script 750 ms between hearing the ask and calling the door:
+//!   the ask at 0 ms, a terse block at 314 ms reading `128.00021 128.00021
+//!   26.049849`, the object's answer at 752 ms, and a block 17 ms after that
+//!   answer reading `255.5 128.00021 26.040142`, with the blocks every 91 ms
+//!   after it carrying the avatar down to the floor. That figure is the region's
+//!   own enforcement and not the door's: the refusal wrote the pose a metre east
+//!   with no packet, which put the avatar on banned land, and under `ban-all.sql`
+//!   `get_nearest_allowed_position` finds no allowed parcel under it and falls
+//!   through to `Scene.GetNearestRegionEdgePosition` (`Scene.cs` 6259-6287), the
+//!   nearer edge pair at 0.5 m inside it -- `size_x - 0.5`, 255.5 m for a 256 m
+//!   region, with the avatar's own Y kept. A recorder that keeps the first block
+//!   of the window keeps the first figure, discards the second and every block
+//!   after it, and writes a row the control writes to the byte: the mutated warm
+//!   row and the unmodified control's warm row of that day are identical, all 225
+//!   bytes of them, answer and absent teleport packet and observed figure alike.
 //! * the **script's answer**, the fixed line the object says after the call
 //!   returned.
 //!
@@ -81,11 +101,14 @@
 //! region confirmed a position it never sent. The witness that the avatar stood
 //! still is the absence of the packet inside the bound beside an observed
 //! position that did not move, and the answer line that says the call returned.
-//! The observed figure is not compared where a packet was sent, because there
+//! The observed figures are not compared where a packet was sent, because there
 //! the avatar is in flight: the warm leg's door says `150 128 30` and the
 //! region's first block for the avatar reads `150 128 29.455175`, half a metre
 //! below, because the avatar is falling. [`crate::local_teleport::compare`]
-//! judges the field only where neither side's door moved the avatar.
+//! judges the field only where neither side's door moved the avatar, and it turns
+//! the two of them on together under that one condition: where a packet was sent
+//! the avatar is in flight on both sides of the answer, so a figure on either side
+//! is where it fell to and not what the door decided.
 //!
 //! # Why the object stands where it stands
 //!
@@ -312,9 +335,116 @@ impl Observer {
     }
 }
 
+/// What one leg's drive loop keeps while it runs, and the one boundary that
+/// divides its two observed figures.
+///
+/// The leg is a send and a loop; everything the loop *decides* is here, and it is
+/// here as a type so that the decision can be read over encoded packets without a
+/// session, a region or a clock. [`leg`] keeps the send, the drive and the
+/// assembly of the [`Leg`], and this keeps the reading.
+///
+/// The type exists for the sixth field. `observed` is the first block of the
+/// window and `observed_after_answer` the first at or after the object's answer
+/// line, and the two differ by nothing but the instant the object spoke: on a
+/// refusal the region writes the pose and returns **before** the send gate at
+/// `ScenePresence.cs` 1955, so a block from before the call cannot establish what
+/// the call did and a block from after it can. Both are read out of the one window
+/// and the answer is the boundary between them.
+struct Drain {
+    /// The object whose line divides the window in two.
+    object: uuid::Uuid,
+    /// That line, compared exactly against every `ChatFromSimulator` the window
+    /// holds.
+    answer: String,
+    /// The `TeleportLocal` the door sent, and the last of them should the window
+    /// hold more than one: one ask is one call and one call is one packet, so the
+    /// last is where the avatar came to and not where it started.
+    landed: Option<Vec3>,
+    /// The `TeleportFailed` the window ends on, a later one displacing an earlier,
+    /// which this door does not send.
+    failed: Option<String>,
+    /// The first avatar block in the window, on either side of the answer.
+    observed: Option<Vec3>,
+    /// The first avatar block at or after the answer, and `None` when the object
+    /// said nothing inside the window -- which is not the absence of a move but
+    /// the absence of a boundary to measure one against.
+    observed_after_answer: Option<Vec3>,
+    /// The object's answer line, heard once and renewed by no later one.
+    heard: Option<String>,
+    /// The window's own end, which the first answer renews once: see [`Window`].
+    window: Window,
+}
+
+impl Drain {
+    /// A drain for the leg whose ask went out at `now` and whose object answers
+    /// with `answer`.
+    fn new(now: Instant, object: uuid::Uuid, answer: &str) -> Self {
+        Self {
+            object,
+            answer: answer.to_string(),
+            landed: None,
+            failed: None,
+            observed: None,
+            observed_after_answer: None,
+            heard: None,
+            window: Window::new(now),
+        }
+    }
+
+    /// One inbound packet of the window, at `now`.
+    ///
+    /// The answer is read first and the blocks after it, so that a packet carrying
+    /// both would be counted on the answer's side, which is the side the script's
+    /// own order puts it on: `osLocalTeleportAgent` returns before the `llSay` that
+    /// follows it, so a block the region sent behind the call arrives with or after
+    /// the line. No packet this door reads carries both -- `ChatFromSimulator`
+    /// carries a line and `ObjectUpdate` carries blocks -- so the order is the
+    /// script's and not one a packet could put to the test.
+    ///
+    /// The observer is passed in and not held, because [`arrival`] feeds the same
+    /// one before the legs run and the local id it learns there is the id both
+    /// halves of the record are matched by.
+    fn note(&mut self, packet: &IncomingPacket, observer: &mut Observer, now: Instant) {
+        if let Some((_, source, chat_type, message)) = world::chat_heard(packet)
+            && chat_type == world::CHAT_SAY
+            && source == self.object
+            && message == self.answer
+        {
+            self.heard = Some(message);
+            self.window.answer(now);
+        }
+        if let Some(position) = world::teleport_landed(packet) {
+            self.landed = Some(position);
+        }
+        // The two door figures keep the **last** of their kind in the window and the
+        //    two region figures the **first**, and that split is [`leg`]'s own from
+        //    before the drain was lifted out of it and not one this round makes: the
+        //    region's blocks repeat every 91 ms and the first of them is the figure
+        //    the row is about, while the door sends one packet of each kind per call.
+        if let Some(reason) = world::teleport_failure(packet) {
+            self.failed = Some(reason);
+        }
+        // One call feeds both figures, so the two can never come from different
+        // blocks, and it is not guarded on `observed`: a packet that carries no
+        // block of its own still carries the id, and the id is what the next
+        // packet's blocks are matched by.
+        let seen = observer.note(packet);
+        self.observed = self.observed.or(seen);
+        if self.heard.is_some() {
+            self.observed_after_answer = self.observed_after_answer.or(seen);
+        }
+    }
+
+    /// Whether the window has run out.
+    fn expired(&self, now: Instant) -> bool {
+        self.window.expired(now)
+    }
+}
+
 /// One leg of [`run`]: send the ask from wherever the avatar stands, then drive
 /// the session until the answer has arrived or the bound passes, keeping every
-/// `TeleportLocal` the window holds and the first avatar block it carries.
+/// `TeleportLocal` the window holds and the first avatar block it carries, on
+/// either side of the answer.
 ///
 /// The packet is collected for the whole window and the window runs on for
 /// [`SETTLE_AFTER_ANSWER`] past the answer line, because the call is synchronous
@@ -325,11 +455,13 @@ impl Observer {
 /// extension is spent once, at the first answer line, and [`LEG_BUDGET`] is the
 /// longest the leg can run: see [`Window`].
 ///
-/// The block is collected apart from the packet, and for a fact the packet cannot
-/// carry: `LocalTeleport` returns at 1940 before the send gate, so a refusal sends
-/// nothing, but so does a leg whose region simply had no block to send, and the
-/// second is what a review's private build produced when the avatar was moved a
-/// metre east by hand with no packet. See [`Observer`].
+/// The blocks are collected apart from the packet, and for a fact the packet
+/// cannot carry: `LocalTeleport` returns at 1940 before the send gate, so a
+/// refusal sends nothing, but so does a leg whose region simply had no block to
+/// send, and the second is what a review's private build produced when the avatar
+/// was moved a metre east by hand with no packet. See [`Observer`]. What the first
+/// block cannot carry on its own is *which side of the call* it arrived on, and
+/// that is what [`Drain`] reads the answer for.
 async fn leg(
     session: &mut Session,
     name: &'static str,
@@ -345,36 +477,17 @@ async fn leg(
         .send(&request, true)
         .await
         .map_err(|error| error.to_string())?;
-    let mut landed: Option<Vec3> = None;
-    let mut heard: Option<String> = None;
-    let mut failed: Option<String> = None;
-    let mut observed: Option<Vec3> = None;
-    let mut window = Window::new(Instant::now());
-    while !window.expired(Instant::now()) {
+    let mut drain = Drain::new(Instant::now(), object, answer);
+    while !drain.expired(Instant::now()) {
         session
             .drive(STEP)
             .await
             .map_err(|error| error.to_string())?;
         while let Some(packet) = session.poll_inbox() {
-            if let Some(position) = world::teleport_landed(&packet) {
-                landed = Some(position);
-            }
-            failed = world::teleport_failure(&packet).or(failed);
-            // Not guarded on `observed`: a packet that carries no block of its own
-            // still carries the id, and the id is what the next packet's blocks are
-            // matched by.
-            observed = observed.or(observer.note(&packet));
-            if let Some((_, source, chat_type, message)) = world::chat_heard(&packet)
-                && chat_type == world::CHAT_SAY
-                && source == object
-                && message == answer
-            {
-                heard = Some(message);
-                window.answer(Instant::now());
-            }
+            drain.note(&packet, observer, Instant::now());
         }
     }
-    if let Some(reason) = failed {
+    if let Some(reason) = drain.failed {
         return Err(format!(
             "the {name} leg came back with a TeleportFailed, {reason:?}, which this door does not \
              send: ScenePresence.LocalTeleport (ScenePresence.cs 1909-2000 at Pin10) returns at \
@@ -384,10 +497,15 @@ async fn leg(
     Ok(Leg {
         name,
         before: [before.x, before.y, before.z],
-        after: landed.map(|landed| [landed.x, landed.y, landed.z]),
-        observed: observed.map(|observed| [observed.x, observed.y, observed.z]),
-        packet: landed.is_some(),
-        answer: heard,
+        after: drain.landed.map(|landed| [landed.x, landed.y, landed.z]),
+        observed: drain
+            .observed
+            .map(|observed| [observed.x, observed.y, observed.z]),
+        observed_after_answer: drain
+            .observed_after_answer
+            .map(|observed| [observed.x, observed.y, observed.z]),
+        packet: drain.landed.is_some(),
+        answer: drain.heard,
     })
 }
 
@@ -623,7 +741,8 @@ async fn arrival(session: &mut Session, observer: &mut Observer) -> Result<Vec3,
 mod tests {
     use super::*;
     use ferroan_protocol::msgs::{
-        ImprovedTerseObjectUpdate, ObjectUpdate, improved_terse_object_update, object_update,
+        ChatFromSimulator, ImprovedTerseObjectUpdate, ObjectUpdate, TeleportFailed, TeleportLocal,
+        improved_terse_object_update, object_update,
     };
     use ferroan_protocol::{Msg, MsgId, Writer};
 
@@ -1201,9 +1320,10 @@ mod tests {
             before: [128.0, 128.0, 26.0],
             after: None,
             // A shape and not a measurement: [`refuse_silence`] reads the answer
-            // and nothing else, so the two positions are absent on both legs and
-            // the guard cannot be talking about a leg that moved.
+            // and nothing else, so the three positions after `before` are absent
+            // on both legs and the guard cannot be talking about a leg that moved.
             observed: None,
+            observed_after_answer: None,
             packet: false,
             answer: answer.map(str::to_string),
         };
@@ -1255,6 +1375,7 @@ mod tests {
             before,
             after: Some(after),
             observed: None,
+            observed_after_answer: None,
             packet: true,
             answer: Some(ANSWER_WARM.to_string()),
         };
@@ -1308,6 +1429,7 @@ mod tests {
                 before: arrived,
                 after: None,
                 observed: None,
+                observed_after_answer: None,
                 packet: false,
                 answer: Some(ANSWER_WARM.to_string()),
             },
@@ -1316,6 +1438,7 @@ mod tests {
                 before: arrived,
                 after: None,
                 observed: None,
+                observed_after_answer: None,
                 packet: false,
                 answer: Some(ANSWER_TEST.to_string()),
             },
@@ -1521,6 +1644,271 @@ mod tests {
         );
     }
 
+    /// One `ChatFromSimulator` carrying the line `message` from `source`, the shape
+    /// [`world::chat_heard`] reads and the only shape a leg's answer arrives in.
+    fn chat_of(source: uuid::Uuid, message: &str) -> IncomingPacket {
+        let mut chat = ChatFromSimulator::default();
+        chat.chat_data.source_id = source;
+        chat.chat_data.chat_type = world::CHAT_SAY;
+        chat.chat_data.message = message.as_bytes().to_vec();
+        packet_of(ChatFromSimulator::ID, &chat)
+    }
+
+    /// **A block before the answer and a block after it travel apart**, which is
+    /// the whole of the sixth field and the thing a recorder that kept only the
+    /// first block of the window got wrong: the answer is the boundary, and a block
+    /// from before the call cannot say what the call did, because the pin writes the
+    /// pose and returns at `ScenePresence.cs` 1940 before the send gate at 1955.
+    ///
+    /// The two figures are the measured pair of one live `script-teleport-refuse`
+    /// run of 1 January 2027, read off its UDP capture beside the recording: the
+    /// ask at 0 ms, a terse block at 314 ms, the object's answer at 752 ms -- the
+    /// fixture's 750 ms and the script's own latency -- and a block 17 ms after that
+    /// answer carrying the avatar to the region's east edge. The third block, 91 ms
+    /// after the second, is the same X and Y with Z a further way down, and neither
+    /// figure moves again.
+    #[test]
+    fn a_block_before_the_answer_and_one_after_it_travel_apart() {
+        let me = uuid::Uuid::from_u128(0x893);
+        let object = uuid::Uuid::from_u128(0x89300001);
+        let here = [128.00021, 128.00021, 26.049849];
+        let there = [255.5, 128.00021, 26.040142];
+        let later = [255.5, 128.00021, 26.018347];
+        let now = Instant::now();
+
+        // A full block first, because a terse block is matched by the local id
+        // learned from one and the region's blocks inside a refused window are
+        // terse.
+        let mut observer = Observer::new(me);
+        observer.note(&update_of(vec![avatar_block(7, me, here)]));
+
+        let mut drain = Drain::new(now, object, ANSWER_WARM);
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, here)]),
+            &mut observer,
+            now,
+        );
+        assert_eq!(drain.observed, Some(Vec3::from_array(here)));
+        assert_eq!(
+            drain.observed_after_answer, None,
+            "the object had not answered yet, and a block from before the call is \
+             not evidence about the call"
+        );
+
+        // The answer line, with no block in the same packet -- which is the only
+        // shape a packet can have here, `ChatFromSimulator` carrying a line and
+        // `ObjectUpdate` carrying blocks.
+        drain.note(&chat_of(object, ANSWER_WARM), &mut observer, now);
+        assert_eq!(drain.heard.as_deref(), Some(ANSWER_WARM));
+        assert_eq!(
+            drain.observed_after_answer, None,
+            "the answer line itself was read as a block"
+        );
+
+        // The block 17 ms after it: the move the first figure hid.
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, there)]),
+            &mut observer,
+            now,
+        );
+        assert_eq!(
+            drain.observed_after_answer,
+            Some(Vec3::from_array(there)),
+            "the block after the answer was not recorded"
+        );
+        assert_eq!(
+            drain.observed,
+            Some(Vec3::from_array(here)),
+            "the first figure was replaced by the second, so a row cannot tell the \
+             block from before the call from the one after it"
+        );
+
+        // And a later block renews neither, which is the rule `observed` already
+        // had and the one that keeps a fall from recording the floor.
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, later)]),
+            &mut observer,
+            now,
+        );
+        assert_eq!(drain.observed, Some(Vec3::from_array(here)));
+        assert_eq!(drain.observed_after_answer, Some(Vec3::from_array(there)));
+    }
+
+    /// **A leg whose object said nothing records no figure after the answer**, and
+    /// that absence is a third statement and not the second figure's: the window has
+    /// no boundary to measure against, so nothing on either side of it can be read.
+    /// The run of 1 January 2027 had exactly this shape on its test leg, which never
+    /// heard an answer because the avatar the warm leg's refusal had put on the
+    /// region edge was still falling when the ask went out.
+    #[test]
+    fn a_leg_with_no_answer_records_no_block_after_it() {
+        let me = uuid::Uuid::from_u128(0x893);
+        let object = uuid::Uuid::from_u128(0x89300001);
+        let there = [255.5, 128.00021, 26.040142];
+        let now = Instant::now();
+
+        let mut observer = Observer::new(me);
+        observer.note(&update_of(vec![avatar_block(7, me, there)]));
+        let mut drain = Drain::new(now, object, ANSWER_TEST);
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, there)]),
+            &mut observer,
+            now,
+        );
+
+        // A line that is the object's but not this leg's, and a line that is this
+        // leg's but not the object's. Neither is a boundary.
+        drain.note(&chat_of(object, ANSWER_WARM), &mut observer, now);
+        drain.note(
+            &chat_of(uuid::Uuid::from_u128(0x974), ANSWER_TEST),
+            &mut observer,
+            now,
+        );
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, [128.5, 128.5, 30.0])]),
+            &mut observer,
+            now,
+        );
+
+        assert_eq!(drain.heard, None, "a line that is not this leg's was heard");
+        assert_eq!(
+            drain.observed,
+            Some(Vec3::from_array(there)),
+            "the first block of the window was not kept"
+        );
+        assert_eq!(
+            drain.observed_after_answer, None,
+            "a block was recorded after an answer that never came"
+        );
+    }
+
+    /// **The drain renews the window at the answer and only at the answer**, which
+    /// is the one thing [`Window`] has and the one a [`Drain`] has to call for it:
+    /// the packet the region may send behind the line is the whole reason the window
+    /// runs on, and a line that is not the object's, or not this leg's, renews
+    /// nothing at all.
+    #[test]
+    fn the_drain_renews_the_window_at_the_answer_and_only_at_it() {
+        let me = uuid::Uuid::from_u128(0x893);
+        let object = uuid::Uuid::from_u128(0x89300001);
+        let mut observer = Observer::new(me);
+        let started = Instant::now();
+
+        let mut foreign = Drain::new(started, object, ANSWER_WARM);
+        foreign.note(
+            &chat_of(uuid::Uuid::from_u128(0x974), ANSWER_WARM),
+            &mut observer,
+            started + Duration::from_secs(1),
+        );
+        foreign.note(
+            &chat_of(object, ANSWER_TEST),
+            &mut observer,
+            started + Duration::from_secs(1),
+        );
+        assert_eq!(
+            foreign.window.settle,
+            started + LEG,
+            "a line that is not this leg's answer renewed the window"
+        );
+
+        let mut drain = Drain::new(started, object, ANSWER_WARM);
+        drain.note(
+            &chat_of(object, ANSWER_WARM),
+            &mut observer,
+            started + Duration::from_secs(1),
+        );
+        assert_eq!(drain.heard.as_deref(), Some(ANSWER_WARM));
+        let renewed = drain.window.settle;
+        assert_eq!(
+            renewed,
+            started + Duration::from_secs(1) + SETTLE_AFTER_ANSWER,
+            "the first answer did not set the window to the answer plus the settle"
+        );
+        drain.note(
+            &chat_of(object, ANSWER_WARM),
+            &mut observer,
+            started + Duration::from_secs(10),
+        );
+        assert_eq!(
+            drain.window.settle, renewed,
+            "a second answer renews the window, which is the unbounded wait"
+        );
+    }
+
+    /// **The door's two figures keep the last of their kind in the window and the
+    /// region's two keep the first.** The split is [`leg`]'s own from before the
+    /// drain was lifted out of it, and it is witnessed here rather than argued
+    /// because no live run can reach either branch: the door sends one
+    /// `TeleportLocal` at 1987-1988 and returns at 1940-1941 on a refusal without
+    /// one (`ScenePresence.cs` 1909-2000 at Pin10), so a window holding two of
+    /// either is a window no grid produces, and a guard no grid can reach is killed
+    /// by a test over encoded packets or by nothing.
+    ///
+    /// The region keeps the first for the reason the row is about: its blocks repeat
+    /// every 91 ms, and the first at or after the answer is where the avatar came to
+    /// rest while the ones after it are the fall.
+    #[test]
+    fn the_window_keeps_the_last_door_packet_and_the_first_avatar_block() {
+        let me = uuid::Uuid::from_u128(0x893);
+        let object = uuid::Uuid::from_u128(0x89300001);
+        let now = Instant::now();
+        let mut observer = Observer::new(me);
+        // A full block first, because a terse block is matched by the local id
+        // learned from one.
+        observer.note(&update_of(vec![avatar_block(7, me, [128.0, 128.0, 26.0])]));
+
+        let landed_at = |x: f32| {
+            let mut packet = TeleportLocal::default();
+            packet.info.agent_id = me;
+            packet.info.position = Vec3::new(x, 128.0, 30.0);
+            packet_of(TeleportLocal::ID, &packet)
+        };
+        let failed = |reason: &str| {
+            let mut packet = TeleportFailed::default();
+            packet.info.agent_id = me;
+            packet.info.reason = reason.as_bytes().to_vec();
+            packet_of(TeleportFailed::ID, &packet)
+        };
+
+        let mut drain = Drain::new(now, object, ANSWER_WARM);
+        drain.note(&landed_at(150.0), &mut observer, now);
+        drain.note(&landed_at(128.5), &mut observer, now);
+        assert_eq!(
+            drain.landed,
+            Some(Vec3::new(128.5, 128.0, 30.0)),
+            "the window kept the first `TeleportLocal`, so `after` would read a \
+             position the door had already moved past"
+        );
+        drain.note(&failed("the first reason"), &mut observer, now);
+        drain.note(&failed("the second"), &mut observer, now);
+        assert_eq!(
+            drain.failed.as_deref(),
+            Some("the second"),
+            "the window kept the first `TeleportFailed`, and the leg would have \
+             reported a reason the region had already replaced"
+        );
+
+        // And the region's figures keep the first, over the same window, so that the
+        //   two halves of the split are one witness and not two that could each be
+        //   made to pass alone.
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, [128.0, 128.0, 26.0])]),
+            &mut observer,
+            now,
+        );
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, [129.0, 128.0, 26.0])]),
+            &mut observer,
+            now,
+        );
+        assert_eq!(
+            drain.observed,
+            Some(Vec3::new(128.0, 128.0, 26.0)),
+            "the window kept the region's second block, so a fall would be recorded \
+             as where the avatar came to rest"
+        );
+    }
+
     /// One top-level function's own text, from the line its signature is on to the
     /// line that closes it. Every function this module holds outside its test
     /// module is at the top level, so a line that is a single `}` is that function's
@@ -1547,31 +1935,37 @@ mod tests {
         body
     }
 
-    /// The fifth field's capture path is wired at four places, and no test of
-    /// [`Observer`] can see any of them: [`Observer::note`] is a pure function over
-    /// a packet and its own test feeds it packets by hand, so deleting the call in
-    /// [`leg`], detaching the observer from [`arrival`], building the observer
-    /// before the session is in the region, or leaving a leg unfed, leaves every
-    /// test in the crate green while the recordings come back with the field empty
-    /// and the refusal indistinguishable from a leg whose avatar never moved -- the
-    /// two statements the field exists to tell apart. The wiring is read here at its
-    /// call sites and not at the declarations beside it, the way the ask targets are
-    /// read out of the LSL above.
+    /// The two observed fields' capture path is wired at five places, and no test
+    /// of [`Observer`] can see any of them: [`Observer::note`] is a pure function
+    /// over a packet and its own test feeds it packets by hand, so deleting the
+    /// call in [`leg`], deleting the one in [`Drain::note`], detaching the observer
+    /// from [`arrival`], building the observer before the session is in the region,
+    /// or leaving a leg unfed, leaves every test in the crate green while the
+    /// recordings come back with the fields empty and a refusal indistinguishable
+    /// from a leg whose avatar never moved -- the two statements the fields exist
+    /// to tell apart. The wiring is read here at its call sites and not at the
+    /// declarations beside it, the way the ask targets are read out of the LSL
+    /// above.
     ///
-    /// What this does **not** witness is the grid. The three kept recordings carry
+    /// What this does **not** witness is the grid. The kept recordings carry
     /// populated observed figures, and only this wiring produces them: the refused
     /// warm leg holds `128.00021 128.00021 26.049849` under a `packet` of `none`,
-    /// and a run that lost the call would hold `- - -` there and compare green
-    /// against a pair that missed it the same way.
+    /// and on the side whose refusal moved the avatar `255.5 128.00021 26.040142`
+    /// after the answer, and a run that lost either call would hold `- - -` there
+    /// and compare green against a pair that missed it the same way.
     #[test]
     fn the_observer_reaches_every_leg_and_the_arrival() {
         let source = include_str!("script_local_teleport.rs");
 
         // The reader finds a body, and a signature it does not have finds none, so
-        // the four asserts below are not vacuous.
+        // the asserts below are not vacuous.
         assert!(
             fn_body(source, "async fn nowhere(").is_empty(),
             "the reader returned a body for a function this module does not hold"
+        );
+        assert!(
+            fn_body(source, "impl Nowhere {").is_empty(),
+            "the reader returned a body for an impl block this module does not hold"
         );
 
         let leg = fn_body(source, "async fn leg(");
@@ -1580,8 +1974,37 @@ mod tests {
             "leg takes no observer, so the field it records can only be empty"
         );
         assert!(
-            leg.contains("observed = observed.or(observer.note(&packet))"),
-            "leg drains its window and never asks the observer about the packets in it"
+            leg.contains("drain.note(&packet, observer, Instant::now())"),
+            "leg drains its window and never asks the drain about the packets in it"
+        );
+
+        let drain = fn_body(source, "impl Drain {");
+        assert!(
+            drain.contains("fn note(&mut self, packet: &IncomingPacket, observer: &mut Observer"),
+            "the drain's reader takes no observer, so both observed fields can only be empty"
+        );
+        assert!(
+            drain.contains("let seen = observer.note(packet);"),
+            "the drain never asks the observer about the packet it was handed"
+        );
+        assert!(
+            drain.contains("self.observed = self.observed.or(seen);"),
+            "the drain reads a block and keeps neither figure"
+        );
+        assert!(
+            drain.contains("if self.heard.is_some() {"),
+            "the drain does not hold the second figure to the answer line, so it is \
+             the first figure read twice"
+        );
+        assert!(
+            drain.contains("self.observed_after_answer = self.observed_after_answer.or(seen);"),
+            "the drain never assigns the second figure"
+        );
+        assert!(
+            drain.contains("self.window.answer(now);"),
+            "the drain heard the answer and never renewed the window, so a region \
+             that sends the packet behind the line is recorded as a door that sent \
+             nothing"
         );
 
         let arrival = fn_body(source, "async fn arrival(");
