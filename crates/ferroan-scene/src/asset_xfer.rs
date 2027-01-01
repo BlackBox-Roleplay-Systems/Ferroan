@@ -314,7 +314,7 @@ pub enum PacketReply {
     /// 169 with the ceiling reached: the confirm still goes out, because the
     /// pin's confirm has no refusal path and a viewer that is not confirmed
     /// waits forever, but the bytes are not stored and the transfer is not
-    /// taken. The caller reports `asset-xfer.upload-bytes` and ends the upload.
+    /// taken. `asset-xfer.upload-bytes` is reported here, and the upload stays open.
     Refused {
         /// The `ConfirmXferPacket` to send.
         confirm: ferroan_protocol::msgs::ConfirmXferPacket,
@@ -767,7 +767,14 @@ impl AssetXferUploader {
         if let Some((refusal, want)) = refused {
             // Ferroan's own ceiling and the readout the pin cannot give: the
             // bytes are refused, the upload is not retired by this and the
-            // viewer is still confirmed.
+            // viewer is still confirmed. The report is made here and not by the
+            // caller, which is why `PacketReply::Refused`'s doc says so, and the
+            // upload stays open past it: `the_byte_ceiling_refuses_and_still_confirms`
+            // reads the uploader back at `MAX_UPLOAD_BYTES` after both of its
+            // refusals, and what retires it is `asset-xfer.idle-ms` or the
+            // agent's departure — the two `asset-xfer.open` names. Nothing in
+            // this crate calls `handle_xfer_packet` outside its own tests and
+            // the recording's replay, so no caller owes a retirement today.
             ferroan_diag::refuse(
                 ferroan_diag::ASSET_XFER_UPLOAD_BYTES,
                 Kind::Hard,

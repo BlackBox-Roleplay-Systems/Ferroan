@@ -4137,8 +4137,10 @@ pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
 /// bytes), which the HTTP `NewFileAgentInventory` uploader has to live under
 /// anyway, so the UDP route accepts nothing the HTTP route would refuse. A
 /// wearable's texture set is orders of magnitude below it. Past the ceiling the
-/// datagram's bytes are not stored and the upload ends, reported under this id,
-/// while 169's confirm still goes out — the pin's confirm sits outside every
+/// datagram's bytes are not stored, the report is made where the bytes are
+/// refused and not by a caller, and the upload stays open: what retires it is
+/// `asset-xfer.idle-ms` or the agent's departure, the two `asset-xfer.open`
+/// names. 169's confirm still goes out — the pin's confirm sits outside every
 /// length branch and has no refusal path, and a viewer that is not confirmed
 /// waits for ever.
 pub const ASSET_XFER_UPLOAD_BYTES: &str = "asset-xfer.upload-bytes";
