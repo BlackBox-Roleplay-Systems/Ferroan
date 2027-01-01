@@ -143,16 +143,17 @@ pub async fn online(
                     // fitted to the other.
                     let stand_in = leg_stand_in_capture(regime, leg)?;
                     compare_arrival(&observation, expected, stand_in.as_ref(), leg, regime)?;
-                    // The regime named is the one whose capture was read, and that
-                    // is not always the one the run selected: a Ferroan region's ini
-                    // carries no `physics` key at all outside the Jolt selection, so
-                    // the two selections that are not Jolt are one region and read
-                    // one pair.
+                    // The regime named is the one whose capture was read, and since
+                    // Q924 the only selection that is not its own regime is the
+                    // shipped one: the harness writes no `physics` key for it, the
+                    // region inherits `physics = ubODE` from the pin's shipped ini
+                    // master, Ferroan has no ubODE and runs the Jolt characters in
+                    // its place (D110), so the comparison is the Jolt capture.
                     let selected = if physics == regime {
                         String::new()
                     } else {
                         format!(
-                            "; this run selected {}, and a Ferroan region's ini carries no key for that selection, so the {} capture stands in for it",
+                            "; this run selected {}, which leaves the region reading the pin's shipped ini master, whose `physics = ubODE` Ferroan has no module for and answers with the Jolt characters (D110), so the {} capture is the comparison",
                             physics.label(),
                             regime.label()
                         )
@@ -227,9 +228,10 @@ const POSITION_AXES: usize = 3;
 #[derive(Clone, Copy, Debug)]
 struct NamedDifference {
     /// The **fixture** regime the pair was measured in, and not the run's
-    /// selection: a Ferroan region's ini carries no `physics` key at all outside
-    /// the Jolt selection, so [`Physics::fixture_regime`] maps both of its
-    /// non-Jolt selections onto this one capture.
+    /// selection. Since Q924 the two agree for every selection but the shipped
+    /// one, whose characters come from the `physics = ubODE` the region inherits
+    /// and whose regime is therefore Jolt: this entry is reached by a
+    /// `--physics basicphysics` run alone.
     regime: Physics,
     /// Which login the pair belongs to. The second login arrives above both
     /// sides' lift threshold, so neither lifts and the two agree; only the first
@@ -385,13 +387,14 @@ fn stand_in_number(capture: &Value, difference: &NamedDifference) -> Result<f64,
 /// the second login with the first and refuse a run that agrees with C# on both
 /// of its own legs — which is the defect this row exists to remove.
 ///
-/// The regime is a parameter and not an assumption about the run. A Ferroan
-/// region's ini carries no `physics` key at all outside the Jolt selection, so a
-/// run that selected nothing and one that selected BasicPhysics are one region
-/// reading one ini, the extractor reads that absent key as the shipped
-/// selection, and [`Physics::fixture_regime`] names the capture that stands in
-/// for it. A fixture holding no pair for that regime refuses by name rather than
-/// comparing the run against a pair captured in another regime's region.
+/// The regime is a parameter and not an assumption about the run. What the region
+/// actually runs is not always what the run selected: a Ferroan region inherits
+/// `physics = ubODE` from the pin's shipped ini master when the harness writes no
+/// key, Ferroan has no ubODE and answers with the Jolt characters (D110), so
+/// [`Physics::fixture_regime`] names the Jolt pair for the shipped selection and
+/// the BasicPhysics pair for the one selection that really does select
+/// BasicPhysics. A fixture holding no pair for that regime refuses by name rather
+/// than comparing the run against a pair captured in another regime's region.
 fn arrival_block(baseline: &Value, leg: LoginLeg, regime: Physics) -> Result<&Value, String> {
     let key = format!("{}{}", leg.block(), regime.fixture_suffix());
     baseline.get(&key).ok_or_else(|| {
@@ -1758,12 +1761,12 @@ pub fn generate_root_arrival(
     // A directory whose ini names no module is refused here, before any
     // observation is read and before the fixture is written, because the block
     // name this would file it under is not one the gate reads: the gate looks a
-    // pair up by [`Physics::fixture_regime`], which maps both non-Jolt selections
-    // onto the BasicPhysics pair, so a run with no `physics` key would land in
-    // `_shipped` blocks nothing reads while the fixture lost the `_basic` pair
-    // every non-Jolt Ferroan login reads. That absent key is also what a Ferroan
-    // region's ini carries outside the Jolt selection, and this extractor reads
-    // C# revisions and C# captures.
+    // pair up by `Physics::fixture_regime`, which answers Jolt or Basic and never
+    // Shipped, so a run with no `physics` key would land in `_shipped` blocks
+    // nothing reads. The refusal is about the C# side alone and not about what a
+    // Ferroan region reads: a C# region whose ini names no module selects no
+    // module at all and answers a second-leg Z that is not bit-stable, a third
+    // case this fixture does not hold.
     for (root, regime) in [(directory, regimes.0), (second, regimes.1)] {
         if regime != Physics::Shipped {
             continue;
@@ -2368,17 +2371,23 @@ mod tests {
         );
         assert_ne!(basic_first["last_position"], first["last_position"]);
         assert_ne!(basic_second["last_position"], second["last_position"]);
-        // A Ferroan region's ini carries no `physics` key at all outside the Jolt
-        // selection, so the two selections that are not Jolt are one region and
-        // read one pair; the fixture holds no no-module pair, and a read that
-        // asked for one by name would find none.
+        // Q924: the shipped selection reads the Jolt pair and not the BasicPhysics
+        // one, because the harness writes no `physics` key for it, the region
+        // inherits `physics = ubODE` from the pin's shipped ini master, and
+        // Ferroan has no ubODE and answers that value with the Jolt characters.
+        // The fixture holds no no-module pair, and a read that asked for one by
+        // name would find none.
         assert_eq!(Physics::Jolt.fixture_regime(), Physics::Jolt);
         assert_eq!(Physics::Basic.fixture_regime(), Physics::Basic);
-        assert_eq!(Physics::Shipped.fixture_regime(), Physics::Basic);
-        assert_eq!(
-            arrival_block(&fixture, LoginLeg::First, Physics::Shipped.fixture_regime()).unwrap(),
-            &basic_first
-        );
+        assert_eq!(Physics::Shipped.fixture_regime(), Physics::Jolt);
+        for (leg, block) in [(LoginLeg::First, &first), (LoginLeg::Second, &second)] {
+            assert_eq!(
+                arrival_block(&fixture, leg, Physics::Shipped.fixture_regime()).unwrap(),
+                block,
+                "the shipped selection's {} login block",
+                leg.label()
+            );
+        }
         let mut without = fixture.clone();
         without
             .as_object_mut()
@@ -2569,8 +2578,8 @@ mod tests {
         assert!(error.contains("named Q196 difference holds"), "{error}");
         // The difference belongs to its own leg and its own regime: the Jolt
         // first leg's Z is exact against C#, the BasicPhysics second leg's Z is
-        // exact against C#, and a run that selected no module reads the
-        // BasicPhysics capture and holds the same difference.
+        // exact against C#, and the BasicPhysics first leg holds the same
+        // difference.
         let mut jolt_first = first.clone();
         jolt_first["last_position"][2] = json!(ferroan);
         let error =
@@ -2592,10 +2601,29 @@ mod tests {
             &basic_first,
             Some(&capture),
             LoginLeg::First,
-            Physics::Shipped.fixture_regime(),
+            Physics::Basic,
         )
         .unwrap_err();
         assert!(error.contains("Q196"), "{error}");
+        // Since Q924 the shipped selection's regime is Jolt and not BasicPhysics,
+        // so a run that selected no module reads the Jolt pair, holds no
+        // difference on either leg, and must answer C# exactly: a capture offered
+        // for it is refused and not read as a waiver.
+        let error = compare_arrival(
+            &first,
+            &first,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Shipped.fixture_regime(),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "first login holds no named difference in the Jolt regime, so no Ferroan \
+                 capture belongs to it"
+            ),
+            "{error}"
+        );
         // A leg that holds no named difference reads no capture, and a capture
         // read for such a leg is refused rather than spent as a waiver: the pair
         // belongs to the one leg and axis its entry names and to nowhere else.

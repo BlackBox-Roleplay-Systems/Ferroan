@@ -89,6 +89,7 @@ fn speak_both(estate: &str, console_pass: &str) -> Result<String, String> {
         estate,
         console_pass,
         None,
+        None,
     )?;
     crate::live::write_secret(&config.join("RegionServer.ini"), &server_ini)?;
     std::fs::write(regions.join("Regions.ini"), regions_ini(http_port))
@@ -121,6 +122,14 @@ fn speak_both(estate: &str, console_pass: &str) -> Result<String, String> {
     // Ferroan registers with a grid service before it serves the console.
     // The stub answers that one call. C# keeps its in-process grid service.
     let stub = start_grid_stub()?;
+    // The included `Standalone.ini` names the local friends service, which
+    // Ferroan loads no assembly for, so this leg also names the remote one. The
+    // override has to sit outside the ini directory and be reached through a
+    // second include: a file in that directory is merged before the includes
+    // the directory's own files name, so only a later include wins. The C# leg
+    // above keeps its file unchanged and its local service.
+    let friends_override = root.join("FriendsOverride.ini");
+    crate::live::write_secret(&friends_override, &friends_override_ini(&stub.base)?)?;
     let server_ini = region_ini(
         &regions,
         http_port,
@@ -128,6 +137,7 @@ fn speak_both(estate: &str, console_pass: &str) -> Result<String, String> {
         estate,
         console_pass,
         Some(&stub.base),
+        Some(&friends_override),
     )?;
     crate::live::write_secret(&config.join("RegionServer.ini"), &server_ini)?;
     let ferroan_log = root.join("ferroan.log");
@@ -226,6 +236,7 @@ fn region_ini(
     estate: &str,
     console_pass: &str,
     grid_base: Option<&str>,
+    friends_override: Option<&std::path::Path>,
 ) -> Result<String, String> {
     let dir = regions.to_str().ok_or("regions directory is not utf-8")?;
     if dir.contains(['"', '\n', '\r'])
@@ -241,6 +252,23 @@ fn region_ini(
              [PresenceService]\n    PresenceServerURI = \"{base}\"\n\n\
              [GridUserService]\n    GridUserServerURI = \"{base}\"\n"
         ),
+        None => String::new(),
+    };
+    // The Ferroan leg's second include, empty for the C# leg. It has to follow
+    // `Include-Architecture`: the loader merges an included file after the file
+    // whose key named it, so a later include is the setting that wins over the
+    // `Standalone.ini` this file includes — `ConfigurationLoader.cs` 187-195 at
+    // Pin10 merges the override list in order and 238 collects every `Include-`
+    // key, the same order `xtask/src/live.rs`'s `Include-Asset` already relies
+    // on for the asset service.
+    let friends_include = match friends_override {
+        Some(path) => {
+            let path = path.to_str().ok_or("friends override path is not utf-8")?;
+            if path.contains(['"', '\n', '\r']) {
+                return Err("the friends override path contains a quote or a line break".to_owned());
+            }
+            format!("\n    Include-Friends = \"{path}\"")
+        }
         None => String::new(),
     };
     Ok(format!(
@@ -272,12 +300,36 @@ fn region_ini(
     DefaultEstateOwnerPassword = "{estate}"
 
 [Architecture]
-    Include-Architecture = "config-include/Standalone.ini"
+    Include-Architecture = "config-include/Standalone.ini"{friends_include}
 
 [ClientStack.LindenUDP]
     ServiceProbe = true
 {services}"#,
         owner = crate::live::ESTATE_OWNER,
+    ))
+}
+
+/// The Ferroan leg's friends override: the connector a grid region names, and
+/// the service URI it reads, both over the grid stub's base.
+///
+/// `Standalone.ini` 94-95 at Pin10 names the local
+/// `OpenSim.Services.FriendsService.dll`, which Ferroan loads no assembly for;
+/// `Grid.ini` 60-61 names the remote
+/// `OpenSim.Services.Connectors.dll:FriendsServicesConnector` and
+/// `GridCommon.ini.example` 182-186 the `[FriendsService] FriendsServerURI`
+/// that comes with it. This is that remote pair, over a stub that answers every
+/// call, because `FriendsModule.InitModule` (168-192) turns a text naming the
+/// local assembly into the null `LoadPlugin` answers and the `Connector load
+/// error` that stops the region — the gate
+/// `crates/ferroan-region/src/friends.rs`'s `FriendsClient::from_config`
+/// reproduces and this harness has to satisfy for the leg that runs Ferroan.
+#[cfg(target_os = "linux")]
+fn friends_override_ini(base: &str) -> Result<String, String> {
+    if base.contains(['"', '\n', '\r']) {
+        return Err("the grid stub's base contains a quote or a line break".to_owned());
+    }
+    Ok(format!(
+        "[Friends]\n    Connector = \"OpenSim.Services.Connectors.dll:FriendsServicesConnector\"\n\n[FriendsService]\n    FriendsServerURI = \"{base}\"\n"
     ))
 }
 
@@ -1160,5 +1212,49 @@ mod tests {
     fn help_schema_rejects_a_command_missing_a_child() {
         let body = "<HelpTree><Command><Module>General</Module><Shared>False</Shared><HelpText>show</HelpText><LongHelp>Show</LongHelp></Command></HelpTree>";
         assert!(help_schema(body).is_err());
+    }
+
+    /// The Ferroan leg's friends override, and the two facts the loader's merge
+    /// order rests on: the C# leg's file carries no second include and no
+    /// `[Friends]` section at all, and in the Ferroan leg's file
+    /// `Include-Friends` follows `Include-Architecture`, so the override is
+    /// merged after the `Standalone.ini` whose local connector it replaces.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_ferroan_leg_includes_its_friends_override_after_the_architecture() {
+        let ini = |grid_base: Option<&str>, override_path: Option<&std::path::Path>| {
+            region_ini(
+                std::path::Path::new("regions"),
+                9100,
+                9103,
+                "0123456789abcdef",
+                "console-pass",
+                grid_base,
+                override_path,
+            )
+            .unwrap()
+        };
+        let csharp = ini(None, None);
+        assert!(!csharp.contains("Include-Friends"));
+        assert!(!csharp.contains("[Friends]"));
+        assert!(!csharp.contains("[FriendsService]"));
+        let ferroan = ini(
+            Some("http://127.0.0.1:9"),
+            Some(std::path::Path::new("console-forms/FriendsOverride.ini")),
+        );
+        assert!(ferroan.contains("Include-Friends = \"console-forms/FriendsOverride.ini\""));
+        assert!(
+            ferroan.find("Include-Architecture").unwrap()
+                < ferroan.find("Include-Friends").unwrap()
+        );
+        let body = friends_override_ini("http://127.0.0.1:9").unwrap();
+        assert!(
+            body.contains(
+                "Connector = \"OpenSim.Services.Connectors.dll:FriendsServicesConnector\""
+            )
+        );
+        assert!(body.contains("FriendsServerURI = \"http://127.0.0.1:9\""));
+        assert!(friends_override_ini("http://127.0.0.1:9\n").is_err());
+        assert!(friends_override_ini("http://127.0.0.1:\"9").is_err());
     }
 }

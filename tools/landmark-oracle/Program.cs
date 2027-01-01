@@ -220,15 +220,19 @@ static class Program
         + "(ulong, Vector3, int, int, int, int, out Vector3) at Util.cs 484-496, the one "
         + "EntityTransferModule.RequestTeleportLandmark 1660 calls with GridRegion's int "
         + "RegionLocX, RegionLocY, RegionSizeX and RegionSizeY; all three overloads' signatures "
-        + "are read off the compiled assembly so the recording shows which ones exist. The three "
-        + "rows under sourceText are SOURCE-TEXT recordings, kind \"source-text\", not "
-        + "behavioural ones: neither call site can be run here (llTeleportAgent needs a script "
-        + "host and a TaskInventory, RequestTeleportLandmark a scene, a grid service and an "
-        + "IClientAPI), so the oracle reads the three pinned .cs files the build copied beside it, "
+        + "are read off the compiled assembly so the recording shows which ones exist. The rows "
+        + "under sourceText are SOURCE-TEXT recordings and not behavioural ones: none of their "
+        + "call sites can be run here (llTeleportAgent needs a script host and a TaskInventory, "
+        + "RequestTeleportLandmark a scene, a grid service and an IClientAPI, "
+        + "HandleTeleportLandmarkRequest and SendRegionHandle a client with a live packet pool "
+        + "and socket), so the oracle reads the four pinned .cs files the build copied beside it, "
         + "requires its marker to occur exactly once, and records the verbatim source line, its "
-        + "1-based line number, a SHA-256 of the whole file and the sentence composed from the "
-        + "string literals on that line. A pin move that rewrites a sentence, or moves it, "
-        + "changes a recorded byte and fails verify.";
+        + "1-based line number and a SHA-256 of the whole file. Five of the rows are kind "
+        + "\"source-text\" and carry the sentence composed from the string literals on that "
+        + "line; one is kind \"source-category\" and carries the ThrottleOutPacketType member "
+        + "the line delivers on, because a line naming a category holds no string literal for "
+        + "the sentence half to read. A pin move that rewrites a sentence, a category or the "
+        + "line, changes a recorded byte and fails verify.";
 
     // ── Culture ──────────────────────────────────────────────────────────────
 
@@ -917,8 +921,18 @@ static class Program
         };
     }
 
-    // ── The two sentences, out of the pinned source text ─────────────────────
+    // ── The sentences and the delivery category, out of the pinned text ──────
 
+    /// <summary>
+    /// The rows read out of the pinned source text rather than measured by
+    /// running it: five sentences — the script leg's miss, the two
+    /// entity-transfer modules' "Landmark region not found" and the two
+    /// <c>HandleTeleportLandmarkRequest</c> failure sentences — and the throttle
+    /// category the region-handle reply goes out on. Each names a marker that
+    /// must occur exactly once in its pinned file, so a pin move that rewrites
+    /// or duplicates one fails the build instead of quietly recording a different
+    /// line.
+    /// </summary>
     static List<SourceSentence> SourceSentences() =>
         [
             Sentence(
@@ -954,6 +968,53 @@ static class Program
                 "The same sentence on the hypergrid leg, at HGEntityTransferModule.cs 568. It is "
                     + "recorded because a port of the landmark door has to answer it twice, once "
                     + "per entity-transfer module."),
+            Sentence(
+                "landmark-no-asset",
+                "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+                "LLClientView.cs",
+                "SendTeleportFailed(\"Could not find the landmark asset data\")",
+                null,
+                "The sentence HandleTeleportLandmarkRequest gives when the asset service answers "
+                    + "null for the viewer's landmark (LLClientView.cs 10709-10755 at Pin10: the "
+                    + "read at 10717, the test at 10726 and the send at 10730). Read out of the "
+                    + "pinned source text, not executed: the handler needs an IClientAPI with a "
+                    + "live asset service and a scene presence, neither of which an oracle can "
+                    + "stand up. It is the answer to an outage as well as to a missing row, "
+                    + "because AssetServicesConnector.Get (127-140) reaches the asset through "
+                    + "WebUtil.MakeGetRequest (1578), whose catches at 1635-1659 leave the "
+                    + "deserialised value at the default 1586 gave it and return it at 1666. "
+                    + "That is why the region's LandmarkAssetOutcome::Failed carries this "
+                    + "sentence and not one of its own."),
+            Sentence(
+                "landmark-unreadable",
+                "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+                "LLClientView.cs",
+                "SendTeleportFailed(\"Could not read the landmark asset data\")",
+                null,
+                "The sentence the same handler gives when new AssetLandmark(lma) throws (10735 "
+                    + "-10745: the try at 10735, the construction at 10737, the catch at 10739 "
+                    + "and the send at 10743). Read out of the pinned source text, not executed, "
+                    + "for the reason above. What the catch covers is witnessed by this oracle's "
+                    + "own decode rows, which run the pin's AssetLandmark constructor: its "
+                    + "comment names an empty body, one cut short and one of another format, and "
+                    + "AssetLandmark.InternData throws FormatException at 110 and 112."),
+            Category(
+                "region-handle-delivery",
+                "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+                "LLClientView.cs",
+                "        reply.ReplyBlock.RegionHandle = handle;\n"
+                    + "        OutPacket(reply, ThrottleOutPacketType.Land);",
+                "OutPacket(reply, ThrottleOutPacketType.Land);",
+                "The category SendRegionHandle delivers packet 310 on (LLClientView.cs "
+                    + "3828-3834 at Pin10, the send at 3833), which LLUDPClient.EnqueueOutgoing "
+                    + "then queues in that category's outbox (LLUDPClient.cs 513-528, the enqueue "
+                    + "at 520, on the unbounded queue at 156). Recorded because a port that "
+                    + "writes the reply straight to the socket bypasses both the category's "
+                    + "acknowledgement gate and its budget, and the review's probe measured "
+                    + "exactly that: the Land queue held at its stall and packet 310 still "
+                    + "arrived at once. The marker spans two lines because the send line alone "
+                    + "is not unique in this file — SendParcelInfo delivers on the same category "
+                    + "at 3868 — and the anchor names the line the recording is about."),
         ];
 
     static SourceSentence Sentence(
@@ -964,33 +1025,7 @@ static class Program
         string landmark,
         string note)
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "pinned", copiedName);
-        var bytes = File.ReadAllBytes(path);
-        var text = Encoding.UTF8.GetString(bytes);
-
-        var hits = 0;
-        var at = -1;
-        for (var index = text.IndexOf(marker, StringComparison.Ordinal); index >= 0;
-            index = text.IndexOf(marker, index + marker.Length, StringComparison.Ordinal))
-        {
-            hits++;
-            at = index;
-            if (hits > 1)
-                break;
-        }
-        if (hits != 1)
-            throw new InvalidOperationException(
-                $"{name}: {pinPath} holds {hits} occurrences of the marker, and the recording needs exactly one");
-
-        var line = 1;
-        for (var index = 0; index < at; index++)
-            if (text[index] == '\n')
-                line++;
-        var start = at == 0 ? 0 : text.LastIndexOf('\n', at - 1) + 1;
-        var end = text.IndexOf('\n', at);
-        if (end < 0)
-            end = text.Length;
-        var sourceLine = text.Substring(start, end - start);
+        var (line, sourceLine, fileSha256) = PinnedLine(name, pinPath, copiedName, marker, marker);
 
         var literals = StringLiterals(sourceLine);
         string sentence;
@@ -1010,12 +1045,123 @@ static class Program
             File = pinPath,
             Line = line,
             SourceLine = sourceLine,
-            FileSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+            FileSha256 = fileSha256,
             StringLiterals = literals,
             Landmark = landmark,
             Sentence = sentence,
             Note = note,
         };
+    }
+
+    /// <summary>
+    /// One `source-category` row: the throttle category the pin delivers a packet
+    /// on, read off the pinned line that sends it
+    /// (`LLClientView.SendRegionHandle`, 3833 at Pin10). It is not a sentence and
+    /// carries no string literal, so it cannot go through <see cref="Sentence"/>,
+    /// which requires one; the two share <see cref="PinnedLine"/>, which is the
+    /// part that has to be right — the marker's uniqueness and the line it names.
+    /// </summary>
+    static SourceSentence Category(
+        string name,
+        string pinPath,
+        string copiedName,
+        string marker,
+        string anchor,
+        string note)
+    {
+        var (line, sourceLine, fileSha256) = PinnedLine(name, pinPath, copiedName, marker, anchor);
+        var member = ThrottleMember(sourceLine);
+        if (member is null)
+            throw new InvalidOperationException(
+                $"{name}: {sourceLine} names no ThrottleOutPacketType member, and the recording "
+                    + "needs the category the pin delivers the packet on");
+
+        return new SourceSentence
+        {
+            Name = name,
+            Kind = "source-category",
+            File = pinPath,
+            Line = line,
+            SourceLine = sourceLine,
+            FileSha256 = fileSha256,
+            StringLiterals = [],
+            Landmark = null,
+            Sentence = member,
+            Note = note,
+        };
+    }
+
+    /// <summary>
+    /// The marker's line, read out of the pinned file the build copied beside this
+    /// program: the verbatim source line, its 1-based number and a SHA-256 of the
+    /// whole file. The marker must occur exactly once, because a recording that
+    /// names a line has to say which of several identical ones it read.
+    /// <paramref name="anchor" /> is the substring of the marker whose line is
+    /// recorded; a marker that spans more than one line needs one, or the recording
+    /// names the first line of the span and not the line it is about.
+    /// </summary>
+    static (int Line, string SourceLine, string FileSha256) PinnedLine(
+        string name,
+        string pinPath,
+        string copiedName,
+        string marker,
+        string anchor)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "pinned", copiedName);
+        var bytes = File.ReadAllBytes(path);
+        var text = Encoding.UTF8.GetString(bytes);
+
+        var hits = 0;
+        var at = -1;
+        for (var index = text.IndexOf(marker, StringComparison.Ordinal); index >= 0;
+            index = text.IndexOf(marker, index + marker.Length, StringComparison.Ordinal))
+        {
+            hits++;
+            at = index;
+            if (hits > 1)
+                break;
+        }
+        if (hits != 1)
+            throw new InvalidOperationException(
+                $"{name}: {pinPath} holds {hits} occurrences of the marker, and the recording needs exactly one");
+
+        var anchorAt = text.IndexOf(anchor, at, StringComparison.Ordinal);
+        if (anchorAt < 0 || anchorAt - at >= marker.Length)
+            throw new InvalidOperationException(
+                $"{name}: {pinPath} does not hold the anchor {anchor} inside its marker");
+
+        var line = 1;
+        for (var index = 0; index < anchorAt; index++)
+            if (text[index] == '\n')
+                line++;
+        var start = anchorAt == 0 ? 0 : text.LastIndexOf('\n', anchorAt - 1) + 1;
+        var end = text.IndexOf('\n', anchorAt);
+        if (end < 0)
+            end = text.Length;
+        return (
+            line,
+            text.Substring(start, end - start),
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
+        );
+    }
+
+    /// <summary>
+    /// The `ThrottleOutPacketType` member named on one source line, or null when
+    /// the line names none. A scan rather than a regex, in the spirit of
+    /// <see cref="StringLiterals" />: the enum is a pin type this program does not
+    /// compile against, so the member is read as text.
+    /// </summary>
+    static string ThrottleMember(string line)
+    {
+        const string prefix = "ThrottleOutPacketType.";
+        var at = line.IndexOf(prefix, StringComparison.Ordinal);
+        if (at < 0)
+            return null;
+        var start = at + prefix.Length;
+        var end = start;
+        while (end < line.Length && (char.IsLetterOrDigit(line[end]) || line[end] == '_'))
+            end++;
+        return end == start ? null : line.Substring(start, end - start);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

@@ -461,23 +461,48 @@ impl CapsRegistry {
         self.seed_flags(agent_id).map(|flags| flags.seeds_sent)
     }
 
-    /// The generation-specific seed flags for the region circuit.
+    /// The generation-specific seed flags for the region circuit: the **first**
+    /// registration holding the agent.
+    ///
+    /// First is the right answer for a caller that asks about an agent and not
+    /// about a request — the light-share push and the viewer-caps word both do —
+    /// and the wrong one for a cap answering a request on a path, because a
+    /// child reuse registers a second seed for the same agent
+    /// (`crates/ferroan-region/src/simulation.rs` 1469) and the two registrations
+    /// carry separate [`CapsState`] flags. A request reads the registration its
+    /// own path belongs to, through [`seed_flags_for_path`](Self::seed_flags_for_path).
     pub fn seed_flags(&self, agent_id: Uuid) -> Option<SeedFlags> {
         self.active
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .iter()
             .find(|registered| registered.state.agent_id == agent_id)
-            .map(|registered| SeedFlags {
-                seeds_sent: Arc::clone(&registered.state.seeds_sent),
-                object_animations: Arc::clone(&registered.state.object_animations),
-                supports_pbr: Arc::clone(&registered.state.supports_pbr),
-                supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
-                wl_env: Arc::clone(&registered.state.wl_env),
-                adv_env: Arc::clone(&registered.state.adv_env),
-                script_engine_choice: Arc::clone(&registered.state.script_engine_choice),
-                sent_tpbr: Arc::clone(&registered.state.sent_tpbr),
-            })
+            .map(flags_of)
+    }
+
+    /// The seed flags of the one live registration that owns `path` — its seed
+    /// path, its event-queue path, or one of the cap paths it granted.
+    ///
+    /// `SimulatorFeaturesModule.cs` 232–238 captures the registering `Caps`
+    /// object in the handler's closure and 330 reads *that* object's
+    /// `CapsFlags.TPBR`, so the flags a cap request reads belong to the
+    /// registration the request came to and not to whichever registration the
+    /// agent holds first. `register_agent` mints a distinct granted path per
+    /// registration (`Uuid::new_v4()`, 405), so the path names the registration
+    /// exactly. Both sides go through [`trim_end_slash`], the pin's own
+    /// normalisation at `BaseHttpServer.cs` 704 over `Util.cs` 2818–2825: a
+    /// seed path is published with its trailing slash
+    /// (`CapsUtil.GetCapsSeedPath`, 44–46) and a viewer may ask for a granted
+    /// path with one of its own. `None` when no live registration holds the
+    /// path, which is the pin's null `caps` and reads as no flag set.
+    pub fn seed_flags_for_path(&self, path: &str) -> Option<SeedFlags> {
+        let path = trim_end_slash(path);
+        self.active
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .find(|registered| owns_path(registered, path))
+            .map(flags_of)
     }
 
     /// Close one agent's seed, event queue and granted paths.
@@ -752,23 +777,72 @@ fn path_owned(registered: &RegisteredCaps, path: &str) -> bool {
             .any(|cap| cap.path.as_deref() == Some(path))
 }
 
+/// The flags of one registration, as clones of its own `Arc`s: a snapshot of
+/// the bits that registration's seed has set, and nothing shared with any
+/// other registration's.
+fn flags_of(registered: &RegisteredCaps) -> SeedFlags {
+    SeedFlags {
+        seeds_sent: Arc::clone(&registered.state.seeds_sent),
+        object_animations: Arc::clone(&registered.state.object_animations),
+        supports_pbr: Arc::clone(&registered.state.supports_pbr),
+        supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
+        wl_env: Arc::clone(&registered.state.wl_env),
+        adv_env: Arc::clone(&registered.state.adv_env),
+        script_engine_choice: Arc::clone(&registered.state.script_engine_choice),
+        sent_tpbr: Arc::clone(&registered.state.sent_tpbr),
+    }
+}
+
+/// The three routes a request reaches a registration by, with `path` already
+/// through [`trim_end_slash`] on both sides. [`path_owned`] above answers the
+/// same question for a path that did not come from a request and is therefore
+/// compared exactly.
+fn owns_path(registered: &RegisteredCaps, path: &str) -> bool {
+    trim_end_slash(&registered.seed_path) == path
+        || trim_end_slash(&registered.events_path) == path
+        || registered.state.granted.iter().any(|cap| {
+            cap.path
+                .as_deref()
+                .is_some_and(|held| trim_end_slash(held) == path)
+        })
+}
+
+/// `Util.TrimEndSlash` (`OpenSim.Framework/Util.cs` 2818–2825): one trailing
+/// slash, and only when what is left is not empty, so `"/"` stays `"/"` and
+/// `"//"` becomes `"/"`.
+///
+/// The pin applies it at `BaseHttpServer.cs` 704 before it looks a handler up,
+/// and that is what lets a viewer reach a cap at either spelling of its path:
+/// the seed URL Robust publishes ends in a slash (`CapsUtil.GetCapsSeedPath`,
+/// 44–46) while `BunchOfCaps.cs` 177 registers the seed handler at the same
+/// path without one, and every granted cap path is minted without one
+/// (`GetNewCapPath`, 166–169). Ferroan stores the seed path with its slash, as
+/// Robust's CreateAgent asks for, so both sides go through this and the two
+/// spellings meet in the middle.
+fn trim_end_slash(path: &str) -> &str {
+    if path.len() > 1 && path.ends_with('/') {
+        &path[..path.len() - 1]
+    } else {
+        path
+    }
+}
+
 async fn registered_caps(State(registry): State<CapsRegistry>, request: Request) -> Response {
-    let path = request.uri().path().to_owned();
+    // 639 compares the **untrimmed** path for `/`, ahead of 704's trim, so a
+    // request for `//` is not the root and reaches the lookup below as `/`.
+    let is_root = request.uri().path() == "/";
+    // 704: `string path = Util.TrimEndSlash(request.UriPath);`, before any
+    // handler is looked up.
+    let path = trim_end_slash(request.uri().path()).to_owned();
     let (active, service, alone) = {
         let registrations = registry
             .active
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let alone = registrations.len() == 1;
-        let matched = registrations.iter().find(|registered| {
-            registered.events_path == path
-                || registered.seed_path == path
-                || registered
-                    .state
-                    .granted
-                    .iter()
-                    .any(|cap| cap.path.as_deref() == Some(path.as_str()))
-        });
+        let matched = registrations
+            .iter()
+            .find(|registered| owns_path(registered, path.as_str()));
         // An upload completes on a UUID path. A path granted to one agent is
         // theirs. A path nobody registered is the remaining agent's only when
         // exactly one agent is registered. With two, guessing would hand one
@@ -778,19 +852,30 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
             .or_else(|| (alone && is_uuid_path(&path)).then(|| registrations[0].clone()));
         (matched, registry.service.clone(), alone)
     };
-    // C# checks poll routes before the global OPTIONS handler.
+    // C# checks poll routes before the global OPTIONS handler: 573 in
+    // `OnRequest` runs ahead of the `HandleRequest` call, and the OPTIONS
+    // branch is inside `HandleRequest` at 621. Every other OPTIONS -- the
+    // seed, a granted cap, `/`, a path nobody registered -- is the preflight
+    // answer, which 621–635 sends and returns before 704's lookup ever runs,
+    // so it is answered here ahead of the dispatch below and not by the
+    // handler a granted path would reach.
+    if let Some(registered) = &active
+        && trim_end_slash(&registered.events_path) == path
+    {
+        return poll(State(registered.state.clone()), request).await;
+    }
+    if request.method() == Method::OPTIONS {
+        return options();
+    }
     if let Some(active) = active {
-        if path == active.events_path {
-            return poll(State(active.state), request).await;
-        }
-        if path == active.seed_path {
+        if trim_end_slash(&active.seed_path) == path {
             return seed(State(active.state.clone()), request).await;
         }
-        let granted = active
-            .state
-            .granted
-            .iter()
-            .find(|cap| cap.path.as_deref() == Some(path.as_str()));
+        let granted = active.state.granted.iter().find(|cap| {
+            cap.path
+                .as_deref()
+                .is_some_and(|held| trim_end_slash(held) == path)
+        });
         let named = granted.map(|cap| cap.name.clone());
         // A path nobody granted reads the ordinary cap bound, which is also the
         // bound of the one agent's bare UUID path below.
@@ -808,9 +893,9 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
             .await;
         }
     }
-    if request.method() == Method::OPTIONS {
-        options()
-    } else if path == "/" {
+    // An OPTIONS never reaches here: the branch above returns for every one,
+    // poll route or not.
+    if is_root {
         root(request).await
     } else {
         no_handler(request.headers().get(header::CONTENT_TYPE))
@@ -963,6 +1048,10 @@ fn is_seed_content_type(headers: &axum::http::HeaderMap) -> bool {
 }
 
 async fn seed(State(state): State<CapsState>, request: Request) -> Response {
+    // Unreachable from `registered_caps`, which answers every OPTIONS ahead of
+    // the dispatch: the pin's 621–635 branch runs before 704's handler lookup,
+    // so a preflight never reaches a seed handler either. The guard stays
+    // because the unit tests below call this function directly.
     if request.method() == Method::OPTIONS {
         return options();
     }
@@ -1094,6 +1183,39 @@ async fn read_cap_body(
     }
 }
 
+/// A saved item's uploader, refused at the transport's bound rather than at the
+/// handler's, answered the way that handler answers it (Q880).
+///
+/// `SimpleBinaryHandler.Handle` (`SimpleBinaryHandler.cs` 88-152) checks its
+/// method before it looks at a length, and gives both refusals no body at all:
+/// a verb other than POST is a bare 404 (91-95) and a POST whose length is past
+/// `MaxDataSize` is a bare 413 (103-107). `HttpError::into_response` answers a
+/// `Limit` with a 413 carrying the error's own text and knows no method, so it
+/// would put a paragraph in a body the pin leaves empty and would answer a GET
+/// with the 413 the handler's own order never reaches. The bound is above
+/// `MaxDataSize` on purpose — [`SAVE_BODY_LIMIT`] holds why — so a body that
+/// stops here is past the handler's limit too and this is the answer the
+/// handler would have given.
+///
+/// [`SEED_MIME`] is the content type the region's own uploader refusals carry
+/// (the `save_plain` behind `fetch_caps.rs`'s uploader gates, `HTML_DEFAULT`),
+/// which is .NET's default for a response that sets none (`HttpResponse.cs` 10,
+/// read at 262), so a body between the two bounds gets the same bytes from the
+/// handler as one past both does from here. The 404 carries no `Connection:
+/// close`, the one refusal [`call_cap`] answers without — the same exemption a
+/// handler's own 404 gets there.
+fn save_uploader_refusal(method: &str) -> Response {
+    if method != "POST" {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, SEED_MIME)],
+            Vec::new(),
+        )
+            .into_response();
+    }
+    response(StatusCode::PAYLOAD_TOO_LARGE, SEED_MIME, Vec::new())
+}
+
 /// A seed or event-queue poll body read up to `SEED_BODY_LIMIT`, reporting a
 /// refusal as `region.seed-body-bytes` for `route` the way [`read_cap_body`]
 /// reports `region.cap-body-bytes` (Q569d). `region.cap-body-bytes` covers
@@ -1148,7 +1270,18 @@ async fn call_cap(
     };
     let bytes = match read_cap_body(request.into_body(), route, body_bound).await {
         Ok(bytes) => bytes,
-        Err(error) => return error.into_response(),
+        Err(error) => {
+            // Only a saved item's uploader is answered here, and only for the
+            // read stopping: `BodyBound::Save` is carried by the uploader paths
+            // `UploaderRoutes::grant_save` opens and by nothing else, so the
+            // handler behind one of them is always `SimpleBinaryHandler`.
+            if body_bound == BodyBound::Save
+                && matches!(error, ferroan_http::HttpError::Limit { .. })
+            {
+                return save_uploader_refusal(&method);
+            }
+            return error.into_response();
+        }
     };
     let uploader = is_uploader_body(&name);
     let answer = service(CapExchange {
@@ -2340,6 +2473,16 @@ mod tests {
     /// and not `region.cap-body-bytes`: the two refuse at different points — the
     /// transport here, the cap's `MaxDataSize` inside the handler — and a readout
     /// has to name the one that fired.
+    ///
+    /// The answer is the uploader's own and not the transport's (Q880).
+    /// `SimpleBinaryHandler.Handle` checks its method before it looks at a length
+    /// and gives both refusals no body at all: a POST past `MaxDataSize` is a
+    /// bare 413 (103-107), and a verb the handler did not register is a bare 404
+    /// (91-95). `HttpError::into_response` would carry the error's own text and
+    /// know no method, so the bound sits above the handler's on purpose and the
+    /// answer at it has to be the one the handler would have sent. The last
+    /// block is the other side of that: the ordinary bound answers no such
+    /// handler, and keeps the transport's own 413.
     #[tokio::test]
     async fn a_saved_item_body_past_its_own_bound_reports_its_own_id() {
         let _guard = body_bound_guard().await;
@@ -2356,22 +2499,178 @@ mod tests {
         });
         let save_before = limit_refuses(ferroan_diag::REGION_SAVE_BODY_BYTES);
         let cap_before = limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES);
-        let over = Request::builder()
-            .method(Method::POST)
-            .uri("/00000000-0000-4000-8000-000000000002")
-            .body(axum::body::Body::from(vec![b'x'; SAVE_BODY_LIMIT + 1]))
-            .unwrap();
-        let refused = call_cap(service, Uuid::nil(), String::new(), BodyBound::Save, over).await;
+        let over = |method: Method| {
+            Request::builder()
+                .method(method)
+                .uri("/00000000-0000-4000-8000-000000000002")
+                .body(axum::body::Body::from(vec![b'x'; SAVE_BODY_LIMIT + 1]))
+                .unwrap()
+        };
+        let refused = call_cap(
+            Arc::clone(&service),
+            Uuid::nil(),
+            String::new(),
+            BodyBound::Save,
+            over(Method::POST),
+        )
+        .await;
         assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let (parts, payload) = refused.into_parts();
+        assert_eq!(
+            parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/html;charset=UTF-8"),
+            "the content type the handler's own responses carry, spelled out rather \
+             than taken from the constant the code under test sends"
+        );
+        assert_eq!(
+            parts
+                .headers
+                .get(header::CONNECTION)
+                .and_then(|value| value.to_str().ok()),
+            Some("close"),
+            "the one refusal `call_cap` answers with the close, as a handler's 413 is"
+        );
+        assert!(
+            axum::body::to_bytes(payload, 1024)
+                .await
+                .unwrap()
+                .is_empty(),
+            "an oversized POST is a bare 413 (`SimpleBinaryHandler.cs` 103-107), and \
+             the transport's error text is not what goes out"
+        );
+        // The method is checked before the length (91-95), so the same body
+        // under a verb the handler did not register is the 404 and never the
+        // 413 — and it carries no close, the one refusal `call_cap` answers
+        // without it.
+        let refused = call_cap(
+            Arc::clone(&service),
+            Uuid::nil(),
+            String::new(),
+            BodyBound::Save,
+            over(Method::GET),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        let (parts, payload) = refused.into_parts();
+        assert!(
+            parts.headers.get(header::CONNECTION).is_none(),
+            "the handler's own 404, which `call_cap` answers without the close"
+        );
+        assert!(
+            axum::body::to_bytes(payload, 1024)
+                .await
+                .unwrap()
+                .is_empty(),
+            "and bare, as the handler's is"
+        );
         assert_eq!(
             limit_refuses(ferroan_diag::REGION_SAVE_BODY_BYTES),
-            save_before + 1
+            save_before + 2,
+            "both refusals stopped the read at the same bound, and the readout names it"
         );
         assert_eq!(
             limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES),
             cap_before,
             "the ordinary cap bound is not the one that fired"
         );
+        let ordinary = call_cap(
+            service,
+            Uuid::nil(),
+            "NewFileAgentInventory".to_owned(),
+            BodyBound::Cap,
+            over(Method::GET),
+        )
+        .await;
+        assert_eq!(ordinary.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let (_, payload) = ordinary.into_parts();
+        assert!(
+            !axum::body::to_bytes(payload, 1024)
+                .await
+                .unwrap()
+                .is_empty(),
+            "only the uploader's bound answers the uploader, and an ordinary cap \
+             path keeps the transport's own 413 with its text"
+        );
+    }
+
+    /// The same two answers over the wire, through the router a real listener
+    /// serves and not through `call_cap` directly: a POST past the saved item's
+    /// transport bound is a bare 413 in the handler's own content type, and a
+    /// GET to the same path with the same body is the bare 404 the handler's
+    /// order gives before it reads a byte. The path survives the first refusal
+    /// because nothing consumed it, which is the handler's own order too (91-107
+    /// run ahead of `process`, whose first act is `Stop()`).
+    #[tokio::test]
+    async fn an_oversized_upload_is_answered_by_the_uploader_over_the_wire() {
+        let _guard = body_bound_guard().await;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let service: CapService = Arc::new(|exchange| {
+            Box::pin(async move {
+                CapAnswer {
+                    handled: true,
+                    status: StatusCode::OK,
+                    content_type: SEED_MIME.to_owned(),
+                    body: exchange.body,
+                    content_range: None,
+                }
+            })
+        });
+        let registry =
+            CapsRegistry::with_grants(&base, CapGrantSet::default(), Some(service)).unwrap();
+        let routes = registry.uploader_routes();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let agent = Uuid::from_u128(1);
+        registry
+            .register_agent(&format!("/CAPS/{}0000/", Uuid::from_u128(10)), agent)
+            .unwrap();
+        let save_path = format!("/{}", Uuid::new_v4());
+        assert!(routes.grant_save(agent, &save_path));
+        let root = base.trim_end_matches('/');
+        let over = vec![b'x'; SAVE_BODY_LIMIT + 1];
+        let (status, body, content_type) = post(
+            &format!("{root}{save_path}"),
+            "application/octet-stream",
+            over.clone(),
+        )
+        .await;
+        assert_eq!(
+            status, 413,
+            "the handler's own status for an oversized POST"
+        );
+        assert_eq!(
+            content_type.as_deref(),
+            Some("text/html;charset=UTF-8"),
+            "and its own default content type, which no refusal here sets"
+        );
+        assert!(
+            body.is_empty(),
+            "a bare 413, with no error text in the body"
+        );
+        let http = ferroan_bot::login::http_client().unwrap();
+        let response = http
+            .get(format!("{root}{save_path}"))
+            .body(over)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16(),
+            404,
+            "the method is checked before the length, so the same body under a GET \
+             is the handler's 404"
+        );
+        assert!(
+            response.bytes().await.unwrap().is_empty(),
+            "and bare, with the uploader still waiting behind it"
+        );
+        serving.abort();
     }
 
     /// A saved-item uploader path reads past `CAP_BODY_LIMIT`, because the pin

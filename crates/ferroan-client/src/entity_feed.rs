@@ -145,6 +145,20 @@ pub enum AvatarPacket {
     /// unencoded, so the circuit writes it reliable and not zero-coded
     /// (`LLClientView.cs` 2339–2371).
     PayPriceReply(PayPriceReply),
+    /// `SendAvatarProperties` (Q921): the (171) a viewer that asked about a
+    /// resident gets, built by the region for that viewer's own agent id and
+    /// riding the frame's feed. `LLClientView.SendAvatarProperties`
+    /// (3380-3397) writes it with `SendPacketData` on the `Task` category, so
+    /// it is reliable; the packet class is zero-coded, which `encode_payload`
+    /// gives from the template. A second viewer waiting on the same avatar gets
+    /// the same packet through the same door
+    /// (`UserProfileModule.ProcessRequest` 200-215).
+    AvatarPropertiesReply(Box<ferroan_protocol::msgs::AvatarPropertiesReply>),
+    /// `SendAvatarInterestsReply` (Q921): the (172) that follows the (171) in
+    /// the pin's order, `UserProfileModule.cs` 186-189 and 205-207. The same
+    /// category, the same coding and the same ready-built packet as the one
+    /// above; the circuit writes the pair in this order and never one alone.
+    AvatarInterestsReply(Box<ferroan_protocol::msgs::AvatarInterestsReply>),
     /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
     /// region-settings state for this client. C# writes it with `OutPacket` on
     /// the `Task` category (`LLClientView.cs` 6676), so it is reliable and, as
@@ -516,6 +530,47 @@ pub enum AvatarPacket {
     /// no session to stamp. The file it names rides the feed as
     /// [`AvatarPacket::Xfer`] once the viewer asks for it.
     ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
+    /// `SendAsset` (Q939, `LLClientView.cs` 3740-3758) and `SendAssetNotFound`
+    /// (3810-3821): the answer a `TransferRequest` (153) earns when a viewer
+    /// opens a notecard or a script — the packet that says how big the asset is
+    /// and how many chunks are coming, or, at `Status` -2, that there is none.
+    /// The template marks 154 `Zerocoded` and the pin sets `Header.Zerocoded`
+    /// true at 3757 and 3819, so the wire is zero-coded by the circuit's own
+    /// default and the arm forces nothing. The pin writes it on the `Asset`
+    /// category (3758, 3820) and the circuit writes it there too: this variant
+    /// and [`AvatarPacket::TransferPacket`] are the two the circuit routes to
+    /// its own asset bucket rather than the task outbox, each with its own token
+    /// bucket beside the task one, so a viewer advertising `Task` and `Asset` at
+    /// different rates is served its answer at the asset rate (Q939). The
+    /// category is the one figure of the three this family sends that the wire
+    /// does not carry. The packet carries no `AgentData`, so there is no session
+    /// to stamp.
+    TransferInfo(Box<ferroan_protocol::msgs::TransferInfo>),
+    /// **One chunk of an asset**, and one feed entry per chunk, because that is
+    /// the pin's own shape: `SendAsset`'s loop at 3779-3806 stamps each packet
+    /// with the request's `TransferID` (3784), the literal `ChannelType` 2
+    /// (3783), the chunk's number (3782), `Status` 0 on every chunk but the last
+    /// and 1 on it (3795, 3799) and the chunk's own bytes (3790), then calls
+    /// `OutPacket` on the `Asset` category (3802) — one packet per chunk, as
+    /// [`AvatarPacket::Xfer`] does for a terrain run.
+    ///
+    /// The template marks 17 `Unencoded` while the pin sets `Header.Zerocoded`
+    /// true at 3768 and 3801, so the arm **overrides the coding** to zero — the
+    /// shape [`AvatarPacket::ScriptTeleportRequest`] and
+    /// [`AvatarPacket::ReplyTaskInventory`] already use, and the one packet of
+    /// the four the transfer family sends whose default differs.
+    ///
+    /// One entry per chunk is also what lets the reliable window be the bound. A
+    /// split message is admitted against the whole of that window at once and the
+    /// window is 256 (`ferroan_protocol::reliability::MAX_UNACKED`), so a single
+    /// entry carrying a run of 257 chunks or more would be held for the life of
+    /// the connection and take every packet behind it with it; the circuit's hold
+    /// is all-or-nothing per message. `ferroan-scene`'s `transfer.bytes` is the
+    /// figure that keeps a run inside the feed's own bound of 4096 entries per
+    /// viewer (`ferroan_scene::MAX_AVATAR_PACKETS`): 1 MiB is 1748 chunks.
+    ///
+    /// The packet carries no `AgentData`, so there is no session to stamp.
+    TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
@@ -811,9 +866,41 @@ pub trait EntityUpdates: Send + Sync {
     fn has_updates(&self) -> bool;
     /// `ProcessEntityUpdates(max_bytes)` for stored full and avatar terse updates.
     fn take_updates(&self, batch: &mut crate::TaskBatch);
-    /// At most `max` waiting avatar packets, the oldest first, in the order
-    /// the region sent them. The rest wait for a later pass.
+    /// At most `max` waiting avatar packets, the oldest first, the task
+    /// category's ahead of the land category's and the land category's ahead of
+    /// the asset's. The rest wait for a later pass.
+    ///
+    /// The three categories were never one order: the pin writes each packet
+    /// straight onto the outbox of its own category and services the outboxes
+    /// independently, so this hands over the feed in
+    /// [`ferroan_scene::PacketCategory::ALL`]'s order and not in the order the
+    /// region sent them. A feed that keeps one queue for all three keeps one
+    /// order, which is this method's and not the guarantee.
     fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket>;
+
+    /// At most `max` waiting avatar packets of **one** category, the oldest
+    /// first, in the order the region sent them. The other two categories stay
+    /// in their own queues and are not spent by this call.
+    ///
+    /// The circuit asks one category at a time and in
+    /// [`ferroan_scene::PacketCategory::ALL`]'s order, and this is the door
+    /// that lets it: with a single feed the circuit could only take the head,
+    /// so a transfer answer's chunks filling the asset bucket reached past the
+    /// health update waiting behind them and the update never left although the
+    /// task outbox had credit and nothing was unacknowledged (Q939). The pin
+    /// has no such coupling — `LLUDPClient.DequeueOutgoing` 528-540 inspects the
+    /// categories in ascending number and sends from the first with a packet and
+    /// room — and one queue per category is what makes the two the same shape.
+    ///
+    /// This has no default. A feed that keeps one queue for all three cannot
+    /// answer for one category without spending the others, and an answer of
+    /// "nothing" from a feed that holds something is the stall this removes
+    /// wearing a different coat, so every implementation says for itself.
+    fn take_avatar_packets_on(
+        &self,
+        category: ferroan_scene::PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket>;
     /// `SendInitialData` asked for another terrain and overlay pass.
     /// A feed that never reaches that gate leaves this false.
     fn take_land_pass(&self) -> bool {

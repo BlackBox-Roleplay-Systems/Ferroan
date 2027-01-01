@@ -408,6 +408,25 @@ pub struct InventoryItem {
     /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
     pub perms_granter: Uuid,
     pub perms_mask: i32,
+    /// `TaskInventoryItem.OwnerChanged` (Q897, P5.103a): the pin's "this row's
+    /// owner moved and no script has been told yet", written unconditionally per
+    /// item by `ChangeInventoryOwner` (`SceneObjectPartInventory.cs` 254) and by
+    /// `ApplyNextOwnerPermissions` (1827), read in `ResumeScripts` (2027) and
+    /// cleared there (2030) — outside the `OwnerChanged` test and inside the
+    /// engine loop, so an item whose engine refused the resume keeps it. The
+    /// reader is the group-wide resume `Scene.Inventory.cs` 2739 runs after
+    /// `RezNewScript` has written a new row, over
+    /// `SceneObjectGroup.Inventory.cs` 604-612: an existing script with a pending
+    /// owner change is resumed and posted `changed(CHANGED_OWNER)` there, which is
+    /// the sibling event a path that started only the new item drops.
+    ///
+    /// Runtime-only like `running`, `perms_granter` and `perms_mask`, and for the
+    /// same reason: no store keeps it. The pin does serialize the column
+    /// (`SceneObjectSerializer.cs` 570, 1328-1330, 1944-1945) and Ferroan's reader
+    /// skips it (`xml.rs` 624, `xml_read.rs` 558), so a loaded item starts at
+    /// `false` and the pin's first resume after a restore posts nothing for it;
+    /// `docs/found/Q897.md` records that divergence.
+    pub owner_changed: bool,
 }
 
 /// The copy of one task-inventory row, counted under `cfg(test)` and derived
@@ -462,6 +481,7 @@ impl Clone for InventoryItem {
             running,
             perms_granter,
             perms_mask,
+            owner_changed,
         } = self;
         Self {
             item_id: *item_id,
@@ -488,6 +508,7 @@ impl Clone for InventoryItem {
             running: *running,
             perms_granter: *perms_granter,
             perms_mask: *perms_mask,
+            owner_changed: *owner_changed,
         }
     }
 }
@@ -1669,6 +1690,7 @@ fn build_item(row: &SqliteRow) -> Option<InventoryItem> {
         running: true,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     })
 }
 
@@ -2327,6 +2349,7 @@ fn mysql_item(row: &MySqlRow, prim: Uuid) -> Option<InventoryItem> {
         running: true,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     })
 }
 
@@ -3081,6 +3104,7 @@ fn pg_item(row: &PgRow, prim: Uuid) -> Option<InventoryItem> {
         running: true,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     })
 }
 

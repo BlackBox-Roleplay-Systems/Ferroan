@@ -35,7 +35,7 @@ The pin's `LLClientView` static handler dictionary (`LLClientView.cs` 8487–875
 | ObjectClickAction | `LLClientView.cs:10127` | `circuit.rs:4415` | does — the arm posts `SceneCall::PrimAppearance` | — |
 | ObjectMaterial | `LLClientView.cs:10141` | `circuit.rs:4427` | does — the arm posts `SceneCall::PrimAppearance` | — |
 | RequestImage | `LLClientView.cs:10159` | — | nothing — dropped; parity route: textures fetch over the `GetTexture`/`GetMesh` caps (`caps_policy.rs:161–177`) | P2.0d7 |
-| TransferRequest | `LLClientView.cs:10192` | — | nothing — dropped; P2P inventory transfer — `TransferInfo` is also never sent | no row |
+| TransferRequest | `LLClientView.cs:10192` | — | nothing — dropped; opening a notecard or a script, and a plain asset by id — `TransferInfo` and `TransferPacket` are also never sent. Not a transfer between two avatars | Q939 |
 | ConfirmXferPacket | `LLClientView.cs:10360` | `circuit.rs:4966` | does — the arm posts `SceneCall::XferConfirm`; P5.18j (Q735) shows TODO; the arm is on main | — |
 | UUIDNameRequest | `LLClientView.cs:10805` | `circuit.rs:3899` | does | — |
 | RegionHandleRequest | `LLClientView.cs:10822` | — | nothing — dropped; HG handle lookup — its reply `RegionIDAndHandleReply` is also never sent | no row |
@@ -45,7 +45,7 @@ The pin's `LLClientView` static handler dictionary (`LLClientView.cs` 8487–875
 | RequestRegionInfo | `LLClientView.cs:11352` | `circuit.rs:4908` | does — the arm posts `SceneCall::RequestRegionInfo` | — |
 | AgentFOV | `LLClientView.cs:11549` | — | nothing — dropped; sets `c.FOV` and fires `OnAgentFOV` (11549–11560) | no row |
 | MapItemRequest | `LLClientView.cs:11569` | — | nothing — dropped | P6.23b |
-| TransferAbort | `LLClientView.cs:11586` | — | nothing — dropped; P2P inventory transfer | no row |
+| TransferAbort | `LLClientView.cs:11586` | — | parity — the pin's handler (11586–11588) is empty, so there is nothing to drop. Not a transfer between two avatars | Q939 |
 | AgentHeightWidth | `LLClientView.cs:11691` | — | nothing — dropped; **P2.0a's DONE row says it accepts `AgentHeightWidth` and no arm exists** | P2.0a (claim vs code) |
 | LogoutRequest | `LLClientView.cs:12501` | `circuit.rs:4929` | does | — |
 | UUIDGroupNameRequest | `LLClientView.cs:8967` | — | nothing — dropped; group-name resolution by UUID | no row |
