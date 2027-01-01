@@ -130,11 +130,15 @@ pub const ASK_TEST: &str = "ferroan local-teleport test";
 pub const ANSWER_WARM: &str = "ferroan local-teleport asked warm 150 128 30 2";
 pub const ANSWER_TEST: &str = "ferroan local-teleport asked test 40 128 30 2";
 
+/// How long a leg runs, in milliseconds, beside the `Duration` below so that
+/// [`LEG_BUDGET`] can be the sum of the two in a `const`.
+const LEG_MILLIS: u64 = 15_000;
+
 /// How long a leg runs. The witness's `LAND` is the same 15 s for a wait it also
 /// has to walk to; this object needs no walking, so the figure is kept and the
 /// reason it is not smaller is that a bound too small reports a region that is
 /// slow as a region that is wrong.
-const LEG: Duration = Duration::from_secs(15);
+const LEG: Duration = Duration::from_millis(LEG_MILLIS);
 
 /// How long the arrival is given. `script_teleport.rs`'s `SETTLE` is the same
 /// 15 s for the same wait on the same packet; the witness's `ARRIVAL` is 10 s.
@@ -146,10 +150,75 @@ const ARRIVAL: Duration = Duration::from_secs(15);
 /// by both halves on the same number rather than by one of them a metre early.
 const SLACK: f32 = 2.0;
 
+/// How long a leg runs on after the answer line, in milliseconds, beside the
+/// `Duration` below so that [`LEG_BUDGET`] can be the sum of the two in a `const`.
+const SETTLE_AFTER_ANSWER_MILLIS: u64 = 1_500;
+
 /// How long a leg runs on after the answer line, for a packet the region sends
 /// behind it. One `TeleportLocal` is one packet on one circuit and 1.5 s is
 /// fifteen drive steps, which is the region's frame loop its turn at least once.
-const SETTLE_AFTER_ANSWER: Duration = Duration::from_millis(1500);
+const SETTLE_AFTER_ANSWER: Duration = Duration::from_millis(SETTLE_AFTER_ANSWER_MILLIS);
+
+/// The longest one leg may run: its own [`LEG`] and the one extension the first
+/// answer line buys. [`Window`] cannot be pushed past it by any inbound packet,
+/// which is the property this constant names and the one a region that keeps
+/// relaying the answer line would otherwise break.
+const LEG_BUDGET: Duration = Duration::from_millis(LEG_MILLIS + SETTLE_AFTER_ANSWER_MILLIS);
+
+/// One leg's wait window, and the reason its end is an instant and not a promise
+/// renewed by whatever arrives.
+///
+/// The ask gets [`LEG`]. The first answer line buys [`SETTLE_AFTER_ANSWER`] more,
+/// for the packet the region may send behind it, and that is the only extension
+/// this window has: a second, a third or a hundredth matching line is heard and
+/// recorded and renews nothing, and the one renewal is clamped to [`LEG_BUDGET`]
+/// besides, so the leg has an absolute end whatever arrives.
+///
+/// Re-arming on every match instead would leave the leg with no absolute end. The
+/// ask is a channel-0 chat the object listens for and the region relays, so a
+/// region that keeps saying that line -- relaying it back, or a script that loops
+/// on it -- would hold the drive loop alive past [`LEG`] and past
+/// [`SETTLE_AFTER_ANSWER`] for as long as it kept saying it. Every other wait in
+/// this harness ends on an instant and so does this one: the witness's
+/// `ARRIVAL + FIRST + N x (LAND + VISIT) + LAND`, [`arrival`]'s [`ARRIVAL`], and
+/// `script_teleport.rs`'s own `SETTLE`, which never re-arms.
+struct Window {
+    /// The instant the ask went out, and the one the budget is measured from.
+    opened: Instant,
+    /// The instant the drive loop stops at, once renewed by the first answer.
+    settle: Instant,
+    /// Whether the one renewal has been spent.
+    spent: bool,
+}
+
+impl Window {
+    /// A window opened by an ask sent at `now`.
+    fn new(now: Instant) -> Self {
+        Self {
+            opened: now,
+            settle: now + LEG,
+            spent: false,
+        }
+    }
+
+    /// The object's answer line arrived at `now`. The first one renews the window
+    /// once; every later one renews nothing.
+    fn answer(&mut self, now: Instant) {
+        if self.spent {
+            return;
+        }
+        self.spent = true;
+        // Clamped to the budget as well as spent once, so that the absolute end is
+        // a property of the window and not of the order the two rules happen to be
+        // written in: no renewal, whoever adds one later, can reach past it.
+        self.settle = std::cmp::min(now + SETTLE_AFTER_ANSWER, self.opened + LEG_BUDGET);
+    }
+
+    /// Whether the window has run out.
+    fn expired(&self, now: Instant) -> bool {
+        now >= self.settle
+    }
+}
 
 /// One leg of [`run`]: send the ask from wherever the avatar stands, then drive
 /// the session until the answer has arrived or the bound passes, keeping every
@@ -160,7 +229,9 @@ const SETTLE_AFTER_ANSWER: Duration = Duration::from_millis(1500);
 /// inside the script event: the region has usually sent the packet before the
 /// object's `llSay` reaches the bot, but a region that sends it behind the line
 /// would still be inside the window, and a wait that stopped at the answer would
-/// collect nothing and record a door that fired as a door that did not.
+/// collect nothing and record a door that fired as a door that did not. That
+/// extension is spent once, at the first answer line, and [`LEG_BUDGET`] is the
+/// longest the leg can run: see [`Window`].
 async fn leg(
     session: &mut Session,
     name: &'static str,
@@ -178,8 +249,8 @@ async fn leg(
     let mut landed: Option<Vec3> = None;
     let mut heard: Option<String> = None;
     let mut failed: Option<String> = None;
-    let mut settle = Instant::now() + LEG;
-    while Instant::now() < settle {
+    let mut window = Window::new(Instant::now());
+    while !window.expired(Instant::now()) {
         session
             .drive(STEP)
             .await
@@ -195,7 +266,7 @@ async fn leg(
                 && message == answer
             {
                 heard = Some(message);
-                settle = Instant::now() + SETTLE_AFTER_ANSWER;
+                window.answer(Instant::now());
             }
         }
     }
@@ -509,6 +580,77 @@ mod tests {
         assert!(
             error.contains(&format!("({}, {})", legs[0], legs[1])),
             "{error}"
+        );
+    }
+
+    /// The leg's wait ends on an instant, and a region that keeps saying the answer
+    /// line cannot hold the drive loop past [`LEG_BUDGET`].
+    ///
+    /// The first answer renews the window once, because the packet the region may
+    /// send behind the line is the whole reason the window exists. Every later
+    /// answer renews nothing, so traffic cannot push the deadline out: re-arming on
+    /// every match would leave a leg with no absolute end at all, and the ask is a
+    /// channel-0 chat the object listens for and the region relays. Every other
+    /// wait in this harness ends on an instant and so does this one.
+    #[test]
+    fn a_storm_of_answer_lines_cannot_push_a_leg_past_its_budget() {
+        let started = Instant::now();
+
+        // With no answer at all the leg runs its own bound and not one step further.
+        let quiet = Window::new(started);
+        assert!(!quiet.expired(started + LEG - Duration::from_millis(1)));
+        assert!(quiet.expired(started + LEG));
+
+        // One answer late in the leg buys the packet behind it and no more.
+        let mut late = Window::new(started);
+        late.answer(started + LEG);
+        assert!(
+            !late.expired(started + LEG + SETTLE_AFTER_ANSWER - Duration::from_millis(1)),
+            "the first answer did not buy the packet's window"
+        );
+        assert!(
+            late.expired(started + LEG + SETTLE_AFTER_ANSWER),
+            "the packet's window ran past the answer that bought it"
+        );
+
+        // A second answer renews nothing, and the deadline is the first one's.
+        let mut twice = Window::new(started);
+        twice.answer(started + Duration::from_secs(1));
+        let renewed = twice.settle;
+        assert_eq!(
+            renewed,
+            started + Duration::from_secs(1) + SETTLE_AFTER_ANSWER,
+            "the first answer did not set the window to the answer plus the settle"
+        );
+        twice.answer(started + Duration::from_secs(10));
+        assert_eq!(
+            twice.settle, renewed,
+            "a second answer renews the window, which is the unbounded wait"
+        );
+
+        // The storm: a matching line every drive step until the loop ends, which
+        // under a window that re-armed on every match it never would. The loop is
+        // the driver's own shape over a synthetic stream, and the guard below is
+        // what turns "it never ended" into a failure rather than a hang.
+        let mut storm = Window::new(started);
+        let mut now = started;
+        let mut driven = 0u32;
+        while !storm.expired(now) {
+            storm.answer(now);
+            now += STEP;
+            driven += 1;
+            assert!(
+                storm.settle <= started + LEG_BUDGET,
+                "the window ran to {:?} into the leg, past the {:?} budget no storm of \
+                 answers can exceed",
+                storm.settle.duration_since(started),
+                LEG_BUDGET
+            );
+            assert!(driven < 1000, "the drive loop never ended on its own");
+        }
+        assert!(
+            driven > 0,
+            "the loop ended without driving the session once"
         );
     }
 }
