@@ -6641,4 +6641,103 @@ mod tests {
             "9999 is in no table, so only 7001's flip is answered"
         );
     }
+
+    /// The same setter's **welded-child** arm, which the batch bound above never
+    /// reaches: both of its parts are solo and the one local it does not hold is
+    /// in no table at all. A child the drain has welded has left `prims` for its
+    /// root's `children`, so its gate is moved by the second arm and not the
+    /// first, and the frame's route collects a member's own local too —
+    /// `sync_prim_bodies` zips a group's stored and new descriptors and takes
+    /// every part whose gate moved — so a group whose root's script changed state
+    /// moves its members' gates through this arm. The pin's shape is the one the
+    /// setter's doc records: the child subscribes its own actor and the pair it
+    /// is named in belongs to the linkset, which is
+    /// `JoltPrim.SubscribeEvents` (`JoltPrim.cs` 2286-2296 at Pin9
+    /// `41f18f983b`) flipping a gate where the part stands.
+    ///
+    /// What this witnesses is that the arm is **reached and answered**: a welded
+    /// child is counted where a local in no table is not. What it cannot witness
+    /// is **which entry** the arm wrote, and the case says so rather than
+    /// implying more. The child's descriptor gate is read only inside
+    /// `RegionScene::frame_prims`, which is `pub(crate)` and reaches a test only
+    /// through the dispatch, and the root's body record only through a contact
+    /// the Persist gate forwards; no readout at this crate's public seam carries
+    /// either — `ScenePrimState`, `PrimBodyState` and `PrimRead` each name the
+    /// part's pose, mass and cook and no subscription — so a setter that wrote
+    /// the root's descriptor for the child, or one that moved the root's body
+    /// record with it, would leave this case green. A readout that could tell the
+    /// two apart is a production change to a shared crate and is not this row's.
+    #[test]
+    fn a_welded_child_is_answered_by_the_contact_subscription_seam() {
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n",
+        )
+        .expect("ini");
+        let physics = Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        let physical = |local: u32, at: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.7,
+            restitution: 0.3,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![physical(7001, 128.0), physical(7002, 130.0)]
+                )
+                .expect("sync"),
+            2
+        );
+        // The link as `LinkChild` takes it and the heartbeat that welds it. Until
+        // that drain runs the child keeps the body it has and is still its own
+        // entry, so the arm below is the one a welded child takes and not a solo
+        // part's; the readout is what tells the two apart.
+        assert!(physics.link_scene_prim(7002, 7001).expect("link"));
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let welded = physics
+            .scene_prim_state(7002)
+            .expect("read")
+            .expect("the child is in the scene");
+        assert!(welded.welded && !welded.body, "the drain did not weld it");
+
+        // A welded child is found and answered: the arm resolves `linked_to`, the
+        // root's entry and the child inside it, and every one of those three
+        // answers `PrimSet::found`.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(7002u32, true)])
+                .expect("contact batch"),
+            1,
+            "a welded child the drain moved into its root's children table"
+        );
+        // The same child asked again is answered too — the unchanged skip counts
+        // as found, as the setter's own doc says, most of a refresh pass being
+        // those — while a local the scene holds neither as a part nor as a welded
+        // child is not.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(7002u32, true), (9999u32, true)])
+                .expect("contact batch"),
+            1,
+            "9999 is in no table, so only the child's answer is counted"
+        );
+    }
 }
