@@ -563,8 +563,9 @@ the other harness recorders. The evidence is
 [docs/found/Q199c.md](../../docs/found/Q199c.md).
 
 The same command writes `avatar-low-step.txt` (`AvatarOracle.cs`), Q946's
-recording and the only channel in the set that carries the live physics
-course's own geometry. `NewLowStepScenario` places one non-physical
+recording and the first channel in the set to carry the live physics
+course's own geometry; the rider channel below carries the same box.
+`NewLowStepScenario` places one non-physical
 1.0 x 3.0 x 0.25 m box resting on the flat course with its near face 2 m east
 of the avatar at (170, 60) — the size, the resting placement and the distance
 `tools/bot/src/scenario/physics_course.rs`'s `step` piece and its `ray_endpoint`
