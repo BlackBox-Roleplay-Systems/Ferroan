@@ -487,3 +487,138 @@ never sets. What the four owe the wire is the same — nothing — and that is a
 their empty captures establish and all that is asserted; the zero id is the one
 control that is stopped by the pin's own early return (1631-1636), with the bot in
 the presence graph beside it.
+
+`userinfo.json` is `ProfilesOracle.dll userinfo` at the same revision (Q921, row
+P5.120), and it is the second packet record here — the one packet
+`LLClientView.SendUserInfoReply` (4453-4468) writes for the asker's own (399)
+`UserInfoRequest`, read back off a capture of the pinned `LLClientView`. It needs
+no scene, no module, no database and no server, because the sender reads two
+fields off the client and nothing else: `m_agentId` at 4457 and `m_udpServer`,
+which `OutPacket` (12895) reaches. An `LLClientView` made without its constructor
+with those two set is the whole harness, and `SetField` reads each back so a field
+name that has moved fails the run and not a later test.
+
+Fifteen top-level keys name the provenance — `pin`, `runtime`, `openmetaverse`,
+`sender`, `no_subscriber_answer`, `caller`, `agent_id_is`, `template` and
+`email_rule`, the two visibility literals under `visibility_literals`, the ids
+`agent_id` and `past_width` — and two arrays carry the measurement. `cases` holds
+eleven rows, every one of which sends: the three arguments `HandleUserInfoRequest`'s
+`else` (9552) and `UserProfileModule.UserPreferencesRequest` (1532) pass, over an
+empty email, an ASCII one, one wider than one byte a code unit, three carrying a
+U+0000 (inside, leading, trailing), a 300-unit one and one of 70000 units. An
+answering row carries `sent`, `threw`, the input's units and bytes, and then the
+(400): `type`, `agent_id`, `im_via_email`, `directory_visibility_hex` and its
+length, `email_units_of_input`, the `EMail` array, and the packet in both forms
+with the two lengths — `plain_hex` and `zero_hex` cut above 4096 bytes to their
+first and last thirty-two bytes and their length, which only the 70000-unit row
+reaches. None of the eleven is zero-coded, `UserInfoReply` being `Unencoded` at
+`message_template.msg` 8632, though `zero_len` is shorter than `plain_len` on all
+eleven; both are carried so a reader comparing sizes alone does not conclude the
+pin coded them. `strings` holds fifteen rows of the one-argument
+`Utils.StringToBytes` measured apart from any packet, each with its text's units
+and bytes, `nul_at_units` — the first U+0000's code unit, or `-1` — the array's
+length and its hex, cut the same way above 4096 bytes. Texts up to 256 units are
+recorded verbatim and the two long ones as one repeated character and its count;
+`System.Text.Json` escapes the NULs as `\u0000`, so a verbatim text round-trips and
+a test reads the same string back.
+
+No step carries a wall clock, so the file is a whole-file compare and was re-run
+byte-identical after `UserInfoCases.cs` joined the project. Four tests in
+`crates/ferroan-client/src/circuit_user_info.rs` read it through `include_str!`.
+What the file witnesses and what it does not is in
+[docs/found/Q921.md](../../docs/found/Q921.md): nine of the fifteen `strings` rows
+agree with Ferroan's rule and six do not, and the six are named in the test rather
+than reconciled, because the rule's source is OpenMetaverse's and is not in the
+pin's checkout.
+
+`writes.json` is `ProfilesOracle.dll writes` at
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Q905, row P5.108, after Q861), and it is
+the record of what the pinned **region** does for the four writes a viewer's packet
+asks for — `UserProfileModule.NotesUpdate` (`UserProfileModule.cs` 1438-1470),
+`ClassifiedDelete` (828-860), `PickDelete` (1352-1383) and `UpdateUserPreferences`
+(1487-1507) — where every other file here records what the **service** answers. Q861
+ported those four and tested them against a stub; nothing compared the route or the
+stub's answer against the pin. This does, and it records for each call the outgoing
+service call and what the viewer got, **silence included**.
+
+The post is read off the wire and not off the module. Two loopback
+`BaseHttpServer`s stand in for the grid's two profile endpoints — the region's own
+`[UserProfiles] ProfileServiceURL`, which the local branch of `GetUserProfileServerURI`
+(1918-1934) answers with, and a visitor's home `ProfileServerURI` server URL, which
+the foreign branch answers with through `UserManagementModule.GetUserServerURL`
+(893-959) — and each carries the four method names the pin's own connectors register
+(`UserProfilesConnector.cs` 91-101 and `LocalUserProfilesServiceConnector.cs`
+137-147), so what answers is the pin's own route at `BaseHttpServer.cs` 639-701 and
+the JSON-RPC table at 1426-1495. The endpoint recorded is the pin's server and not a
+socket the probe speaks HTTP to; the ports are chosen at run time and are not
+recorded, and the endpoint is recorded by name.
+
+| key | what it holds |
+| --- | --- |
+| `pin`, `culture`, `runtime`, `service_rows` | the revision, the culture the region installs, .NET 10.0.15, and the reply grammar `service.json` records |
+| `handlers` | the four handler signatures with their line ranges |
+| `module_state` | what the run had to establish by hand: `Initialise` (275-315) throws at 301 on the unset `MainConsole.Instance` (`MainConsole.cs` 32, 34-38) before 314 sets `Enabled`, so the two fields it would have left, the scene and the subscriptions at 378-379 are set here, and 297-304's canonicalisation is measured under `uri_form` |
+| `endpoint_resolution`, `locality`, `find_presence`, `senders` | the C# sites the run drives, each with its range |
+| `rpc_overloads` | which JSON-RPC overload each method binds to, and what that overload tests — the measured row this file exists for |
+| `http_clients`, `request_headers`, `uri_form` | the client `BaseOpenSimServer.cs` 105 builds, the four names `OSHttpRequest.Headers` (85) carries on each post — `content-type` and `opensim-request-id` from `WebUtil.cs` 632-633 and 649, `remote_addr` and `remote_port` from the listener — and the canonical form of a URI |
+| `id_placeholder`, `id_mask` | the posted `id` is `UUID.Random().ToString()` at 844, 1362, 1464 and 1501; its 36 characters are replaced by a placeholder of the same length, and `id_masked` on each row says the replacement matched exactly once |
+| `scenarios` | the twenty-seven rows |
+
+A scenario carries `name`, `actor`, `presence`, `call`, `reply`, `reply_source`,
+`reply_note`, `cache_before`, `cache_after`, `posts`, `sent`, `packets` and `threw`.
+`actor` is the pin's own locality and not a stub's — nineteen rows `local-resident`,
+four `visitor-with-home-profile-address` and four `visitor-without-home-profile-address`
+— because that is what 1918-1934's two answers and the empty-URI return each of the
+four has (831, 1355, 1460 and 1497) turn on, and it decides both which endpoint the
+post reaches (seventeen `local`, three `home`) and whether the handler runs at all.
+`presence` is `absent` on twenty-four rows, and one each of `npc-root`, `npc-child`
+and `resident`, because 1445-1450's `FindPresence` question (1957-1964) is the one
+guard `NotesUpdate` has and a child agent answers null from it exactly as no row
+does. `reply` is one of five shapes: the two models' acceptance, the two deletes'
+`-32604`, the preferences' refusal, and a bare reply with neither a `result` nor an
+`error` — which is the shape `UserProfilesHandlers` 148 and 279 put on the wire and
+the shape 339 puts there when the write failed. `reply_source` names the C# line that
+produced it and `reply_note` says what it witnesses.
+
+Twenty post and seven post nothing: `sent` is empty on fourteen rows, `["alert"]` on
+eight and `["picks_reply"]` on five, and `threw` is null on all twenty-seven — a
+field neither side will carry a violation of, because `Observe` refuses a scenario
+whose handler threw (on a row that posts nothing the throw leaves `posts`, `sent`
+and `packets` empty exactly as the refusal would, so the row would record a silence
+that is not one) and the test asserts the field null before it compares anything. Each
+`posts` row is what the pin's own HTTP server saw: `endpoint` by name (`local` or
+`home`), `path`, `http_method`, `jsonrpc_method`, `content_type`, `header_names` and
+`header_names_cut`, `request_id_is_digits`, `status`, the whole `body` with its
+`body_len` and `body_cut`, `content_length`, the `reply` the stub answered with its
+own `reply_len` and `reply_cut`, `dispatch_keys`, `id_masked` and `threw`. Each
+packet holds `type`, `zerocoded`, `kind` and the whole datagram in both forms the
+pin's sender can write — `plain_hex` and `plain_len`, `zero_hex` and `zero_len` —
+beside the fields read back out of it by name. On the (135) those are `agent_id`,
+`modal`, and the message in five forms: `message_hex`, the bytes `StringToBytes256`
+made of `SendAgentAlertMessage`'s text (`LLClientView.cs` 3241) terminator included,
+with `message_len`, `message_units` and `message_text` that text decoded — so a
+non-modal alert carries the leading slash 3237-3238 prepends and the one modal row
+(`Please change classifieds on your home grid`, 836's `true`) does not. On the (178)
+they are `agent_id`, `target_id`, `data_count` and `data`, in the order the reply
+carries them, each row holding the pick's id and its name in four forms — the hex,
+its length, its units and its text. `cache_before` and `cache_after` are the module's
+own state: `present`, and on an entry present the `picks` and `picks_list`, the
+`classifieds` and `classifieds_list` it holds beside each one's `*_nulled` flag. That
+is what makes the classified delete's effect on cached picks a measurement rather than
+a claim — `picks-local-success-leaves-the-other-picks` seeds three picks, deletes one
+and records the two survivors with their names and ids.
+
+Nothing in the file varies between runs, so a fresh run is a whole-file compare, and
+two runs of the committed build are byte-identical to each other. Two tests read it:
+`the_recording_s_rows_are_what_the_module_posts_and_leaves` in
+`crates/ferroan-region/src/profile_writes.rs` drives all twenty-seven rows through
+the handler each names and compares every posted body whole — `preserve_order` at
+`crates/ferroan-region/Cargo.toml` 54 is what makes the member order part of that
+equality — and
+`four_profile_write_packets_travel_the_production_route_to_the_service_and_back` in
+`crates/ferroan-region/src/main.rs` compares Q861's six legs against the same rows.
+One gap belongs with the file and is asserted rather than left implicit: every one of
+the four posting preference rows carries `IMViaEmail` **and** `Visible` true, so none
+of them reaches the dropped-members case 1489-1494 and `SerializeJsonString` produce,
+and Q861's `seen[2]` remains the only witness for that shape.
+[docs/found/Q905.md](../../docs/found/Q905.md) records it and the rest.

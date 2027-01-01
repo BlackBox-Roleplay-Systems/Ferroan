@@ -20,6 +20,7 @@ mod entity_feed;
 mod estate_owner_message;
 pub mod friends;
 mod group_chat;
+mod group_notice_send;
 mod map_items;
 mod material;
 mod task_batch;
@@ -55,13 +56,17 @@ pub use chat::{
 };
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
-    CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
-    LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
+    CircuitStop, CircuitTiming, CreateWriteSlots, ExtraPhysicsUpdate, FlagUpdate,
+    GROUP_ANSWER_PARTS, InventoryRez, LoginPose, LoginReservation, LoginScene,
+    MAX_CREATE_WRITE_SLOTS, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
-    SceneAvatarNotes, SceneCall, SceneDeparture, SceneGroupMember, SceneGroupMembership,
-    SceneGroupNotice, SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate, SceneMove,
-    ScenePickInfo, ScenePickerUser, ScenePresenceNotifications, SceneRefused, SceneReply,
-    SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
+    SceneAvatarNotes, SceneAvatarProfile, SceneAvatarPropertiesUpdate, SceneCall,
+    SceneClassifiedInfo, SceneDeparture, SceneGroupMember, SceneGroupMembership, SceneGroupNotice,
+    SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate,
+    SceneMove, ScenePickInfo, ScenePickerUser, ScenePresenceNotifications, SceneRefused,
+    SceneReply, SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters,
+    ViewerAddresses, WriteHold, WriteHoldRelease, avatar_groups_reply_event,
+    avatar_interests_packet, avatar_properties_packet,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
@@ -80,6 +85,7 @@ pub use group_chat::{
     DIALOG_SESSION_ADD, DIALOG_SESSION_DROP, DIALOG_SESSION_GROUP_START, DIALOG_SESSION_SEND,
     Packet as GroupChatPacket, is_session_dialog,
 };
+pub use group_notice_send::{DIALOG_GROUP_NOTICE, Packet as GroupNoticeSendPacket};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use map_items::{MapItem, item_replies, item_type};
 pub use names::{
@@ -93,7 +99,8 @@ pub use private_message::{
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
-    HomeInfo, HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource,
+    HomeFailedRead, HomeInfo, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
+    LandmarkRegionOutcome, LandmarkRegionSource, RegionHandleOutcome, RegionHandleSource,
     SERVER_TELEPORT_QUEUE, ServerTeleportCommand, ServerTeleportHub, TeleportLandmarkDestination,
     TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
 };

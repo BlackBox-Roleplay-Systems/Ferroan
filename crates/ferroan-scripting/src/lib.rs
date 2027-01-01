@@ -267,7 +267,7 @@ pub use routing::{
     refuse_yengine_only, refuse_yengine_only_if, resolve_engine, save_target_here,
     with_save_target, yengine_only,
 };
-pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
+pub use runtime::{DamageHandoff, HttpReleaseHook, ObjectScriptStats, ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
     charge_answer_items,
@@ -336,7 +336,7 @@ pub use thread::{
     RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
     RunState, SAVE_BOUND, SLEEP_HEAP, SavedLifecycle, SavedScript, Schedule, ScheduleError,
     ScriptLifecycle, ScriptThread, ScriptUnload, SessionState, Sleeping, StatsError, THREAD_NAME,
-    TICK_FREQUENCY, TOUCH_INTERVAL_MS, ThreadError, Wake,
+    TICK_FREQUENCY, TOUCH_INTERVAL_MS, ThreadError, TransferLaneFactory, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
