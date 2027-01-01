@@ -20913,8 +20913,8 @@ constexpr size_t kLaneWireProbeMaxComponents = 4;
  * tree states (`tests/LSL.test.cpp` 744-747 pushes 1, 2, 3, 4 through
  * `luaSL_pushquaternion` and compares `luaSL_checkquaternion`'s four floats
  * against `{1, 2, 3, 4}` in that order), and the arm's counts are held
- * against the encoder by `the_lane_packs_each_compound_at_its_own_width` in
- * `lane.rs`, which reads this file.
+ * against the encoder by `the_packers_two_kind_numbers_match_the_parsers` in
+ * `lane.rs`, which reads this file and holds each arm's whole call.
  *
  * `leg` selects the kind: 0 packs a vector, 1 packs a rotation, and any other
  * value is refused. `components` holds `count` floats, at least one and at

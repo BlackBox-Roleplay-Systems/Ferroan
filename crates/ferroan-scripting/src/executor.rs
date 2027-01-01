@@ -7212,9 +7212,9 @@ unsafe extern "C" {
 ///
 /// `None` is the shim refusing the call — a leg it does not know, a component
 /// count of zero or past four, or an output buffer too small — and not a wire
-/// the arm could have packed. The caller's own buffer bound is the widest kind
-/// plus its kind byte, sixteen bytes, so the cap passed here is that and not
-/// an arbitrary number.
+/// the arm could have packed. The caller's own buffer bound is the widest kind's
+/// sixteen component bytes beside its kind byte, so the cap passed here is that
+/// figure and not an arbitrary number.
 #[cfg(feature = "conformance")]
 pub(crate) fn lane_wire_probe(leg: i32, components: &[f32]) -> Option<Vec<u8>> {
     const OUT_CAP: usize = 1 + 4 * std::mem::size_of::<f32>();

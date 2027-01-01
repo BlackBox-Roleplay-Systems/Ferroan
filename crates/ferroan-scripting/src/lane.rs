@@ -1165,7 +1165,7 @@ pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneF
         *at += 4;
         Ok(value)
     };
-    // One f32's four little-endian bits (Q474's float arm and Q450f's two
+    // One f32's four little-endian bytes (Q474's float arm and Q450f's two
     // fixed-width arms): NaN and the infinities cross as their bit patterns,
     // and a component the wire does not carry faults on its own bound.
     let read_f32 = |at: &mut usize| -> Result<f32, LaneFault> { Ok(f32::from_bits(read_u32(at)?)) };
@@ -1970,7 +1970,7 @@ mod tests {
         );
     }
 
-    /// One f32's four little-endian bits. `to_bits` is the language's own
+    /// One f32's four little-endian bytes. `to_bits` is the language's own
     /// statement of a value's bits and not a re-implementation of the packer's,
     /// so the byte order asserted below is the order the wire's doc states.
     fn wire_f32(value: f32) -> [u8; 4] {
@@ -2015,7 +2015,7 @@ mod tests {
     /// constants, so those constants are pinned against the numbers published
     /// in `executor.cpp`'s `LaneArgKind`: a renumbering on **this** side alone
     /// fails here, because the wire then carries a kind the parser no longer
-    /// reads. Every component is four little-endian bits, so a width that was
+    /// reads. Every component is four little-endian bytes, so a width that was
     /// not three and four fails; and a rotation's components come back x, y, z
     /// and w, so an order that was not the engine's fails.
     ///
