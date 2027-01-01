@@ -1502,6 +1502,19 @@ async fn approach_wall(
         .seen
         .arrival_handle
         .ok_or("the walker's arrival carried no region handle to teleport within")?;
+    // The band's cursor, taken before the request goes out. The stream below is still
+    // read from its head, because a `Miss` anywhere in it is a finding wherever it
+    // happened, but the band is the approach's own poses and not the walk's. [`reach`]
+    // calls a pre-approach view [`Reach::Short`] while the refusal holds the walker at
+    // 7.5 m, three metres short of the face, and that covers the walk's last position
+    // and no more: a server that climbs the rise the pin refuses walks on to the wall
+    // and is held there - the module doc's own account of the course - and then its
+    // `Held` is a real sample sitting in front of the approach's own. [`place_and_walk`]
+    // scopes its band the same way, for the same reason and with the same read.
+    let cursor = watcher
+        .seen
+        .peek_pose_samples()
+        .map_or(0, |kept| kept.len());
     let target = origin + forward * APPROACH_ALONG;
     let request = world::teleport_to_looking_at(walker.session.agent(), handle, target, forward);
     walker
@@ -1566,7 +1579,8 @@ async fn approach_wall(
     // The gate: the watcher's own view of the walker, judged against the wall's
     // finite near face by [`reach`] and by nothing here. Pre-approach views are
     // `Short` - nothing had moved the walker past 7.5 m when the walk handed over -
-    // so the last position the walk left needs no clearing.
+    // so the fail-fast cannot fail a run on a stale view of a walk that is over, and
+    // the cursor above keeps the one `Held` a climbing server can leave out of the band.
     //
     // Since the re-review's FIX 4 the gate reports a hold off a **settle** and not
     // off the first pose inside the band. Both recordings ended on a walker that was
@@ -1593,13 +1607,18 @@ async fn approach_wall(
         // Every sample the circuit has kept, in the order it arrived, from the start
         // of the stream and not from this loop's entry: the approach's own walk left
         // blocks in the file already, and a `Miss` anywhere in them is a finding
-        // wherever it happened.
+        // wherever it happened. The `Held` arm alone is scoped by the cursor, so the
+        // band is the approach's own poses while the fail-fast still reads the whole
+        // stream, and `judged` stays the drain cursor over all of it.
         if let Some(samples) = watcher.seen.peek_pose_samples() {
-            for sample in &samples[judged.min(samples.len())..] {
+            let head = judged.min(samples.len());
+            for (index, sample) in samples[head..].iter().enumerate() {
                 match judge(sample.position) {
                     Reach::Held(hold) => {
-                        band.push((sample.at_ms, sample.position, hold));
-                        last_change = Instant::now();
+                        if head + index >= cursor {
+                            band.push((sample.at_ms, sample.position, hold));
+                            last_change = Instant::now();
+                        }
                     }
                     Reach::Miss(down, side) => return Err(miss(down, side)),
                     Reach::Short => {}
@@ -1631,6 +1650,17 @@ async fn approach_wall(
                     band.len(),
                     band[band.len() - 1].0 - band[index].0,
                     (band[band.len() - 1].1 - band[index].1).length(),
+                    quiet_ms,
+                    WAIT.as_millis()
+                ),
+                // The band the approach's own poses left, which the cursor above can
+                // leave empty: every `Held` in the stream was the walk's and not the
+                // approach's, so there is no hold to report and no pair to carry a
+                // displacement out of.
+                None if band.is_empty() => format!(
+                    "the approach's own samples carried no pose the wall held: the band \
+                     is empty, and the pose stream was quiet {} ms when the {} ms \
+                     deadline ran out",
                     quiet_ms,
                     WAIT.as_millis()
                 ),
@@ -3524,6 +3554,15 @@ mod tests {
     /// counts below are of the exits: the function breaks twice, once for the
     /// landing and once for the gate, and each form is named - so `break hold`
     /// coming back reddens `breaksettle`, and a third exit reddens the count.
+    ///
+    /// The band is the approach's own poses and not the stream's whole history, which
+    /// is the self-review's second finding on the same function: [`reach`] calls a
+    /// pre-approach view [`Reach::Short`] while the refusal holds the walker at 7.5 m,
+    /// and that keeps the walk's last position out of the band but not a `Held` a
+    /// server that climbs the rise leaves at the wall, which the settle would then
+    /// judge and report as a hold the approach never measured. The cursor is witnessed
+    /// the way `the_legs_band_is_taken_after_the_landing_and_before_the_walk`
+    /// witnesses `place_and_walk`'s: two reads of the stream and the guard on the index.
     #[test]
     fn the_wall_gate_the_approach_runs_is_the_one_the_tests_drive() {
         let source = include_str!("physics_course.rs");
@@ -3613,12 +3652,6 @@ mod tests {
                              can enter it twice or not at all",
             ),
             (
-                "peek_pose_samples()",
-                "the circuit's samples are read from {} places and \
-                             not one, so the band and the file can be fed different \
-                             lists",
-            ),
-            (
                 "Settle::Still",
                 "the report matches the still form {} times and not \
                                once, so the two verdicts are not both carried",
@@ -3633,6 +3666,37 @@ mod tests {
                 approach.matches(text).count(),
                 1,
                 "`approach_wall` carries {text:?} {} time(s): {why}",
+                approach.matches(text).count()
+            );
+        }
+
+        // Two reads of the pose stream and not three: the cursor and the band's own
+        // drain, the same two [`place_and_walk`] takes. A third is a band fed from
+        // somewhere else, which is how the walk's samples get into it.
+        assert_eq!(
+            approach.matches("peek_pose_samples()").count(),
+            2,
+            "`approach_wall` reads the watcher's pose stream {} times and not twice: \
+             the cursor and the band",
+            approach.matches("peek_pose_samples()").count()
+        );
+        // And the band is scoped by that cursor, with the scope on the index and not
+        // on a count of what was pushed: the drain starts at the head of the stream so
+        // a `Miss` ahead of the cursor still fails the run, and the guard sits on the
+        // [`Reach::Held`] arm alone. A cursor read inside the loop instead of at the top
+        // of the function carries the same two tokens and leaves the walk's `Held` in
+        // front of it, so the second needle is the form the top of the function takes.
+        for text in [
+            "letcursor=watcher.seen.peek_pose_samples().map_or(0,|kept|kept.len())",
+            "ifhead+index>=cursor{",
+        ] {
+            assert_eq!(
+                approach.matches(text).count(),
+                1,
+                "`approach_wall` carries {text:?} {} time(s), so its band is not the \
+                 approach's own poses and a `Held` the walk left before the request went \
+                 out is the pair the settle judges and reports as a hold the approach \
+                 never measured",
                 approach.matches(text).count()
             );
         }
@@ -4822,9 +4886,9 @@ mod tests {
     /// the delete's own blocks into the band; one taken after the landing is
     /// verified but before the teleport reads the teleport's samples; and one taken
     /// after the walk reads nothing the climb or the fall did, which leaves
-    /// [`judge_stood`] a rise over a band with no sample short of the piece - so
-    /// `walked_in` stays at negative infinity and every band stands - and leaves
-    /// [`judge_ground`] a drop of nothing from a walker that has already landed.
+    /// [`judge_stood`] a rise measured out of a height the piece is already holding -
+    /// every sample past its near face, the baseline the farthest back is then - and
+    /// leaves [`judge_ground`] a drop of nothing from a walker that has already landed.
     /// Both faults compile and both run.
     #[test]
     fn the_legs_band_is_taken_after_the_landing_and_before_the_walk() {
