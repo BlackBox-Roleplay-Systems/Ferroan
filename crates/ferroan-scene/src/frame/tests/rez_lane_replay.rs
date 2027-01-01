@@ -327,13 +327,15 @@ fn rz_config() -> Config {
 /// A frame holding one prim at the recording's `PrimAt`, over the parcel its
 /// owner holds, with the running LSL item and the object item in it.
 ///
-/// The parcel is not decoration: `Scene::can_rez_at` (frame.rs 13357) answers
-/// false with no parcel map at all, its guard at 13370-13372, so without one
-/// every placement refuses before it reads the asset and the landing test below
-/// would read a refusal as a placement that never happened. The object row is an
-/// `InventoryType.Object` named `box` under an asset id, which is what
-/// `RezChecked`'s lookup and type check admit and what `FindInventoryItem`
-/// (19519-19527) compares ordinally.
+/// The parcel is not decoration: the script-rez path's `can_rez` (frame.rs
+/// 19969) reads `Scene::can_rez_at_with` (28166), whose `rez_gate` (28177)
+/// answers false with no parcel map at all — the guard at 28182-28184, and its
+/// doc at 28175-28176 names the pin's `landdata` null at 1798 as the same
+/// answer — so without one every placement refuses before it reads the asset and
+/// the landing test below would read a refusal as a placement that never
+/// happened. The object row is an `InventoryType.Object` named `box` under an
+/// asset id, which is what `RezChecked`'s lookup and type check admit and what
+/// `FindInventoryItem` (`LSLSystemAPI.cs` 19519-19527) compares ordinally.
 fn rz_frame() -> TerrainFrame {
     let map = Heightmap::from_cells(256, 256, vec![20.0; 256 * 256]);
     let mut prim = cube(RZ_HOST, RZ_AT);
@@ -584,10 +586,15 @@ fn rz_chat_line(chat: &ScriptChat) -> (u8, i32, String) {
 ///
 /// The frame speaks the refusal on its own thread and this test reads the sink on
 /// another, so the two meet on a poll and not on an assumption, under the same
-/// bound [`rz_settled`] uses. An empty `want` is a claim too: the success branch
-/// of the six shouts nothing, so a run that landed the object must leave this log
-/// empty, and the poll ends on the settle below rather than on a wait that can
-/// never be satisfied.
+/// bound [`rz_settled`] uses.
+///
+/// The two tests that read a *silence* — a run that landed the object must leave
+/// this log empty, the success branch of the six being the one that shouts
+/// nothing — do not come through here, and the reason is worth stating because
+/// the obvious call looks as though it works: a poll against an empty `want`
+/// ends on its first look, so it witnesses nothing about a line that has not
+/// arrived yet. Those two read the lock after every drive has run, where "still
+/// empty" is the claim and not a coincidence of timing.
 fn rz_chats_settled(chats: &RzChats, want: &[(u8, i32, String)], what: &str) -> Vec<ScriptChat> {
     let deadline = Instant::now() + RZ_WAIT;
     loop {
@@ -1237,7 +1244,7 @@ fn the_placement_refusal_is_spoken_from_the_calling_prim_and_the_recording_holds
 
     // The shout is in the sink **before** the reply this test is holding, and
     // that is the arm's order and not a poll's: `speak_script_rez_refusal` runs
-    // at frame.rs 17700 and `reply.send(answer)` at 17716, on one thread, so a
+    // at frame.rs 17699 and `reply.send(answer)` at 17716, on one thread, so a
     // read of the sink after `rz_answer_one` returns is a read after both. A
     // frame that spoke after answering, or not at all, is red here rather than
     // merely late, which is the claim `script_rez_queue.rs` cannot make.
