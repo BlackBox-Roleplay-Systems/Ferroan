@@ -1,4 +1,49 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs,
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+// Also cited, under its own notice (MPL-2.0):
+//   Source/Phlox.ScriptEngine/WallclockZone.cs,
+//   Source/Phlox.ScriptEngine/PhloxListenManager.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//   Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/Phlox.ScriptEngine/WallclockZone.cs
+//   Source/Phlox.ScriptEngine/PhloxListenManager.cs
+//   Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTextureModule.cs
+//   Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/OSSL_Api.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs
+//   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Opening a region's frame: `TerrainFrame`'s constructors, the
@@ -339,6 +384,22 @@ impl TerrainFrame {
         // either crate would see it, since the scene's own tests read the scene
         // and the region's read the handle.
         let live_god_flags = crate::frame::LiveGodFlags::new();
+        // The live outfit map (Q917 FIX 1), for exactly the reason `health` and
+        // `live_god_flags` are: the frame thread folds every viewer's
+        // `AgentIsNowWearing` into it and the region's circuits read it back for
+        // the four-second wearables reply, which their own serve task sends and
+        // which never sees the `Scene`. One value, built here and cloned into
+        // both; two `OutfitWindow::new()` calls would be two maps that never
+        // meet, and the circuit would reply with the list its viewer arrived in
+        // for the rest of the session.
+        let outfit_window = crate::outfit_window::OutfitWindow::new();
+        // The same one value, built here and cloned into both, for the same
+        // reason and the same trap (Q917 FIX 6): the scene raises this count as
+        // it hands a row write to the region's save worker and that worker lowers
+        // it once the row is written, and the region's login read waits on it. Two
+        // `PendingWrites::new()` calls would be two counts that never meet, and a
+        // login waiting on one would be released by a write the other never saw.
+        let pending_writes = crate::pending_writes::PendingWrites::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -457,6 +518,7 @@ impl TerrainFrame {
             presences: HashMap::new(),
             viewers: HashMap::new(),
             pending_attachments: HashMap::new(),
+            now_wearing: outfit_window.clone(),
             board: board.clone(),
             local_ids: Arc::clone(&local_ids),
             watch: Arc::clone(&watch),
@@ -509,6 +571,8 @@ impl TerrainFrame {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
+            pending_transfers: HashMap::new(),
+            next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -688,6 +752,7 @@ impl TerrainFrame {
             _landmark_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
+            pending_writes: pending_writes.clone(),
             delete_tx: Some(delete_tx),
             attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
@@ -769,6 +834,8 @@ impl TerrainFrame {
             time_dilation,
             health,
             live_god_flags,
+            outfit_window,
+            pending_writes,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
@@ -859,6 +926,26 @@ impl TerrainFrame {
     #[must_use]
     pub fn live_god_flags(&self) -> crate::frame::LiveGodFlags {
         self.live_god_flags.clone()
+    }
+
+    /// The live outfit map the region's circuits read for the four-second
+    /// wearables reply (Q917 FIX 1). The frame thread folds every
+    /// `AgentIsNowWearing` into it; this hands out the same map the scene holds,
+    /// so a reply names the outfit the viewer is wearing now and not the one it
+    /// arrived in.
+    #[must_use]
+    pub fn outfit_window(&self) -> crate::outfit_window::OutfitWindow {
+        self.outfit_window.clone()
+    }
+
+    /// The count of appearance row writes queued or in flight per agent (Q917
+    /// FIX 6). The frame thread's scene raises it as `queue_save` hands a job to
+    /// the region's save worker; this hands out the same count, so the region's
+    /// login can wait for the previous session's row write before it reads the
+    /// stored one, and the save worker can lower it from its own task.
+    #[must_use]
+    pub fn pending_writes(&self) -> crate::pending_writes::PendingWrites {
+        self.pending_writes.clone()
     }
 
     /// The region task takes this once and writes each queued batch.

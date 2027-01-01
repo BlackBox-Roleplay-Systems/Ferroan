@@ -1432,7 +1432,12 @@ fn escape(value: &str, out: &mut Vec<u8>) {
 ///
 /// Finite values take the spelling of [`crate::xml::format_f32`].
 /// Encode2 writes `Infinity` and `-Infinity`, not U+221E.
-fn format_single(value: f32) -> String {
+///
+/// Two writers take a float's text from it. `Xml::real_body` writes it between
+/// the element's own tags; `crate::land_stat`'s `single` parses it back as the
+/// double nearest the single, because the `Llsd` tree holds a `f64` and
+/// `ferroan_llsd`'s writer prints that double's digits.
+pub(crate) fn format_single(value: f32) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
     }

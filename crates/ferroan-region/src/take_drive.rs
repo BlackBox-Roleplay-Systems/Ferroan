@@ -29,7 +29,7 @@
 //   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
 //     (CopyBundleToInventory 496–650, the HTTP face of CreateAsset 1411–1420)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//     (AddInventoryItem 614–670, ChangePlacement 672–685)
+//     (AddInventoryItem 614–672, ChangePlacement 674–688)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -47,9 +47,15 @@
 //! the item owner's presence otherwise. C# ignores the asset store and item
 //! add results and swallows a failed batch; this logs and keeps draining, and
 //! only a bundle whose XML cannot be built stops the rest of its job, the way
-//! a serializer exception does. Shutdown aborts the task, as it aborts the
-//! child drive: a copy in flight is abandoned the way the pin's worker thread
-//! dies with the process.
+//! a serializer exception does.
+//!
+//! A job carrying [`TakeJob::report`] — one the frame parked a script call on
+//! (Q451) — answers when it finishes: the worker posts whether every bundle
+//! copied, and the frame gates the object's removal on that verdict the way
+//! the pin's `CopyToInventory` return does before its `DeleteSceneObject`
+//! (`LSLSystemAPI.cs` 10642–10651). A failure posts too, and the object stays.
+//! Shutdown still aborts the task, as it aborts the child drive: a copy in
+//! flight is abandoned the way the pin's worker thread dies with the process.
 
 use std::sync::Arc;
 #[cfg(test)]
@@ -57,6 +63,7 @@ use std::sync::atomic::AtomicU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::inventory_transfer::folder_type_defined;
+use ferroan_scene::placement::PlacementNotice;
 use ferroan_scene::{
     ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
     TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
@@ -64,7 +71,7 @@ use ferroan_scene::{
 use ferroan_services::Asset;
 use uuid::Uuid;
 
-use crate::inventory::{InvItem, InventoryClient, InventoryError};
+use crate::inventory::{InvFolder, InvItem, InventoryClient, InventoryError};
 use crate::remote_asset::AssetClient;
 
 /// `InventoryType.Object`, the item's `InvType` (`Enums.cs`).
@@ -103,7 +110,12 @@ async fn run(
     propagate: bool,
 ) {
     while let Some(job) = inbox.recv().await {
-        copy_job(
+        // The call identifier and the root count are read before the job is
+        // moved into the copy: `plan_bundles` inside the copy may coalesce or
+        // drop groups, and the verdict rides the identifier and not the roots.
+        let count = job.root_ids().len();
+        let call = job.call;
+        let copied = copy_job(
             job,
             &inventory,
             &assets,
@@ -112,12 +124,24 @@ async fn run(
             propagate,
         )
         .await;
+        if let Some(call) = call
+            && let Err(error) = frame.take_verdict(call, copied)
+        {
+            // The frame is stopped or its channel is gone: the parked script
+            // call is behind the same stop, so nothing has to be said here.
+            tracing::error!(
+                "ferroan-region: the copy verdict for {count} roots was not posted: {error}"
+            );
+        }
     }
 }
 
 /// One holder: the `try` block of `InventoryDeQueueAndDelete` (123–146). The
 /// store rows go once every bundle ran; a serializer refusal stops the job
 /// before them, as the C# exception skips every `DeleteSceneObject` with it.
+/// The answer is whether every bundle copied: the caller posts it as a job's
+/// verdict, and the pin's own code reads it the same way — the delete at
+/// `LSLSystemAPI.cs` 10650 runs only when `CopyToInventory` 10642 returned.
 async fn copy_job(
     job: TakeJob,
     inventory: &InventoryClient,
@@ -125,13 +149,16 @@ async fn copy_job(
     backup_tx: Option<&tokio::sync::mpsc::Sender<QueuedBackup>>,
     frame: &Arc<TerrainFrame>,
     propagate: bool,
-) {
+) -> bool {
     let TakeJob {
         agent,
         action,
         destination,
         groups,
         named_item,
+        // The roots and the call identifier were read before the move; the
+        // copy itself needs neither.
+        ..
     } = job;
     let bundles = ferroan_scene::plan_bundles_named(
         agent,
@@ -157,7 +184,7 @@ async fn copy_job(
             tracing::error!(
                 "ferroan-region: a take bundle had no XML; the rest of the job and its store deletes were skipped"
             );
-            return;
+            return false;
         }
     }
     if let Some(backup_tx) = backup_tx
@@ -165,6 +192,7 @@ async fn copy_job(
     {
         queue_store_deletes(backup_tx, store_deletes).await;
     }
+    true
 }
 
 /// Tell the frame that a copy which named this item made no item, so a ground
@@ -356,19 +384,60 @@ async fn copy_bundle(
     // C# ignores the add result (623–640), and the fold keeps ignoring the
     // exception too: the take is not one of Q912 FIX 2's three handlers, so the
     // log line is what the fold costs and the reply rides as it always did.
-    if let Err(error) = add_inventory_item(inventory, &mut item).await {
-        tracing::error!(
-            "ferroan-region: the add of taken item {} failed: {error}; the take ignores it, as C# ignores the `bool`",
-            item.id
-        );
-    }
+    let outcome = match add_inventory_item(inventory, &mut item).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the add of taken item {} failed: {error}; the take ignores it, as C# ignores the `bool`",
+                item.id
+            );
+            // 652's success arm never ran, so 661 inside it never ran and the
+            // viewer is told nothing. `Refused` is what 671 answers too and the
+            // fold has always read the two alike here.
+            AddOutcome::Refused
+        }
+    };
     // `CopyBundleToInventory` 623–640: the reply describes the added item —
     // the folder `AddInventoryItem` left it in when a fallback moved it — and
     // the frame resolves the recipient: the deleter when the item owner is
     // the deleter, the item owner's presence otherwise. C# ignores the add
     // result, so the reply rides regardless; a frame that is gone drops it
     // with its own line, a failure mode C# does not have.
-    let reply = CreateUpdateItem {
+    let reply = create_update_reply(&item);
+    if let AddOutcome::Moved { folder } = outcome {
+        // 661, ahead of 632–640's reply and for the reason the pin's runs ahead
+        // of 664's `return true`: `ChangePlacement` is *inside*
+        // `AddInventoryItem` and the packet 267 below is after the call. Both
+        // posts go on the frame's one channel, so the frame writes them in this
+        // order and the viewer is told where the item went before it is told
+        // the item exists. The seat resolves inside `placement_notice` before
+        // 680's read; a closed 677 gate answers no notice and posts nothing.
+        if let Some(notice) = placement_notice(frame, inventory, &reply, &folder).await
+            && let Err(error) = frame.inventory_placement(notice)
+        {
+            tracing::error!(
+                "ferroan-region: the placement of taken item {} was not posted: {error}; the taker is not told which folder it went to",
+                item.id
+            );
+        }
+    }
+    if let Err(error) = frame.inventory_create_update(agent, reply) {
+        tracing::error!(
+            "ferroan-region: the create-update reply for item {} was not posted: {error}",
+            item.id
+        );
+    }
+    true
+}
+
+/// [`CreateUpdateItem`] over an item `AddInventoryItem` has just stored, the
+/// shape 632–640's `SendInventoryItemCreateUpdate(item, 0)` writes. Q941
+/// extracted it from [`copy_bundle`] so that a fallback's notice and its reply
+/// come from **one** call: 682's element and 1777's packet are the pin's same
+/// `InventoryItemBase`, and two conversions of one [`InvItem`] could disagree
+/// about a field neither of them owns.
+fn create_update_reply(item: &InvItem) -> CreateUpdateItem {
+    CreateUpdateItem {
         item_id: item.id,
         asset_id: item.asset_id,
         folder: item.folder,
@@ -391,14 +460,7 @@ async fn copy_bundle(
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
-    };
-    if let Err(error) = frame.inventory_create_update(agent, reply) {
-        tracing::error!(
-            "ferroan-region: the create-update reply for item {} was not posted: {error}",
-            item.id
-        );
     }
-    true
 }
 
 /// `CreateItemForObject`'s folder (785–877) with its null-folder tail. A type
@@ -500,9 +562,13 @@ async fn folder_lookup(
 /// (sbyte)item.AssetType)` holds, which it does for the object type 6 this
 /// module creates and not for a link's 24 — then the root folder. The answer is
 /// the method's `bool`: the take's copy ignores it, as C# does (605–615), and
-/// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The
-/// `ChangePlacement` packets (674–688) have no Ferroan path yet, so an item
-/// moved off its folder is logged instead.
+/// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The answer is
+/// [`AddOutcome`] rather than that `bool` alone because 661 needs one more
+/// thing: the folder the fallback resolved, whose name 683 reads for the alert
+/// and whose parent 680 reads. [`placement_notice`] is 676–679's seat, 680 and
+/// 683–685's half of `ChangePlacement`, in the pin's order; the frame's
+/// `frame/scene_placement.rs` writes 681, 682 and 686 from the notice it hands
+/// back (Q941).
 ///
 /// `Err` is a service exception and not a refusal, and the two stay apart
 /// because the pin keeps them apart (Q912 FIX 2). `AddItem` (413–445),
@@ -516,10 +582,10 @@ async fn folder_lookup(
 pub(crate) async fn add_inventory_item(
     inventory: &InventoryClient,
     item: &mut InvItem,
-) -> Result<bool, InventoryError> {
+) -> Result<AddOutcome, InventoryError> {
     let original = item.folder;
     if !original.is_nil() && inventory.add_item(item).await? {
-        return Ok(true);
+        return Ok(AddOutcome::Added);
     }
     // 628: `if (Enum.IsDefined(typeof(FolderType), (sbyte)item.AssetType))` and
     // only then `GetFolderForType`. A link is asset type 24 and 24 is not a
@@ -545,21 +611,22 @@ pub(crate) async fn add_inventory_item(
                     item.owner,
                     item.id
                 );
-                return Ok(false);
+                return Ok(AddOutcome::Refused);
             }
         },
     };
     item.folder = folder.id;
     if inventory.add_item(item).await? {
-        if !original.is_nil() {
-            tracing::warn!(
-                "ferroan-region: item {} was placed in {} instead of {}; the placement alert is not sent yet",
-                item.id,
-                folder.id,
-                original
-            );
+        if original.is_nil() {
+            // 657's `originalFolder.IsNotZero()` is false, so 661 does not run:
+            // the viewer named no folder to be told it was wrong about.
+            return Ok(AddOutcome::Added);
         }
-        return Ok(true);
+        // 661: `ChangePlacement(item, f)`. `f` is the folder 628–650 resolved and
+        // 658 stored the item in, and 680 and 683 read it off. The pin tells the
+        // viewer before it returns true at 664, so the caller builds its notice
+        // from this answer and posts it before its own reply.
+        return Ok(AddOutcome::Moved { folder });
     }
     tracing::error!(
         "ferroan-region: agent {} could not add item {} {}",
@@ -567,7 +634,124 @@ pub(crate) async fn add_inventory_item(
         item.name,
         item.id
     );
-    Ok(false)
+    Ok(AddOutcome::Refused)
+}
+
+/// What `Scene.AddInventoryItem` (614–672) answered, and the one thing 661
+/// needs beyond the pin's own `bool`.
+#[derive(Debug)]
+pub(crate) enum AddOutcome {
+    /// 616–622's add took the item where the packet named it, or 657's
+    /// `originalFolder.IsNotZero()` did not hold and the fallback ran from a
+    /// zero folder. Either way nothing tells the viewer where the item went.
+    Added,
+    /// 671's refusal: the service took the item nowhere, and 652's success arm
+    /// — with 661 inside it — never ran.
+    Refused,
+    /// 658–662's fallback stored the item in `folder` and 657 held, so 661 runs
+    /// and the viewer is told. `folder` is the pin's `f`: 680 reads
+    /// `f.Owner` and `f.ParentID` off it, 683 reads `f.Name`, and 682's element
+    /// carries the folder id 658 wrote into the item.
+    Moved { folder: InvFolder },
+}
+
+impl AddOutcome {
+    /// The pin's own `bool` (605–615), which the take's copy and the buy's copy
+    /// branch read and nothing else does. `Refused` is the only false, because
+    /// 664's `return true` and 652's arm are both answers the pin counts as
+    /// stored.
+    pub fn added(&self) -> bool {
+        !matches!(self, Self::Refused)
+    }
+}
+
+/// `ChangePlacement`'s 676–679 seat read, 680 read and 683–685's text — the
+/// halves of 661 that are not packets, in the pin's order.
+/// [`ferroan_scene::placement::PlacementNotice`] carries them, the item and the
+/// seat to the frame, which writes 681, 682 and 686 from it.
+///
+/// The seat is resolved **first**, before 680's read, because that is the pin's
+/// order: `ChangePlacement` reads `GetScenePresence(item.Owner)` (676), gates on
+/// `IsActive` (677) and saves `sp.ControllingClient` (679) before the 680
+/// service call, and the client it saved is the one the three write on. `None`
+/// — 677's gate closed — means the caller posts nothing **and makes no 680
+/// read**, as the pin's `return` at 677 precedes 680; a refused or stopped
+/// frame answers the seat read as an `Err` and the caller posts nothing either,
+/// a Ferroan failure mode the pin does not have, logged here.
+///
+/// `reply` is the [`CreateUpdateItem`] the caller builds for its own packet 267
+/// and the two describe **one** item: 682's element and 1777's packet are the
+/// pin's same `InventoryItemBase` after 658–662 moved it, so the notice is built
+/// from the caller's own reply and not from a second conversion of the same
+/// [`InvItem`] that could disagree with it field for field.
+///
+/// 680's read itself cannot fail, and the reason is 680's connector and not the
+/// fold: `GetFolder` (`XInventoryServicesConnector.cs` 630–647) wraps the whole
+/// read in a `try` and answers **null** on any exception, so an outage reads as
+/// a missing parent and 684–685's clause is left off the alert — the pin's own
+/// answer, and not an `Err` here. That is the one read in this add whose failure
+/// the pin catches; 616's, 629's and 641's are not, and they stay [`Err`] as
+/// Q912 FIX 2 asks.
+pub(crate) async fn placement_notice(
+    frame: &TerrainFrame,
+    inventory: &InventoryClient,
+    reply: &CreateUpdateItem,
+    folder: &InvFolder,
+) -> Option<PlacementNotice> {
+    // 676–679: `GetScenePresence(item.Owner)`, its `IsActive` and its
+    // `ControllingClient`, resolved before 680's read and carried on the
+    // notice, so a reconnection landing during the read cannot move the seat
+    // the three write on (Q941 FIX 3). The frame answers off its own `viewers`;
+    // a closed gate is silent, as the pin's `return` at 677 logs nothing, and
+    // only a refused or stopped frame — a failure mode the pin does not have —
+    // gets a line.
+    let seat = match frame.placement_seat(reply.owner_id) {
+        Ok(pending) => match pending.wait().await {
+            Ok(seat) => seat?,
+            Err(error) => {
+                tracing::error!(
+                    "ferroan-region: the seat read for item {}'s owner {} failed: {error}; no placement trio is posted, a failure mode the pin does not have",
+                    reply.item_id,
+                    reply.owner_id
+                );
+                return None;
+            }
+        },
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the seat read for item {}'s owner {} was refused: {error}; no placement trio is posted, a failure mode the pin does not have",
+                reply.item_id,
+                reply.owner_id
+            );
+            return None;
+        }
+    };
+    // 680: `InventoryService.GetFolder(f.Owner, f.ParentID)`.
+    let parent = match inventory.folder(folder.owner, folder.parent_id).await {
+        Ok(parent) => parent,
+        Err(error) => {
+            // 643–645's `catch`, which logs at error level and falls through to
+            // the `return null` at 647.
+            tracing::error!(
+                "ferroan-region: the parent-folder read of {} for item {} failed: {error}; the pin's `GetFolder` catches and answers null, so the alert loses its clause",
+                folder.parent_id,
+                reply.item_id
+            );
+            None
+        }
+    };
+    Some(PlacementNotice {
+        // Borrowed and cloned rather than taken, because the caller's own reply
+        // is the same item and goes to the frame after this notice: 682's
+        // element and 1777's packet are one `InventoryItemBase` at the pin and
+        // one value in both hands here.
+        item: reply.clone(),
+        // 683: `"The item was placed in folder " + f.Name`.
+        folder: folder.name.clone(),
+        // 684–685: `if (parent is not null) message += " under " + parent.Name`.
+        parent: parent.map(|parent| parent.name),
+        seat,
+    })
 }
 
 /// `DeleteSceneObject`'s `RemoveObject` (131–135) through the frame's backup
@@ -838,10 +1022,25 @@ mod tests {
     }
 
     fn folder_reply(folder: Uuid, owner: Uuid, type_code: i32) -> String {
+        named_folder_reply(folder, owner, type_code, "fixture")
+    }
+
+    /// [`folder_reply`] over a folder carrying a name of the caller's own.
+    ///
+    /// 680's parent read is the one place a case can tell the folder the item
+    /// landed in from the folder above it, and 683–685's sentence names both, so
+    /// the parent answers under a name of its own and not "fixture" twice
+    /// (Q941).
+    fn named_folder_reply(folder: Uuid, owner: Uuid, type_code: i32, name: &str) -> String {
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>{type_code}</Type><Version>1</Version><Name>fixture</Name><Owner>{owner}</Owner><ID>{folder}</ID></folder></ServerResponse>"#
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>{type_code}</Type><Version>1</Version><Name>{name}</Name><Owner>{owner}</Owner><ID>{folder}</ID></folder></ServerResponse>"#
         )
     }
+
+    /// The name the mock's `GETFOLDER` answer carries, so a case that reads
+    /// 686's alert can tell the folder the item landed in from the folder above
+    /// it.
+    const PARENT_NAME: &str = "Fixture root";
 
     /// One form field's value. Every pair is searched, not only the first:
     /// the requests lead with `METHOD`, so a first-pair-only read returns the
@@ -978,6 +1177,18 @@ mod tests {
                             // worker reads nothing but the id from either reply.
                             folder_reply(services.root, principal_of(&body), 0)
                         }
+                    } else if body.contains("METHOD=GETFOLDER&") {
+                        // Q941: 680's read of the folder the fallback landed the
+                        // item in, whose name is 684–685's second clause. Before
+                        // this arm the request fell into the add branch below and
+                        // was counted as one, and its answer — a bare `RESULT`
+                        // with no `folder` map — read as no parent at all, so the
+                        // clause could not be witnessed here. The pin's own
+                        // `GetFolder` wraps the read in a `try` and answers null
+                        // on any exception (`XInventoryServicesConnector.cs`
+                        // 630–647), which is the `Err` arm `placement_notice`
+                        // documents and not this one.
+                        named_folder_reply(services.root, principal_of(&body), 0, PARENT_NAME)
                     } else {
                         let seen = services.adds.fetch_add(1, Ordering::SeqCst);
                         let first_refused = matches!(
@@ -1130,6 +1341,9 @@ mod tests {
                 action: DerezAction::TakeCopy,
                 destination: Uuid::nil(),
                 groups: vec![root_group(700, 1)],
+                // An attachment copy is the region's own door and parks no
+                // script call on its verdict.
+                call: None,
                 named_item: Some(named),
             },
             &inventory,
@@ -1697,6 +1911,183 @@ mod tests {
         );
     }
 
+    /// Q941: the take's fallback tells its owner where the item landed **before**
+    /// it tells it the item exists. 661's `ChangePlacement` is inside
+    /// `AddInventoryItem`, so the pin's three messages go out ahead of
+    /// `CopyBundleToInventory`'s 632–640 reply, and this is the take road's half
+    /// of that order: 681's removal and 682's bulk update on the event-queue sink
+    /// the region installs at startup (`startup.rs` 2337), 686's alert on the
+    /// owner's own feed, and packet 267 after all three.
+    ///
+    /// What is pinned here is the road and not the bytes. The two elements'
+    /// contents are `placement.rs`'s own tests, transcribed from 13561–13586 and
+    /// 13618–13700; what only this case can say is that the take road posts them
+    /// at all, to the item's owner and not to the agent who raised the job, with
+    /// the seat's own session and not a nil, and ahead of the reply. The folder
+    /// names are the mock's service answers — the type folder's and the parent
+    /// 680 read — and the sentence over them is 683–685's.
+    #[tokio::test]
+    async fn a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply() {
+        use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, ViewerLink};
+        use std::sync::atomic::AtomicBool;
+
+        let (base, services) = mock_services(
+            MockMode::AddFails,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        // A take-copy's item owner is the taker (`plan_bundles_named`), so the
+        // deleter, the owner and the seated viewer are one agent here and 676's
+        // presence read cannot be told apart from the packet's agent. A delete of
+        // another's object is the road that moves the owner off the deleter, and
+        // no case drives that road's fallback.
+        let agent = Uuid::from_u128(1);
+        // The seat's own session: the value `circuit_dispatch.rs`'s attach
+        // site hands `TerrainFrame::new_feed_for` and 13574 writes into
+        // 681's element. Not nil, which is the seam's default and not a
+        // circuit's.
+        let session = Uuid::from_u128(0x941);
+        let mut bundle = bundle(1);
+        let explicit = Uuid::from_u128(0x30);
+        bundle.folder = FolderSpec::Explicit(explicit);
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let feed = frame.new_feed_for(session);
+        frame
+            .attach(
+                agent,
+                ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Take".into(),
+                        last_name: "Resident".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+                    rights: DeleteRights::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The attach's own announce is not the subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+        // The barrier over the frame's one channel: every post the copy made has
+        // been applied when this answers, so what is read below is the whole
+        // delivery and not its first half.
+        frame.frames().unwrap().wait().await.unwrap();
+
+        let recorded = elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "681's removal and 682's bulk update, and no third element: {recorded:?}"
+        );
+        assert_eq!(recorded[0].0, agent, "681's element is the owner's own");
+        assert_eq!(recorded[1].0, agent, "682's element is the owner's own");
+        let (removal, bulk) = (&recorded[0].1, &recorded[1].1);
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>SessionID</key><uuid>{session}</uuid>")),
+            "13574's SessionID is the seated viewer's own and neither nil nor the item's id: {removal}"
+        );
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+
+        // The two ids the elements must carry are read back off what the service
+        // was asked, not off the notice: the fallback's folder and the item the
+        // second add stored.
+        let added = services.bodies("ADDITEM");
+        assert_eq!(
+            added.len(),
+            2,
+            "one refused add and one fallback: {added:?}"
+        );
+        let stored = uuid_field(&item_fields(&added[1]), "ID");
+        assert!(
+            bulk.contains(&format!(
+                "<key>FolderID</key><uuid>{}</uuid>",
+                Uuid::from_u128(0x11)
+            )),
+            "682's element carries the folder 658 stored the item in, which is the type folder and not the one the packet named: {bulk}"
+        );
+        assert!(
+            bulk.contains(&format!("<key>ItemID</key><uuid>{stored}</uuid>")),
+            "682's element carries the one item the second add stored: {bulk}"
+        );
+        assert!(
+            !bulk.contains(&explicit.to_string()) && !removal.contains(&explicit.to_string()),
+            "neither element names the folder the packet asked for and was refused: {removal} {bulk}"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            2,
+            "686's alert and 632's reply, and nothing else on the owner's feed"
+        );
+        let AvatarPacket::AgentAlertModal(alert, modal) = &packets[0] else {
+            panic!(
+                "686's alert is the first packet on the owner's feed, ahead of the reply: \
+                 {:?}",
+                packets
+            );
+        };
+        assert!(!modal, "686 passes `false`, as 3232's modal caller does");
+        assert_eq!(
+            alert.as_str(),
+            format!("The item was placed in folder fixture under {PARENT_NAME}").as_str(),
+            "683–685's sentence over the type folder's name and the parent 680 read"
+        );
+        assert!(
+            matches!(packets[1], AvatarPacket::CreateUpdate(_)),
+            "632's reply follows the three and is not one of them: {packets:?}"
+        );
+    }
+
     /// One admitted group with a pinned root uuid and owner.
     fn root_group(root: u128, owner: u128) -> ferroan_scene::ObjectGroup {
         let mut part = ferroan_scene::blank_part();
@@ -1796,6 +2187,8 @@ mod tests {
                 },
                 destination: Uuid::nil(),
                 groups: vec![root],
+                // A viewer's derez door asks for no verdict.
+                call: None,
                 named_item: None,
             })
             .await
@@ -1826,6 +2219,193 @@ mod tests {
         assert!(queued.batch.save.is_empty());
         assert!(!queued.finish);
         assert!(backup_rx.try_recv().is_err(), "the take-copy queued none");
+    }
+
+    /// Everything a subscriber formatted, so an assertion's failure can say what
+    /// the worker did instead of that it did something else. The same shape
+    /// `main.rs`'s and `rez_drive.rs`'s test modules carry; the registration of
+    /// the always-interested dispatchers is [`ferroan_testkit::log_capture`]'s,
+    /// which is what keeps this capture from losing a line to another test's
+    /// thread (`docs/found/Q817.md`).
+    #[derive(Clone, Default)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    fn captured_text(lines: &CapturedLines) -> String {
+        String::from_utf8(
+            lines
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8")
+    }
+
+    /// The verdict post itself, witnessed through the one refusal it can meet
+    /// from this side of the crate.
+    ///
+    /// A job carrying a call identifier is a parked script call's, and the
+    /// worker posts the copy's verdict for it; a job carrying none is a viewer's
+    /// own derez door's, which asks for no verdict and is never posted at all.
+    /// The worker's own guard is an `if let Some(call)` around the post, so with
+    /// no identifier `TerrainFrame::take_verdict` is never reached: neither the
+    /// door nor its error line is met, and the capture below counts one refusal
+    /// rather than two. The frame's own `take_verdict` does remove nothing and
+    /// return for an identifier no call waits for — that is the viewer's derez
+    /// door's case, and it is a different one from this guard. Nothing else
+    /// in this crate drives the worker over a job with an identifier — the rig
+    /// above takes and deletes through `derez_take` and `derez_delete`, both of
+    /// which ask for none, and the scene replay answers its own jobs with a
+    /// stand-in copier — so the post could be deleted and every test here stay
+    /// green while every parked `llTransferOwnership` fell through to the
+    /// lane's deadline unanswered.
+    ///
+    /// The frame is stopped, which refuses the post and makes the worker's own
+    /// error line the observable. The claim is therefore the narrow one: the
+    /// worker **reaches the door**, once and only for the job that carries an
+    /// identifier. What the frame then does with a verdict that reaches a parked
+    /// call — the group gone, the call answered the pin's 0 — is the scene
+    /// replay's witness, and it reaches it through the same public
+    /// [`TerrainFrame::take_verdict`] the worker posts through. An end-to-end
+    /// version of both halves in one test needs a region-side door that parks a
+    /// transfer, and there is none: `Request::TransferOwnership` is `pub(crate)`
+    /// to the scene crate and the parking happens inside its handler, so it
+    /// would mean joining this module's store-and-worker rig with `main.rs`'s
+    /// script rig and making two private test helpers reachable across modules.
+    ///
+    /// The current-thread runtime is declared and not left to the attribute's
+    /// default, because the capture is a thread-local default and the worker is
+    /// a task this test polls here.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_worker_posts_a_verdict_only_for_a_job_that_carries_a_call() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (backup_tx, mut backup_rx) = tokio::sync::mpsc::channel(8);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let inbox = TakeInbox::new(rx, Arc::clone(&waiting));
+        let frame = test_frame();
+        // A stopped frame refuses every post, which is what makes the worker's
+        // own readout the observable below and what the two refusals counted
+        // there witness about the frame rather than about the worker.
+        frame.stop();
+        // `stop` only queues the request: the run loop answers it by returning
+        // and the receiving end drops with it, so until that has happened a
+        // post succeeds and none of the refusals below has occurred yet.
+        // Waiting on the door the worker posts through is what makes those
+        // counts a witness rather than a race between the worker's speed and
+        // the frame thread's, which on a loaded host the worker used to win
+        // and the capture come back empty. The bound and the shape are the
+        // stopped-region test in `land_console.rs`'s. A verdict no call waits
+        // for is dropped, and the frame is on its way out, so the probes cost
+        // nothing and the subscriber below is not yet installed to catch them.
+        let mut refused = false;
+        for _ in 0..500 {
+            if frame.take_verdict(0, false).is_err() {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+        assert!(
+            refused,
+            "the stopped frame went on accepting a post, so the refusals \
+             counted below would witness nothing"
+        );
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing::Level::ERROR)
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let worker = tokio::spawn(run(
+            inbox,
+            inventory,
+            assets,
+            Some(backup_tx),
+            Arc::clone(&frame),
+            true,
+        ));
+        // One job carrying an identifier, one carrying none: a parked call's and
+        // a viewer's derez door's, in the one order that cannot pass by having
+        // the two answer the same way.
+        for (index, call) in [Some(451u64), None].into_iter().enumerate() {
+            waiting.fetch_add(1, Ordering::AcqRel);
+            tx.send(TakeJob {
+                agent: Uuid::from_u128(1),
+                action: DerezAction::Take,
+                destination: Uuid::nil(),
+                groups: vec![root_group(600 + index as u128, 1)],
+                call,
+                named_item: None,
+            })
+            .await
+            .unwrap();
+        }
+        // The channel closes, the worker drains it and returns.
+        drop(tx);
+        worker.await.unwrap();
+
+        let text = captured_text(&lines);
+        // Both jobs ran their copy against the mock services, so the worker
+        // reached the end of the loop twice and the frame refused each one's
+        // item reply: that is the frame being stopped, witnessed rather than
+        // assumed, and without it the missing verdict line below could mean a
+        // worker that never got as far as the post.
+        assert_eq!(
+            services.bodies("ADDITEM").len(),
+            2,
+            "both jobs copied their bundle; captured:\n{text}"
+        );
+        assert_eq!(
+            text.matches("the create-update reply for item").count(),
+            2,
+            "the stopped frame refused both jobs' item replies; captured:\n{text}"
+        );
+        assert_eq!(
+            text.matches("the copy verdict for 1 roots was not posted")
+                .count(),
+            1,
+            "exactly one of the two jobs carried a call identifier, so exactly \
+             one verdict was posted and exactly one was refused; captured:\n{text}"
+        );
+        // Each receipt freed its reserved slot, as the ordering test above
+        // requires, so the counter ends where it began.
+        assert_eq!(waiting.load(Ordering::Acquire), 0);
+        let first = backup_rx.recv().await.expect("the take queued its rows");
+        assert_eq!(first.batch.delete, vec![Uuid::from_u128(600)]);
+        assert!(
+            backup_rx.recv().await.is_some(),
+            "the second take queued too"
+        );
+        assert!(backup_rx.try_recv().is_err());
     }
 
     /// A bundle with no groups has no XML, and `copy_bundle` refuses rather

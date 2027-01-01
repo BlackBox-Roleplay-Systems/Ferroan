@@ -433,6 +433,133 @@ static class Program
                     + Ground("") + Terrain("")))],
             Estate: true, EnvVersion: SeedEnvVersion)));
 
+        // Q681's two writer branches the round trip above cannot reach. A zero
+        // telehub object writes `<Telehub />` with no children, whatever spawn
+        // points the object holds, because the guard at 336 is on the object and
+        // not on the list; and a region with no environment writes no
+        // `<Environment>` element at all, so the walk leaves the stored
+        // environment row alone. The estate is `new EstateSettings()`'s own
+        // defaults — the two field initialisers, `AllowDirectTeleport` true at
+        // 148 and `AllowEnvironmentOverride` false at 242 — which is what a
+        // region with no estate row carries, and both flags come out in the pin's
+        // own `Boolean.ToString()` spelling.
+        var bareSource = new RegionSettings
+        {
+            RegionUUID = RegionId,
+            TelehubObject = UUID.Zero,
+        };
+        bareSource.AddSpawnPoint(new SpawnPoint { Yaw = 1, Pitch = 2, Distance = 3 });
+        string bareXml = RegionSettingsSerializer.Serialize(bareSource, null, new EstateSettings());
+        cases.Add(Observe(index++, new CaseSpec(
+            "serialize-bare-telehub", false, SingleControl(),
+            [Settings("bare-telehub", bareXml)],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // The same writer over a second estate, so the `<Estate>` block is
+        // recorded with the two flags the other way round from every other case:
+        // they are read off the estate object and from nowhere else (352-353), and
+        // a writer that hardcoded `True` and `False` would still answer both the
+        // round trip above and `serialize-bare-telehub`, whose estates are exactly
+        // the two field initialisers at 148 and 242. This is the one case of the
+        // three that moves a byte against such a writer.
+        var otherSource = new RegionSettings { RegionUUID = RegionId, TelehubObject = MemberTelehub };
+        otherSource.AddSpawnPoint(new SpawnPoint { Yaw = 4, Pitch = 5, Distance = 6 });
+        string otherXml = RegionSettingsSerializer.Serialize(
+            otherSource,
+            ViewerEnvironment.FromOSDString("<? llsd/notation ?>{'day_length':i28800}"),
+            new EstateSettings { AllowDirectTeleport = false, AllowEnvironmentOverride = true });
+        cases.Add(Observe(index++, new CaseSpec(
+            "serialize-estate-false", false, SingleControl(),
+            [Settings("estate-false", otherXml)],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // Q681's FIX, part 1. The three writer cases above leave the booleans, the
+        // eight ids, the eight corners and the two limits at a constructor
+        // default, and most of those defaults are the value a neighbour carries
+        // too, so a writer that put a constant in one of them or read its
+        // neighbour's field answered all three. These four carry every field the
+        // writer reads at a value no other case and no default holds.
+        //
+        // Two cases cannot do it. A boolean's column is one bit per case, so two
+        // cases give it two bits, there are only four two-bit patterns and
+        // thirteen booleans do not fit in four; flipping one at a time would take
+        // thirteen cases instead of four. Four cases give sixteen patterns and
+        // the thirteen below take thirteen of the fourteen that are not constant.
+        //
+        //         field                     column   a b c d
+        //         AllowDamage                0001    0 0 0 1
+        //         AllowLandResell            0010    0 0 1 0
+        //         AllowLandJoinDivide        0011    0 0 1 1
+        //         BlockFly                   0100    0 1 0 0
+        //         BlockLandShowInSearch      0101    0 1 0 1
+        //         BlockTerraform             0110    0 1 1 0
+        //         DisableCollisions          0111    0 1 1 1
+        //         DisablePhysics             1000    1 0 0 0
+        //         DisableScripts             1001    1 0 0 1
+        //         RestrictPushing            1010    1 0 1 0
+        //         UseEstateSun               1011    1 0 1 1
+        //         AllowDirectTeleport        1100    1 1 0 0
+        //         AllowEnvironmentOverride   1101    1 1 0 1
+        //
+        // The column is read left to right, one bit per case. Every column
+        // differs from every other, which is what a writer reading its
+        // neighbour's field loses, and no column is constant down the four rows,
+        // which is what a writer writing a constant loses. The first ten and
+        // `UseEstateSun` are `RegionSettings` properties and the last two are
+        // `EstateSettings`', read at 352-353 and from nowhere else.
+        //
+        // `FixedSun` is a `RegionSettings` property the serializer writes
+        // but the case cannot move: 397-401 is `get { return false; }
+        // set { }`. Neither can the case move `SunPosition` at 403-407,
+        // and `SunVector` at 377-381 is inert too but the serializer names
+        // it nowhere, so it is not a member of the text and no element is
+        // recorded for it. The recorded text therefore reads
+        // `<FixedSun>False</FixedSun>` and `<SunPosition>0</SunPosition>`
+        // down all four cases, which is the pin's answer and not a gap in
+        // this design.
+        var distinctBooleans = new (bool AllowDamage, bool AllowLandResell, bool AllowLandJoinDivide,
+            bool BlockFly, bool BlockLandShowInSearch, bool BlockTerraform, bool DisableCollisions,
+            bool DisablePhysics, bool DisableScripts, bool RestrictPushing, bool UseEstateSun,
+            bool AllowDirectTeleport, bool AllowEnvironmentOverride)[]
+        {
+            (false, false, false, false, false, false, false, true, true, true, true, true, true),
+            (false, false, false, true, true, true, true, false, false, false, false, true, true),
+            (false, true, true, false, false, true, true, false, false, true, true, false, false),
+            (true, false, true, false, true, false, true, false, true, false, true, false, true),
+        };
+        for (int which = 0; which < distinctBooleans.Length; which++)
+        {
+            var flags = distinctBooleans[which];
+            string letter = "abcd"[which].ToString();
+            var source = WithDistinctFields(new RegionSettings
+            {
+                AllowDamage = flags.AllowDamage,
+                AllowLandResell = flags.AllowLandResell,
+                AllowLandJoinDivide = flags.AllowLandJoinDivide,
+                BlockFly = flags.BlockFly,
+                BlockShowInSearch = flags.BlockLandShowInSearch,
+                BlockTerraform = flags.BlockTerraform,
+                DisableCollisions = flags.DisableCollisions,
+                DisablePhysics = flags.DisablePhysics,
+                DisableScripts = flags.DisableScripts,
+                RestrictPushing = flags.RestrictPushing,
+                UseEstateSun = flags.UseEstateSun,
+            });
+            var estate = new EstateSettings
+            {
+                AllowDirectTeleport = flags.AllowDirectTeleport,
+                AllowEnvironmentOverride = flags.AllowEnvironmentOverride,
+            };
+            string xml = RegionSettingsSerializer.Serialize(
+                source,
+                ViewerEnvironment.FromOSDString("<? llsd/notation ?>{'day_length':i14400}"),
+                estate);
+            cases.Add(Observe(index++, new CaseSpec(
+                $"serialize-distinct-{letter}", false, SingleControl(),
+                [Settings($"distinct-{letter}", xml)],
+                Estate: true, EnvVersion: SeedEnvVersion)));
+        }
+
         var fixture = new { revision = args[3], cases };
         string json = JsonSerializer.Serialize(
             fixture,
@@ -603,6 +730,66 @@ static class Program
             CovenantChangedDateTime = 1234567,
         };
         rs.AddSpawnPoint(new SpawnPoint { Yaw = 9, Pitch = 8, Distance = 7 });
+        return rs;
+    }
+
+    // Every field `RegionSettingsSerializer.Serialize` reads that is not one of
+    // the thirteen booleans the four `serialize-distinct-*` cases move between
+    // themselves, set to a value no constructor default and no other recorded
+    // writer case holds. The three cases recorded before them leave all of these
+    // at a default, and most of those defaults are the value a neighbour carries
+    // too: `Texture1`-`4` and `PBR1`-`4` are all zero, the NW, SE and NE corners
+    // are all 10 low and 60 high, and `TerrainRaiseLimit`, `TerrainLowerLimit`
+    // and `WaterHeight` never move. So a writer that wrote `Texture1`-`4` from
+    // the PBR ids in reverse, or swapped `ElevationLowNW` and `ElevationLowSE`,
+    // or wrote `ElevationHighNE` from the NW corner, or wrote any of those three
+    // as a constant, answered all three.
+    //
+    // `SunPosition` is assigned at 790; `FixedSun` is never
+    // assigned. The two are equivalent, because 403-407 is
+    // `get { return 0; } set { }` and 397-401 is
+    // `get { return false; } set { }`: both are inert, the value never
+    // reaches the object and the serializer writes the constant
+    // whatever was assigned. `2.75` is assigned to show that rather
+    // than because the recording carries it, and the four cases read
+    // `<FixedSun>False</FixedSun>` and `<SunPosition>0</SunPosition>`
+    // in every case for that reason.
+    //
+    // The eight ids are eight and not four pairs, the eight corners are eight
+    // and not four pairs, and the two limits differ from each other and from the
+    // defaults. `Sandbox` is set as the round trip's is and the serializer never
+    // writes it (282-362 holds no `Sandbox`), which is the absence the replaying
+    // test asserts.
+    static RegionSettings WithDistinctFields(RegionSettings rs)
+    {
+        rs.RegionUUID = RegionId;
+        rs.TelehubObject = MemberTelehub;
+        rs.Sandbox = true;
+        rs.AgentLimit = 77;
+        rs.ObjectBonus = 3.5;
+        rs.Maturity = 2;
+        rs.TerrainTexture1 = new UUID("00000000-0000-0000-0000-000000000f01");
+        rs.TerrainTexture2 = new UUID("00000000-0000-0000-0000-000000000f02");
+        rs.TerrainTexture3 = new UUID("00000000-0000-0000-0000-000000000f03");
+        rs.TerrainTexture4 = new UUID("00000000-0000-0000-0000-000000000f04");
+        rs.TerrainPBR1 = new UUID("00000000-0000-0000-0000-000000000f05");
+        rs.TerrainPBR2 = new UUID("00000000-0000-0000-0000-000000000f06");
+        rs.TerrainPBR3 = new UUID("00000000-0000-0000-0000-000000000f07");
+        rs.TerrainPBR4 = new UUID("00000000-0000-0000-0000-000000000f08");
+        rs.Elevation1SW = 21;
+        rs.Elevation1NW = 22;
+        rs.Elevation1SE = 23;
+        rs.Elevation1NE = 24;
+        rs.Elevation2SW = 71;
+        rs.Elevation2NW = 72;
+        rs.Elevation2SE = 73;
+        rs.Elevation2NE = 74;
+        rs.WaterHeight = 44;
+        rs.TerrainRaiseLimit = 137.5;
+        rs.TerrainLowerLimit = -142.25;
+        rs.SunPosition = 2.75;
+        rs.AddSpawnPoint(new SpawnPoint { Yaw = 11, Pitch = 12, Distance = 13 });
+        rs.AddSpawnPoint(new SpawnPoint { Yaw = 14, Pitch = 15, Distance = 16 });
         return rs;
     }
 

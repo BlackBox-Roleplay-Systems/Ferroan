@@ -158,6 +158,14 @@ pub(super) enum Inbound {
         agent: Uuid,
         input: SetAppearanceInput,
     },
+    /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row
+    /// per `WearableData` entry in packet order. Folded into the stored rows the
+    /// region seeded, then the deferred row write is queued when the fold moved
+    /// anything (Q917).
+    NowWearing {
+        agent: Uuid,
+        rows: Vec<crate::now_wearing::Wearing>,
+    },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
@@ -970,6 +978,29 @@ pub(super) enum Inbound {
         transfer_id: Uuid,
         channel_type: i32,
     },
+    /// The viewer's `RemoveTaskInventory` (287, Q938): one item out of one prim's
+    /// contents, given to the viewer's Trash.
+    /// `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641) reads
+    /// `InventoryData.ItemID` and `InventoryData.LocalID` — the whole of the one
+    /// block, and no field of `AgentData` beyond the ids the circuit checked — and
+    /// invokes `OnRemoveTaskItem`; `Scene.cs` 3687 wires that to
+    /// `Scene.RemoveTaskInventory` (`Scene.Inventory.cs` 1899-1944). One post, and
+    /// the answer is the inventory worker's `UpdateCreateInventoryItem` rather than
+    /// anything posted here; the only other thing a viewer can hear is the alert
+    /// 1927 sends on a refused build. `agent` is the client the packet arrived on
+    /// and the one the gate reads its rights from and the one every service call
+    /// carries, as the pin's `remoteClient.AgentId` is.
+    ///
+    /// `generation` is the circuit's own admission generation, for the reason
+    /// [`Self::MoveTaskInventory`] gives, and the two posts share one queue per
+    /// circuit because the pin registers the two handlers on one per-view
+    /// `JobEngine` (`LLClientView.cs` 555, 8612-8613).
+    RemoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        generation: Uuid,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1680,6 +1711,7 @@ pub(super) fn apply_inbound_with_physics(
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
+        Inbound::NowWearing { agent, rows } => scene.now_wearing(agent, rows, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -2128,6 +2160,14 @@ pub(super) fn apply_inbound_with_physics(
             transfer_id,
             channel_type,
         } => scene.apply_transfer_abort(agent, transfer_id, channel_type),
+        // Q938's task-inventory delete: the viewer took one item out of one prim's
+        // contents.
+        Inbound::RemoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            generation,
+        } => scene.apply_remove_task_inventory(agent, local_id, item_id, generation),
         Inbound::TerrainDecoded {
             agent,
             name,

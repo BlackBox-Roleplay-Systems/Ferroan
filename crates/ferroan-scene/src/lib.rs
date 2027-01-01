@@ -150,6 +150,7 @@ pub mod item_delete;
 mod keyframe;
 pub mod land_console;
 pub mod land_id;
+pub mod land_stat;
 pub mod landmark_asset;
 pub mod light_share;
 mod link;
@@ -164,11 +165,13 @@ pub mod money;
 mod motion;
 pub mod name_requests;
 pub mod notecard;
+pub mod now_wearing;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
 mod object_change;
+pub mod object_item_save;
 // Q757's own module: the `ObjectOwner` packet's gate, its two plans and the
 // wire-CRC step counts, beside `object_permissions`' action gate and
 // `parcels::ownership`' deed gate as the same rule asks.
@@ -176,14 +179,21 @@ mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod outfit_window;
 pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
+pub mod pending_writes;
 mod persist;
 mod persist_mysql;
 mod persist_pgsql;
+// Q941's own module: `Scene.ChangePlacement`'s three viewer messages, which
+// `Scene.AddInventoryItem`'s fallback buys when it moves an item off a folder
+// the packet named. Its notice type rides `inventory_ops::OpDelivery`, so the
+// module is public and the enum's variant is not wider than the type it holds.
+pub mod placement;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
@@ -364,12 +374,13 @@ pub use oar::{
     OarObjectTail, OarObjectsJob, OarReport, OarSceneSettings, OarSettings, OarSettingsLoad,
     OarSettingsOutcome, OarSource, OarTerrain, ObjectEvent, ObjectLoad, ObjectOptions,
     ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
-    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, SceneObjects, ScenesGroup,
-    SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming,
-    can_archive_object, create_control_file, gather_region_assets, land_data_path, load_oar,
-    load_oar_objects, load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
-    member_plan, object_body, object_filename, object_path, parse_load_oar, parse_save_oar,
-    request_assets, reset_group_ids, save_oar, save_oar_to_file, save_object, terrain_body,
+    SaveOarParse, SaveObject, SaveParcel, SaveRegion, SaveReport, SavedAsset, SceneObjects,
+    ScenesGroup, SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path,
+    asset_naming, can_archive_object, create_control_file, gather_region_assets, land_data_body,
+    land_data_path, load_oar, load_oar_objects, load_oar_settings, load_oar_terrain,
+    load_oar_terrain_baked, load_oar_with, member_plan, object_body, object_filename, object_path,
+    parse_load_oar, parse_save_oar, request_assets, reset_group_ids, save_oar, save_oar_to_file,
+    save_object, settings_body, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
