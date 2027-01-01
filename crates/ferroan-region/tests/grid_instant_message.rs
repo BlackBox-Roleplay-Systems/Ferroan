@@ -50,6 +50,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_http::control_plane::ControlPlaneAccess;
 use ferroan_region::config::{Messaging, RemoteAdminSettings};
 use ferroan_region::grid_instant_message::{self, Handler};
+use ferroan_region::groups::GroupsClient;
 use ferroan_region::remote_admin::{RemoteAdmin, Reply};
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
@@ -171,6 +172,12 @@ async fn region() -> Arc<TerrainFrame> {
 /// subscriber is on the dispatch point. A test that needs either of them off
 /// reaches the gate through [`grid_instant_message::attach`] or through
 /// [`Handler::new`] itself, which is where the two config readers are separate.
+///
+/// The group subscription is `None` here, which is `GroupsModule.RegionLoaded`
+/// 130-131 returning on `!m_groupsEnabled` and not a gap in this harness: Q942's
+/// first finding is witnessed in
+/// `src/grid_instant_message.rs`, over a handler built with it on, and the five
+/// fixture cases behind it are `src/group_notice_delivery/tests.rs`.
 fn handler(frame: &Arc<TerrainFrame>) -> Handler {
     Handler::new(
         Some(Arc::clone(frame)),
@@ -178,6 +185,7 @@ fn handler(frame: &Arc<TerrainFrame>) -> Handler {
         String::new(),
         true,
         true,
+        None,
     )
 }
 
@@ -1532,6 +1540,13 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         &Some(Arc::clone(&frame)),
         &ControlPlaneAccess::default(),
         None,
+        // No connector, so `group_subscriber` answers `None` and the handler's
+        // dispatch point carries the text subscription alone. These four are the
+        // `[Messaging]` gate's tests and not the groups module's: Q942's first
+        // finding is witnessed over a handler built with the subscription on, in
+        // `src/grid_instant_message.rs`.
+        &GroupsClient::default(),
+        None,
     )
     .await;
     let base = serve(disabled).await;
@@ -1572,6 +1587,13 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         &on,
         &Some(Arc::clone(&frame)),
         &ControlPlaneAccess::default(),
+        None,
+        // No connector, so `group_subscriber` answers `None` and the handler's
+        // dispatch point carries the text subscription alone. These four are the
+        // `[Messaging]` gate's tests and not the groups module's: Q942's first
+        // finding is witnessed over a handler built with the subscription on, in
+        // `src/grid_instant_message.rs`.
+        &GroupsClient::default(),
         None,
     )
     .await;
@@ -1626,6 +1648,8 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         &Some(Arc::clone(&frame)),
         &ControlPlaneAccess::default(),
         Some(&admin),
+        &GroupsClient::default(),
+        None,
     )
     .await;
     // The app `attach` handed back carries no route of its own: `RemoteAdmin`'s
@@ -1700,6 +1724,13 @@ async fn attaching_the_module_leaves_the_regions_root_answers_alone() {
         },
         &Some(Arc::clone(&frame)),
         &ControlPlaneAccess::default(),
+        None,
+        // No connector, so `group_subscriber` answers `None` and the handler's
+        // dispatch point carries the text subscription alone. These four are the
+        // `[Messaging]` gate's tests and not the groups module's: Q942's first
+        // finding is witnessed over a handler built with the subscription on, in
+        // `src/grid_instant_message.rs`.
+        &GroupsClient::default(),
         None,
     )
     .await;
@@ -1792,6 +1823,8 @@ async fn the_text_module_gate_turns_the_subscriber_off_and_leaves_the_name_answe
                     },
                     &Some(frame),
                     &ControlPlaneAccess::default(),
+                    None,
+                    &GroupsClient::default(),
                     None,
                 )
                 .await,
@@ -1966,6 +1999,8 @@ async fn a_body_that_does_not_carry_the_module_key_is_refused() {
             },
             &Some(Arc::clone(&frame)),
             &ControlPlaneAccess::default(),
+            None,
+            &GroupsClient::default(),
             None,
         )
         .await,

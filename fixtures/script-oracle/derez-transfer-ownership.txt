@@ -1,0 +1,125 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section own
+engine InWorldz.Phlox
+script 0a78c521d51e115c92d335d61929f7ab30b033ceda842b805dea04085e356ad6
+said 0 6f776e5f766f69645f6265666f7265
+said 0 6f776e5f766f69645f6166746572
+box own-box gone
+state (no interpreter)
+section own
+engine InWorldz.Phlox
+script 859448e0e8a8dfa40e86acbe0fa2629bbe798ccf7f3e67fe35156795a957f3bb
+said 0 6f776e5f326172673d30
+box own-box here
+queue 0
+section owner
+engine InWorldz.Phlox
+script ad6e6b66a27db45b50048189509a0326b49cc733d29d2af01b26b33dca57e019
+said 0 6f776e65725f766f69645f6265666f7265
+said 0 6f776e65725f766f69645f6166746572
+box own-box here
+box owner-box gone
+queue 0
+section owner
+engine InWorldz.Phlox
+script c53fe134f0b56ac6f68f7ecef17bdab30ffb7931c97394faac7395fadb3a5ae4
+said 0 6f776e65725f326172675f6469653d31
+box own-box here
+box rez-box gone
+queue 0
+section owner
+engine InWorldz.Phlox
+script 90bedf77734a2e2fac9648fb7a244670de91cf5508a965dca09516ca5d9cb094
+said 0 6f776e65725f326172675f74656d703d31
+box own-box here
+box temp-box here
+temp temp-box on
+queue 0
+section owner
+engine InWorldz.Phlox
+script 3773769092965cb41ad81cbd58a64a3d87c407caf2920893c80fd092178196af
+said 0 6f776e65725f326172675f746f696e763d30
+box own-box here
+box toinv-box here
+temp toinv-box off
+queue 0
+section stranger
+engine InWorldz.Phlox
+script 6ee7c9818aa162218d32c61a5de58375694bcb8c49d40f54cedec8ae71c8af3d
+said 0 737472616e6765725f766f69645f6265666f7265
+said 0 737472616e6765725f766f69645f6166746572
+box own-box here
+box stranger-box here
+queue 0
+section stranger
+engine InWorldz.Phlox
+script 15a78f504d14fabf9634856b26a7093f4e95557afdbeba3083a2c28a137d855f
+said 0 737472616e6765725f326172673d30
+box own-box here
+box stranger-box here
+queue 0
+section transfer
+engine InWorldz.Phlox
+script ec8cbedefbe650571ca0cf84eb06492881577e1c19f40b858d26677cdadfc3a1
+said 0 70726573656e745f666c616773303d30
+said 0 70726573656e745f6f776e65725f6368616e676564
+box own-box here
+owner own 00000000-0000-0000-0000-000000004512
+queue 0
+section transfer
+engine InWorldz.Phlox
+script 65e0af5d566f8afd0639067efa8a12912b61f4d96d38d1ef9621226da3a8729c
+box own-box gone
+owner own 00000000-0000-0000-0000-000000004510
+state (no interpreter)
+section transfer
+engine InWorldz.Phlox
+script 41d13fa77284ff8ff38316890d38976c31e37d709d62f39ee29f5207c199953d
+said 0 70726573656e745f6e6f7065726d733d2d36
+box own-box here
+owner own 00000000-0000-0000-0000-000000004510
+queue 0
+section transfer
+engine InWorldz.Phlox
+script 6242f3a6e55c19e8bd2f68fdf5a1c11758211e43be066eb9409c2c7f6b792473
+said 0 70726573656e745f6e6f636f70793d2d36
+box own-box here
+owner own 00000000-0000-0000-0000-000000004510
+queue 0
+section transfer
+engine InWorldz.Phlox
+script 89c1c64518d633842e088e8886f1dc9151b8156d7ad00f927174e79c08517599
+said 0 70726573656e745f636f70793d30
+box own-box here
+owner own 00000000-0000-0000-0000-000000004510
+queue 0
+section transfer
+engine InWorldz.Phlox
+script 110ff9cd5c817e56215b9debcd707ace301e4b3f5227f98ff24ccff829d3144d
+said 0 70726573656e745f6261646f70743d2d31
+said 0 70726573656e745f626164666c61673d2d31
+said 0 70726573656e745f74616b65636f70793d2d31
+box own-box here
+owner own 00000000-0000-0000-0000-000000004510
+queue 0
+section transfer
+engine InWorldz.Phlox
+script 5af3c5bc12a3c98e858aff0c527e97d0dfe97c73089618ba45862ebe2b7d7036
+said 0 70726573656e745f316172673d31
+box own-box here
+owner own 00000000-0000-0000-0000-000000004512
+queue 0
+section transfer
+engine InWorldz.Phlox
+script c524c0278a36b6cc5dbf42e1dc68b21b6cdc36215586840831db0f815bc01c14
+said 0 616273656e745f336172673d2d32
+box own-box here
+owner own 00000000-0000-0000-0000-000000004510
+queue 0
+section transfer
+engine InWorldz.Phlox
+script eaa84814f0593701838ee40f439ad6f847e9edfc931e0242f0715baf81544f9b
+said 0 616273656e745f316172673d31
+box own-box here
+owner own 00000000-0000-0000-0000-000000004513
+queue 0

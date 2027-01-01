@@ -1,0 +1,186 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+section params
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager true
+estate god false
+estate-list false
+estate-handlers true
+script 4dff837f1388319cae4b8e9b76ab61caf4a0593fc9b3a86360de3e24ff63ab84
+said 0 6e616d652053696d706c6552616e646f6d57696e64
+said 0 67657420737472656e6774682031
+said 0 67657420737472656e6774682033
+said 0 67657420737472656e6774682033
+said 0 67657420756e6b6e6f776e2d706172616d2030
+said 0 67657420636173652030
+said 0 67657420756e6b6e6f776e2d6d6f64656c2030
+said 0 67657420737472656e6774682033
+said 0 67657420656d7074792d706c7567696e2030
+said 0 67657420656d7074792d706172616d2030
+said 0 6e616d652053696d706c6552616e646f6d57696e64
+said 0 67657420737472656e6774682033
+said 0 706172616d732d646f6e65
+state Waiting
+name SimpleRandomWind
+param strength 3.5
+section weather-off
+engine InWorldz.Phlox
+wind enabled true
+weather enabled false
+estate manager false
+estate god false
+estate-list false
+estate-handlers true
+script 3b95642918d2823b06dfe775d75ae7eb29779c8d46c2a3d42499966e76f96711
+said 0 776561746865722d6f66662d736574
+said 0 67657420737472656e6774682037
+state Waiting
+name SimpleRandomWind
+param strength 7.5
+section refused
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers true
+script 608d38388089b70187d4bb59765ce85a4be51d365c419cc3c6b12a03b1dc0260
+said 0 7365742d72656675736564
+said 0 67657420737472656e6774682031
+state Waiting
+name SimpleRandomWind
+param strength 1
+section god
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god true
+estate-list false
+estate-handlers true
+script 2aac45d04e291646bfd318a28c884f6ebce132ab33bbbe9bc642dfb09a1eaf0f
+said 0 676f642d736574
+said 0 67657420737472656e6774682035
+state Waiting
+name SimpleRandomWind
+param strength 5.25
+section unsubscribed
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers false
+script b9222d27205d0c8b7ed6dddc9acb98b50ed8fb801224c92d32b9c1175bf28f36
+said 0 756e737562736372696265642d6265666f7265
+said 0 756e737562736372696265642d736574
+said 0 67657420737472656e6774682039
+said 0 756e737562736372696265642d646f6e65
+state Waiting
+name SimpleRandomWind
+param strength 9
+section estate-line
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers true
+ossl Allow_osGetWindParam true
+ossl Allow_osSetWindParam ESTATE_MANAGER,ESTATE_OWNER
+script 34126c78eb7b92a2fa377409181b2ca8ba0001b115feb76a3722981691e8fb1e
+said 0 6573746174652d6c696e652d6265666f7265
+said 0 6e616d652053696d706c6552616e646f6d57696e64
+said 0 67657420737472656e6774682031
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303533343520656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7353657457696e64506172616d207065726d697373696f6e2064656e696564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetWindParam permission denied
+name SimpleRandomWind
+param strength 1
+section estate-manager
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager true
+estate god false
+estate-list true
+estate-handlers true
+ossl Allow_osGetWindParam true
+ossl Allow_osSetWindParam ESTATE_MANAGER,ESTATE_OWNER
+script 9a864a9f7c34ea473ca69d78cf4e961c4faded071410d10f9a41dbb2761ecbb9
+said 0 6573746174652d6d616e616765722d6265666f7265
+said 0 6e616d652053696d706c6552616e646f6d57696e64
+said 0 67657420737472656e6774682031
+said 0 6573746174652d6d616e616765722d736574
+said 0 67657420737472656e6774682033
+said 0 6573746174652d6d616e616765722d646f6e65
+state Waiting
+name SimpleRandomWind
+param strength 3.5
+section master-off
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers true
+ossl AllowOSFunctions false
+script 1c4640931d697ef11e420395161814cdb79a79ba792c08fb3f42909b80f16756
+said 0 6d61737465722d6f66662d6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303533343620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+name SimpleRandomWind
+param strength 1
+section threat-none
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers true
+ossl OSFunctionThreatLevel None
+script 4a8b13ec7aa3ebe743f18a4499489135b3ce9f781d798af29a2544149252eeb0
+said 0 7468726561742d6e6f6e652d6265666f7265
+said 0 6e616d652053696d706c6552616e646f6d57696e64
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303533343720656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7353657457696e64506172616d207065726d697373696f6e2064656e6965642e2020416c6c6f77656420746872656174206c6576656c206973204e6f6e65206275742066756e6374696f6e20746872656174206c6576656c20697320566572794c6f77
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetWindParam permission denied.  Allowed threat level is None but function threat level is VeryLow
+name SimpleRandomWind
+param strength 1
+section get-threat
+engine InWorldz.Phlox
+wind enabled true
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers true
+ossl OSFunctionThreatLevel None
+script 492d722dede510e2b08c3f414ca4890ce728d7b0a6bda58d3d3c188a5337a5a7
+said 0 6765742d7468726561742d6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303533343820656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7347657457696e64506172616d207065726d697373696f6e2064656e6965642e2020416c6c6f77656420746872656174206c6576656c206973204e6f6e65206275742066756e6374696f6e20746872656174206c6576656c20697320566572794c6f77
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osGetWindParam permission denied.  Allowed threat level is None but function threat level is VeryLow
+name SimpleRandomWind
+param strength 1
+section no-wind-module
+engine InWorldz.Phlox
+weather enabled true
+estate manager false
+estate god false
+estate-list false
+estate-handlers false
+script b51c864573db9f98bcd797f4b00a375b2a0d1da4bfa489497a4f674e0e9578df
+said 0 6e616d6520
+said 0 67657420737472656e6774682030
+said 0 6e6f2d77696e642d6d6f64756c652d646f6e65
+state Waiting
+wind-module absent true
