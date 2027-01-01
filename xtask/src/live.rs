@@ -4017,7 +4017,10 @@ mod tests {
             "the ubODE library line is not basicphysics"
         );
         assert!(
-            !jolt_log_ok(&ode, "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5"),
+            !jolt_log_ok(
+                &ode,
+                "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5"
+            ),
             "the ubODE library line is not a Jolt start either"
         );
 
