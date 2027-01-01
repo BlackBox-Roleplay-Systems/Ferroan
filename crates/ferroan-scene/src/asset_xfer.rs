@@ -452,7 +452,7 @@ pub fn is_library_texture(
 /// does not parse is skipped, not fatal — the pin's `catch` at 630-633 — and so
 /// is a uuid field OpenMetaverse's own constructor refuses.
 ///
-/// 593's read is `new UUID(parts[1])` — the **constructor**, and not
+/// 592's read is `new UUID(parts[1])` — the **constructor**, and not
 /// `UUID.TryParse`, which is what [`crate::objects::omv_uuid_parsed`] ports and
 /// what the script-key and teleport routes this crate's other uuid fields go
 /// through. The two do not accept the same text. Measured against the pinned
@@ -474,6 +474,29 @@ pub fn is_library_texture(
 /// divergence is narrow too: this field arrives from `line.split_whitespace()`,
 /// which cannot carry the padding the two differ on in any case — only an
 /// over-length field reaches it, and a viewer does not send one.
+///
+/// That last sentence is itself a divergence, and the second one from the same
+/// line. The pin's `line.Split()` at 590 takes no arguments, and .NET's
+/// parameterless `Split()` **preserves empty fields**: a leading space shifts
+/// every field one place along, so 592's `new UUID(parts[1])` reads the index
+/// text and throws, and a run of separators between the two figures puts `""` in
+/// `parts[1]` itself, where `new UUID("")` throws — the empty spelling is one of
+/// the twenty-one the fixture measures, and both faces refuse it. Either way
+/// 630-633's per-line `catch` swallows the throw and skips the whole line
+/// without decrementing `textures`. `split_whitespace` drops the empty fields
+/// instead and reads the two real ones, so the port is the more permissive of
+/// the two: a padded line costs it a permission lookup, a `textures--` and
+/// possibly the `return 0` at 619-620, none of which the pin reaches. A trailing
+/// space alone is harmless on both sides, appending an empty field past
+/// `parts[1]` that neither read looks at. [`extract_textures_from_old_data`]
+/// splits the same two fields at 681-685 and diverges the same way, where the
+/// skipped line is one pair the old text contributes to `allowed` and not two.
+///
+/// Recorded and not closed, which is what
+/// `a_padded_texture_line_is_read_where_the_pin_skips_it` witnesses on the port's
+/// side: closing it means replacing both splits with one that preserves empty
+/// fields and adding a padded case to the oracle's probe, which regenerates
+/// `fixtures/xfer-upload/asset-upload.json` whole.
 ///
 /// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
 /// asset's textures come from [`extract_textures_from_old_data`] and are allowed
@@ -587,7 +610,10 @@ pub fn validate_assets(
 /// `ExtractTexturesFromOldData` (660-696): the textures the asset being replaced
 /// already carried, as `(index, uuid)` pairs in the order the old text names
 /// them. The same loose parse as [`validate_assets`], and the same rule: a line
-/// that does not parse is skipped.
+/// that does not parse is skipped. 681 splits the same two fields with the same
+/// parameterless `Split()`, so the padded-line divergence [`validate_assets`]
+/// records applies here too, and a padded line costs the old asset one pair in
+/// `allowed` that the port keeps.
 ///
 /// The pin's own collection is a `Dictionary<int, UUID>` and holds one entry per
 /// index, last read wins (685); [`validate_assets`] keys these pairs the same
@@ -624,7 +650,7 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
             continue;
         };
         // The pin's own parse, and the two things it is for here: a field
-        // `new UUID` throws on is a line 593's `catch` skips, and a field that
+        // `new UUID` throws on is a line 689's `catch` skips, and a field that
         // parses to the zero id is a zero the extraction must not carry as a
         // texture the old asset holds. `omv_uuid_parsed` keeps the two apart,
         // which `omv_uuid`'s nil collapse would not.
@@ -2510,7 +2536,7 @@ mod tests {
         );
     }
 
-    /// The uuid field 593 and 683 both read, spelling for spelling, through the
+    /// The uuid field 592 and 683 both read, spelling for spelling, through the
     /// two functions that consume it. Both take the field from a whitespace
     /// split, so what reaches the parse is the field's own characters and not the
     /// padding around them. The accepted and refused sets are the recording's —
@@ -2646,6 +2672,79 @@ mod tests {
                 "{field}: Ferroan skips the line the pin reads"
             );
         }
+    }
+
+    /// A padded texture line, over both texts and both figures: the pin's
+    /// parameterless `Split()` (590 and 681) **preserves empty fields**, so a
+    /// leading space shifts every field one place along and a run of separators
+    /// inserts an empty one, and 592's `new UUID(parts[1])` or 593's
+    /// `Convert.ToInt32(parts[0])` throws on whatever lands in the wrong slot.
+    /// 630-633's per-line `catch` swallows the throw and skips the whole line
+    /// without decrementing `textures`. `split_whitespace` drops the empty
+    /// fields instead and the port reads the two real ones.
+    ///
+    /// This test witnesses the port's face only. The pin's is read from 590-594
+    /// and 681-685 and **not measured**: the oracle's probe invokes
+    /// `ValidateAssets` over the fixture's own texts, and a padded case would
+    /// mean regenerating `fixtures/xfer-upload/asset-upload.json`, which is why
+    /// the divergence is recorded rather than closed. See the paragraph on
+    /// [`validate_assets`]' uuid field and
+    /// [Q931](../../../docs/found/Q931.md).
+    ///
+    /// A trailing space alone reaches nothing on either side — it appends an
+    /// empty field past `parts[1]`, which neither read looks at — so the padding
+    /// that matters is a leading one or a run of separators between the two.
+    #[test]
+    fn a_padded_texture_line_is_read_where_the_pin_skips_it() {
+        let holds_nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+        let validate = |text: &str| {
+            validate_assets(
+                asset_types::CLOTHING,
+                text.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                0x7fff_ffff,
+                &holds_nothing,
+            )
+        };
+
+        // A leading space. The pin's fields are `["", "0", "<uuid>"]`, so 592
+        // reads `"0"` as the uuid and throws; the port's are `["0", "<uuid>"]`
+        // and it reads both. 660-696 and 546-637 over the same text.
+        let leading = format!("textures 1\n 0 {TEXTURE}\n");
+        assert_eq!(
+            extract_textures_from_old_data(Some(leading.as_bytes())),
+            vec![(0, TEXTURE)],
+            "681-685: the port contributes the pair the pin's skipped line costs `allowed`"
+        );
+        assert_eq!(
+            validate(&leading),
+            0,
+            "619-620 refuses the wearable whose one texture line the pin skips, \
+             where the pin's `textures` stays at 1 and 636 returns the full mask"
+        );
+
+        // A run of separators between the two figures, which is the shape that
+        // puts `""` in `parts[1]` itself.
+        let run = format!("textures 1\n0  {TEXTURE}\n");
+        assert_eq!(
+            extract_textures_from_old_data(Some(run.as_bytes())),
+            vec![(0, TEXTURE)],
+            "the same line with the empties between the figures reads the same"
+        );
+        assert_eq!(validate(&run), 0, "and is refused the same way");
+
+        // The same text unpadded: the pair is read and the wearable is refused
+        // for the texture and not for the padding. This is the figure both sides
+        // agree on, and the control the two above are read against.
+        let plain = format!("textures 1\n0 {TEXTURE}\n");
+        assert_eq!(
+            extract_textures_from_old_data(Some(plain.as_bytes())),
+            vec![(0, TEXTURE)]
+        );
+        assert_eq!(validate(&plain), 0, "the control: refused for the texture");
     }
 
     /// `RequestUpdateInventoryItem` 341-389's three outcomes and the fourth
