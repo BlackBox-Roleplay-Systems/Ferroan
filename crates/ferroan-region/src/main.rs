@@ -7453,7 +7453,7 @@ mod tests {
             posted_field(body, "ScopeID"),
             "00000000-0000-0000-0000-000000000000",
             "the region's own scope, which the fixture region names no `ScopeID` for \
-             and so reads as nil (config.rs 1372)"
+             and so reads as nil (config.rs 1450)"
         );
 
         // The (28), byte for byte against the recording.
@@ -8108,7 +8108,7 @@ mod tests {
             let (account, bodies, _stub) =
                 account_search_stub(Arc::new(Mutex::new(recorded_accounts(&case)))).await;
             let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-            let mut harness = Harness::with_scene_and_settings(
+            let mut harness = Harness::with_scene_and_settings_and_region(
                 false,
                 false,
                 false,
@@ -8120,6 +8120,13 @@ mod tests {
                     "[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}\
                      UserManagementModule={module}\n"
                 ),
+                // Q953's FIX 2: the region's own scope, written into `[Fixture
+                // Region]` and so read at `config.rs` 1450. The recording's handler
+                // reads its scope at `UserManagementModule.cs` 160 and hands it to the
+                // account service at 287, and every lookup below carries it, so a
+                // region configured with none posts nil and the assertion further down
+                // passes whatever the dispatch hands it.
+                format!("ScopeID={scope}\n"),
             )
             .await;
 
@@ -8206,22 +8213,28 @@ mod tests {
             // holds `AgentData{AgentID, SessionID, QueryID}` and `Data{Name}` and no
             // scope at all (`crates/ferroan-protocol/message_template.msg` 530-541),
             // so the only scope that can reach the wire is the configured one —
-            // `circuit_dispatch.rs` 188's `picker_scope`, read from `config.scope_id`
-            // and written by `grid.rs` 994, which `config.rs` 1372 defaults to nil
-            // because this harness's fixture region — `[Fixture Region]` in this
-            // file's test module — names no `ScopeID`. The recording's own figure is
-            // the scope the probe's ini gave
-            // the region it ran, and the two cannot be equal here, so what is
-            // asserted is that the term is present, that it is the region's
-            // configured scope, and that it is not a field the (26) carried.
-            // `a_26_from_a_seated_viewer_answers_the_recorded_28_to_that_circuit_alone`
-            // asserts the same nil default for one case on its own.
+            // `circuit_dispatch.rs` 189's `picker_scope`, read from `config.scope_id`
+            // and written by `grid.rs` 994, which `config.rs` 1450 reads off the
+            // regions ini.
+            //
+            // **The fixture region now names it, and this compares the post to the
+            // recording rather than to a default.** It used to name none, so the
+            // region read nil and the assertion compared the post against nil — and
+            // the review turned `circuit_dispatch.rs` 189 into unconditional nil and
+            // all nineteen cases still passed, because a region posting the same nil
+            // either way cannot be told apart from one whose configuration was dropped.
+            // The harness appends this case's `scope_id` inside `[Fixture Region]`
+            // (`with_scene_and_settings_and_region` above), so the configured scope and
+            // the recorded scope are the same figure and the mutation has somewhere to
+            // fail. `a_26_from_a_seated_viewer_answers_the_recorded_28_to_that_circuit_alone`
+            // (:7452) is left on a harness that names no scope and so remains the one
+            // case asserting the nil default.
             assert_eq!(
                 posted_field(&found[0], "ScopeID"),
-                "00000000-0000-0000-0000-000000000000",
-                "{label}: the search was posted under the region's own scope, which \
-                 the fixture region names none for and so reads as nil; the \
-                 recording's {scope} is the probe ini's and not this region's"
+                scope,
+                "{label}: the search was posted under the region's own configured scope, \
+                 which this case names at `scope_id` and the harness writes into \
+                 `[Fixture Region]`; a nil here means the dispatch lost it"
             );
 
             let mut answered = picker_rows(&packet.body);
@@ -24811,6 +24824,10 @@ mod tests {
         /// god settings, for a test whose wiring reads keys the fixed ini does
         /// not carry. A key may also join a section the fixed ini does carry,
         /// which appending text could not do; see the merge below.
+        ///
+        /// The region's own section carries none of the test's keys: this is
+        /// [`Harness::with_scene_and_settings_and_region`] with `region_settings`
+        /// empty, which is every caller but the people search's replay.
         #[allow(clippy::too_many_arguments)]
         async fn with_scene_and_settings(
             short_timeout: bool,
@@ -24821,6 +24838,46 @@ mod tests {
             scene: Option<Arc<TerrainFrame>>,
             god: GodAccount,
             extra_settings: String,
+        ) -> Self {
+            Self::with_scene_and_settings_and_region(
+                short_timeout,
+                fail_grid_user,
+                fail_arrival,
+                report_gate,
+                login_wait,
+                scene,
+                god,
+                extra_settings,
+                String::new(),
+            )
+            .await
+        }
+
+        /// The same, with keys appended **inside** the fixture region's own
+        /// section, for a test whose region reads a key `[Fixture Region]` does
+        /// not carry. `ScopeID` is one: `config.rs` 1450 reads it off the regions
+        /// ini and not off the server ini, so `extra_settings` cannot reach it
+        /// however it is spelled, and a region that names none reads nil there
+        /// (`Some(Uuid::nil())` at the same call).
+        ///
+        /// `region_settings` is appended as text inside the one section and not
+        /// merged, and carries no header of its own. A merge would need a
+        /// `[Fixture Region]` header for it to join, and a header written here
+        /// would open a second `[Fixture Region]` that replaces the first and takes
+        /// its `RegionUUID`, its `Location` and its address with it — the same
+        /// repeated-section rule the merge above is written against, reached from
+        /// the other side.
+        #[allow(clippy::too_many_arguments)]
+        async fn with_scene_and_settings_and_region(
+            short_timeout: bool,
+            fail_grid_user: bool,
+            fail_arrival: bool,
+            report_gate: Option<Arc<tokio::sync::Semaphore>>,
+            login_wait: Duration,
+            scene: Option<Arc<TerrainFrame>>,
+            god: GodAccount,
+            extra_settings: String,
+            region_settings: String,
         ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
@@ -24916,7 +24973,10 @@ mod tests {
             config
                 .merge(&Config::parse(&extra_settings).unwrap())
                 .unwrap();
-            let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
+            let regions = Config::parse(&format!(
+                "[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n{region_settings}"
+            ))
+            .unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
             config.login_connect_wait = login_wait;
             config.resolve_control_plane().await.unwrap();
