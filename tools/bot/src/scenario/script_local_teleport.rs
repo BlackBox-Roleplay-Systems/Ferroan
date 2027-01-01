@@ -1520,4 +1520,105 @@ mod tests {
             "a terse block under another local id is not"
         );
     }
+
+    /// One top-level function's own text, from the line its signature is on to the
+    /// line that closes it. Every function this module holds outside its test
+    /// module is at the top level, so a line that is a single `}` is that function's
+    /// end, and the indentation of the test module's own functions keeps them out of
+    /// it. A signature matching no line yields an empty body rather than a panic,
+    /// which is what [`the_observer_reaches_every_leg_and_the_arrival`] measures
+    /// against to show its own asserts cannot pass on a reader that found nothing.
+    fn fn_body(source: &str, signature: &str) -> String {
+        let mut body = String::new();
+        let mut inside = false;
+        for line in source.lines() {
+            if inside {
+                if line == "}" {
+                    break;
+                }
+            } else if line.starts_with(signature) {
+                inside = true;
+            } else {
+                continue;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        body
+    }
+
+    /// The fifth field's capture path is wired at four places, and no test of
+    /// [`Observer`] can see any of them: [`Observer::note`] is a pure function over
+    /// a packet and its own test feeds it packets by hand, so deleting the call in
+    /// [`leg`], detaching the observer from [`arrival`], building the observer
+    /// before the session is in the region, or leaving a leg unfed, leaves every
+    /// test in the crate green while the recordings come back with the field empty
+    /// and the refusal indistinguishable from a leg whose avatar never moved -- the
+    /// two statements the field exists to tell apart. The wiring is read here at its
+    /// call sites and not at the declarations beside it, the way the ask targets are
+    /// read out of the LSL above.
+    ///
+    /// What this does **not** witness is the grid. The three kept recordings carry
+    /// populated observed figures, and only this wiring produces them: the refused
+    /// warm leg holds `128.00021 128.00021 26.049849` under a `packet` of `none`,
+    /// and a run that lost the call would hold `- - -` there and compare green
+    /// against a pair that missed it the same way.
+    #[test]
+    fn the_observer_reaches_every_leg_and_the_arrival() {
+        let source = include_str!("script_local_teleport.rs");
+
+        // The reader finds a body, and a signature it does not have finds none, so
+        // the four asserts below are not vacuous.
+        assert!(
+            fn_body(source, "async fn nowhere(").is_empty(),
+            "the reader returned a body for a function this module does not hold"
+        );
+
+        let leg = fn_body(source, "async fn leg(");
+        assert!(
+            leg.contains("observer: &mut Observer"),
+            "leg takes no observer, so the field it records can only be empty"
+        );
+        assert!(
+            leg.contains("observed = observed.or(observer.note(&packet))"),
+            "leg drains its window and never asks the observer about the packets in it"
+        );
+
+        let arrival = fn_body(source, "async fn arrival(");
+        assert!(
+            arrival.contains("observer: &mut Observer"),
+            "the arrival takes no observer"
+        );
+        assert!(
+            arrival.contains("observer.note(&packet)"),
+            "the arrival does not feed the observer, so the id is learned a step late"
+        );
+
+        // The order in `run`: the session is in the region before the observer is
+        // built, because the agent id it is built from is the one `enter` reports,
+        // and both the arrival and the legs are fed it afterwards. Two feeds, one
+        // for the arrival's own call and one for the leg's, which the two `contains`
+        // below cannot both account for.
+        let run = fn_body(source, "pub async fn run(");
+        let entered = run
+            .find("enter(http, harness")
+            .expect("run no longer enters the region");
+        let built = run
+            .find("Observer::new(session.agent().agent_id)")
+            .expect("run no longer builds the observer from the agent it logged in as");
+        assert!(
+            built > entered,
+            "the observer is built before the session is in the region, so it is built \
+             from an agent id the login has not reported yet"
+        );
+        assert!(
+            run.contains("arrival(&mut session, &mut observer)"),
+            "the arrival is not fed the observer"
+        );
+        assert_eq!(
+            run.matches("&mut observer").count(),
+            2,
+            "the arrival and a leg are the two feeds, and one of them is gone"
+        );
+    }
 }
