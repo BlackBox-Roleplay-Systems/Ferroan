@@ -169,14 +169,17 @@ pub(super) const ROUTE_POSTS: &str = "group-notice-posts";
 /// the row.
 const MAX_NOTICE_FANOUT: usize = 1024;
 
-/// Group notice create paths one region holds in flight (Q942), the same eight
+/// Group notice posts one region holds in flight (Q942), the same eight
 /// and for the same reason as `MAX_GROUP_CHAT_POSTS` in `main.rs`: both hold one
 /// viewer packet against a walk of the group's members, and the pin runs both
-/// handlers on the client's one async job queue. A notice's work is heavier than a
-/// session packet's — one membership read, one write and one read per delivered
-/// member against the session's two — which is a reason for the same figure and
-/// not against it, because the pin's own queue bound is one count of jobs and not
-/// a weight. `docs/limits/region.group-notice-posts.md` holds the row.
+/// handlers on the client's one async job queue. Q771's accept and decline take
+/// their places from the same figure rather than from a counter of their own,
+/// because the pin runs 32, 33 and 34 inside this one handler. A notice's work
+/// is heavier than a session packet's — one membership read, one write and one
+/// read per delivered member against the session's two — which is a reason for
+/// the same figure and not against it, because the pin's own queue bound is one
+/// count of jobs and not a weight. `docs/limits/region.group-notice-posts.md`
+/// holds the row.
 ///
 /// `pub(super)` and not private because the semaphore is built in
 /// `circuit_dispatch.rs` beside the group chat session's, where the login-scene
