@@ -291,17 +291,18 @@ const NO_LANDMARK: &str = "the landmark step left no item to fetch after the rel
 /// The steps this module knocks on, in the walk's own order.
 ///
 /// Read by [`handled`], which is the one question the shared walk asks of this module,
-/// and held to [`door_of`] by the test at the bottom of this file. The second of the
-/// two lists [`super::people_travel::HANDLED`] names, and the two are disjoint: the
-/// walk asks that module first and this one second, so a step named in both would be
-/// delegated to the first and never reach here, and a test in each file holds the pair
-/// apart.
+/// and held to [`door_of`] by the test at the bottom of this file. The last of the
+/// three lists [`super::knock`] asks -- [`super::q937::HANDLED`] first,
+/// [`super::people_travel::HANDLED`] second and this one third -- and the three are
+/// disjoint: a step named in two would be delegated to the earlier and never reach
+/// here, and a test in each file holds the three apart.
 ///
 /// `log-out-in` is last of the five because it ends the session the other four run on.
-/// It is also last of the twenty-six in [`crate::first_hour::STEPS`] order, which is
-/// what makes it last in the walk: the highest knocked position before this item was
-/// `select-land` at 35 and the step is at 38. The test at the bottom of this file
-/// holds that, and holds it in place of a reordering.
+/// It is not the last knocked step in [`crate::first_hour::STEPS`] order and does not
+/// have to be: Q937's `edit-shirt-save` is, at 39, and it runs in the session the
+/// relogin opened and not in one the relogin ends. The highest knocked position before
+/// this item was `select-land` at 35, so no reordering was needed, and the test at the
+/// bottom of this file holds the order from the other side in place of one.
 pub(super) const HANDLED: &[&str] = &[
     "teleport-landmark",
     "teleport-home",
@@ -1571,9 +1572,10 @@ mod tests {
         // [`HANDLED`] and [`door_of`] are two spellings of one list, and the walk asks
         // [`handled`] and reaches [`door_of`] through it: a step named in one and not
         // the other is either delegated to a module that has no door for it or knocked
-        // on by a module that was never told. The pair is held apart from
-        // [`super::people_travel::HANDLED`] in the same loop, because the walk asks that
-        // module first and a step named in both would never reach here.
+        // on by a module that was never told. The list is held apart from the two
+        // beside it, [`super::q937::HANDLED`] and [`super::people_travel::HANDLED`], in
+        // the same loop: `knock` asks those two before this one, so a step either of
+        // them claims would never reach here.
         let doors = [
             ("teleport-landmark", Door::Landmark),
             ("teleport-home", Door::Home),
@@ -1588,24 +1590,40 @@ mod tests {
                 !super::people_travel::handled(id),
                 "{id} is handled by two modules, and the walk asks the first one"
             );
+            assert!(
+                !super::super::q937::handled(id),
+                "{id} is handled by two modules, and the walk asks the first one"
+            );
         }
         assert_eq!(
             doors.len(),
             HANDLED.len(),
-            "the two lists of this module's own steps are different lengths"
+            "this module's ladder and its handled list are different lengths"
         );
         for id in [
             "",
             "walk",
-            "teleport-map",
-            "make-friendship",
-            "end-friendship",
             "select-land",
-            "edit-shirt-save",
+            "create-group",
+            "join-group",
+            "leave-group",
         ] {
             assert!(
                 door_of(id).is_none(),
                 "{id} has a door it is not handled by"
+            );
+            assert!(!handled(id), "{id} is in the handled list and has no door");
+        }
+        // The two lists beside this one, read off their own modules and not written out
+        // here, so a step either of them grows is held against this one without this
+        // test being told about it.
+        for id in super::super::q937::HANDLED
+            .iter()
+            .chain(super::people_travel::HANDLED.iter())
+        {
+            assert!(
+                door_of(id).is_none(),
+                "{id} is claimed by another module and has a door of this module's"
             );
             assert!(!handled(id), "{id} is in the handled list and has no door");
         }
@@ -1628,22 +1646,42 @@ mod tests {
     }
 
     #[test]
-    fn the_relogin_step_is_the_last_one_the_walk_knocks() {
+    fn the_relogin_step_comes_after_every_step_of_its_own_module_it_preserves() {
         // The item's order rule, held in place of a reordering: `log-out-in` ends the
-        // session the other four run on, so it has to come after every step that
-        // changed something. Nothing reorders [`crate::first_hour::STEPS`] -- the walk
-        // runs them in list order -- so the claim is that its position is the last
-        // knocked one, and `edit-shirt-save` at 38 is the only step behind it and is
-        // not knocked.
-        let last = first_hour::STEPS
+        // session the other four run on, so whatever they changed has to be changed
+        // before it and nothing of theirs may run after it. Nothing reorders
+        // [`crate::first_hour::STEPS`] -- the walk runs them in list order -- so the
+        // claim is a position claim and not a "last knocked step" one: the other four
+        // of [`HANDLED`] all come before it, and the only knocked step behind it is
+        // Q937's `edit-shirt-save`, which is the last step of the list and runs in the
+        // session the relogin opened rather than in one the relogin ends.
+        let order: Vec<&str> = first_hour::STEPS.iter().map(|step| step.id).collect();
+        let here = order
             .iter()
-            .rposition(|step| first_hour::KNOCKED.contains(&step.id))
-            .expect("the walk knocks on something");
-        assert_eq!(first_hour::STEPS[last].id, "log-out-in");
+            .position(|id| *id == "log-out-in")
+            .expect("the walk does not knock on the relogin");
+        for id in HANDLED {
+            if *id == "log-out-in" {
+                continue;
+            }
+            let at = order
+                .iter()
+                .position(|step| *step == *id)
+                .expect("a handled step that is not a step of the walk");
+            assert!(
+                at < here,
+                "{id} is walked after the relogin, so what it changed is gone before it runs"
+            );
+        }
+        let behind: Vec<&str> = order[here + 1..]
+            .iter()
+            .copied()
+            .filter(|id| first_hour::KNOCKED.contains(id))
+            .collect();
         assert_eq!(
-            last,
-            first_hour::STEPS.len() - 2,
-            "the last knocked step is not the one before the last step of the list"
+            behind,
+            ["edit-shirt-save"],
+            "a knocked step behind the relogin changed something the relogin has to find"
         );
     }
 

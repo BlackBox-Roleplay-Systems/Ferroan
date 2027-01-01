@@ -70,9 +70,10 @@
 //! sibling child of [`super`] and not three more doors here: the landmark, the
 //! home, the offer, the people search and the relogin are five doors of five
 //! different shapes where this file's three are one shape between them, so
-//! [`HANDLED`] stays a list of three here and a list of five there and a test in
-//! each module holds the two lists disjoint. What Q970 takes from this file is the
-//! machinery and not the ladder -- [`AWAY`], [`RETURN_WAIT`], [`SETTLE`],
+//! [`HANDLED`] stays a list of three here and a list of five there, and a test in
+//! each module holds the two apart from the third list beside them, [`super::q937`]'s
+//! four. What Q970 takes from this file is the machinery and not the ladder --
+//! [`AWAY`], [`RETURN_WAIT`], [`SETTLE`],
 //! [`UNDECODABLE`], [`NO_ALERT_TEXT`], [`settle`], [`wait`] and [`teleport_read`],
 //! with the reproduction scaffolding at the bottom of the file -- because the
 //! brief's own rule for the three travel doors is that they reuse the map step's
@@ -290,12 +291,14 @@ pub(super) const NO_HOME_REGION: &str = "the harness named no home region, so th
 /// [`Knock::Untried`] with [`NO_DOOR_HERE`], and the compare says no untried line
 /// names it rather than letting a step pass for a door that was never knocked on.
 ///
-/// There is a second such list, [`super::teleports::HANDLED`], and the two are
-/// disjoint. The walk asks this module first and the other second, so a step named
-/// in both would be delegated here and never reach the second, and a step named in
-/// neither falls to the `answers`/`fetched` guard and records [`Knock::Untried`]
-/// with [`super::no_builder`]'s own sentence. The test at the bottom of each file
-/// holds the pair apart.
+/// There are two more such lists, [`super::q937::HANDLED`] and
+/// [`super::teleports::HANDLED`], and the three are disjoint. The walk asks them in
+/// that order -- Q937's four first, this module's three second and Q970's five
+/// third -- so a step named in two would be delegated to the earlier and never reach
+/// the later, and a step named in none falls to the `answers`/`fetched` guard and
+/// records [`Knock::Untried`] with [`super::no_builder`]'s own sentence. The test at
+/// the bottom of each file holds the three apart, each of them naming the ids of the
+/// other two.
 pub(super) const HANDLED: &[&str] = &["teleport-map", "make-friendship", "end-friendship"];
 
 /// Which door `id` knocks on, or `None` when it knocks on no door of this module.
@@ -1004,6 +1007,22 @@ pub(in crate::scenario) mod tests {
                 "{id} has a door and no place in the list"
             );
         }
+        // Q937's four, which landed on main between this branch's commits and its
+        // merge, and which `knock` asks **before** this module. The direction that
+        // matters is the same one as above and this module is the second of the
+        // three: a ladder claiming a door this one already answers would leave both
+        // lists true and the walk delegating to whichever module it asks first. The
+        // ids are read off that module's own list and not written out here, so a
+        // fourth Q937 step is held apart without this test being told about it.
+        for id in super::super::q937::HANDLED {
+            assert!(!handled(id), "{id} is in two of the three lists");
+        }
+        for id in HANDLED {
+            assert!(
+                !super::super::q937::handled(id),
+                "{id} is in two of the three lists, and this one is asked second"
+            );
+        }
     }
 
     #[test]
@@ -1522,6 +1541,7 @@ pub(in crate::scenario) mod tests {
             home_console: None,
             login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
             scripted_witnesses: Vec::new(),
+            shirt: None,
         }
     }
 

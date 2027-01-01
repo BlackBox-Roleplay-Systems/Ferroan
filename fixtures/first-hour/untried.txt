@@ -21,19 +21,19 @@
 #
 # Q967 taught nine of those fifteen and left six named here, so this file went from
 # thirty data lines to twenty-one. Q936 then taught three of its eight through
-# `scenario/first_hour_people_travel.rs` and Q970 the other five through
-# `scenario/first_hour_teleports.rs`, taking it to eighteen and then to thirteen. The
-# nine Q967 taught are `create-folder`, `create-notecard`, `create-script`,
-# `rename-item`, `copy-item`, `move-item`, `delete-item`, `open-object-contents` and
-# `select-land`. The thirteen that stay are the six that still name Q967 -- `fly`,
-# `sit`, `wear-attachment`, `take-off-attachment`, `script-into-object` and
-# `script-out-of-object`, the item that taught the nine being the item that has to say
-# what is left of them -- the three that name Q971 (`create-group`, `join-group` and
-# `leave-group`) and the four that name Q937 and Q931 (`change-clothes`,
-# `upload-texture`, `upload-mesh` and `edit-shirt-save`).
+# `scenario/first_hour_people_travel.rs`, Q937 four -- `change-clothes`,
+# `upload-texture`, `upload-mesh` and `edit-shirt-save`, the last of them a gap
+# `gaps.txt` names for Q931 -- and Q970 the other five through
+# `scenario/first_hour_teleports.rs`, taking it to eighteen, then to fourteen and
+# then to nine. The nine Q967 taught are `create-folder`, `create-notecard`,
+# `create-script`, `rename-item`, `copy-item`, `move-item`, `delete-item`,
+# `open-object-contents` and `select-land`. The nine that stay are the six that
+# still name Q967 -- `fly`, `sit`, `wear-attachment`, `take-off-attachment`,
+# `script-into-object` and `script-out-of-object`, the item that taught the nine
+# being the item that has to say what is left of them -- and the three that name
+# Q971 (`create-group`, `join-group` and `leave-group`).
 fly	Q967	the viewer's fly control bit is not bounded from the pin yet
 sit	Q967	sitting needs a seeded sit target, which the seeded-sit row owns
-change-clothes	Q937	the appearance blob belongs to the set-appearance row, and Q937 carries Q917's comparison with it
 wear-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
 take-off-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
 create-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
@@ -41,6 +41,3 @@ join-group	Q971	the group module is switched off in the pin's region defaults an
 leave-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 script-into-object	Q967	the door's answer is not bounded from the pin yet
 script-out-of-object	Q967	the door's answer is not bounded from the pin yet
-upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
-upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
-edit-shirt-save	Q937	Q931 owns editing a shirt and saving it, and Q937 carries it
