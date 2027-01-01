@@ -85,6 +85,26 @@ pub const SUBTYPE_MASK: u32 = 0xff;
 /// the region never tells a viewer this bit.
 pub const LSL_ON_LUAU_FLAG: u32 = 0x0100_0000;
 
+/// The flag bits that name a script engine and not a script's own state
+/// (`RegionOnlyFlags`, 75): `LslOnLuauFlag` and `ScriptEngineChoices.Mask`
+/// (`0x0e00_0000`, the three engine bits `ferroan-scripting`'s `routing.rs`
+/// reads). Q941 needs the pair only as the mask [`for_viewer`] clears, and the
+/// engine bits are read from the saved engine's own word there.
+pub const REGION_ONLY_FLAGS: u32 = LSL_ON_LUAU_FLAG | 0x0e00_0000;
+
+/// `ScriptCompileTargets.ForViewer(flags)` (58): the flags a viewer is told,
+/// which is every flag but the engine bits (`flags & ~RegionOnlyFlags`).
+///
+/// `Scene.Inventory.cs` writes it into the `Flags` field of the
+/// `BulkUpdateInventory` element `SendBulkUpdateInventory` (13618-13700) builds
+/// at 13679, and the create reply at 2865-2920 writes a different mask of the
+/// same word (`Item.Flags & 0x2000ff`, `WIRE_FLAGS_MASK`), so the two elements
+/// one item appears in are not the same number and neither is the item's stored
+/// flags. Q941's placement bulk update is the first Ferroan writer of 13679.
+pub fn for_viewer(flags: u32) -> u32 {
+    flags & !REGION_ONLY_FLAGS
+}
+
 impl ScriptCompileTarget {
     /// The target an item's flags keep (`FromFlags`, 148–153).
     ///
