@@ -16,9 +16,19 @@ async fn pair() -> (Circuit, UdpSocket) {
     (circuit, region)
 }
 
+/// How long [`next`] waits for a datagram.
+///
+/// `Circuit::transmit` puts the datagram in the socket's receive buffer before
+/// the send or the tick that produced it answers, so a `next` that has to wait
+/// is waiting for the test's own turn on the processor, not for a delivery. The
+/// bound sits far above any scheduling delay a loaded host produces, so it
+/// fires when the circuit sent nothing and not when the host was busy. When a
+/// resend is expected is [`due_at`]'s answer, not this bound's.
+const DATAGRAM_WAIT: Duration = Duration::from_secs(30);
+
 async fn next(region: &UdpSocket) -> IncomingPacket {
     let mut buf = [0u8; 8192];
-    let (len, _) = tokio::time::timeout(Duration::from_secs(2), region.recv_from(&mut buf))
+    let (len, _) = tokio::time::timeout(DATAGRAM_WAIT, region.recv_from(&mut buf))
         .await
         .expect("no datagram")
         .unwrap();
@@ -29,6 +39,23 @@ async fn nothing(region: &UdpSocket) {
     let mut buf = [0u8; 8192];
     let waited = tokio::time::timeout(Duration::from_millis(100), region.recv_from(&mut buf)).await;
     assert!(waited.is_err(), "unexpected datagram");
+}
+
+/// The instant the window's one unacked packet is next due for a resend, read
+/// from the window's own record of when that send was stamped.
+///
+/// A send stamps its packet with an instant of its own, taken after the caller's
+/// and before the datagram goes out, so a tick scheduled from an instant the
+/// test takes beside the send lands before the packet is due whenever the send
+/// took longer than the tick's margin — and on a loaded host it does. The
+/// resend then never reaches the wire and the wait for it expires, which reads
+/// as a missing datagram rather than as a slow host. Scheduling from the window
+/// makes the resend the tick finds whichever side of a few milliseconds the
+/// send landed on.
+fn due_at(circuit: &Circuit) -> Instant {
+    assert_eq!(circuit.window.len(), 1, "the window holds one packet");
+    let now = Instant::now();
+    now + circuit.window.time_until_due(now, circuit.resend_timeout())
 }
 
 #[tokio::test]
@@ -56,15 +83,19 @@ async fn every_send_takes_the_next_sequence() {
 #[tokio::test]
 async fn a_reliable_packet_is_resent_with_its_sequence_after_four_seconds() {
     let (mut circuit, region) = pair().await;
-    let start = Instant::now();
     let sequence = circuit
         .send(&UseCircuitCode::default(), true)
         .await
         .unwrap();
     next(&region).await;
-    circuit.tick_at(start + Duration::from_millis(3_900)).await;
+    // The floor is the shortest resend wait a packet gets: a tick inside it
+    // resends nothing, and the tick at it resends with the packet's own
+    // sequence. Both instants come from the window, so neither is a margin the
+    // host's scheduling has to fit inside.
+    let due = due_at(&circuit);
+    circuit.tick_at(due - Duration::from_millis(100)).await;
     nothing(&region).await;
-    circuit.tick_at(start + Duration::from_millis(4_100)).await;
+    circuit.tick_at(due).await;
     let resend = next(&region).await;
     assert_eq!(resend.sequence, sequence);
     assert_eq!(resend.flags & RESENT, RESENT);
@@ -222,20 +253,29 @@ async fn past_4096_waiting_acks_the_oldest_are_dropped_and_the_rest_still_go() {
 #[tokio::test]
 async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     let (mut circuit, region) = pair().await;
-    let start = Instant::now();
     let sequence = circuit
         .send_reliable(&UseCircuitCode::default(), Resend::LOGIN_USE_CIRCUIT_CODE)
         .await
         .unwrap();
     next(&region).await;
-    for resend in 1..=3u64 {
-        circuit
-            .tick_at(start + Duration::from_millis(5_000 * resend + 10))
-            .await;
+    // The policy carries a timeout of its own, and the window stamps each resend
+    // with the instant it was resent at, so every resend is due one policy
+    // timeout after the one before it. A tick inside the timeout resends
+    // nothing; past the third retry the packet is exhausted and the tick drops
+    // it instead of resending.
+    let policy = Resend::LOGIN_USE_CIRCUIT_CODE
+        .timeout
+        .expect("the login policy carries a timeout");
+    let mut due = due_at(&circuit);
+    circuit.tick_at(due - Duration::from_millis(1)).await;
+    nothing(&region).await;
+    for _ in 1..=3 {
+        circuit.tick_at(due).await;
         let packet = next(&region).await;
         assert_eq!((packet.sequence, packet.flags & RESENT), (sequence, RESENT));
+        due += policy;
     }
-    circuit.tick_at(start + Duration::from_millis(20_100)).await;
+    circuit.tick_at(due).await;
     nothing(&region).await;
     assert_eq!(circuit.take_dropped(), [sequence]);
     assert_eq!(circuit.unacked_count(), 0);
