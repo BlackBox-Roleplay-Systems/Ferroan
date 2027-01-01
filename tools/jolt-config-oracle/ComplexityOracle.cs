@@ -105,9 +105,39 @@ static partial class RecordOracle
         string first = CaptureComplexity();
         string second = CaptureComplexity();
         if (!string.Equals(first, second, StringComparison.Ordinal))
-            throw new InvalidOperationException("complexity recording differed between two reads");
+            throw new InvalidOperationException(CxDifference(first, second));
         return first;
     }
+
+    /// <summary>What the two reads disagreed about: the first line that differs,
+    /// its number, and both of its values. A run that fails says which figure
+    /// moved and to what, which a bare "differed between two reads" does not;
+    /// the text carries no path, so <c>RejectMachinePaths</c> has nothing here
+    /// to refuse.</summary>
+    static string CxDifference(string first, string second)
+    {
+        string[] a = first.Split('\n');
+        string[] b = second.Split('\n');
+        int common = Math.Min(a.Length, b.Length);
+        for (int i = 0; i < common; i++)
+        {
+            if (string.Equals(a[i], b[i], StringComparison.Ordinal))
+                continue;
+            return "complexity recording differed between two reads at line "
+                + (i + 1).ToString(CultureInfo.InvariantCulture) + " of "
+                + a.Length.ToString(CultureInfo.InvariantCulture) + " and "
+                + b.Length.ToString(CultureInfo.InvariantCulture) + ": first \"" + a[i]
+                + "\" second \"" + b[i] + "\"";
+        }
+        return "complexity recording differed between two reads in length: "
+            + a.Length.ToString(CultureInfo.InvariantCulture) + " lines and "
+            + b.Length.ToString(CultureInfo.InvariantCulture) + "; the first "
+            + common.ToString(CultureInfo.InvariantCulture) + " agree, then first \""
+            + CxLineAt(a, common) + "\" second \"" + CxLineAt(b, common) + "\"";
+    }
+
+    static string CxLineAt(string[] lines, int index) =>
+        index < lines.Length ? lines[index] : "<end of text>";
 
     static string CaptureComplexity()
     {
