@@ -3915,10 +3915,7 @@ fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
          pass below finds nothing to diff"
     );
     assert!(
-        physics
-            .scene_prim_state(moved)
-            .expect("the read")
-            .is_none(),
+        physics.scene_prim_state(moved).expect("the read").is_none(),
         "the worker holds a body for the part the record claims, so the chunk below is \
          answered whole, the root is vouched and `held` stays empty: the filter's first \
          conjunct keeps the root out of the pass whatever the other two say"
@@ -3930,7 +3927,11 @@ fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
          are both empty and the error arm has no local to take. An entry here would put \
          the child in the chunk through the append at 295-299, and the case would have no \
          part that travels in no chunk: {:?}",
-        scene.physics_gate_uncertain.iter().copied().collect::<Vec<_>>(),
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
     );
     assert!(
         !gate_of(&scene, moved),
@@ -3997,7 +3998,11 @@ fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
         "the short pass left a local in the uncertain set, so the root joins the next diff \
          on its uncertainty and not on the mark, and the case witnesses a retry the rule \
          owes and not one the filter raised: {:?}",
-        scene.physics_gate_uncertain.iter().copied().collect::<Vec<_>>(),
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
     );
     let marked = scene.objects.take_physics_dirty();
     assert!(
@@ -4034,10 +4039,7 @@ fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
     );
     hand_to_physics(&physics, &mut scene);
     assert!(
-        physics
-            .scene_prim_state(moved)
-            .expect("the read")
-            .is_some(),
+        physics.scene_prim_state(moved).expect("the read").is_some(),
         "the control placed nothing, so the gate below is the one the refused placement \
          wrote and not the one the worker was given"
     );
@@ -4278,11 +4280,10 @@ fn a_short_answer_whose_read_is_refused_leaves_the_batch_unconfirmed() {
     };
 
     // ── The entry a live worker's refusal leaves ───────────────────────────────
-    let entry = scene
-        .physics_placed
-        .get(&root)
-        .expect("a live worker's refusal keeps the batch's claims, so the entry goes only on \
-                 a read of a worker that is gone");
+    let entry = scene.physics_placed.get(&root).expect(
+        "a live worker's refusal keeps the batch's claims, so the entry goes only on \
+                 a read of a worker that is gone",
+    );
     assert_eq!(
         entry.len(),
         2,
@@ -4332,7 +4333,11 @@ fn a_short_answer_whose_read_is_refused_leaves_the_batch_unconfirmed() {
         "the answered pass left {} of the batch uncertain: {:?}, so the retry the refusal \
          owed is a retry the frame pays every frame for as long as the desync stands",
         scene.physics_gate_uncertain.len(),
-        scene.physics_gate_uncertain.iter().copied().collect::<Vec<_>>(),
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
     );
     let left = scene.objects.take_physics_dirty();
     assert!(
