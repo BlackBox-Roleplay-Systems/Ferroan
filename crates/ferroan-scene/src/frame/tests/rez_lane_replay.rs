@@ -4,9 +4,11 @@
 //! Q450f's (P4.G6.4 part (b)) two bound calls through a running script: the
 //! observable result of a rez that lands, the pause the pin leaves on it, the one
 //! refusal the recording was missing, the name a script builds one UTF-16 unit at
-//! a time rather than writing out, and both of the places the frame speaks a
-//! refusal — `script_rez_call`'s `Stage::Refused` arm and the
-//! `Request::ScriptRezAsset` arm's, which is the asset's and not the checks'.
+//! a time rather than writing out, the rotation holding one NaN component that
+//! `RezChecked` refuses before both the distance rule and the lookup, and both of
+//! the places the frame speaks a refusal — `script_rez_call`'s `Stage::Refused`
+//! arm and the `Request::ScriptRezAsset` arm's, which is the asset's and not the
+//! checks'.
 //!
 //! # What the pin does, and what is witnessable where
 //!
@@ -44,7 +46,7 @@
 //! What the recording does carry is compared against the recording's own bytes:
 //! the fixture is read whole, its digest checked and its pin line asserted before
 //! a single byte is compared, and a section is found by its own
-//! `section <name>` line, the form the tool writes. Four of the six sources
+//! `section <name>` line, the form the tool writes. Five of the seven sources
 //! below are the fixtures' own files and not retyped copies, so the script that
 //! runs is the script the pin ran.
 //!
@@ -75,13 +77,13 @@
 //! the group-service read beside it, both `ferroan-region`'s and both covered by
 //! Q450d's replay, so the split is a boundary and not a hole.
 //!
-//! Two of the six sources are this replay's own and are disclosed as such. The
+//! Two of the seven sources are this replay's own and are disclosed as such. The
 //! recorded `RezSource` has no statement after the call, and the success branch
 //! is the one branch whose pause this file has to read off the clock, so it gains
 //! one line; `llRezAtRoot`'s is the same call under the other name, because the
 //! review's FIX 1 names the two declarations at `LSLSystemAPI.cs` 6403 and 6406
 //! as differing in nothing but the root-placement flag and no marker test reaches
-//! a body. The other four are the recording's.
+//! a body. The other five are the recording's.
 
 use super::*;
 
@@ -123,10 +125,10 @@ const RZ_CALLER_ITEM: u128 = 0x450f_0000_0000_0000_0100;
 const RZ_OBJECT_ITEM: u128 = 0x450f_0000_0000_0000_0101;
 const RZ_OBJECT_ASSET: u128 = 0x450f_0000_0000_0000_0102;
 
-/// The object item's name in the seven sections that store `box`, and the name
-/// the rig's prim holds unless [`rz_frame_named`] says otherwise. `pair` is the
-/// eighth section and the only one whose name holds a code point outside the
-/// BMP, which is [`RZ_PAIR_ITEM_NAME`].
+/// The object item's name in the eight of the nine sections that store `box`,
+/// and the name the rig's prim holds unless [`rz_frame_named`] says otherwise.
+/// `pair` is the eighth section and the only one whose name holds a code point
+/// outside the BMP, which is [`RZ_PAIR_ITEM_NAME`].
 const RZ_ITEM_NAME: &str = "box";
 
 /// The `pair` section's item name (Q450f): `box` and U+1F600, one code point
@@ -157,8 +159,8 @@ const RZ_MISSING_SOURCE: &str =
 const RZ_NOASSET_SOURCE: &str =
     include_str!("../../../../../fixtures/script-oracle/script-rez.lsl");
 
-/// The recording's own `pair` source, and the only one of the six that does not
-/// write its item name out: it reads the stored name back with
+/// The recording's own `pair` source, and the only one of the seven that does
+/// not write its item name out: it reads the stored name back with
 /// `llGetInventoryName(INVENTORY_OBJECT, 0)`, copies it one `llGetSubString`
 /// unit at a time with `+=` and hands the copy to `llRezObject`. Five UTF-16
 /// units are copied as five single-unit substrings, so the six bytes the call
@@ -167,6 +169,18 @@ const RZ_NOASSET_SOURCE: &str =
 /// count as well, which is the pin's own figure for the copy.
 const RZ_PAIR_SOURCE: &str =
     include_str!("../../../../../fixtures/script-oracle/script-rez-pair.lsl");
+
+/// The recording's own `nan` source, and the only one whose rotation is not
+/// `ZERO_ROTATION`: a four-component literal whose first component is
+/// `llSqrt(-1.0)`, which `RezChecked` tests at 6463 through `RezRotationIsNaN`
+/// (6530-6535) before the null host at 6464, the 10 m rule at 6466 and the
+/// lookup at 6472. The NaN is made at run time and not written as a literal,
+/// because LSL source carries no literal for one (`Sets/PartCamera.cs`
+/// 122-131), and both engines answer the same bits for it — the pin's
+/// `(float)Math.Sqrt` and the engine's own `ll_sqrt`, which runs the same
+/// hardware and returns `0xffc00000` on x86-64 (`executor.cpp` 3916-3926).
+const RZ_NAN_SOURCE: &str =
+    include_str!("../../../../../fixtures/script-oracle/script-rez-nan.lsl");
 
 /// This replay's own success source: the recorded `RezSource`'s call with one
 /// statement after it, because the success branch's 100 ms at 6496 is read here
@@ -550,7 +564,7 @@ fn rz_runstate(thread: &ScriptThread, what: &str) -> String {
 /// parked session and a resumed one answer the same word. That is not
 /// hypothetical: five runs in twenty reddened on it at a host load average near
 /// 40, and `--test-threads=1` reddened none in fifteen, the interference being
-/// this file's own five tests' threads competing for the host.
+/// this file's own tests' threads competing for the host.
 ///
 /// What is waited for is the stronger of the two readings: the wake the sleep
 /// heap holds, which is the mark the return wrote and nothing else could put
@@ -1589,5 +1603,130 @@ fn the_name_copied_one_unit_at_a_time_rezzes_the_item_the_prim_holds() {
         "the pair rez spoke {} lines to the scene chat: {:?}",
         spoke.len(),
         spoke.iter().map(rz_chat_line).collect::<Vec<_>>()
+    );
+}
+
+/// The rotation the pin refuses first, on the recording's own `nan` section: a
+/// rotation holding one NaN component, against an item the prim holds at the
+/// position the prim stands on.
+///
+/// Everything read here is the pin's and the recording's. The says are the
+/// recording's line for line — the script's `start` and one shout on
+/// `DEBUG_CHANNEL` — and the shout is the pin's 6533 text under the
+/// `Script error: ` prefix `ShoutError` (659-661) puts on it, written out rather
+/// than read from the constant the code under test defines, so a port that
+/// shouted 6468's distance text or 6475's not-found text instead is red here and
+/// not merely different. `RezRotationIsNaN` 6530-6535 answers a rotation with
+/// the position text, which is the pin's own and not a slip this row corrects;
+/// its text is the one of the five refusal texts that names no item, no group and
+/// no position, 6468's being the other.
+///
+/// **What the section adds is the branch, and the crossing with it.** The
+/// over-distance test above is also a refusal that leaves no pause, but its item
+/// is 20 m out, so 6469 refuses whatever order the two checks run in and the
+/// rotation never matters. Here the position is the prim's own, so 6466's rule is
+/// satisfied at zero distance, and the name is the one the prim holds, so 6472's
+/// lookup is satisfied too, and 6463 is the only gate left that can refuse. A port
+/// that turned the NaN into a number on the way through — `rotation_arg`
+/// narrowing a component, or the wire carrying one — would answer the success
+/// branch's own path and reach `World.RezObject` at 6485, and the frame would
+/// admit the call into the region's queue instead of answering it. That is what
+/// `rz_placed_nothing`'s first assertion shows, the queue holding nothing, and the
+/// shout is the second: a call admitted and queued is a call nobody spoke for, so
+/// `rz_chats_settled` waits out its bound on a line that never comes. Neither is a
+/// difference to be read; both are the branch going missing.
+///
+/// The NaN is the tree's own route to one and not a literal: LSL source carries
+/// no literal for a NaN and the pin's compiler cannot be handed one for an
+/// infinity either (`Sets/PartCamera.cs` 122-131, TB309), so the source evaluates
+/// `llSqrt(-1.0)`, which `lookat-om-nan.lsl` and `part-camera-non-finite.lsl`
+/// already carry. Both engines answer the same bits for it — the pin's
+/// `(float)Math.Sqrt` and the engine's own `ll_sqrt`, which runs the same hardware
+/// with no domain check and returns the sign-set `0xffc00000` on x86-64, measured
+/// against the built pin's own `LSLSystemAPI` (`executor.cpp` 3916-3926,
+/// docs/found/Q335.md) — so the recording and this run hold the same number and
+/// not two that happen to agree.
+///
+/// And the call did not pause: 6463 returns before the `ScriptSleep(100)` at 6476,
+/// so the body's `delay_ms` is 0, the lane enqueues the session instead of sleeping
+/// it, and its `state_entry` completes with no wake ever armed — read off the
+/// completion and not off the state word, as the over-distance test reads it.
+#[test]
+fn the_nan_rotation_rez_says_what_the_recording_says_places_nothing_and_pauses_nothing() {
+    let recorded = rz_section("nan");
+    assert_eq!(
+        recorded.added, 0,
+        "the recording's nan section placed {} groups",
+        recorded.added
+    );
+    assert_eq!(
+        recorded.said.len(),
+        2,
+        "the recording's nan section said {} lines, not the script's and the shout",
+        recorded.said.len()
+    );
+    assert_eq!(
+        recorded.items,
+        vec![b"box".to_vec(), b"script1".to_vec()],
+        "the recording's nan section no longer holds the item in the prim"
+    );
+    let shout = recorded
+        .said
+        .iter()
+        .find(|(channel, _)| *channel == DEBUG_CHANNEL)
+        .unwrap_or_else(|| panic!("the nan section holds no debug-channel shout"));
+    assert_eq!(
+        shout.1,
+        b"Script error: Unable to create requested object. Position is invalid.".to_vec(),
+        "the recording's nan shout is not `ShoutError`'s prefix over 6533's text (659-661)"
+    );
+    assert_eq!(
+        Refusal::InvalidRotation.error("box", "Prim", RZ_AT),
+        Some("Unable to create requested object. Position is invalid.".to_owned()),
+        "the pin's 6533 text moved, and the recording's nan section is stale"
+    );
+    assert_eq!(
+        Refusal::InvalidRotation.sleep_ms(),
+        0,
+        "6463 returns before the ScriptSleep at 6476"
+    );
+
+    let frame = rz_frame();
+    let mut inbox = rz_inbox(&frame);
+    let (chats, chat_sink) = rz_chat_sink();
+    frame
+        .set_chat_sink(Some(chat_sink))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the scene-chat sink was not installed");
+    let (log, ran, sink) = rz_sink();
+    let thread = rz_start(&frame, RZ_NAN_SOURCE, sink);
+
+    // The recording's two doors, each against the lines it carried: the script's
+    // own say over the region sink and the shout over the scene-chat sink. The
+    // second is the crossing's witness as well, a call admitted and queued being
+    // a call nobody spoke for.
+    rz_settled(&log, &rz_script_says(&recorded), "the nan rotation rez");
+    let shouted = rz_chats_settled(&chats, &[rz_shout_line(&recorded)], "the nan rotation rez");
+    rz_spoke_from(&shouted);
+
+    // Zero placements from both sides the scene and the queue can show it, and
+    // the queue side is the one that says the NaN crossed as its bits.
+    rz_placed_nothing(&frame, &mut inbox, "the nan rotation rez");
+
+    // And the absence of the pause, whose witness is the completion and not the
+    // state word: `RunState` has two variants, so a session still parked inside
+    // the call reads `Waiting` exactly as a resumed one does.
+    rz_drive(&thread, RZ_BASE_MS, "the nan rotation rez");
+    rz_wait_resumed(&ran, "the nan rotation rez");
+    assert_eq!(
+        rz_state(&thread, "the nan rotation rez").wake,
+        None,
+        "the nan rotation call armed a sleep, and 6463 returns before the ScriptSleep at 6476"
+    );
+    assert_eq!(
+        rz_runstate(&thread, "the nan rotation rez"),
+        RunState::Waiting.name(),
+        "the resumed session is not on the run queue"
     );
 }
